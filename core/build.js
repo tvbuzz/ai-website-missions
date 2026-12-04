@@ -1,0 +1,306 @@
+// The build: one site's brief, settings and content go in; a folder of static
+// files comes out, with the core's version recorded in it.
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { loadSite, tokenTable } from './foundation/load.js';
+import { createAssets } from './foundation/assets.js';
+import { createImageHelper } from './foundation/image.js';
+import { renderMarkdown } from './foundation/markdown.js';
+import { buildHead } from './foundation/head.js';
+import { shell } from './foundation/shell.js';
+import { checkPage } from './foundation/invariants.js';
+import { defaultRegistry } from './foundation/jsonld/nodes/index.js';
+import { rss } from './foundation/outputs/rss.js';
+import { jsonFeed } from './foundation/outputs/jsonfeed.js';
+import { sitemap } from './foundation/outputs/sitemap.js';
+import { robots } from './foundation/outputs/robots.js';
+import { llmsTxt } from './foundation/outputs/llms.js';
+import { headersFile, redirectsFile } from './foundation/outputs/headers.js';
+import { gateScript } from './foundation/consent/gate.js';
+import { evaluateRules, avoidedWords } from './foundation/rules.js';
+import { S } from './foundation/strings.js';
+import { pagePath, fileFor } from './foundation/urls.js';
+import { BuildError, hash, sha256b64, isoFull, longDate, wordCount, readingMinutes, toDate } from './foundation/util.js';
+import { resolveTheme, themeCss, directionsDistinct } from './theme/resolve.js';
+import { header, footer } from './blocks/frame.js';
+import { home } from './blocks/pages/home.js';
+import * as simple from './blocks/pages/simple.js';
+import * as articlePages from './blocks/pages/articles.js';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const read = (rel) => fs.readFileSync(path.join(here, rel), 'utf8');
+export const core = JSON.parse(read('package.json'));
+const TEMPLATES = { home, ...simple, ...articlePages };
+const minify = (css) => css.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\s*\n\s*/g, '').replace(/\s*([{};,])\s*/g, '$1').replace(/;}/g, '}').trim();
+const newest = (list, floor) => list.reduce((m, p) => (p.modified > m ? p.modified : m), floor);
+
+function siteModel({ brief, settings: s }, assets, pages) {
+  const c = brief.company;
+  const origin = s.origin;
+  const file = (rel) => { const f = assets.file(rel); return { ...f, abs: origin + f.url }; };
+  const image = (rel) => { const f = file(rel); return { url: f.abs, width: f.width, height: f.height }; };
+  const articlesPath = pagePath(s.articles.path);
+  const aboutPath = pages.find((p) => p.template === 'about')?.path;
+  const contactPath = pages.find((p) => p.template === 'contact')?.path;
+  const primaryHref = s.actions?.primary || contactPath || '/';
+  const u = (p) => origin + p;
+  const site = {
+    origin,
+    name: s.site_name || c.name,
+    legalName: c.legal_name,
+    oneLiner: c.one_liner,
+    description: c.description,
+    since: c.since,
+    language: s.language,
+    notice: s.notice,
+    logoFile: s.organization.logo,
+    logo: image(s.organization.logo),
+    email: s.organization.email,
+    telephone: s.organization.telephone,
+    address: s.organization.address,
+    areaServed: s.organization.area_served,
+    sameAs: s.organization.same_as,
+    people: (s.people || []).map((p) => ({ id: p.id, name: p.name, jobTitle: p.job_title, bio: p.bio, sameAs: p.same_as, imageFile: p.image, image: p.image && image(p.image) })),
+    team: s.editorial_team || null,
+    navigation: s.navigation,
+    footerColumns: s.footer?.columns || s.navigation.filter((n) => n.children?.length).map((n) => ({ title: n.label, links: n.children })),
+    articles: { path: articlesPath, url: u(articlesPath), title: s.articles.title, description: s.articles.description, perPage: s.articles.per_page ?? 20, feedItems: s.articles.feed_items ?? 50, updated: s.articles.updated },
+    topics: s.topics.map((t) => ({ ...t, path: `${articlesPath}topics/${t.slug}/`, url: u(`${articlesPath}topics/${t.slug}/`), count: 0 })),
+    leadOffers: s.lead_offers || [],
+    forms: { action: s.forms.action, thanks: s.forms.thanks, privacyNote: s.forms.privacy_note },
+    tags: s.analytics?.tags || [],
+    consentMode: s.analytics?.consent || 'ask_in_europe',
+    socialImage: { ...image(s.social_image.src), alt: s.social_image.alt },
+    icons: Object.fromEntries(Object.entries(s.icons).map(([k, rel]) => [k, file(rel)])),
+    urls: {
+      rss: u('/feed.xml'), rssPath: '/feed.xml',
+      jsonFeed: u('/feed.json'), jsonFeedPath: '/feed.json',
+      llms: u('/llms.txt'), llmsPath: '/llms.txt',
+      sitemap: u('/sitemap.xml'),
+      licence: u(s.legal.licence), licencePath: s.legal.licence,
+      standards: u(s.legal.editorial_standards), standardsPath: s.legal.editorial_standards,
+      privacy: u(s.legal.privacy), privacyPath: s.legal.privacy,
+      about: aboutPath && u(aboutPath), aboutPath,
+      contact: primaryHref.startsWith('/') ? u(primaryHref) : undefined,
+    },
+  };
+  const g = brief.goals;
+  const actions = {
+    primary: { label: g.primary_action.label, href: primaryHref },
+    secondary: (g.secondary_actions || []).map((a, i) => ({ label: a.label, href: s.actions?.secondary?.[i] })).filter((a) => a.href),
+  };
+  return { site, actions };
+}
+
+export async function buildSite({ siteDir, outDir, direction, draft = false, registry = defaultRegistry(), quiet = false } = {}) {
+  const input = loadSite(siteDir, { allowDraft: draft });
+  const { brief, settings } = input;
+  const warnings = [];
+
+  // Theme: the client's look.
+  const table = tokenTable();
+  const theme = resolveTheme(brief, table, direction);
+  theme.vars['--cols'] = String(theme.limits.columns_max ?? 3);
+  const themeProblems = [...theme.problems, ...directionsDistinct(brief, table)];
+  if (themeProblems.length) throw new BuildError(themeProblems);
+
+  const assets = createAssets(input.dir);
+  const { site, actions } = siteModel(input, assets, input.pages);
+  if (theme.scheme === 'dark' && input.settings.organization.logo_on_dark) site.logoFile = input.settings.organization.logo_on_dark;
+  const origin = site.origin;
+
+  // Proof is shown only if the brief says it may be. "Confirm first" appears in a draft build, marked.
+  const proof = brief.proof.filter((p) => p.may_show === 'yes' || (draft && p.may_show === 'confirm_first'));
+  const withheld = brief.proof.filter((p) => !proof.includes(p)).map((p) => ({ id: p.id, may_show: p.may_show }));
+
+  // Page models.
+  const make = (kind, pagePathname, src, extra = {}) => {
+    const p = {
+      kind, path: pagePathname, url: origin + pagePathname, file: fileFor(pagePathname),
+      title: src.title, description: src.description, fullTitle: src.full_title,
+      ogTitle: src.og_title, ogDescription: src.og_description,
+      modified: isoFull(src.updated), modifiedLong: longDate(src.updated, site.language),
+      source: src, breadcrumbs: [], noindex: false, ...extra,
+    };
+    p.img = createImageHelper(assets, p);
+    return p;
+  };
+  const crumb = (name, p) => ({ name, path: p, url: origin + p });
+  const homeCrumb = crumb(S.home, '/');
+  const pages = [];
+  const byPath = new Map();
+
+  const homePage = make('home', '/', input.home, { breadcrumbs: [homeCrumb] });
+  pages.push(homePage);
+
+  for (const src of input.pages) {
+    const p = make(src.template, src.path, src);
+    p.noindex = src.template === 'thanks' || src.noindex === true;
+    p.bodyHtml = renderMarkdown(src.body, { img: p.img }).html;
+    if (src.template === 'service') {
+      const offer = brief.offers.find((o) => o.id === src.offer);
+      p.service = { name: offer?.name || src.title, type: src.service_type, description: offer?.one_liner };
+    }
+    pages.push(p);
+    byPath.set(p.path, p);
+  }
+  for (const p of pages.slice(1)) {
+    const parts = p.path.split('/').filter(Boolean);
+    const trail = parts.slice(0, -1).map((_, i) => byPath.get(`/${parts.slice(0, i + 1).join('/')}/`)).filter(Boolean);
+    p.breadcrumbs = [homeCrumb, ...trail.map((t) => crumb(t.source.nav_title || t.title, t.path)), crumb(p.source.nav_title || p.title, p.path)];
+  }
+  const servicePages = new Map(input.pages.filter((p) => p.template === 'service' && p.offer).map((p) => [p.offer, p.path]));
+
+  const A = site.articles;
+  const listCrumb = crumb(A.title, A.path);
+  const person = (id) => site.people.find((x) => x.id === id) || null;
+  const articles = input.articles.map((src) => {
+    const p = make('article', `${A.path}${src.slug}/`, src);
+    const topics = src.topics.map((slug) => site.topics.find((t) => t.slug === slug));
+    topics.forEach((t) => { t.count += 1; });
+    const body = renderMarkdown(src.body, { img: p.img });
+    const author = src.author && src.author !== 'team' ? person(src.author) : null;
+    const inShort = src.in_short || null;
+    const words = wordCount(body.html) + wordCount(inShort ? `${inShort.text} ${(inShort.points || []).join(' ')}` : '');
+    const esc = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const feedHtml = [
+      inShort ? `<p><strong>${esc(S.inShort)}:</strong> ${esc(inShort.text)}</p>${inShort.points?.length ? `<ul>${inShort.points.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}` : '',
+      body.html,
+      src.faq?.length ? `<h2>${esc(S.faq)}</h2>${src.faq.map((f) => `<h3>${esc(f.q)}</h3><p>${esc(f.a)}</p>`).join('')}` : '',
+    ].join('\n');
+    p.article = {
+      published: isoFull(src.date), publishedLong: longDate(src.date, site.language),
+      topics, author, reviewer: src.reviewer ? person(src.reviewer) : null,
+      byline: author?.name || site.team?.name || site.name,
+      inShort, faq: src.faq || [], leadOffer: src.lead_offer,
+      bodyHtml: body.html, feedHtml, words, minutes: readingMinutes(words), related: [],
+    };
+    if (toDate(src.updated) < toDate(src.date)) throw new BuildError(`${src.source}: "updated" is earlier than "date"`);
+    const own = `social/${src.slug}.jpg`;
+    if (src.image || assets.exists(own)) { const f = assets.file(src.image || own); p.image = { url: origin + f.url, width: f.width, height: f.height, alt: src.image_alt || src.title }; }
+    else warnings.push(`${src.source} has no social image of its own (assets/${own}); it shares the site's`);
+    p.breadcrumbs = [homeCrumb, listCrumb, crumb(topics[0].name, topics[0].path), crumb(src.title, p.path)];
+    return p;
+  }).sort((x, y) => (y.article.published.localeCompare(x.article.published)) || x.path.localeCompare(y.path));
+  for (const a of articles) {
+    const shares = (b) => b.article.topics.filter((t) => a.article.topics.includes(t)).length;
+    a.article.related = articles.filter((b) => b !== a)
+      .map((b) => ({ b, score: (b.article.topics[0] === a.article.topics[0] ? 10 : 0) + shares(b) }))
+      .sort((x, y) => y.score - x.score).slice(0, 3).map((x) => x.b);
+  }
+  pages.push(...articles);
+
+  const listFloor = isoFull(A.updated || input.home.updated);
+  const pageCount = Math.max(1, Math.ceil(articles.length / A.perPage));
+  const listPath = (n) => (n === 1 ? A.path : `${A.path}page/${n}/`);
+  for (let n = 1; n <= pageCount; n++) {
+    const p = make('listing', listPath(n), { title: n === 1 ? A.title : `${A.title}, ${S.page} ${n}`, description: A.description, updated: listFloor });
+    Object.assign(p, {
+      h1: A.title, pageNumber: n, pageCount,
+      items: articles.slice((n - 1) * A.perPage, n * A.perPage),
+      prevPath: n > 1 ? listPath(n - 1) : null, nextPath: n < pageCount ? listPath(n + 1) : null,
+      breadcrumbs: n === 1 ? [homeCrumb, listCrumb] : [homeCrumb, listCrumb, crumb(`${S.page} ${n}`, listPath(n))],
+    });
+    p.modified = newest(articles, p.modified);
+    p.modifiedLong = longDate(p.modified, site.language);
+    pages.push(p);
+  }
+  for (const t of site.topics.filter((x) => x.count)) {
+    const p = make('topic', t.path, { title: t.name, description: t.description, updated: listFloor });
+    const items = articles.filter((a) => a.article.topics.includes(t));
+    Object.assign(p, { items, pageNumber: 1, pageCount: 1, breadcrumbs: [homeCrumb, listCrumb, crumb(t.name, t.path)] });
+    p.modified = newest(items, p.modified);
+    pages.push(p);
+  }
+  if (theme.sectionOrder.includes('insights')) homePage.modified = newest(articles, homePage.modified);
+  const notFound = make('notfound', '/404/', { title: S.notFoundTitle, description: `${S.notFoundTitle}. ${S.notFoundText}`, updated: input.home.updated }, { noindex: true, file: '404.html' });
+  pages.push(notFound);
+
+  // Styles and scripts. Small sites carry their styles in the page; large ones share one cached file.
+  const css = minify(read('foundation/styles/foundation.css') + read('blocks/styles/blocks.css'));
+  const tokens = themeCss(theme);
+  const wanted = settings.styles?.delivery || 'auto';
+  const asFile = wanted === 'file' || (wanted === 'auto' && pages.length > 40);
+  const inlineCss = asFile ? tokens : tokens + css;
+  const cssHref = asFile ? assets.generated('site.css', css) : null;
+  const formsScript = assets.generated('forms.js', read('foundation/forms/client.js'));
+  const consentScript = site.tags.length ? assets.generated('consent.js', gateScript()) : null;
+  const consentData = site.tags.length ? {
+    'consent-config': { mode: site.consentMode, tags: site.tags, privacy: site.urls.privacyPath, words: { title: S.privacyChoices, text: S.consentText, more: 'Privacy', accept: S.accept, decline: S.decline } },
+  } : {};
+
+  // Render.
+  const problems = [];
+  for (const page of pages) {
+    if (draft) page.noindex = true; // a draft is shown to the client, never to a search engine
+    const ctx = { site, brief, theme, page, img: page.img, actions, proof, articles, servicePages, draft };
+    const main = TEMPLATES[page.kind](ctx);
+    const minimal = page.source.chrome === 'minimal' ? true : undefined;
+    const head = buildHead(page, site, {
+      css: inlineCss, cssHref, graph: registry.graph(page, site), coreVersion: core.version, data: consentData,
+      scripts: [consentScript, page.forms ? formsScript : null].filter(Boolean),
+    });
+    page.html = shell({
+      lang: site.language, head, main,
+      header: header(ctx, minimal ? { minimal } : undefined), footer: footer(ctx),
+      bodyClass: `page--${page.kind} scheme-${theme.scheme} density-${theme.density} motion-${theme.motion}`,
+    });
+    problems.push(...checkPage(page, page.html, site));
+  }
+
+  // The brief's own rules.
+  const rules = evaluateRules(brief, { theme, homeSections: homePage.sections, pages });
+  for (const r of rules.filter((x) => x.result === 'fail')) problems.push(`The brief's rule "${r.text}" (${r.id}) does not hold: ${r.detail}`);
+  warnings.push(...avoidedWords(brief, pages));
+  if (homePage.emptySections.length) warnings.push(`Home sections with nothing to show were left out: ${homePage.emptySections.join(', ')}`);
+  if (problems.length) throw new BuildError(problems);
+
+  // Write.
+  const out = path.resolve(outDir);
+  const pub = path.join(out, 'public');
+  fs.rmSync(out, { recursive: true, force: true });
+  const write = (rel, data, base = pub) => { const f = path.join(base, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, data); };
+  for (const p of pages) write(p.file, p.html);
+  for (const [url, buf] of assets.out) write(url.slice(1), buf);
+  const indexable = pages.filter((p) => !p.noindex);
+  const files = {
+    'feed.xml': rss(site, articles),
+    'feed.json': jsonFeed(site, articles),
+    'sitemap.xml': sitemap(indexable),
+    'robots.txt': robots(site, site.forms.action, { draft }),
+    'llms.txt': llmsTxt(site, indexable, brief.content.key_messages),
+    '_headers': headersFile(site, { formAction: site.forms.action, tags: site.tags, styleHashes: [sha256b64(inlineCss)] }),
+    '_redirects': redirectsFile(settings.redirects),
+  };
+  for (const [name, data] of Object.entries(files)) if (data) write(name, data);
+
+  // The one part that is not static, in the Workers-with-static-assets layout. Written, never deployed.
+  write('worker/index.js', read('foundation/forms/worker.js'), out);
+  write('worker/lead-handler.js', read('foundation/forms/lead-handler.js'), out);
+  const leadPath = site.forms.action.startsWith('/') ? site.forms.action : null;
+  write('wrangler.example.jsonc', `// A sketch of the deploy settings for Cloudflare Workers with static assets.\n// Not used by anything in this repository, and never tried against Cloudflare.\n${JSON.stringify({
+    name: `site-${brief.brief_id}`.toLowerCase().replace(/[^a-z0-9-]+/g, '-').slice(0, 60),
+    main: 'worker/index.js',
+    compatibility_date: '2026-11-01',
+    assets: { directory: './public', binding: 'ASSETS', html_handling: 'force-trailing-slash', not_found_handling: '404-page', run_worker_first: leadPath ? [leadPath] : [] },
+    vars: { LEAD_PATH: leadPath || '', THANKS_PATH: site.forms.thanks },
+  }, null, 2)}\n`, out);
+
+  const manifest = {
+    core: { name: core.name, version: core.version },
+    brief: { id: brief.brief_id, status: brief.status, schema_version: brief.schema_version },
+    draft,
+    theme: { direction: theme.direction, templates: theme.templates, section_order: theme.sectionOrder, settings: theme.settings, contrasts: theme.contrasts },
+    schema_builders: registry.names(),
+    home_sections: homePage.sections,
+    pages: pages.map((p) => ({ path: p.path, file: p.file, kind: p.kind, title: p.title, modified: p.modified, indexed: !p.noindex, forms: p.forms || 0, sha: hash(p.html, 12) })),
+    rules, proof_withheld: withheld, warnings,
+  };
+  write('build.json', `${JSON.stringify(manifest, null, 2)}\n`, out);
+  if (!quiet) {
+    console.log(`Built ${pages.length} pages for ${site.name} with core ${core.version}${theme.direction ? `, direction "${theme.direction.id}"` : ''} -> ${path.relative(process.cwd(), out) || out}`);
+    for (const w of warnings) console.log(`  note: ${w}`);
+  }
+  return { out, pub, site, theme, pages, articles, manifest, rules, warnings };
+}

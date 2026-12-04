@@ -1,0 +1,134 @@
+// The sections a home page can be made of, one function each. A brief (or the
+// chosen direction) lists which ones, in which order; the copy comes from the
+// site's content; proof comes from the brief and is shown only if it may be.
+// Each returns nothing when it has nothing to show.
+import { html, raw } from '../foundation/util.js';
+import { S } from '../foundation/strings.js';
+import { renderMarkdown } from '../foundation/markdown.js';
+import { leadForm } from '../foundation/forms/lead-form.js';
+import { btn, section, sectionHead, grid, inline, toConfirm } from './parts.js';
+import { hero } from './hero.js';
+import { articleCard } from './cards.js';
+
+const NAMES = ['client_name', 'partner', 'certification', 'award', 'press', 'publication', 'years_in_business'];
+
+export const sections = {
+  hero: (ctx, d) => hero(ctx, d),
+
+  proof_bar(ctx, d) {
+    const list = ctx.proof.filter((p) => NAMES.includes(p.type));
+    if (!list.length) return null;
+    return section('proof_bar', html`${d.heading ? html`<p class="proof-bar__label">${d.heading}</p>` : ''}<ul class="proof-bar" role="list">${list.map((p) => html`<li>${p.text}${toConfirm(p, S)}</li>`)}</ul>`, { cls: 'section--tight' });
+  },
+
+  problem(ctx, d) {
+    if (!d.items?.length) return null;
+    return section('problem', html`${sectionHead(d)}${grid(ctx, d.items, (it, i) => html`<p class="item__n" aria-hidden="true">${String(i + 1).padStart(2, '0')}</p><h3>${it.title}</h3><p>${inline(it.text)}</p>`)}`);
+  },
+
+  offers(ctx, d) {
+    const list = [...ctx.brief.offers].sort((x, y) => (x.priority ?? 99) - (y.priority ?? 99));
+    return section('offers', html`${sectionHead(d)}${grid(ctx, list, (o) => {
+      const to = ctx.servicePages.get(o.id);
+      return html`<h3>${to ? html`<a href="${to}">${o.name}</a>` : o.name}</h3><p>${o.one_liner}</p>`;
+    })}`, { cls: 'tint' });
+  },
+
+  method(ctx, d) {
+    if (!d.steps?.length) return null;
+    return section('method', html`${sectionHead(d)}<ol class="steps" role="list">${d.steps.map((s) => html`<li><h3>${s.title}</h3><p>${inline(s.text)}</p></li>`)}</ol>`);
+  },
+
+  results(ctx, d) {
+    const stats = d.stats || [];
+    const said = ctx.proof.filter((p) => p.type === 'statistic');
+    const quote = ctx.proof.find((p) => p.type === 'testimonial');
+    if (!stats.length && !said.length && !quote) return null;
+    return section('results', html`${sectionHead(d)}
+${stats.length ? html`<dl class="figures figures--row">${stats.map((s) => html`<div><dt>${s.label}</dt><dd>${s.value}</dd></div>`)}</dl>` : ''}
+${said.length ? html`<ul class="said" role="list">${said.map((p) => html`<li>${p.text}${toConfirm(p, S)}</li>`)}</ul>` : ''}
+${quote ? html`<figure class="quote"><blockquote><p>${quote.text}${toConfirm(quote, S)}</p></blockquote>${quote.note ? html`<figcaption>${quote.note}</figcaption>` : ''}</figure>` : ''}`);
+  },
+
+  case_studies(ctx, d) {
+    const fromProof = ctx.proof.filter((p) => p.type === 'case_study').map((p) => ({ title: p.text, text: p.note, p }));
+    const list = d.items?.length ? d.items : fromProof;
+    if (!list.length) return null;
+    return section('case_studies', html`${sectionHead(d)}${grid(ctx, list, (it) => html`<h3>${it.title}${it.p ? toConfirm(it.p, S) : ''}</h3>${it.text ? html`<p>${inline(it.text)}</p>` : ''}${it.result ? html`<p class="item__result">${it.result}</p>` : ''}`)}`);
+  },
+
+  insights(ctx, d) {
+    const list = ctx.articles.slice(0, 3);
+    if (!list.length) return null;
+    return section('insights', html`${sectionHead(d)}${grid(ctx, list, (art) => articleCard(art, 'h3'))}<p class="section__more"><a href="${ctx.site.articles.path}">${d.link_label || `All ${ctx.site.articles.title.toLowerCase()}`}</a></p>`);
+  },
+
+  about(ctx, d) {
+    if (!d.text) return null;
+    return section('about', html`<div class="split">${sectionHead(d)}<div class="prose">${raw(renderMarkdown(d.text).html)}${ctx.site.urls.aboutPath ? html`<p><a href="${ctx.site.urls.aboutPath}">${d.link_label || `About ${ctx.site.name}`}</a></p>` : ''}</div></div>`);
+  },
+
+  team(ctx, d) {
+    if (!ctx.site.people.length) return null;
+    return section('team', html`${sectionHead(d)}${people(ctx)}`);
+  },
+
+  faq(ctx, d) {
+    if (!d.items?.length) return null;
+    return section('faq', faq(ctx, d.items, d.heading));
+  },
+
+  pricing(ctx, d) {
+    if (!d.plans?.length) return null;
+    return section('pricing', html`${sectionHead(d)}${grid(ctx, d.plans, (p) => html`<h3>${p.name}</h3><p class="price">${p.price}${p.period ? html` <span>${p.period}</span>` : ''}</p>${p.text ? html`<p>${p.text}</p>` : ''}${p.features?.length ? html`<ul>${p.features.map((f) => html`<li>${f}</li>`)}</ul>` : ''}`)}`, { cls: 'tint' });
+  },
+
+  cta_band: (ctx, d) => ctaBand(ctx, d),
+
+  contact_form(ctx, d) {
+    return section('contact_form', html`<div class="split">${sectionHead(d)}${leadForm(ctx, { offers: [d.offer].filter(Boolean), enquiry: true, button: ctx.actions.primary.label })}</div>`, { cls: 'tint' });
+  },
+
+  // A free guide or checklist, offered in exchange for an address.
+  lead_magnet(ctx, d) {
+    const offer = ctx.site.leadOffers.find((o) => o.key === d.offer) || ctx.site.leadOffers.find((o) => o.kind === 'download');
+    if (!offer) return null;
+    return section('lead_magnet', html`${d.heading ? sectionHead(d) : ''}${offerBox(ctx, offer)}`);
+  },
+
+  newsletter(ctx, d) {
+    const offer = ctx.site.leadOffers.find((o) => o.key === d.offer) || ctx.site.leadOffers.find((o) => o.kind === 'newsletter');
+    if (!offer) return null;
+    return section('newsletter', html`<div class="split">${sectionHead({ heading: d.heading || offer.title, lead: d.text || offer.text })}${leadForm(ctx, { offers: [offer.key] })}</div>`);
+  },
+};
+
+// Parts that inside pages use too.
+
+export function ctaBand(ctx, d = {}) {
+  const { actions, theme } = ctx;
+  return html`<section class="section section--cta_band cta ${theme.band ? 'band' : 'tint'}" data-section="cta_band"><div class="wrap">
+<h2>${inline(d.heading || actions.primary.label)}</h2>
+${d.text ? html`<p class="lead">${inline(d.text)}</p>` : ''}
+<p class="actions">${btn(actions.primary)}${btn(actions.secondary[0], 'btn--ghost')}</p>
+</div></section>`;
+}
+
+// Questions shown on the page; the same list becomes the FAQPage node.
+export function faq(ctx, items, heading) {
+  ctx.page.faq = items.map((f) => ({ q: f.q, a: f.a }));
+  return html`<div class="faq"><h2>${heading || S.faq}</h2><dl>${items.map((f) => html`<div><dt>${f.q}</dt><dd>${f.a}</dd></div>`)}</dl></div>`;
+}
+
+export function people(ctx) {
+  return grid(ctx, ctx.site.people, (p) => html`${p.imageFile ? ctx.img(p.imageFile, { alt: '', cls: 'person__img', sizes: '6rem' }) : ''}<h3>${p.name}</h3><p class="person__role">${p.jobTitle}</p>${p.bio ? html`<p>${p.bio}</p>` : ''}`, { cls: 'people' });
+}
+
+// A lead offer as a box: its words, then either a link to its own page or the form itself.
+export function offerBox(ctx, offer, { form = false, id } = {}) {
+  if (!offer) return '';
+  return html`<aside class="offer ${form ? 'offer--form' : ''}"${id ? raw(` id="${id}"`) : ''}>
+<div><p class="eyebrow">${offer.kind === 'newsletter' ? 'Newsletter' : offer.kind === 'download' ? 'Free guide' : 'Talk to us'}</p><p class="offer__title">${offer.title}</p>${offer.text ? html`<p>${offer.text}</p>` : ''}</div>
+${form ? leadForm(ctx, { offers: [offer.key], enquiry: offer.kind === 'enquiry' }) : html`<p><a class="btn btn--sm" href="${offer.page && offer.page !== ctx.page.path ? offer.page : '#offer'}">${offer.button}</a></p>`}
+</aside>`;
+}
