@@ -21,9 +21,24 @@
 
 import { randomBytes } from 'node:crypto';
 import { encodeMultipart } from './multipart.js';
-import { scrub, TOKEN_VARIABLE } from './redact.js';
+import { scrub, scrubDeep, readKey, TOKEN_VARIABLE } from './redact.js';
 
 export const REAL_API_BASE = 'https://api.cloudflare.com/client/v4';
+
+// The only places a key may travel to: Cloudflare's interface, or this machine
+// (the tests' local fake). The rule is the module's, not only the command
+// line's, so code that calls the module with another address is refused too.
+export function keyMayGoTo(url) {
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.username || parsed.password) return false;
+  if (parsed.protocol === 'https:' && parsed.hostname === 'api.cloudflare.com' && parsed.port === '') return true;
+  return parsed.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname);
+}
 
 export class CloudflareError extends Error {
   constructor(message, { status = null, codes = [], step = null } = {}) {
@@ -111,33 +126,44 @@ export function createCloudflareClient({ accountId, apiBase = REAL_API_BASE, tra
       return result ?? {};
     },
 
-    // Before a site's first version: the Worker must exist. A new one is made
-    // with nothing live. One that is there already is left as it is, except
-    // that an address the settings ask for is switched on if it is off. The
-    // publisher never switches an address off on a Worker it did not create.
-    async ensureWorker(name, { previews = true, workersDev = false } = {}) {
-      const existing = await client.getWorker(name);
-      if (!existing) {
-        const made = await client.createWorker(name, { previews, workersDev });
-        return {
-          created: true,
-          id: made.id ?? null,
-          previews: made.subdomain?.previews_enabled ?? previews,
-          workersDev: made.subdomain?.enabled ?? workersDev,
-          workersDevUrl: (made.subdomain?.enabled ?? workersDev) ? (made.subdomain?.url ?? null) : null,
-        };
+    // The two address switches of a Worker, as its answer gives them.
+    // "subdomain" is "Present whenever the account owns a workers.dev
+    // subdomain"; without one there is nothing to switch. Each switch is true,
+    // false, or null when the answer does not say: the publisher never takes
+    // a missing value for "off".
+    addressesOf(found) {
+      const now = found?.subdomain && typeof found.subdomain === 'object' ? found.subdomain : null;
+      const flag = (value) => (typeof value === 'boolean' ? value : null);
+      return {
+        hasSubdomain: now !== null,
+        workersDev: flag(now?.enabled),
+        previews: flag(now?.previews_enabled),
+        url: typeof now?.url === 'string' ? now.url : null,
+      };
+    },
+
+    // Switches on an address that the settings ask for and the Worker lacks.
+    // It never switches one off: the call needs both values, so the one that
+    // is not asked for is sent back exactly as it was read. If the answer did
+    // not say how a switch stands, nothing is sent and the run stops, since a
+    // guess could switch a live address off.
+    async switchOnAddresses(name, found, { previews, workersDev }) {
+      const now = client.addressesOf(found);
+      if (!now.hasSubdomain) return { previews: false, workersDev: false, workersDevUrl: null, changed: false };
+      const needs = (previews && now.previews !== true) || (workersDev && now.workersDev !== true);
+      if (!needs) {
+        return { previews: now.previews === true, workersDev: now.workersDev === true, workersDevUrl: now.workersDev === true ? now.url : null, changed: false };
       }
-      // "subdomain" is "Present whenever the account owns a workers.dev
-      // subdomain"; without one there is nothing to switch.
-      const now = existing.subdomain ?? null;
-      let live = now?.enabled === true;
-      let versions = now?.previews_enabled === true;
-      if (now && ((previews && !versions) || (workersDev && !live))) {
-        live = live || workersDev;
-        versions = versions || previews;
-        await client.setSubdomain(name, { enabled: live, previews: versions });
+      if (now.previews === null || now.workersDev === null) {
+        throw new CloudflareError(
+          `Cloudflare's answer for the Worker "${name}" does not say whether its two addresses are on or off, so the publisher changed nothing. ` +
+            'Switch the address on in the dashboard, or take it out of the settings.',
+          { step: "set the Worker's addresses" },
+        );
       }
-      return { created: false, id: existing.id ?? null, previews: versions, workersDev: live, workersDevUrl: live ? (now?.url ?? null) : null };
+      const next = { enabled: now.workersDev || workersDev, previews: now.previews || previews };
+      await client.setSubdomain(name, next);
+      return { previews: next.previews, workersDev: next.enabled, workersDevUrl: next.enabled ? now.url : null, changed: true };
     },
 
     // Phase 1. Answers { jwt, buckets }.
@@ -281,7 +307,15 @@ function defaultBoundary() {
 // each call, puts it in one header, and keeps it out of every message.
 export function createFetchTransport({ env = process.env, fetch: fetcher = globalThis.fetch, sleep = defaultSleep, attempts = 3, timeoutMs = 120_000 } = {}) {
   return async function transport(description) {
-    const key = description.token === 'api' ? env[TOKEN_VARIABLE] : description.tokenValue;
+    if (!keyMayGoTo(description.url)) {
+      throw new CloudflareError(
+        `"${description.step}" was addressed to ${hostOf(description.url)}, which is neither Cloudflare's interface nor this machine, so nothing was sent`,
+        { step: description.step },
+      );
+    }
+    // The key as it is used: read now, with a pasted space or line break cut off.
+    const apiKey = readKey(env);
+    const key = description.token === 'api' ? apiKey : description.tokenValue;
     if (typeof key !== 'string' || key.trim() === '') {
       throw new CloudflareError(
         description.token === 'api'
@@ -290,7 +324,9 @@ export function createFetchTransport({ env = process.env, fetch: fetcher = globa
         { step: description.step },
       );
     }
-    const secrets = [env[TOKEN_VARIABLE], description.tokenValue];
+    // Blanked from whatever comes back: the key as used, as it stands in the
+    // variable, and the upload token.
+    const secrets = [apiKey, env[TOKEN_VARIABLE], description.tokenValue];
     const headers = { authorization: `Bearer ${key}` };
     if (description.contentType) headers['content-type'] = description.contentType;
 
@@ -328,18 +364,25 @@ export function createFetchTransport({ env = process.env, fetch: fetcher = globa
       const text = await response.text();
       let parsed = null;
       try {
-        parsed = text ? JSON.parse(text) : null;
+        // Every string of the answer is blanked before the module sees it, so
+        // a key echoed in an id, a code or an address goes no further.
+        parsed = text ? scrubDeep(JSON.parse(text), secrets) : null;
       } catch {
-        parsed = { success: false, errors: [{ code: null, message: text.slice(0, 200) }] };
-      }
-      if (Array.isArray(parsed?.errors)) {
-        for (const error of parsed.errors) {
-          if (typeof error?.message === 'string') error.message = scrub(error.message, secrets);
-        }
+        // Blanked first and cut second: a key across the cut would otherwise
+        // leave its first half in the message.
+        parsed = { success: false, errors: [{ code: null, message: scrub(text, secrets).slice(0, 200) }] };
       }
       return { status: response.status, json: parsed };
     }
   };
+}
+
+function hostOf(url) {
+  try {
+    return new URL(url).host || 'an address with no host';
+  } catch {
+    return 'an address that cannot be read';
+  }
 }
 
 function defaultSleep(ms) {

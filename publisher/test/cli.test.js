@@ -62,7 +62,8 @@ test('dry-run --json gives the same plan as data, and a record makes it plan a l
   const later = JSON.parse((await cli(['dry-run', changed, '--settings', SAMPLE_SETTINGS, '--state', stateDir, '--json'], { fetch: noNetwork })).out);
   assert.equal(later.version, 2);
   assert.equal(later.filesToSend, 1);
-  assert.deepEqual(later.calls.map((call) => call.step), ['register the file list', 'upload files', 'create a version', 'make a version live']);
+  assert.deepEqual(later.calls.map((call) => call.step), ['look up the Worker', 'register the file list', 'upload files', 'create a version', 'make a version live']);
+  assert.ok(later.notes.some((note) => /It is looked up first: a real publish stops if it is gone/.test(note)));
   // The dry run wrote nothing into the record.
   assert.equal((await publisher.listVersions()).length, 1);
 });

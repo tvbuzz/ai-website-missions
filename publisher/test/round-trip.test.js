@@ -6,22 +6,9 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { setUp, siteCopy, filesUnder, callLines, bodyOf, SAMPLE_SITE, DOMAIN } from './helpers.js';
-import { servedPath } from '../src/index.js';
+import { setUp, siteCopy, filesUnder, callLines, bodyOf, photograph, SAMPLE_SITE, DOMAIN } from './helpers.js';
 
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
-
-// Fetches every file of a build folder from an address, at the address the
-// site's settings serve it at, and returns what came back.
-async function photograph(fake, base, dir, htmlHandling) {
-  const picture = {};
-  for (const path of await filesUnder(dir)) {
-    const response = await fake.siteFetch(new URL(servedPath(`/${path}`, htmlHandling), base));
-    const bytes = await bodyOf(response);
-    picture[path] = { status: response.status, type: response.headers.get('content-type'), bytes: bytes.length, sha256: sha256(bytes) };
-  }
-  return picture;
-}
 
 test('a build goes up, a second one replaces it, and the site comes back byte for byte', async (t) => {
   const { publisher, fake, settings, work, attachDomain, stateDir } = await setUp(t);
@@ -88,7 +75,8 @@ test('a build goes up, a second one replaces it, and the site comes back byte fo
   const mismatched = (await publisher.verify(1, { baseUrl: DOMAIN, fetch: fake.siteFetch })).mismatches.map((entry) => entry.path).sort();
   assert.deepEqual(mismatched, ['/assets/dot.png', '/index.html', '/llms.txt']);
 
-  // Back, with no hand on it: one call names no version at all.
+  // Back, with no hand on it: the command names no version at all. It reads
+  // what is live first, since "the version before" comes from our record.
   const before = fake.calls.length;
   const back = await publisher.takeBack();
   assert.equal(back.version, 1);
@@ -97,6 +85,8 @@ test('a build goes up, a second one replaces it, and the site comes back byte fo
   assert.equal(back.digest, one.digest);
   assert.equal(back.reuploaded, false, 'Cloudflare still held version 1, so nothing was sent again');
   assert.deepEqual(callLines(fake, before), [
+    `GET /workers/${settings.workerName} 200`,
+    `GET /scripts/${settings.workerName}/deployments 200`,
     `GET /workers/${settings.workerName}/versions/${one.cloudflareVersionId} 200`,
     `POST /scripts/${settings.workerName}/deployments 200`,
   ]);
@@ -116,6 +106,7 @@ test('a build goes up, a second one replaces it, and the site comes back byte fo
     cloudflareVersionIsOurVersion: 1,
     split: false,
     inStep: true,
+    unsettledSwitchTo: null,
   });
   assert.deepEqual(
     (await publisher.history()).map((entry) => [entry.action, entry.from, entry.to, entry.reuploaded]),

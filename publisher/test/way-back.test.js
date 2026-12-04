@@ -1,25 +1,44 @@
 // The way back when Cloudflare no longer helps: it has deleted the old
 // version, or it will not deploy it. The publisher then sends its own copy
 // again, and the site is still byte for byte the earlier one.
+//
+// What happens when a run is cut off is in cut-off.test.js.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, writeFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { setUp, siteCopy, callLines, SAMPLE_SITE, DOMAIN } from './helpers.js';
+import { setUp, siteCopy, callLines, photograph, SAMPLE_SITE, DOMAIN } from './helpers.js';
 
 async function twoVersionsLive(t, options) {
   const made = await setUp(t, options);
   const one = await made.publisher.publish(SAMPLE_SITE);
   made.attachDomain();
   await made.publisher.makeLive(1);
+  // What visitors got while version 1 was first live.
+  const first = await photograph(made.fake, DOMAIN, SAMPLE_SITE, made.settings.htmlHandling);
   const two = await made.publisher.publish(await siteCopy(made.work, 'second', { 'index.html': 'second\n' }));
   await made.publisher.makeLive(2);
-  return { ...made, one, two };
+  return { ...made, one, two, first };
+}
+
+// The site as visitors get it now, against what they got when version 1 was
+// first live, and against the files of the build folder itself. Neither
+// comparison goes through the publisher or its record.
+async function sameSiteAsAtFirst(made) {
+  const now = await photograph(made.fake, DOMAIN, SAMPLE_SITE, made.settings.htmlHandling);
+  assert.deepEqual(now, made.first);
+  const onDisk = await photograph(made.fake, DOMAIN, SAMPLE_SITE, made.settings.htmlHandling, { disk: true });
+  for (const [path, want] of Object.entries(onDisk)) {
+    if (path === '404.html') continue; // served with its own status
+    assert.deepEqual({ status: now[path].status, bytes: now[path].bytes, sha256: now[path].sha256 }, want, path);
+  }
+  assert.equal(Object.keys(now).length, 11);
 }
 
 test('Cloudflare deleted the old version: our copy goes up again and the site is the same', async (t) => {
-  const { publisher, fake, settings, one, logs } = await twoVersionsLive(t);
+  const made = await twoVersionsLive(t);
+  const { publisher, fake, settings, one, logs } = made;
   // "After 30 days, a version is deleted unless it is one of the Worker's 100
   // most recent versions [or] currently deployed."
   assert.equal(fake.forgetVersion(settings.workerName, one.cloudflareVersionId), true);
@@ -32,19 +51,23 @@ test('Cloudflare deleted the old version: our copy goes up again and the site is
   assert.equal(back.digest, one.digest);
   // Cloudflare still had the files, so only the list and the version travel.
   assert.deepEqual(callLines(fake, before), [
+    `GET /workers/${settings.workerName} 200`,
+    `GET /scripts/${settings.workerName}/deployments 200`,
     `GET /workers/${settings.workerName}/versions/${one.cloudflareVersionId} 404`,
     `POST /scripts/${settings.workerName}/assets-upload-session 200`,
     `POST /workers/${settings.workerName}/versions 200`,
     `POST /scripts/${settings.workerName}/deployments 200`,
   ]);
   assert.equal((await publisher.verify(1, { baseUrl: DOMAIN, fetch: fake.siteFetch })).ok, true);
+  await sameSiteAsAtFirst(made);
   assert.equal((await publisher.status()).inStep, true);
   assert.ok(logs.some((line) => /does not hold version 1/.test(line)));
   assert.equal((await publisher.history()).at(-1).reuploaded, true);
 });
 
 test('Cloudflare deleted the old version and its files: every byte comes from our copy', async (t) => {
-  const { publisher, fake, settings, one } = await twoVersionsLive(t);
+  const made = await twoVersionsLive(t);
+  const { publisher, fake, settings, one } = made;
   fake.forgetVersion(settings.workerName, one.cloudflareVersionId);
   fake.forgetUploadedFiles();
   assert.equal(fake.storedFileCount(), 0);
@@ -55,6 +78,7 @@ test('Cloudflare deleted the old version and its files: every byte comes from ou
   const check = await publisher.verify(1, { baseUrl: DOMAIN, fetch: fake.siteFetch });
   assert.equal(check.ok, true);
   assert.equal(check.checked, 11);
+  await sameSiteAsAtFirst(made);
 });
 
 test('Cloudflare still lists the old version but will not deploy it: our copy goes up again', async (t) => {
@@ -66,6 +90,8 @@ test('Cloudflare still lists the old version but will not deploy it: our copy go
   assert.equal(back.version, 1);
   assert.equal(back.reuploaded, true);
   assert.deepEqual(callLines(fake, before), [
+    `GET /workers/${settings.workerName} 200`,
+    `GET /scripts/${settings.workerName}/deployments 200`,
     `GET /workers/${settings.workerName}/versions/${one.cloudflareVersionId} 200`,
     `POST /scripts/${settings.workerName}/deployments 400`,
     `POST /scripts/${settings.workerName}/assets-upload-session 200`,
@@ -81,7 +107,8 @@ test('a refusal that is not about the version is passed on, and nothing changes'
   // The key stops being accepted between two runs.
   env.CLOUDFLARE_API_TOKEN = `${key}-no-longer-right`;
   const deployments = fake.inspect(settings.workerName).deployments.length;
-  await assert.rejects(publisher.takeBack(), /Cloudflare refused "look up a version" \(HTTP 403\)/);
+  await assert.rejects(publisher.takeBack(), /Cloudflare refused "look up the Worker" \(HTTP 403\)/);
+  await assert.rejects(publisher.takeBack({ to: 1 }), /Cloudflare refused "look up the Worker" \(HTTP 403\)/);
   assert.equal(fake.inspect(settings.workerName).deployments.length, deployments);
   env.CLOUDFLARE_API_TOKEN = key;
   assert.equal((await publisher.status()).recordLive, 2);
@@ -112,22 +139,9 @@ test('a changed file list is noticed too', async (t) => {
   await writeFile(path, JSON.stringify(list.slice(1)));
   const before = fake.calls.length;
   await assert.rejects(publisher.takeBack(), /no longer matches its digest/);
-  assert.deepEqual(callLines(fake, before), [`GET /workers/${settings.workerName}/versions/${one.cloudflareVersionId} 404`]);
-});
-
-test('a publish that was cut off is taken up again under the same number', async (t) => {
-  const { publisher, fake, settings, stateDir, env, key } = await setUp(t);
-  // The key goes missing for one run: the build is saved, nothing is sent.
-  delete env.CLOUDFLARE_API_TOKEN;
-  await assert.rejects(publisher.publish(SAMPLE_SITE), /CLOUDFLARE_API_TOKEN is not set, so nothing was sent/);
-  assert.equal(fake.calls.length, 0);
-  const saved = JSON.parse(await readFile(join(stateDir, settings.site, 'record.json'), 'utf8'));
-  assert.deepEqual(saved.versions.map((version) => [version.number, version.status]), [[1, 'saved']]);
-  await assert.rejects(publisher.previewUrl(1), /never reached Cloudflare/);
-
-  env.CLOUDFLARE_API_TOKEN = key;
-  const again = await publisher.publish(SAMPLE_SITE);
-  assert.equal(again.version, 1);
-  assert.equal(again.status, 'uploaded');
-  assert.equal((await publisher.listVersions()).length, 1);
+  assert.deepEqual(callLines(fake, before), [
+    `GET /workers/${settings.workerName} 200`,
+    `GET /scripts/${settings.workerName}/deployments 200`,
+    `GET /workers/${settings.workerName}/versions/${one.cloudflareVersionId} 404`,
+  ]);
 });

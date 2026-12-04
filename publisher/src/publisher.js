@@ -13,14 +13,20 @@
 // before anything is sent, and every upload reads from that copy. So the way
 // back never depends on Cloudflare still holding an old version. If it does,
 // one call switches to it. If it does not, the same bytes go up again.
+//
+// The record also says which Worker is this site's (worker.js): the publisher
+// touches no other. And it notes each switch before asking Cloudflare for it,
+// so that a switch whose answer was lost is found again and the record never
+// stays behind what visitors get.
 
 import { mkdir, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { dirname, resolve, sep } from 'node:path';
 import { readBuild, buildDigest } from './build.js';
 import { openRecord, sha256Hex } from './record.js';
 import { sendBuild } from './upload.js';
-import { MAX_FILES } from './cloudflare-rules.js';
+import { MAX_FILES, SPECIAL_FILES } from './cloudflare-rules.js';
 import { CloudflareError } from './cloudflare-client.js';
+import { assertSameWorker, firstWorker, sameWorkerAgain, certainlyNotDone } from './worker.js';
 
 const VERIFY_AGENT = 'ai-website-publisher/0.1 (checks that a site serves the files of its build)';
 
@@ -52,24 +58,127 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
     };
   }
 
-  // Before a site's first version: the Worker must exist, with nothing live.
-  // It is looked at again only when the settings ask for other addresses.
+  // The site's Worker. A record that names one is held to it: other settings
+  // are refused before any call. A record that names none looks whether a
+  // Worker of that name is there, creates one if not, and stops if one is,
+  // unless the settings say to adopt it (worker.js has the rule).
   async function ensureWorker(data) {
     const asked = { previews: settings.previews, workersDev: settings.workersDev };
-    if (data.worker && data.worker.asked?.previews === asked.previews && data.worker.asked?.workersDev === asked.workersDev) return;
-    const made = await client.ensureWorker(workerName, asked);
+    if (data.worker) {
+      assertSameWorker(data.worker, settings);
+      // Is the Worker of that name still the one in the record? And if the
+      // settings ask for other addresses than last time, an address that is
+      // off is switched on.
+      const addresses = !(data.worker.asked?.previews === asked.previews && data.worker.asked?.workersDev === asked.workersDev);
+      const now = await sameWorkerAgain({ client, settings, recorded: data.worker, addresses });
+      if (!now) return;
+      data.worker = { ...data.worker, asked, previews: now.previews, workersDev: now.workersDev, workersDevUrl: now.workersDevUrl, at: record.now() };
+      await record.write(data);
+      return;
+    }
+    const tried = data.workerTried;
+    const earlier = tried && tried.name === workerName && tried.accountId === settings.accountId ? tried : null;
+    let made;
+    try {
+      made = await firstWorker({
+        client,
+        settings,
+        earlier,
+        // Noted before the call: if its answer is lost, the next run can say
+        // that a Worker of this name may be this site's own.
+        beforeCreate: async () => {
+          data.workerTried = { name: workerName, accountId: settings.accountId, at: record.now() };
+          await record.write(data);
+        },
+      });
+    } catch (error) {
+      if (data.workerTried && !earlier && certainlyNotDone(error)) {
+        delete data.workerTried;
+        await record.write(data);
+      }
+      throw error;
+    }
     data.worker = {
       name: workerName,
+      accountId: settings.accountId,
       id: made.id,
-      created: data.worker?.created ?? made.created,
+      created: made.created,
+      adopted: made.adopted,
       asked,
       previews: made.previews,
       workersDev: made.workersDev,
       workersDevUrl: made.workersDevUrl,
       at: record.now(),
     };
+    delete data.workerTried;
     await record.write(data);
-    log(made.created ? `Created the Worker "${workerName}", with nothing live` : `The Worker "${workerName}" was there already`);
+    log(
+      made.created
+        ? `Created the Worker "${workerName}", with nothing live`
+        : `Took up the Worker "${workerName}", which was there already, as the settings say ("adoptWorker": true)`,
+    );
+  }
+
+  // Writes a switch into the record: which version is live, and the history.
+  async function noteSwitch(data, version, { action, from, cloudflareVersionId, deploymentId, reuploaded, recovered = false }) {
+    data.live = {
+      number: version.number,
+      digest: version.digest,
+      cloudflareVersionId,
+      deploymentId,
+      since: record.now(),
+    };
+    const entry = { at: data.live.since, action, from, to: version.number, cloudflareVersionId, deploymentId, reuploaded };
+    if (recovered) entry.recovered = true;
+    data.history.push(entry);
+    delete data.pending;
+    await record.write(data);
+  }
+
+  const wholeVersionOf = (deployed) => (deployed?.versions?.length === 1 ? deployed.versions[0].version_id : null);
+
+  // A switch is noted in the record before Cloudflare is asked for it. If the
+  // run was cut off after that, the note is still there, and nobody knows
+  // whether the switch was made. This reads what Cloudflare says is live and
+  // settles it: made (the record follows), not made (the note goes), or
+  // neither, when something else is live. Answers which.
+  async function settle(data, { deployed, onOther = 'throw' } = {}) {
+    const pending = data.pending;
+    if (!pending) return 'nothing';
+    const seen = deployed === undefined ? await client.currentDeployment(workerName) : deployed;
+    const count = seen?.versions?.length ?? 0;
+    const whole = wholeVersionOf(seen);
+    const version = data.versions.find((entry) => entry.number === pending.to);
+    if (version && count === 1 && whole === pending.cloudflareVersionId) {
+      await noteSwitch(data, version, {
+        action: pending.action,
+        from: pending.from,
+        cloudflareVersionId: pending.cloudflareVersionId,
+        deploymentId: seen.id ?? null,
+        reuploaded: pending.reuploaded,
+        recovered: true,
+      });
+      log(`An earlier switch to version ${pending.to} was cut off after Cloudflare had made it; the record now says that version ${pending.to} is live`);
+      return 'made';
+    }
+    if (count <= 1 && whole === (data.live?.cloudflareVersionId ?? null)) {
+      delete data.pending;
+      await record.write(data);
+      log(`An earlier switch to version ${pending.to} was cut off before Cloudflare made it; nothing had changed`);
+      return 'not made';
+    }
+    if (onOther === 'throw') {
+      throw new Error(
+        `An earlier switch of site "${settings.site}" to version ${pending.to} was cut off, and Cloudflare now serves neither that version nor the one this record has as live. ` +
+          'Look with "status", then name the version to make live.',
+      );
+    }
+    if (onOther === 'drop') {
+      delete data.pending;
+      await record.write(data);
+      log(`An earlier switch to version ${pending.to} was cut off, and Cloudflare now serves something this record does not expect; "status" shows it`);
+    }
+    return 'other';
   }
 
   // Sends version n from our own copy, and notes Cloudflare's id for it.
@@ -107,11 +216,11 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
   }
 
   async function publish(buildDir, { message = '' } = {}) {
-    const { files, special } = await readBuild(buildDir);
     const limit = MAX_FILES[settings.plan];
-    if (files.length > limit) {
-      throw new Error(`The build has ${files.length} files; a ${settings.plan} Cloudflare plan takes ${limit} a version`);
-    }
+    const { files, special } = await readBuild(buildDir, {
+      maxFiles: limit,
+      tooMany: `a ${settings.plan} Cloudflare plan takes ${limit} files a version`,
+    });
     const shape = {
       compatibilityDate: settings.compatibilityDate,
       htmlHandling: settings.htmlHandling,
@@ -122,6 +231,8 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
 
     return record.withLock(async () => {
       const data = await record.read();
+      // Held to its Worker before anything is saved or sent.
+      if (data.worker) assertSameWorker(data.worker, settings);
       const latest = data.versions.at(-1);
       if (latest && latest.digest === digest && latest.status === 'uploaded') {
         log(`This build is the same as version ${latest.number}; nothing was sent`);
@@ -155,6 +266,7 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
       }
 
       await ensureWorker(data);
+      if (data.pending) await settle(data, { onOther: 'drop' });
       const sent = await send(data, version);
       return describe(data, version, { unchanged: false, filesSent: sent.sent, filesReused: sent.reused });
     });
@@ -176,8 +288,12 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
   // Points the live site at a version. If Cloudflare no longer holds its copy
   // of that version, or refuses to deploy it (only "the 100 most recent
   // versions" can be), our copy goes up again first: the same bytes, a new id.
+  //
+  // The switch is noted in the record before Cloudflare is asked, and the
+  // note is taken out again only when Cloudflare has answered, either way. A
+  // run that is cut off in between leaves the note, and settle() reads what is
+  // live at the next run.
   async function switchTo(data, version, action, { message, force }) {
-    await ensureWorker(data);
     let reuploaded = false;
     const held = lastUpload(version);
     if (!held || !(await client.versionExists(workerName, held.versionId))) {
@@ -186,59 +302,99 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
       reuploaded = true;
     }
     const text = message || `${action === 'take-back' ? 'Take back to' : 'Make live:'} version ${version.number}`;
+    const from = data.live?.number ?? null;
+    const ask = async () => {
+      const target = lastUpload(version);
+      data.pending = { action, from, to: version.number, cloudflareVersionId: target.versionId, reuploaded, at: record.now() };
+      await record.write(data);
+      try {
+        return await client.createDeployment(workerName, { versionId: target.versionId, message: text, force });
+      } catch (error) {
+        // A plain refusal: Cloudflare did not switch, so the note goes. With no
+        // answer, a timeout or a server error the note stays.
+        if (certainlyNotDone(error)) {
+          delete data.pending;
+          await record.write(data);
+        }
+        throw error;
+      }
+    };
     let deployment;
     try {
-      deployment = await client.createDeployment(workerName, { versionId: lastUpload(version).versionId, message: text, force });
+      deployment = await ask();
     } catch (error) {
       const refusedThisVersion = error instanceof CloudflareError && [400, 404, 409, 422].includes(error.status);
       if (reuploaded || !refusedThisVersion) throw error;
       log(`Cloudflare would not deploy its copy of version ${version.number}; sending our copy again`);
       await send(data, version);
       reuploaded = true;
-      deployment = await client.createDeployment(workerName, { versionId: lastUpload(version).versionId, message: text, force });
+      deployment = await ask();
     }
-    const from = data.live?.number ?? null;
-    const target = lastUpload(version);
-    data.live = {
-      number: version.number,
-      digest: version.digest,
-      cloudflareVersionId: target.versionId,
-      deploymentId: deployment.id ?? null,
-      since: record.now(),
-    };
-    data.history.push({
-      at: data.live.since,
+    await noteSwitch(data, version, {
       action,
       from,
-      to: version.number,
-      cloudflareVersionId: target.versionId,
+      cloudflareVersionId: lastUpload(version).versionId,
       deploymentId: deployment.id ?? null,
       reuploaded,
     });
-    await record.write(data);
     log(`Version ${version.number} is live`);
     return { ...describe(data, version), from, reuploaded, workersDevUrl: data.worker?.workersDevUrl ?? null };
+  }
+
+  // What a switch command answers when it finds that it was run before, cut
+  // off, and made by Cloudflare all the same: the switch as it stands, with
+  // nothing sent again. So a command repeated after an error does not switch
+  // twice, and a repeated "back" does not undo the going back.
+  function alreadyDone(data, was) {
+    const version = findVersion(data, was.to);
+    log(`Version ${version.number} is live: the earlier run had made the switch, so nothing more was sent`);
+    return { ...describe(data, version), from: was.from, reuploaded: was.reuploaded, alreadyDone: true, workersDevUrl: data.worker?.workersDevUrl ?? null };
   }
 
   async function makeLive(number, { message = '', force = false } = {}) {
     return record.withLock(async () => {
       const data = await record.read();
-      return switchTo(data, findVersion(data, number), 'make-live', { message, force });
+      const version = findVersion(data, number);
+      await ensureWorker(data);
+      // The command names its version, so a cut-off switch that left something
+      // unexpected live does not stop it.
+      const was = data.pending;
+      if (was && (await settle(data, { onOther: 'drop' })) === 'made' && was.to === number) return alreadyDone(data, was);
+      return switchTo(data, version, 'make-live', { message, force });
     });
   }
 
   async function takeBack({ to = null, message = '', force = false } = {}) {
     return record.withLock(async () => {
       const data = await record.read();
-      if (!data.live) throw new Error(`Site "${settings.site}" has no live version to take back`);
+      if (!data.live && !data.pending) throw new Error(`Site "${settings.site}" has no live version to take back`);
+      await ensureWorker(data);
       let target = to;
       if (target === null) {
+        // "The version before" is read from the record's history, so the
+        // record must agree with Cloudflare first: what is live is read, a
+        // cut-off switch is settled, and if the two still differ the run stops
+        // rather than go back to the wrong version.
+        const deployed = await client.currentDeployment(workerName);
+        const was = data.pending;
+        if (was && (await settle(data, { deployed, onOther: 'throw' })) === 'made' && was.action === 'take-back') return alreadyDone(data, was);
+        if (!data.live) throw new Error(`Site "${settings.site}" has no live version to take back`);
+        if ((deployed?.versions?.length ?? 0) !== 1 || wholeVersionOf(deployed) !== data.live.cloudflareVersionId) {
+          throw new Error(
+            `Cloudflare serves another version of site "${settings.site}" than this record has as live (version ${data.live.number}), so "the version before" is not known. ` +
+              'Look with "status", then name the version to go back to.',
+          );
+        }
         // The version that was live just before the one that is live now.
         const arrival = [...data.history].reverse().find((entry) => entry.to === data.live.number && entry.from !== entry.to);
         if (!arrival || arrival.from === null) {
           throw new Error(`Site "${settings.site}" has no earlier live version to go back to`);
         }
         target = arrival.from;
+      } else {
+        const was = data.pending;
+        if (was && (await settle(data, { onOther: 'drop' })) === 'made' && was.to === target) return alreadyDone(data, was);
+        if (!data.live) throw new Error(`Site "${settings.site}" has no live version to take back`);
       }
       if (target === data.live.number) throw new Error(`Version ${target} is the live one already`);
       return switchTo(data, findVersion(data, target), 'take-back', { message, force });
@@ -254,12 +410,24 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
     return (await record.read()).history;
   }
 
-  // Compares our record with what Cloudflare says is deployed. It only reads.
+  // Compares our record with what Cloudflare says is deployed. It changes
+  // nothing at Cloudflare. If an earlier switch was cut off, it settles the
+  // record from what it reads, where that is certain.
   async function status() {
-    const data = await record.read();
+    let data = await record.read();
+    if (!data.worker) throw new Error(`The record of site "${settings.site}" names no Worker yet: nothing has been published from it`);
+    assertSameWorker(data.worker, settings);
+    await sameWorkerAgain({ client, settings, recorded: data.worker });
     const deployed = await client.currentDeployment(workerName);
+    if (data.pending) {
+      data = await record.withLock(async () => {
+        const fresh = await record.read();
+        await settle(fresh, { deployed, onOther: 'keep' });
+        return fresh;
+      });
+    }
     const split = (deployed?.versions?.length ?? 0) > 1;
-    const cloudflareVersionId = deployed?.versions?.length === 1 ? deployed.versions[0].version_id : null;
+    const cloudflareVersionId = wholeVersionOf(deployed);
     const ours = data.versions.find((version) => version.cloudflare.some((entry) => entry.versionId === cloudflareVersionId));
     return {
       recordLive: data.live?.number ?? null,
@@ -267,7 +435,8 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
       cloudflareVersionId,
       cloudflareVersionIsOurVersion: ours?.number ?? null,
       split,
-      inStep: !split && (data.live?.cloudflareVersionId ?? null) === cloudflareVersionId,
+      inStep: !split && !data.pending && (data.live?.cloudflareVersionId ?? null) === cloudflareVersionId,
+      unsettledSwitchTo: data.pending?.to ?? null,
     };
   }
 
@@ -299,17 +468,32 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
   }
 
   // Writes build n back to a folder from our copy: the files, and the two
-  // rule files if the build had them.
+  // rule files if the build had them. The copy is checked against the
+  // version's digest first, and every path is held inside the target folder,
+  // so a record that was tampered with cannot write elsewhere.
   async function exportBuild(number, targetDir) {
     const data = await record.read();
     const version = findVersion(data, number);
     const build = await record.readBuild(number);
+    const digest = buildDigest({ files: build.files, special: version.special, workerSource: build.worker, shape: version.shape });
+    if (digest !== version.digest) {
+      throw new Error(`Our copy of version ${number} no longer matches its digest; the record is damaged and nothing was written`);
+    }
+    const root = resolve(targetDir);
+    const inside = (name) => {
+      const target = resolve(root, name);
+      if (target !== root && !target.startsWith(root + sep)) throw new Error(`"${name}" would be written outside "${targetDir}"; the record is damaged`);
+      return target;
+    };
+    for (const name of Object.keys(version.special)) {
+      if (!SPECIAL_FILES.includes(name)) throw new Error(`"${name}" is not a rule file; the record is damaged`);
+    }
     for (const file of build.files) {
-      const target = join(targetDir, file.path.slice(1));
+      const target = inside(file.path.slice(1));
       await mkdir(dirname(target), { recursive: true });
       await writeFile(target, await record.readBlob(file.sha256));
     }
-    for (const [name, text] of Object.entries(version.special)) await writeFile(join(targetDir, name), text);
+    for (const [name, text] of Object.entries(version.special)) await writeFile(inside(name), text);
     return { version: number, files: build.files.length };
   }
 

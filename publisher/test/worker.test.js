@@ -1,5 +1,7 @@
 // The Worker around the files: how it is created, what is public and what is
 // not, and when the lead-form script runs.
+//
+// Which Worker a site may touch at all is in takeover.test.js.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -25,22 +27,6 @@ test('a new Worker is created with nothing live, its workers.dev address off and
   // The version's own address is read from Cloudflare's answer, never built.
   assert.ok(one.previewUrl.endsWith(`-${settings.workerName}.${fake.subdomain}.workers.dev`));
   assert.equal((await fake.siteFetch(`${one.previewUrl}/`)).status, 200);
-});
-
-test('a Worker that was there already is left as it is, except that version addresses are switched on', async (t) => {
-  const { publisher, fake, settings, logs, work } = await setUp(t);
-  fake.addWorker(settings.workerName, { previewsEnabled: false, subdomainEnabled: false });
-  const one = await publisher.publish(SAMPLE_SITE);
-  assert.deepEqual(callLines(fake).slice(0, 2), [`GET /workers/${settings.workerName} 200`, `POST /scripts/${settings.workerName}/subdomain 200`]);
-  const state = fake.inspect(settings.workerName);
-  assert.equal(state.previewsEnabled, true);
-  assert.equal(state.subdomainEnabled, false, 'the workers.dev switch is sent back as it was found');
-  assert.match(one.previewUrl, /^https:\/\//);
-  assert.ok(logs.includes(`The Worker "${settings.workerName}" was there already`));
-  // The second publish does not look the Worker up again.
-  const before = fake.calls.length;
-  await publisher.publish(await siteCopy(work, 'second', { 'index.html': 'second\n' }));
-  assert.equal(callLines(fake, before)[0], `POST /scripts/${settings.workerName}/assets-upload-session 200`);
 });
 
 test('with previews switched off in the settings there is no address to hand out, and the publisher says why', async (t) => {

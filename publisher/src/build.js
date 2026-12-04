@@ -4,11 +4,12 @@
 // own identity for it, used for the copy we keep and for every byte-for-byte
 // check) beside the shorter hash that Cloudflare's upload calls name files by.
 
-import { readdir, readFile, lstat } from 'node:fs/promises';
+import { readdir, lstat, open } from 'node:fs/promises';
+import { constants } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { contentTypeOf } from './mime.js';
-import { assetHash, MAX_FILE_BYTES, SPECIAL_FILES } from './cloudflare-rules.js';
+import { assetHash, MAX_FILE_BYTES, MAX_RULE_FILE_BYTES, SPECIAL_FILES } from './cloudflare-rules.js';
 import { sha256Hex } from './record.js';
 
 // A path segment the publisher accepts. Cloudflare's page on the upload calls
@@ -16,7 +17,61 @@ import { sha256Hex } from './record.js';
 // publisher refuses them rather than guess: a generator controls its own names.
 const SEGMENT = /^[A-Za-z0-9._~-]+$/;
 
-export async function readBuild(dir) {
+// Names that are almost never meant to be public. Everything in the folder is
+// published, and this short list cannot know what is private: it only stops
+// the commonest slips (a project's own files, keys, dumps, editor leftovers).
+// The dry run lists every file that would go up.
+const PRIVATE_FOLDERS = new Set(['node_modules']);
+const PRIVATE_FILES = new Set([
+  'env',
+  'wrangler.toml',
+  'wrangler.json',
+  'wrangler.jsonc',
+  'package.json',
+  'package-lock.json',
+  'id_rsa',
+  'id_dsa',
+  'id_ecdsa',
+  'id_ed25519',
+]);
+const PRIVATE_ENDINGS = ['.pem', '.key', '.p12', '.pfx', '.sql', '.sqlite', '.bak', '.swp', '.orig', '~'];
+
+export function looksPrivate(name) {
+  const lower = name.toLowerCase();
+  return PRIVATE_FILES.has(lower) || PRIVATE_ENDINGS.some((ending) => lower.endsWith(ending));
+}
+
+// Reads one file of the build. The file is opened without following a link,
+// and everything is then asked of the open file, so a file swapped for a link
+// between the listing and the read is refused, not followed. Its size is
+// looked at before a byte is read.
+async function readRegularFile(path, diskPath, limit, limitWords) {
+  let handle;
+  try {
+    handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  } catch (error) {
+    if (error.code === 'ELOOP' || error.code === 'EMLINK') throw new Error(`"${diskPath}" is a link. A build must hold real files only.`);
+    throw error;
+  }
+  try {
+    const found = await handle.stat();
+    if (!found.isFile()) throw new Error(`"${diskPath}" is not a regular file`);
+    // A second name for the same file may lie outside the folder.
+    if (found.nlink > 1) {
+      throw new Error(`"${diskPath}" is a hard link: the same file has another name somewhere. A build must hold files of its own; copy it.`);
+    }
+    if (found.size > limit) throw new Error(`"${diskPath}" is ${found.size} bytes; ${limitWords}`);
+    const bytes = await handle.readFile();
+    if (bytes.length > limit) throw new Error(`"${diskPath}" is ${bytes.length} bytes; ${limitWords}`);
+    return bytes;
+  } finally {
+    await handle.close();
+  }
+}
+
+// maxFiles: stop as soon as the folder holds more files than a version takes,
+// before reading the rest. tooMany: the words that say whose limit it is.
+export async function readBuild(dir, { maxFiles = Infinity, tooMany = 'that is more than a version takes' } = {}) {
   const top = await lstat(dir).catch(() => null);
   if (!top || !top.isDirectory()) throw new Error(`"${dir}" is not a folder`);
 
@@ -37,23 +92,28 @@ export async function readBuild(dir) {
         if (entry.name.startsWith('.') && diskPath !== '.well-known') {
           throw new Error(`"${diskPath}" is a hidden folder. Remove it from the build, or it would be public.`);
         }
+        if (PRIVATE_FOLDERS.has(entry.name.toLowerCase())) {
+          throw new Error(`"${diskPath}" is a folder that is not meant to be public. Remove it from the build, or it would be published.`);
+        }
         await walk(diskPath);
         continue;
       }
       if (!entry.isFile()) throw new Error(`"${diskPath}" is not a regular file`);
-      const bytes = await readFile(join(dir, diskPath));
       if (!relative && SPECIAL_FILES.includes(entry.name)) {
         // Read as rules, sent with the settings, not served as a file.
-        special[entry.name] = bytes.toString('utf8');
+        const rules = await readRegularFile(join(dir, diskPath), diskPath, MAX_RULE_FILE_BYTES, `a rule file of more than ${MAX_RULE_FILE_BYTES} is not one Cloudflare would take`);
+        special[entry.name] = rules.toString('utf8');
         continue;
       }
       if (!SEGMENT.test(entry.name)) throw new Error(`File name "${diskPath}" has a character the publisher does not accept`);
       if (entry.name.startsWith('.')) {
         throw new Error(`"${diskPath}" is a hidden file. Remove it from the build, or it would be public.`);
       }
-      if (bytes.length > MAX_FILE_BYTES) {
-        throw new Error(`"${diskPath}" is ${bytes.length} bytes; Cloudflare takes at most ${MAX_FILE_BYTES} a file`);
+      if (looksPrivate(entry.name)) {
+        throw new Error(`"${diskPath}" has a name that is not meant to be public. Remove it from the build, or it would be published.`);
       }
+      if (files.length >= maxFiles) throw new Error(`The build has more than ${maxFiles} files; ${tooMany}`);
+      const bytes = await readRegularFile(join(dir, diskPath), diskPath, MAX_FILE_BYTES, `Cloudflare takes at most ${MAX_FILE_BYTES} a file`);
       const path = `/${diskPath}`;
       files.push({
         path,

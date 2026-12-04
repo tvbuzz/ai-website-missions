@@ -68,6 +68,7 @@ test('a build whose files Cloudflare all has already sends no file', async (t) =
   // "If all assets have been previously uploaded, buckets will be empty, and
   // jwt will contain a completion token."
   assert.deepEqual(callLines(fake, before), [
+    `GET /workers/${settings.workerName} 200`,
     `POST /scripts/${settings.workerName}/assets-upload-session 200`,
     `POST /workers/${settings.workerName}/versions 200`,
   ]);
@@ -215,7 +216,7 @@ test('tokens run out after an hour, and the refusal is passed on', async (t) => 
     apiBase: fake.apiBase,
     transport: createFetchTransport({ env: { CLOUDFLARE_API_TOKEN: key }, fetch: localOnlyFetch }),
   });
-  await client.ensureWorker(settings.workerName, { previews: true });
+  await client.createWorker(settings.workerName, { previews: true });
   const { files } = await readBuild(SAMPLE_SITE);
   const manifest = Object.fromEntries(files.map((file) => [file.path, { hash: file.assetHash, size: file.size }]));
   const parts = async (bucket) =>

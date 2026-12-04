@@ -9,8 +9,8 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setUp, siteCopy, filesUnder, madeUpKey, localOnlyFetch, sampleSettings, SAMPLE_SITE, SAMPLE_SETTINGS, SAMPLE_DIR, ROOT, DOMAIN } from './helpers.js';
-import { connectPublisher, checkSettings, planPublish, formatPlan, TOKEN_VARIABLE } from '../src/index.js';
-import { scrub, assertNoKeys } from '../src/redact.js';
+import { connectPublisher, checkSettings, planPublish, formatPlan, keyMayGoTo, REAL_API_BASE, TOKEN_VARIABLE } from '../src/index.js';
+import { scrub, scrubDeep, readKey, assertNoKeys } from '../src/redact.js';
 import { run } from '../src/cli.js';
 
 test('the variable is named CLOUDFLARE_API_TOKEN, and nothing in this module sets it', async () => {
@@ -25,13 +25,23 @@ test('the variable is named CLOUDFLARE_API_TOKEN, and nothing in this module set
 });
 
 test('with the variable unset nothing is sent', async (t) => {
-  const { fake, settings, stateDir } = await setUp(t);
+  const { fake, settings, stateDir, key } = await setUp(t);
   for (const env of [{}, { CLOUDFLARE_API_TOKEN: '' }, { CLOUDFLARE_API_TOKEN: '   ' }]) {
     const publisher = connectPublisher({ settings, stateDir, apiBase: fake.apiBase, env, fetch: localOnlyFetch });
     await assert.rejects(publisher.publish(SAMPLE_SITE), /The environment variable CLOUDFLARE_API_TOKEN is not set, so nothing was sent/);
-    await assert.rejects(publisher.status(), /is not set, so nothing was sent/);
   }
   assert.equal(fake.calls.length, 0);
+
+  // The same once a site is up: no command gets through without the key.
+  const { publisher: withKey } = { publisher: connectPublisher({ settings, stateDir, apiBase: fake.apiBase, env: { CLOUDFLARE_API_TOKEN: key }, fetch: localOnlyFetch }) };
+  await withKey.publish(SAMPLE_SITE);
+  await withKey.makeLive(1);
+  const mark = fake.calls.length;
+  const keyless = connectPublisher({ settings, stateDir, apiBase: fake.apiBase, env: {}, fetch: localOnlyFetch });
+  await assert.rejects(keyless.status(), /is not set, so nothing was sent/);
+  await assert.rejects(keyless.makeLive(1), /is not set, so nothing was sent/);
+  await assert.rejects(keyless.takeBack(), /is not set, so nothing was sent/);
+  assert.equal(fake.calls.length, mark);
 });
 
 test('a wrong key is refused, and neither key shows in the error', async (t) => {
@@ -97,6 +107,149 @@ test('the key goes to the interface in one header, and the upload call does not 
     assert.deepEqual(Object.keys(request.headers).filter((name) => name !== 'authorization' && name !== 'content-type'), []);
   }
   assert.equal(sent.filter((request) => request.url.includes('/assets/upload')).length, 3);
+});
+
+// ---- The rare cases -------------------------------------------------------
+
+// A publisher on Cloudflare's real address, with a fetch that never opens a
+// connection: it answers every request itself, as the test says.
+async function againstAnswer(answer, env) {
+  const settings = await sampleSettings();
+  const logs = [];
+  const requests = [];
+  const stub = async (url, init) => {
+    requests.push({ url: String(url), headers: init.headers });
+    return answer({ url: String(url), headers: init.headers });
+  };
+  return { settings, logs, requests, connect: (stateDir) => connectPublisher({ settings, stateDir, env, fetch: stub, log: (line) => logs.push(line), sleep: async () => {} }) };
+}
+const everythingOf = (error) => `${error.message}\n${error.stack}\n${JSON.stringify({ ...error, codes: error.codes })}`;
+
+test('a key pasted with a space or a line break at its end is used without it, and still never shown', async (t) => {
+  const { fake, settings, stateDir, key } = await setUp(t);
+  for (const pasted of [`${key}\n`, `  ${key}  `, `${key}\r\n`]) {
+    assert.equal(readKey({ CLOUDFLARE_API_TOKEN: pasted }), key);
+  }
+  // It works as a key.
+  const logs = [];
+  const publisher = connectPublisher({ settings, stateDir, apiBase: fake.apiBase, env: { CLOUDFLARE_API_TOKEN: `${key}\n` }, fetch: localOnlyFetch, log: (line) => logs.push(line) });
+  assert.equal((await publisher.publish(SAMPLE_SITE)).version, 1);
+
+  // And an error that echoes it bare, without the word "Bearer", shows nothing.
+  const echo = await againstAnswer(
+    ({ headers }) => {
+      const bare = headers.authorization.replace(/^Bearer /, '');
+      return new Response(JSON.stringify({ success: false, errors: [{ code: 10000, message: `Invalid API Token: ${bare}` }] }), { status: 400 });
+    },
+    { CLOUDFLARE_API_TOKEN: `${key} \n` },
+  );
+  const error = await echo.connect(join(stateDir, 'echo')).publish(SAMPLE_SITE).then(() => null, (caught) => caught);
+  assert.match(error.message, /Cloudflare refused "look up the Worker" \(HTTP 400\): 10000: Invalid API Token: \[hidden\]/);
+  assert.equal(everythingOf(error).includes(key), false);
+  assert.equal(echo.requests[0].headers.authorization, `Bearer ${key}`);
+});
+
+test('a value that cannot be a key is refused before anything is sent', async (t) => {
+  const { fake, settings, stateDir } = await setUp(t);
+  const inner = `${madeUpKey().slice(0, 20)} ${madeUpKey().slice(0, 20)}`;
+  for (const [value, words] of [
+    [inner, /has a space, a line break or another character inside it that no key has, so nothing was sent/],
+    [`first-line\nsecond-line-of-it`, /has a space, a line break/],
+    ['k3y-0f-9', /is shorter than 16 characters, which no key is, so nothing was sent/],
+  ]) {
+    const publisher = connectPublisher({ settings, stateDir, apiBase: fake.apiBase, env: { CLOUDFLARE_API_TOKEN: value }, fetch: localOnlyFetch });
+    const error = await publisher.publish(SAMPLE_SITE).then(() => null, (caught) => caught);
+    assert.match(error.message, words);
+    assert.equal(error.message.includes(value), false, 'the refusal does not repeat the value');
+    // The command line says the same in one line, and repeats nothing.
+    const err = [];
+    const code = await run(['publish', SAMPLE_SITE, '--settings', SAMPLE_SETTINGS, '--state', join(stateDir, 'cli'), '--api-base', fake.apiBase], {
+      env: { CLOUDFLARE_API_TOKEN: value },
+      fetch: localOnlyFetch,
+      out: () => {},
+      err: (text) => err.push(text),
+    });
+    assert.equal(code, 1);
+    assert.match(err.join('\n'), words);
+    assert.equal(err.join('\n').includes(value), false);
+  }
+  assert.equal(fake.calls.length, 0);
+});
+
+test('a key echoed back by an answer goes no further: not in an error\'s code, a cut-off page, the record or a log', async (t) => {
+  const { stateDir, key, work } = await setUp(t);
+  const env = { CLOUDFLARE_API_TOKEN: key };
+
+  // In the "code" field of an error.
+  const coded = await againstAnswer(() => new Response(JSON.stringify({ success: false, errors: [{ code: key, message: 'refused' }] }), { status: 403 }), env);
+  const first = await coded.connect(join(stateDir, 'coded')).publish(SAMPLE_SITE).then(() => null, (caught) => caught);
+  assert.deepEqual(first.codes, ['[hidden]']);
+  assert.equal(everythingOf(first).includes(key), false);
+
+  // In a page that is not JSON, lying across the place where the page is cut.
+  for (const lead of [150, 190, 199]) {
+    const page = await againstAnswer(() => new Response(`${'x'.repeat(lead)}${key} and more of the page`, { status: 502, headers: { 'content-type': 'text/html' } }), env);
+    const second = await page.connect(join(stateDir, `page-${lead}`)).publish(SAMPLE_SITE).then(() => null, (caught) => caught);
+    assert.match(second.message, /Cloudflare refused "look up the Worker" \(HTTP 502\)/);
+    for (let length = 6; length <= key.length; length += 1) assert.equal(second.message.includes(key.slice(0, length)), false, `no first ${length} characters of the key`);
+  }
+
+  // In the usual encodings.
+  for (const form of [Buffer.from(key).toString('base64'), Buffer.from(key).toString('base64url'), Buffer.from(key).toString('hex'), encodeURIComponent(key)]) {
+    const encoded = await againstAnswer(() => new Response(JSON.stringify({ success: false, errors: [{ code: 1, message: `seen ${form}` }] }), { status: 400 }), env);
+    const third = await encoded.connect(join(stateDir, 'encoded')).publish(SAMPLE_SITE).then(() => null, (caught) => caught);
+    assert.equal(third.message.includes(form), false, form);
+  }
+
+  // In an answer that succeeds: the Worker's id and address carry the key.
+  const ok = (result, status = 200) => new Response(JSON.stringify({ success: true, errors: [], messages: [], result }), { status });
+  const generous = await againstAnswer(({ url }) => {
+    if (url.endsWith('/workers/workers/site-sample-site')) return new Response(JSON.stringify({ success: false, errors: [{ code: 10007, message: 'none' }] }), { status: 404 });
+    if (url.endsWith('/workers/workers')) return ok({ id: key, [`field-${key}`]: 1, subdomain: { enabled: true, previews_enabled: true, url: `https://${key}.example.workers.dev` } });
+    if (url.endsWith('/assets-upload-session')) return ok({ jwt: 'completion-token-of-the-stub', buckets: [] });
+    return ok({ id: `version-${key}`, number: 1, urls: [`https://abc-${key}.example.workers.dev`] });
+  }, env);
+  const state = join(work, 'generous');
+  const publisher = generous.connect(state);
+  const one = await publisher.publish(SAMPLE_SITE);
+  assert.equal(one.cloudflareVersionId, 'version-[hidden]');
+  assert.equal(one.previewUrl, 'https://abc-[hidden].example.workers.dev');
+  for (const path of await filesUnder(state)) {
+    assert.equal((await readFile(join(state, path))).includes(Buffer.from(key)), false, `the key is not in ${path}`);
+  }
+  assert.equal(JSON.stringify([one, await publisher.listVersions(), generous.logs]).includes(key), false);
+  assert.deepEqual(scrubDeep({ [`a-${key}`]: [key, { b: `x${key}y` }], n: 1, t: true, z: null }, [key]), { 'a-[hidden]': ['[hidden]', { b: 'x[hidden]y' }], n: 1, t: true, z: null });
+});
+
+test('the module itself sends the key to Cloudflare\'s interface or to this machine, and nowhere else', async (t) => {
+  const { stateDir, key } = await setUp(t);
+  const settings = await sampleSettings();
+  let opened = 0;
+  const watching = async () => {
+    opened += 1;
+    throw new Error('A connection was opened');
+  };
+  for (const apiBase of [
+    'https://api.example.com/client/v4',
+    'http://api.cloudflare.com/client/v4',
+    'https://api.cloudflare.com.example.net/client/v4',
+    'https://api.cloudflare.com:8443/client/v4',
+    'https://someone:secret@api.cloudflare.com/client/v4',
+    'http://10.0.0.5:8787/client/v4',
+    'https://127.0.0.1/client/v4',
+    'not an address',
+  ]) {
+    assert.equal(keyMayGoTo(apiBase), false, apiBase);
+    // Called from code, with no command line in between.
+    const publisher = connectPublisher({ settings, stateDir: join(stateDir, 'elsewhere'), apiBase, env: { CLOUDFLARE_API_TOKEN: key }, fetch: watching });
+    const error = await publisher.publish(SAMPLE_SITE).then(() => null, (caught) => caught);
+    assert.match(error.message, /"look up the Worker" was addressed to .+, which is neither Cloudflare's interface nor this machine, so nothing was sent/, apiBase);
+    assert.equal(error.message.includes(key), false);
+  }
+  assert.equal(opened, 0);
+  for (const allowed of [REAL_API_BASE, 'http://127.0.0.1:8787/client/v4', 'http://localhost:8787/client/v4', 'http://[::1]:8787/client/v4']) {
+    assert.equal(keyMayGoTo(allowed), true, allowed);
+  }
 });
 
 test('a settings file with anything that looks like a key in it is refused', async () => {

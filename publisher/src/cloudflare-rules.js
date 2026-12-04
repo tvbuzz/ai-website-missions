@@ -17,6 +17,13 @@ export const MAX_FILES = { free: 20_000, paid: 100_000 };
 // leaves them out of the file list, and sends them beside the script.
 export const SPECIAL_FILES = ['_headers', '_redirects'];
 
+// The guides limit the rules, not the files: 100 header rules of 2,000
+// characters a line, and 2,100 redirects of 1,000 characters a line. A file
+// within those limits stays under 3 MiB; a larger one is refused before it is
+// read into memory or copied into the record. The rule counts themselves are
+// left to Cloudflare, which refuses a file that breaks them.
+export const MAX_RULE_FILE_BYTES = 3 * 1024 * 1024;
+
 // API reference, script upload, metadata.assets.config.
 export const HTML_HANDLING = ['auto-trailing-slash', 'force-trailing-slash', 'drop-trailing-slash', 'none'];
 export const NOT_FOUND_HANDLING = ['none', '404-page', 'single-page-application'];

@@ -2,6 +2,9 @@
 //
 //   site               our own id for the site, and the name of its record folder
 //   workerName         the Worker's name on Cloudflare (default: the site id)
+//   adoptWorker        true says in so many words: a Worker of that name is there
+//                      already, and it is this site's to use. Without it the
+//                      publisher stops at a Worker that its record did not create
 //   accountId          the Cloudflare account (or the variable CLOUDFLARE_ACCOUNT_ID)
 //   previews           whether each version gets an address of its own before it is
 //                      live (default true; such an address is public to whoever has it)
@@ -17,8 +20,8 @@
 //   notFoundHandling   what an unknown address gets (Cloudflare's names)
 //   plan               "free" or "paid": which file-count limit applies
 
-import { readFile } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { readFile, lstat } from 'node:fs/promises';
+import { dirname, resolve, sep } from 'node:path';
 import { assertNoKeys } from './redact.js';
 import { PASS_THROUGH_SCRIPT } from './upload.js';
 import {
@@ -29,9 +32,14 @@ import {
   checkRunWorkerFirst,
 } from './cloudflare-rules.js';
 
+// One script file. Cloudflare's own limits on a Worker's size are lower on a
+// free plan and counted after compression; this only stops a wrong file early.
+const MAX_HANDLER_BYTES = 10 * 1024 * 1024;
+
 const KNOWN = new Set([
   'site',
   'workerName',
+  'adoptWorker',
   'accountId',
   'previews',
   'workersDev',
@@ -72,6 +80,9 @@ export async function checkSettings(raw, { baseDir = process.cwd(), env = proces
     );
   }
 
+  const adoptWorker = raw.adoptWorker ?? false;
+  if (typeof adoptWorker !== 'boolean') throw new Error('Settings: "adoptWorker" must be true or false');
+
   const accountId = raw.accountId ?? env.CLOUDFLARE_ACCOUNT_ID;
   if (typeof accountId !== 'string' || !/^[0-9a-f]{32}$/.test(accountId)) {
     throw new Error('Settings: "accountId" (or the variable CLOUDFLARE_ACCOUNT_ID) must be the 32 hexadecimal characters of a Cloudflare account id');
@@ -106,9 +117,20 @@ export async function checkSettings(raw, { baseDir = process.cwd(), env = proces
   if (raw.handler !== undefined && raw.handler !== null) {
     if (typeof raw.handler !== 'string') throw new Error('Settings: "handler" must be a file path');
     checkRunWorkerFirst(raw.handlerPaths);
+    // The script is published, so it is held to the settings file's own
+    // folder: a path that leads out of it, or a link, could send up any
+    // readable file of the machine.
+    const base = resolve(baseDir);
+    const path = resolve(base, raw.handler);
+    if (!path.startsWith(base + sep)) {
+      throw new Error(`Settings: the handler "${raw.handler}" must be a file in the settings file's own folder, or below it`);
+    }
     let source;
     try {
-      source = await readFile(resolve(baseDir, raw.handler), 'utf8');
+      const found = await lstat(path);
+      if (!found.isFile()) throw new Error('it is a link or a folder, not a regular file');
+      if (found.size > MAX_HANDLER_BYTES) throw new Error(`it is ${found.size} bytes; the publisher takes at most ${MAX_HANDLER_BYTES}`);
+      source = await readFile(path, 'utf8');
     } catch (error) {
       throw new Error(`Settings: could not read the handler "${raw.handler}": ${error.message}`);
     }
@@ -121,6 +143,7 @@ export async function checkSettings(raw, { baseDir = process.cwd(), env = proces
   return {
     site,
     workerName,
+    adoptWorker,
     accountId,
     previews,
     workersDev,

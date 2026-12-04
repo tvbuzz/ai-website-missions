@@ -6,6 +6,8 @@ A site is one Cloudflare Worker with static files. The lead-form function travel
 
 **Nothing here has touched Cloudflare.** The module was written from Cloudflare's documentation as it stood on 4 December 2026 and is tested against a local fake written from the same pages. The section [What only a real run can show](#what-only-a-real-run-can-show) lists what that leaves open.
 
+A separate review of the first commit found that the publisher took over any Worker of the settings' name. That is mended; [After the review](#after-the-review) says what changed and what stays.
+
 It does not attach a domain to a site. That is a later module; see [Not in this module](#not-in-this-module).
 
 ## Try it
@@ -14,7 +16,7 @@ Node 22 or later. No dependencies, so there is nothing to install.
 
 ```
 cd publisher
-npm test          # 59 tests against the local fake; no network beyond this machine, no key
+npm test          # 109 tests against the local fake; no network beyond this machine, no key
 npm run dry-run   # prints every call a publish of sample/site would make; no network, no key
 ```
 
@@ -22,23 +24,41 @@ npm run dry-run   # prints every call a publish of sample/site would make; no ne
 
 | Action | What it does | Calls to Cloudflare |
 |---|---|---|
-| **publish** a folder | Copies the build into our own record, then sends it up as a new numbered version. Nothing is live yet. | File list, the files Cloudflare lacks, one new version. Before a site's first version, the Worker is created with nothing live. |
+| **publish** a folder | Copies the build into our own record, then sends it up as a new numbered version. Nothing is live yet. | A look at the Worker, the file list, the files Cloudflare lacks, one new version. Before a site's first version, the Worker is created with nothing live, if none of that name is there. |
 | **preview** version n | Gives the address where that version can be seen before it is live. | None: the address came back with the version. |
-| **make live** version n | Sends all traffic to that version. | One. |
-| **take back** | Sends all traffic to the version that was live before, or to one you name. | One, the same call as make live. If Cloudflare no longer has the old version, or refuses it, our own copy goes up again first. |
+| **make live** version n | Sends all traffic to that version. | A look at the Worker, a look at the version, one switch. |
+| **take back** | Sends all traffic to the version that was live before, or to one you name. | The same, after a look at what is live now. If Cloudflare no longer has the old version, or refuses it, our own copy goes up again first. |
 
-Also: **list** the versions, **status** (compares our record with what Cloudflare says is live; reads only), **verify** (fetches every file of a version from an address and compares the bytes with our copy), **export** (writes a version back to a folder from our copy).
+Also: **list** the versions, **status** (compares our record with what Cloudflare says is live; it changes nothing at Cloudflare), **verify** (fetches every file of a version from an address and compares the bytes with our copy), **export** (writes a version back to a folder from our copy).
 
 A publish of a build that is the same as the latest version sends nothing. "The same" means the same files, rule files, script, script paths and settings: one hash, the digest, covers them all, and "byte for byte the earlier one" is that digest being equal.
 
 Take back with no number undoes the last switch. Two in a row end where they began.
+
+### Which Worker a site may touch
+
+The key a real run needs may be able to change every Worker on the account. So the publisher itself is a fence between one site and all the others. It cannot tell whose a Worker is; it refuses to guess.
+
+- **A site's record names its Worker**: the name, the account, and the id Cloudflare gave it. The publisher works on that Worker and no other.
+- **Settings that name another Worker or another account than the record are refused** before any call, by every command, the dry run included. A record is not moved to another Worker.
+- **Before a site's first version**, the publisher looks whether a Worker of the settings' name is on the account. If none is, it creates one, with nothing live. If one is, it stops with a plain message and changes nothing: this site's record did not create it. That holds for a second site with the same name, and for a site whose record folder was lost.
+- **The one way past that stop** is the settings saying `"adoptWorker": true`, in so many words. Then the Worker is taken up as the site's own. An address the settings ask for is switched on; nothing is ever switched off, and if Cloudflare's answer does not say as a plain true or false how an address stands, the run stops instead of guessing. Nothing is live until `live` is run. Told to adopt a Worker that is not there, the publisher creates nothing.
+- **Every later run first looks at the Worker again** and compares its id with the record. A Worker that was deleted and made again under the same name is another Worker: the publisher leaves it alone. So does a Worker that is gone: it is not made a second time.
+
+If the answer to "create the Worker" is lost on the way back, the next run finds a Worker of that name which the record cannot show to be its own. It stops, and says that an earlier run asked for one at such a time. Look at the Worker in the dashboard; if it is new and empty, say `"adoptWorker": true`. The publisher does not take it up by itself: that would be the guess this fence is there to refuse.
+
+### A switch that was cut off
+
+A switch is noted in the record before Cloudflare is asked for it. If the run dies after that, nobody knows whether Cloudflare made the switch, and the note is still there. The next `live`, `back`, `publish` or `status` reads what is live and settles it: made (the record follows, and the history marks the entry as recovered), or not made (the note goes). The same command run again after a cut ends where it was meant to: a `live` that was made is not made twice, and a `back` that was made is not undone by a second `back`.
+
+`back` with no number always reads what is live first. If Cloudflare serves another version than the record has as live, "the version before" is not known: it stops and asks for the version by number.
 
 ### Our own record
 
 Cloudflare keeps versions too, but deletes old ones, so the way back never depends on it. Before anything is sent, a build is copied into a folder that is ours:
 
 ```
-<state>/<site>/record.json            the versions, which one is live, the history of switches
+<state>/<site>/record.json            the Worker, the versions, which one is live, the history of switches
 <state>/<site>/builds/<n>/files.json  the file list of build n: path, size, type, hashes
 <state>/<site>/builds/<n>/worker.js   the script that went up with it
 <state>/<site>/blobs/<sha256>         each file's bytes, stored once
@@ -46,7 +66,7 @@ Cloudflare keeps versions too, but deletes old ones, so the way back never depen
 
 Every upload reads from that copy, and each file is checked against its hash as it is read. A damaged copy stops the run; it never becomes a version. The folder holds no key and no token. It does hold the site's files, so keep it where it survives: if it is lost, so is the way back to a version Cloudflare has deleted.
 
-One run at a time writes a site's record; a second is refused while the first holds the lock.
+One run at a time writes a site's record; a second is refused while the first holds the lock. The lock is a folder with a note of who holds it. If a run is killed, the lock stays, and the refusal then says which process held it, since when, whether that process is still running on this machine, and how to clear it: remove the lock folder it names, then run `status` before anything else.
 
 ## Settings
 
@@ -55,12 +75,13 @@ One small JSON file per site, with no key in it. A settings file that has any fi
 | Field | Meaning |
 |---|---|
 | `site` | Our own id for the site, and the name of its record folder. |
-| `workerName` | The Worker's name on Cloudflare. Default: the site id. At most 54 characters. |
+| `workerName` | The Worker's name on Cloudflare. Default: the site id. At most 54 characters. Once a site has a record, it cannot be changed. |
+| `adoptWorker` | `true` says that a Worker of that name, already on the account, is this site's to take up. Default `false`. Only looked at before a site's first version. See [Which Worker a site may touch](#which-worker-a-site-may-touch). |
 | `accountId` | The Cloudflare account, 32 hexadecimal characters. Not a secret. May come from the variable `CLOUDFLARE_ACCOUNT_ID` instead. |
 | `previews` | Whether each version gets an address of its own. Default `true`. Such an address is public to whoever has it. |
 | `workersDev` | Whether the live site also answers at the Worker's own `workers.dev` address. Default `false`. For a trial site that has no domain yet. |
 | `compatibilityDate` | The Workers runtime date the script is written for. |
-| `handler` | Path of the Worker's script, relative to the settings file. One file, an ES module with a default export, no imports. Leave it out for a site with files only: a built-in script that only hands requests to the files goes up in its place, since a version needs a script. |
+| `handler` | Path of the Worker's script, relative to the settings file, and inside that file's folder. One regular file of at most 10 MiB, an ES module with a default export, no imports. Leave it out for a site with files only: a built-in script that only hands requests to the files goes up in its place, since a version needs a script. |
 | `handlerPaths` | The paths the script runs first for, like `["/api/forms/*"]`. Up to 100, each starting with `/` or `!/`. |
 | `htmlHandling` | Cloudflare's `html_handling`. Default `auto-trailing-slash`. |
 | `notFoundHandling` | Cloudflare's `not_found_handling`. Default `404-page`. |
@@ -70,7 +91,16 @@ One small JSON file per site, with no key in it. A settings file that has any fi
 
 ### The build folder
 
-Any folder of static files. `_headers` and `_redirects` at its top are read as rules and sent beside the script; they are not served as files. The publisher refuses what should not be public or cannot be sent safely: links, hidden files and folders (except `.well-known`), names with characters outside letters, digits, `.`, `_`, `~` and `-`, and files over 25 MiB.
+Any folder of static files. `_headers` and `_redirects` at its top are read as rules and sent beside the script; they are not served as files. The publisher refuses what should not be public or cannot be sent safely:
+
+- links, and files with a second name elsewhere (hard links): a build must hold files of its own;
+- hidden files and folders, except `.well-known`;
+- a short list of names that are almost never meant to be public: `env`, `wrangler.toml` and its JSON forms, `package.json`, `package-lock.json`, private key files (`id_rsa` and the like, `.pem`, `.key`, `.p12`, `.pfx`), database dumps (`.sql`, `.sqlite`), leftovers (`.bak`, `.swp`, `.orig`, a name ending in `~`), and a `node_modules` folder;
+- names with characters outside letters, digits, `.`, `_`, `~` and `-`;
+- files over 25 MiB, and rule files over 3 MiB. The size is looked at before the file is read;
+- more files than a version takes. The count stops the read as soon as it is passed.
+
+That list of names is a short refuse-list, not a guard: **whatever else is in the folder is published.** And two things in a build are powers, not just files: `_redirects` can send any address of the site elsewhere, and `.well-known` can answer checks that prove control of the domain, such as a certificate authority's. Whoever writes the build holds both.
 
 ### The script and the form paths
 
@@ -94,6 +124,8 @@ publisher export <n> <folder>        --settings <file> --state <dir>
 
 A command that calls Cloudflare does nothing unless `--real` is said and the key's variable is set. Without the key it stops before anything is saved or sent.
 
+`--api-base http://127.0.0.1:<port>/client/v4` takes the place of `--real`, for tests only: the calls go to a stand-in on this machine. No other address is taken.
+
 The same as a module:
 
 ```js
@@ -111,16 +143,23 @@ await publisher.takeBack();
 
 The key is read from the environment variable `CLOUDFLARE_API_TOKEN` at the moment of each call, and from nowhere else. It goes into one header of a request to Cloudflare's interface. It is never written to the record, a log line, an error or the dry run's output; the tests search all of those for it. The dry run and the commands that only read our record do not look at the variable at all.
 
-The command line sends the key only to Cloudflare's interface, or to an address on this machine for the tests. A redirect is refused rather than followed.
+A space or a line break at either end of the value, as a paste leaves it, is cut off before use. A value with a space or a line break inside it, or shorter than 16 characters, is refused before anything is sent, and the refusal does not repeat it.
+
+The module itself, not only the command line, sends the key to one of two places: Cloudflare's interface, `https://api.cloudflare.com` with no other port, or an address on this machine for the tests. Called from code with any other address, it sends nothing. A redirect is refused rather than followed.
+
+Whatever Cloudflare answers is searched for the key before the module looks at it: every text in an answer, the names of fields included, and an error page that is not JSON before it is cut to length. The key is blanked as it is and in the usual encodings (base64, hexadecimal, percent-encoded). So a key echoed back in an error's code, an id or an address reaches neither an error object nor the record. An echo in some other disguise would not be caught.
 
 Nothing in this repository sets the variable. The tests use a made-up string, new on every run.
 
 ## What a real run needs from the owner
 
-1. **A Cloudflare API token that can do one thing.** A custom token with the single account-level permission that Cloudflare's permissions page lists as "Workers Scripts Write" (one of its two tables names it "Workers Scripts Edit"), limited to the one account, with an end date. That permission covers every call the publisher makes. Two things to know:
-   - The ready-made template "Edit Cloudflare Workers" grants more than this: also Worker routes on zones, the key-value store, R2 storage, tail logs and reads of account and user details. Make a custom token instead.
-   - No page shows a way to limit a token to one Worker. This token can change every Worker on the account. For a trial, an account that holds nothing else is the tightest fence.
-2. **The key placed where the process that runs the publisher reads its environment**, as `CLOUDFLARE_API_TOKEN`. Not in a settings file, not on a command line, not in this repository.
+1. **A Cloudflare API token, as narrow as it can be.** Cloudflare's pages, read on 4 December 2026, describe two kinds:
+   - **A key for the whole account's Workers.** A custom token with the single account-level permission that the reference pages list as "Workers Scripts Write" (the dashboard's name is "Workers Scripts Edit"), for the one account, with an end date. The reference page of every call the publisher makes lists this permission. Cloudflare now calls it a legacy permission, replaced by roles, and says of it: "There is no deprecation date right now." **It reaches every Worker on the account:** it can change or replace any of them. With this key, the fence in [Which Worker a site may touch](#which-worker-a-site-may-touch) is all that stands between a site and the others.
+   - **A key for chosen Workers only.** Since 15 September 2026 an account-owned token can be scoped to "Specified Workers" with a role. The role Editor "Can read, update, deploy, and rename existing Workers", and the reference pages list it for six of the publisher's calls: looking up the Worker and a version, creating a version, creating and listing deployments, and the addresses. Three things stand in its way. It "Cannot create or delete Workers": "Creating new Workers requires product-level `Admin` access." It cannot be made before the Worker is: "You cannot grant per-Worker access to a Worker that does not exist yet." And the reference page of the file-list call lists only "Workers Admin" and "Workers Scripts Write", no per-Worker role. **Nobody here has tried whether such a key can do the whole job.** A first trial settles it: step 8 of [A first real run](#a-first-real-run).
+   - **What to use now:** the first kind, since it is the narrowest key that the pages bear out for every call. If the trial shows that the second kind registers a file list, each site can then have a key of its own that reaches no other Worker, and the account-wide key is needed only at the moment a Worker is created; or not at all, if the Worker is created by hand and the settings say `"adoptWorker": true`.
+   - The ready-made template "Edit Cloudflare Workers" grants more than either: also Worker routes on zones, the key-value store, R2 storage, tail logs and reads of account and user details. Make a custom token instead.
+   - One page maps the legacy permission to the role Editor for all Workers, which cannot create one, while the reference page of "Create Worker" accepts it. If creating is refused, the trial stops at "create the Worker" with nothing changed. And no page says in so many words that "Edit" in the dashboard and "Write" in the reference are one permission.
+2. **The key placed where the process that runs the publisher gets it.** Either as the variable `CLOUDFLARE_API_TOKEN` in that process's environment; or held by a proxy that adds it to each request to `api.cloudflare.com`, as a mission's network secrets do. Not in a settings file, not on a command line, not in this repository. With a proxy, see step 2 of [A first real run](#a-first-real-run).
 3. **The account's id**, in the settings. It is not a secret.
 4. **A `workers.dev` subdomain on the account**, if versions are to have preview addresses. Without one, Cloudflare gives a version no address and `preview` says so.
 5. **Their yes to each deploy.** `publish` creates things on the account (the Worker the first time, and a version each time) and puts a version on a public preview address. `live` and `back` change what visitors see. None of the three is run without that yes.
@@ -131,15 +170,15 @@ All paths are under `https://api.cloudflare.com/client/v4/accounts/{account_id}`
 
 | # | Call | What for | Token | Written from |
 |---|---|---|---|---|
-| 1 | `GET /workers/workers/{name}` | Is the Worker there? | key | API reference, Workers (beta), "Get Worker" |
-| 2 | `POST /workers/workers` | Create it, with nothing live: `{name, subdomain: {enabled, previews_enabled}}` | key | API reference, Workers (beta), "Create Worker"; the Infrastructure as Code guide |
-| 2a | `POST /workers/scripts/{name}/subdomain` | Only for a Worker that was there already: switch on an address the settings ask for | key | API reference, script subdomain |
+| 1 | `GET /workers/workers/{name}` | Before a first version: is a Worker of that name there? On every later run: is it still the one in the record, by its id? | key | API reference, Workers (beta), "Get Worker" |
+| 2 | `POST /workers/workers` | Only when none is there: create it, with nothing live: `{name, subdomain: {enabled, previews_enabled}}` | key | API reference, Workers (beta), "Create Worker"; the Infrastructure as Code guide |
+| 2a | `POST /workers/scripts/{name}/subdomain` | Only for a Worker taken up on purpose, or the site's own when the settings ask for another address: switch that address on | key | API reference, script subdomain |
 | 3 | `POST /workers/scripts/{name}/assets-upload-session` | The whole file list: `{"manifest": {"/path": {"hash", "size"}}}`. Answers an upload token and the groups of files Cloudflare lacks. | key | Direct upload guide; API reference |
 | 4 | `POST /workers/assets/upload?base64=true` | One request per group: a form, one field per file, named by its hash, the file as base64. The last one answers a completion token. | upload token | Direct upload guide; API reference |
 | 5 | `POST /workers/workers/{name}/versions?deploy=false` | A version: the script as a module, `_headers` and `_redirects` as text modules, the completion token, the file settings. Answers the version's id and its addresses. | key | API reference, Workers (beta), "Create Worker Version"; the Infrastructure as Code guide |
 | 6 | `POST /workers/scripts/{name}/deployments` | All traffic to one version: `{"strategy": "percentage", "versions": [{"percentage": 100, "version_id"}]}`. Going live and going back. | key | API reference, deployments; the rollbacks guide |
 | 7 | `GET /workers/workers/{name}/versions/{id}` | Before a switch: does Cloudflare still have that version? | key | API reference, Workers (beta), "Get Version" |
-| 8 | `GET /workers/scripts/{name}/deployments` | `status`: what is live? "The first deployment in the list is the latest deployment actively serving traffic." | key | API reference, deployments |
+| 8 | `GET /workers/scripts/{name}/deployments` | What is live? For `status`, for `back` with no number, and to settle a switch that was cut off. "The first deployment in the list is the latest deployment actively serving traffic." | key | API reference, deployments |
 
 A call that may have arrived is never sent twice: creating a Worker, a version or a deployment gets one try. The others are tried up to three times after a network error or a 502 to 504. A 429 is tried again for any call.
 
@@ -164,8 +203,10 @@ All on developers.cloudflare.com, read on 4 December 2026. The date is each page
 | /workers/platform/limits/ | 2026-11-25 | 25 MiB a file; 20,000 or 100,000 files; retention |
 | /workers/configuration/routing/workers-dev/ | 2026-11-06 | Worker names; the `workers.dev` address |
 | /workers/configuration/routing/custom-domains/ | 2026-11-12 | Only to know what this module leaves out |
-| /fundamentals/api/reference/permissions/, /get-started/create-token/, /get-started/account-owned-tokens/, /reference/template/ | 2026-11-26, 2026-11-06, 2026-10-23, 2026-04-20 | The narrowest key |
-| API reference: Workers (beta) create and get Worker, create and get version; scripts: assets upload session, assets upload, subdomain, deployments (create, list, get, delete), versions (create, list, get), script upload | no date printed | Paths, fields, permissions |
+| /fundamentals/api/reference/permissions/, /get-started/create-token/, /get-started/account-owned-tokens/, /reference/template/ | 2026-11-26, 2026-11-06, 2026-10-23, 2026-04-20 | The key for the whole account's Workers |
+| /workers/authorization/ and /workers/authorization/workers/ | 2026-11-28, 2026-11-25 | Roles on chosen Workers; what Editor can and cannot do; the legacy permissions |
+| /changelog/post/2026-09-15-granular-worker-permissions/ | 2026-09-15 | "You can now grant access to specific Workers and choose from four roles" |
+| API reference: Workers (beta) create and get Worker, create and get version; scripts: assets upload session, assets upload, subdomain, deployments (create, list, get, delete), versions (create, list, get), script upload | no date printed | Paths, fields, and the permissions each call accepts |
 
 Four reference pages came back cut off, so their ends were not read: "Create Worker Version" (beta) before its answer, "Upload Version" before its example, "Upload Worker" inside its settings, and the scripts overview. What the publisher needs from the first of these, the version's `id` and `urls`, was read from the version model on a neighbouring page.
 
@@ -181,7 +222,7 @@ The plan is `reports/plan.md` in the project's files, section 4 and step 2 of se
 | "rollback over the last 100 versions"; "Cloudflare may delete versions older than 30 days" | Borne out, more exactly: kept 30 days, then deleted unless among the 100 most recent or deployed; and "You can only deploy ... or roll back to the 100 most recent versions". | Keeps a copy of every build and sends it again when needed, as the plan asks. |
 | "a script runs only for the paths we name" | Half right. The script runs first for the named paths. But with a script present, an address that matches no file also goes to it. | The stand-in hands such requests to the files. The real form function must do the same. |
 | "500 Workers and 100,000 files a version on a paid account"; 25 MiB a file | Borne out. | Checks both before sending. |
-| "a Cloudflare key that may only edit Workers" | One account-level permission covers every call. It cannot be limited to one Worker, and the ready-made template is broader. | See [What a real run needs from the owner](#what-a-real-run-needs-from-the-owner). |
+| "a Cloudflare key that may only edit Workers" | One account-level permission covers every call, and reaches every Worker on the account. A key for chosen Workers exists since September 2026; the pages do not list it for one of the calls, and nobody here has tried it. The ready-made template is broader than both. | See [What a real run needs from the owner](#what-a-real-run-needs-from-the-owner). |
 
 One more thing the plan does not mention. Cloudflare's own worked example of this sequence, in its Infrastructure as Code guide, uses the newer JSON calls under `/workers/workers`, and marks them: "This API is in beta. See the multipart/form-data API below for the stable API." Of the older one it says "The above API is recommended for direct management of versions and deployments". The module uses the beta calls for creating the Worker and the version, for two reasons: the documented answer carries the version's addresses, which the stable call's does not; and the stable call's reference page lists no field for the uploaded files, though two guides say it takes one. The deployment call is the stable one. If the beta calls change, the change is in one file, `src/cloudflare-client.js`, and in `versionBody` in `src/upload.js`.
 
@@ -191,7 +232,22 @@ The pages disagree with themselves in three places. The guide says a file hash h
 
 ## What only a real run can show
 
-The fake is written from the pages, so it can only agree with them. These are the things no page settles, or that the pages only imply:
+The fake is written from the pages, so it can only agree with them. The first list is what a first trial must settle, most dangerous first; the review of this module drew it up, and it is kept in its order. The lists after it hold every single assumption.
+
+1. **That `deploy=false` is honoured.** If Cloudflare ignored it, every publish would be live at once, and the record would not know. Trial on a Worker with no domain, and run `status` straight after the first `publish`: it must report nothing live.
+2. **The shape of the answer for a Worker.** The publisher needs its `id`, and, to take one up on purpose, the two address switches as plain true or false. A missing switch stops the run; a missing id is not fatal, but then a Worker made again under the same name could not be told from the first.
+3. **How the key reaches the calls.** If a proxy adds the key to every request to Cloudflare's interface, the upload call must still carry its upload token: a proxy that overwrites the header breaks every upload. Step 2 below has the settings a proxy needs.
+4. **What the key can do.** Whether the account-wide key can create a Worker at all (one page maps it to a role that cannot), and whether a key for one Worker can register a file list. Step 8 below.
+5. **That the older calls work on a Worker made by the newer one.** The file list, the addresses and the deployments use `/workers/scripts/{name}` on a Worker created through `/workers/workers`, with no script yet.
+6. **The way back.** That a deployment naming an earlier version is accepted; and what Cloudflare answers for a version it has deleted. If that is not a 404, the look at the version stops the way back before our own copy can be sent again.
+7. **A refusal on the switch.** The publisher treats a 400, 404, 409 or 422 as "send our copy again", once. A refusal for another reason with one of those codes would also send the copy again, and leave one unused version behind each time.
+8. **The upload form and the hash.** A field named by the hash, the type on the part, the sample's hash rule. A mismatch fails closed.
+9. **The version's answer.** That it carries `id` and a filled `urls`, and that the first address is the preview.
+10. **Rule files.** That `_headers` and `_redirects` sent as text modules take effect, and are not also served as files. The fake stores them and never applies them.
+11. **The site as served.** Bytes and types unchanged, the 404 page with status 404 through the script, the redirects behind `html_handling`, how script paths are matched.
+12. **Timing.** A switch takes "up to a few seconds"; `verify` straight after may see the old version.
+13. **Busy or failing answers.** 429, a server error, a page that is not JSON. The fake gives none unless a test injects one.
+14. **Files of unfinished uploads.** Whether Cloudflare keeps them for the next try. The resume rests on it only for speed.
 
 **The upload**
 - That each file is a form field named by its hash, with the file's type on the part. The guide shows no form; this is read from its sample script.
@@ -202,17 +258,17 @@ The fake is written from the pages, so it can only agree with them. These are th
 
 **The Worker and the version**
 - What "no such Worker" and "no such version" look like. The client expects 404. Anything else stops the run with Cloudflare's own words; it does no harm.
-- What creating a Worker answers when the name is taken.
+- What creating a Worker answers when the name is taken. The publisher looks first and creates only when none is there; if another run creates one in between, Cloudflare's refusal stops this one.
+- That a Worker made again under an old name gets a new id.
 - The defaults of the two address switches and of `deploy`. The publisher states all three, so it does not depend on them.
 - That the version's answer carries `urls`, filled, when version addresses are on, and what they look like.
 - That a version made this way serves its files on its own address.
-- That `_headers` and `_redirects` sent as text modules take effect.
 - That the beta calls still stand as documented.
 
 **Going live and going back**
 - That a deployment naming an earlier version is accepted as the way back, and what blocks it. The rollbacks guide lists blocks that do not apply to a site of files and one script. `--force` sends the documented `force=true` if one does.
-- What Cloudflare answers for a version outside the 100 most recent. The publisher treats a 400, 404, 409 or 422 on the switch as "send our copy again", once.
-- How long a switch takes. The pages say "up to a few seconds". `verify` straight after a switch may see the old version.
+- What Cloudflare answers for a version outside the 100 most recent.
+- That the first deployment in the list is the one serving, when a switch has just been made. Settling a cut-off switch reads it.
 
 **The site as visitors get it**
 - Whether the bytes arrive unchanged. Settings on a zone can rewrite pages on the way out, which would make `verify` fail on a custom domain while the upload was right.
@@ -220,19 +276,19 @@ The fake is written from the pages, so it can only agree with them. These are th
 - How Cloudflare matches `handlerPaths`. The pages give a star for deep matching and `!` for exceptions, and no more.
 - Whether Cloudflare's bot check on `workers.dev` lets `verify` through. It sends a descriptive user agent, since the default ones of libraries may be refused.
 
-**The key**
-- If the key is supplied by a proxy that adds it to every request to Cloudflare's interface, rather than by the variable, check the upload call first: it must carry the upload token, not the key, and a proxy that overwrites the header would break it.
-
 ### A first real run
 
-On a throwaway Worker, with `"workersDev": true` so that there is an address to check before any domain exists, and with the owner's yes to each step that deploys:
+On a throwaway Worker, with the owner's yes to each step that deploys. The account it runs on holds other Workers, all to be treated as live.
 
-1. `dry-run`, and read the calls.
-2. `publish`. This is where most of the list above is settled: the lookup's answer, the creation, the file list, the uploads, the version and its addresses.
-3. Open the preview address.
-4. `live 1`, then `verify 1 --url` with the `workers.dev` address that `live` printed.
-5. Publish a changed folder, `live 2`, `back`, and `verify 1` again. That is step 2 of the plan, proven.
-6. `status`. Then delete the Worker in the dashboard.
+1. **The name, and the look before.** The trial site is `zz-aiws-trial-20261204`, as `site` in its settings; the Worker's name follows it. It matched nothing on the account when the account was read on 4 December 2026. Read the account's list of Workers again just before the trial, and its Pages projects, and stop if anything carries that name. Set `"workersDev": true`, so that there is an address to check before any domain exists. **Never adopt an existing Worker in a trial:** the settings carry no `adoptWorker`, and the publisher creates its own Worker.
+2. **How the key reaches the calls.** If it is in the process's environment as `CLOUDFLARE_API_TOKEN`, nothing more is needed. If a proxy holds it and adds it to each request to `api.cloudflare.com`, two settings are needed, and neither has been tried: `NODE_USE_ENV_PROXY=1`, since Node's own fetch does not use the session's proxy without it (Node 22.21 or later); and the variable `CLOUDFLARE_API_TOKEN` set to a placeholder that is no key, such as the words `supplied-by-the-proxy`, since the publisher sends nothing while the variable is empty or shorter than 16 characters. (A test here refuses any file of this module that sets the variable to something key-like, this read-me included.)
+3. `dry-run`, and read the calls.
+4. `publish`. This is where most of the lists above are settled: the lookup's answer, the creation, the file list, the uploads, the version and its addresses. If the proxy overwrites the upload token, it stops at "upload files" with an empty Worker made and nothing live. Then `status`: nothing may be live yet, so its `cloudflareVersionId` must be empty.
+5. Open the preview address.
+6. `live 1`, then `verify 1 --url` with the `workers.dev` address that `live` printed.
+7. Publish a changed folder, `live 2`, `back`, and `verify 1` again. That is step 2 of the plan, proven. Then `status`.
+8. **The narrower key.** The trial Worker exists now, so a key can be limited to it: an account-owned token with the scope "Specified Workers", that one Worker, the role Editor. With that key in place of the first, publish a changed folder, then `live 3` and `back`. If "register the file list" goes through, a key for one Worker does every call but creating the Worker. If it is refused, nothing has changed, and the account-wide key stays the one that works.
+9. Delete the trial Worker in the dashboard, and both keys at Cloudflare and wherever they were placed.
 
 ## The local fake
 
@@ -240,31 +296,66 @@ On a throwaway Worker, with `"workersDev": true` so that there is an address to 
 
 It also plays Cloudflare's edge: `siteFetch()` answers a site's addresses from what was uploaded, running the uploaded script where the settings say so.
 
-Where the pages are silent the fake had to pick. Each pick is marked `UNDOCUMENTED` in its source, and each is in the list above:
+Where the pages are silent the fake had to pick. Each pick is marked `UNDOCUMENTED` in its source, and each is in the lists above:
 
 - the status and code of a refused key, a missing Worker, a missing version, a taken name;
 - that it checks a file's hash and size at all;
 - a bare answer, 200 with no result, to an upload that leaves files outstanding;
 - that the Worker must exist before a file list is registered;
 - both address switches default to on, the less safe answer, so that a publisher which forgot to say "off" would fail the tests;
+- a Worker's id is new each time one is made, also under a name used before;
 - a version's address starts with the first eight characters of its id;
 - a version outside the deployable window is refused with a 400;
 - the redirects behind `html_handling`, and the glob matching of script paths.
 
+The review found further places, not marked, where the fake and the client simply share an assumption; they are in the numbered list above. Two things the fake does not do at all: it stores `_headers` and `_redirects` and never applies them, and it never answers 429, a server error or a page that is not JSON unless a test puts one in. Making it do either would test only the fake's own guess.
+
 ## The tests
 
-`npm test` runs 59 tests in eight files:
+`npm test` runs 109 tests in ten files:
 
 | File | What it holds |
 |---|---|
 | `round-trip.test.js` | A build goes up, a second replaces it, and the site comes back: every address answers with the same status, type and bytes as before, and as the files on disk. |
-| `way-back.test.js` | The way back when Cloudflare has deleted the version, deleted its files too, or will not deploy it; a damaged copy; a publish that was cut off. |
+| `takeover.test.js` | Two sites with one Worker name: the second is refused, and the first one's live site, settings and versions are untouched. A lost record folder. Adopting on purpose. A site's own second publish. A record held to its Worker and account. A Worker deleted and made again under the same name. |
+| `cut-off.test.js` | A first publish cut before and after each of its seven requests; `live` cut before and after each of its three; `back` cut before and after each of its four; the same command run again after each cut; a lock left by a killed run. |
+| `way-back.test.js` | The way back when Cloudflare has deleted the version, deleted its files too, or will not deploy it, compared with the files on disk and not only through `verify`; a damaged copy. |
 | `upload.test.js` | The hash against the guide's sample, the order of calls, groups, files Cloudflare has already, rule files, answers without a token, tokens that run out, what is and is not tried again. |
 | `worker.test.js` | The Worker is created with nothing live; which addresses answer; the form script runs for its paths and for no file. |
-| `key.test.js` | No key, a wrong key; the key in no file, log, error or output; the dry run reads none. |
+| `key.test.js` | No key, a wrong key; a key pasted with a space or a line break; a value that cannot be a key; the key in no file, log, error or output, also when an answer echoes it; the module sends it to no other address; the dry run reads none. |
 | `cli.test.js` | The dry run's output, the guard words, and up and back through the commands alone. |
-| `build.test.js` | What a build folder and a settings file may hold. |
+| `build.test.js` | What a build folder and a settings file may hold; a record that was tampered with. |
 | `fake.test.js` | The fake refuses what the pages rule out. |
+
+Run against the first commit's source, with only the test folder exchanged: all nine tests of `takeover.test.js` fail, and 19 of the 36 in `cut-off.test.js`. The 17 that pass there are 14 of the 15 on a first publish, which recovered before too, as the review's own cuts had shown, and three early cuts of `back`. The one cut of a publish that fails there is the lost answer to "create the Worker", which the first commit met by taking the Worker over. Not each of the 19 shows a fault of its own: these tests also count requests, and read a field of `status` that the first commit lacks. The faults of the first commit that they do show are the Worker taken over, the record left behind what is live after a switch whose answer was lost, `back` then reading that stale record, `back` going on when something else is live than the record says, and a lock that does not say how to clear it.
+
+## After the review
+
+A separate review looked at the first commit of this module and objected to one thing: the publisher took over any Worker of the settings' name, switched its preview addresses on, and `live` replaced what its visitors saw. What changed since:
+
+| The review found | Now |
+|---|---|
+| The takeover | [Which Worker a site may touch](#which-worker-a-site-may-touch). Found while mending, and closed too: a Worker deleted and made again under the same name would have been written to by `back`. |
+| A switch made, its answer lost: the record stayed behind what was live, and `back` read the stale record | [A switch that was cut off](#a-switch-that-was-cut-off). The mend also sees to it that a second `back` after a cut one does not go forward again. |
+| A lock left by a killed run, with no word on how to clear it | The refusal says who held it and how to clear it. |
+| A key pasted with a trailing space, echoed in an error's code, across the 200th character of an error page, in a successful answer, in base64 | [The key](#the-key). A key under 16 characters is refused, not hidden. |
+| The rule "only Cloudflare or this machine" lived in the command line only | It is in the module's own sending. `--api-base` is in the help text. |
+| A hard link, private-looking names, a rule file of any size, a file read whole before its size was checked, 100,001 files read before the refusal | [The build folder](#the-build-folder). |
+| The script could be any readable file on the machine; `export` wrote where a tampered record said | The script must be a regular file in the settings file's folder. `export` checks the copy against its digest and keeps every path inside the target folder. |
+| The read-me's key sentence, and the missing proxy steps | [What a real run needs from the owner](#what-a-real-run-needs-from-the-owner) and [A first real run](#a-first-real-run). |
+| A test named "cut off" that cut nothing; a comparison of a record field with itself | `cut-off.test.js`; the way back is compared with the files on disk. |
+
+All eight of the review's smaller mends are done. What stays as it was, and why:
+
+- **A Worker whose creation answer was lost is not taken up by itself.** The next run cannot know it is this site's. It stops and asks for `"adoptWorker": true`.
+- **A version whose creation answer was lost stays at Cloudflare, unused.** The next run makes another. Finding the first would need a call that lists versions, which was not read; an unused version does no harm and ages out.
+- **A 400, 404, 409 or 422 on a switch still sends our copy again, once.** No page says which code a version outside the deployable window gets, so narrowing it blind could close the way back. The price is one unused version when the refusal had another reason. The first trial shows the codes.
+- **A deleted version that Cloudflare answers with something other than 404 stops the way back.** It stops with Cloudflare's own words and changes nothing. Guessing more codes into "gone" would be the same blind narrowing the other way.
+- **The rule files' own limits are left to Cloudflare**: 100 header rules, 2,100 redirects, line lengths. A file over them is refused there, with nothing live. Only their size is checked here.
+- **A folder swapped while it is read.** A file swapped for a link between the listing and the read is now refused. A parent folder swapped for a link in that moment is not. It needs a program writing to the build beside the publisher.
+- **`.well-known` and `_redirects`** stay powers of the build, and the list of private-looking names stays short. Both are said under [The build folder](#the-build-folder).
+- **Builds made of hard links are refused**, though some tools make them to save room. Copy the folder first.
+- **The fake still applies no rule file and gives no busy answer of its own**, as said above.
 
 ## Not in this module
 

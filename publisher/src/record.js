@@ -14,6 +14,7 @@
 
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile, rename, rm, stat, copyFile } from 'node:fs/promises';
+import { hostname } from 'node:os';
 import { join } from 'node:path';
 
 const RECORD_FORMAT = 1;
@@ -38,6 +39,16 @@ async function writeAtomic(path, text) {
   await rename(temp, path);
 }
 
+function processIsAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM: it is there, and belongs to someone else.
+    return error.code === 'EPERM';
+  }
+}
+
 export function openRecord({ stateDir, site, clock = () => new Date() }) {
   if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(site)) {
     throw new Error(`Site id "${site}" must be lower-case letters, digits and "-"`);
@@ -45,6 +56,7 @@ export function openRecord({ stateDir, site, clock = () => new Date() }) {
   const root = join(stateDir, site);
   const recordPath = join(root, 'record.json');
   const lockPath = join(root, 'lock');
+  const holderPath = join(lockPath, 'holder.json');
   const blobPath = (sha256) => join(root, 'blobs', sha256);
   const buildDir = (number) => join(root, 'builds', String(number));
 
@@ -64,23 +76,43 @@ export function openRecord({ stateDir, site, clock = () => new Date() }) {
     await writeAtomic(recordPath, `${JSON.stringify(record, null, 2)}\n`);
   }
 
-  // One writer at a time: two publishes of one site must not interleave.
+  // One writer at a time: two publishes of one site must not interleave. The
+  // lock is a folder, which holds a note of who took it and when, so that a
+  // lock left by a run that was killed can be told from one that is held.
   async function withLock(action) {
     await mkdir(root, { recursive: true });
     try {
       await mkdir(lockPath);
     } catch (error) {
       if (error.code !== 'EEXIST') throw error;
-      throw new Error(
-        `Site "${site}" is locked by another run (${lockPath}). ` +
-          'If no run is in progress, a run was cut off: check the record against Cloudflare with "status", then remove that folder.',
-      );
+      throw new Error(await lockedMessage());
     }
     try {
+      await writeFile(holderPath, `${JSON.stringify({ pid: process.pid, host: hostname(), since: clock().toISOString() })}\n`);
       return await action();
     } finally {
       await rm(lockPath, { recursive: true, force: true });
     }
+  }
+
+  async function lockedMessage() {
+    let holder = null;
+    try {
+      holder = JSON.parse(await readFile(holderPath, 'utf8'));
+    } catch {
+      // No note: the lock was taken a moment ago, or by an older version.
+    }
+    const who = holder ? `process ${holder.pid} on "${holder.host}", since ${holder.since}` : 'a run that left no note of itself';
+    let state = 'If no run is in progress, that run was cut off.';
+    if (holder && holder.host === hostname() && Number.isInteger(holder.pid)) {
+      state = processIsAlive(holder.pid)
+        ? 'That process is still running on this machine: wait for it to end.'
+        : 'That process is no longer running on this machine, so the run was cut off.';
+    }
+    return (
+      `Site "${site}" is locked by another run (${who}). ${state} ` +
+      `To clear a lock that a cut-off run left: remove the folder "${lockPath}", then run "status" before anything else; it compares the record with Cloudflare.`
+    );
   }
 
   // Copies a build into the record before anything is sent, so that the record
@@ -112,8 +144,24 @@ export function openRecord({ stateDir, site, clock = () => new Date() }) {
     await writeAtomic(join(buildDir(number), 'worker.js'), workerSource);
   }
 
+  // The file list is read back as it was written, and held to the same shape:
+  // a list that names a path outside a site, or no hash, is a damaged record.
   async function readBuild(number) {
     const files = JSON.parse(await readFile(join(buildDir(number), 'files.json'), 'utf8'));
+    const sound =
+      Array.isArray(files) &&
+      files.every(
+        (file) =>
+          file &&
+          typeof file.path === 'string' &&
+          /^(\/[A-Za-z0-9._~-]+)+$/.test(file.path) &&
+          !file.path.split('/').some((segment) => segment === '.' || segment === '..') &&
+          typeof file.sha256 === 'string' &&
+          /^[0-9a-f]{64}$/.test(file.sha256) &&
+          Number.isInteger(file.size) &&
+          file.size >= 0,
+      );
+    if (!sound) throw new Error(`The file list of build ${number} is not as it was written; the record is damaged`);
     const worker = await readFile(join(buildDir(number), 'worker.js'), 'utf8');
     return { files, worker };
   }

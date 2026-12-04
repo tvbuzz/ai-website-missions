@@ -5,8 +5,8 @@ import { resolve } from 'node:path';
 import { loadSettings } from './settings.js';
 import { planPublish, formatPlan } from './dry-run.js';
 import { connectPublisher } from './index.js';
-import { REAL_API_BASE } from './cloudflare-client.js';
-import { scrub, TOKEN_VARIABLE } from './redact.js';
+import { REAL_API_BASE, keyMayGoTo } from './cloudflare-client.js';
+import { scrub, readKey, TOKEN_VARIABLE } from './redact.js';
 
 const HELP = `publisher: puts a built static site on Cloudflare, as a Worker with static files.
 
@@ -24,14 +24,22 @@ const HELP = `publisher: puts a built static site on Cloudflare, as a Worker wit
   publisher list --settings <file> --state <dir>
       List the versions, and which one is live.
   publisher status --settings <file> --state <dir> --real
-      Compare our record with what Cloudflare says is live. Reads only.
+      Compare our record with what Cloudflare says is live. It changes nothing
+      at Cloudflare; a switch that was cut off is settled in our record.
   publisher verify <n> --url <address> --settings <file> --state <dir>
       Fetch every file of version n from the address and compare the bytes.
   publisher export <n> <folder> --settings <file> --state <dir>
       Write version n back to a folder from our own copy.
 
 --real means: call Cloudflare's real interface. The key is read from the
-environment variable ${TOKEN_VARIABLE} and from nowhere else.`;
+environment variable ${TOKEN_VARIABLE} and from nowhere else.
+
+--api-base http://127.0.0.1:<port>/client/v4 takes the place of --real, for
+tests only: the calls go to a stand-in on this machine. No other address is
+taken, since the key must go to Cloudflare's interface or nowhere.
+
+A publish stops at a Worker of the settings' name that this site's record did
+not create. "adoptWorker": true in the settings says that it is this site's.`;
 
 const FLAGS_WITH_VALUE = new Set(['--settings', '--state', '--message', '--to', '--url', '--api-base']);
 const FLAGS = new Set(['--real', '--json', '--force', '--help']);
@@ -66,8 +74,7 @@ function wholeNumber(text, what) {
 function apiBaseFor(options) {
   const other = options['api-base'];
   if (other !== undefined) {
-    const { protocol, hostname } = new URL(other);
-    if (protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(hostname)) {
+    if (!keyMayGoTo(other) || !other.startsWith('http:')) {
       throw new Error('--api-base takes only an address on this machine (http://127.0.0.1:...), for tests');
     }
     return other;
@@ -113,8 +120,11 @@ export async function run(argv, { env = process.env, out = (text) => process.std
     let apiBase = REAL_API_BASE;
     if (!local) {
       apiBase = apiBaseFor(options);
-      const key = env[TOKEN_VARIABLE];
-      if (typeof key !== 'string' || key.trim() === '') {
+      // Blanked from every line this command prints: the variable as it
+      // stands, before it is even checked, and the key as it is used.
+      secrets.push(env[TOKEN_VARIABLE]);
+      const key = readKey(env);
+      if (key === null) {
         throw new Error(`The environment variable ${TOKEN_VARIABLE} is not set, so nothing was sent and nothing was saved`);
       }
       secrets.push(key);

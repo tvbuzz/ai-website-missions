@@ -206,8 +206,9 @@ export async function startFakeCloudflare({
       // "Present whenever the account owns a workers.dev subdomain, regardless
       // of whether previews_enabled is true"
       subdomain: {
-        enabled: target.subdomainEnabled,
-        previews_enabled: target.previewsEnabled,
+        // A test may have the answer leave the two switches out, to see that
+        // the publisher takes no missing value for "off".
+        ...(target.hideSwitches ? {} : { enabled: target.subdomainEnabled, previews_enabled: target.previewsEnabled }),
         preview_url_suffix: `-${target.name}.${subdomain}.workers.dev`,
         url: `https://${target.name}.${subdomain}.workers.dev`,
       },
@@ -217,6 +218,8 @@ export async function startFakeCloudflare({
 
   function makeWorker(name, { subdomainEnabled, previewsEnabled, tags = [] }) {
     const target = {
+      // UNDOCUMENTED: that a Worker made again under a name used before gets
+      // a new id. The publisher tells a Worker by it.
       id: randomBytes(16).toString('hex'),
       name,
       created_on: new Date(clock()).toISOString(),
@@ -733,10 +736,15 @@ export async function startFakeCloudflare({
     // What a person would have set up in Cloudflare beforehand, or what time
     // does to an account. None of this is a call the publisher makes.
     // A Worker that was there before the publisher came.
-    addWorker(name, { previewsEnabled = true, subdomainEnabled = false } = {}) {
-      makeWorker(name, { subdomainEnabled, previewsEnabled });
+    addWorker(name, { previewsEnabled = true, subdomainEnabled = false, hideSwitches = false } = {}) {
+      makeWorker(name, { subdomainEnabled, previewsEnabled }).hideSwitches = hideSwitches;
     },
     hasWorker: (name) => workers.has(name),
+    // A person deleting a Worker in the dashboard.
+    removeWorker(name) {
+      worker(name);
+      workers.delete(name);
+    },
     // A custom domain attached to a Worker, which a later module will do.
     attachDomain(host, workerName) {
       worker(workerName);
@@ -753,6 +761,7 @@ export async function startFakeCloudflare({
     inspect(workerName) {
       const target = worker(workerName);
       return {
+        id: target.id,
         subdomainEnabled: target.subdomainEnabled,
         previewsEnabled: target.previewsEnabled,
         versions: [...target.versions.values()],

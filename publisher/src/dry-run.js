@@ -14,6 +14,7 @@ import { sendBuild } from './upload.js';
 import { openRecord } from './record.js';
 import { scrub, TOKEN_VARIABLE } from './redact.js';
 import { MAX_FILES, runsWorkerFirst } from './cloudflare-rules.js';
+import { assertSameWorker, firstWorker, sameWorkerAgain } from './worker.js';
 
 const UPLOAD_TOKEN = '<upload token>';
 const COMPLETION_TOKEN = '<completion token>';
@@ -28,11 +29,15 @@ export async function planPublish({ buildDir, settings, stateDir = null, apiBase
   // What our record says Cloudflare was sent before, if a record was named.
   const sentBefore = new Set();
   let workerKnown = false;
+  let recorded = null;
   let nextNumber = 1;
   if (stateDir) {
     const record = openRecord({ stateDir, site: settings.site });
     const data = await record.read();
+    // The same stop as a real publish: a record is held to its Worker.
+    if (data.worker) assertSameWorker(data.worker, settings);
     workerKnown = Boolean(data.worker);
+    recorded = data.worker ?? null;
     nextNumber = (data.versions.at(-1)?.number ?? 0) + 1;
     for (const version of data.versions.filter((entry) => entry.status === 'uploaded')) {
       for (const file of (await record.readBuild(version.number)).files) sentBefore.add(file.assetHash);
@@ -45,7 +50,16 @@ export async function planPublish({ buildDir, settings, stateDir = null, apiBase
     const ok = (result, status = 200) => ({ status, json: { success: true, errors: [], messages: [], result } });
     switch (description.step) {
       case 'look up the Worker':
-        return { status: 404, json: { success: false, errors: [], messages: [], result: null } };
+        // The plan is for the case a real publish goes on from: no Worker of
+        // that name, or, when the settings say to adopt one, a Worker that is
+        // there with both of its addresses off.
+        // For a site whose record names its Worker: that Worker, as recorded.
+        if (recorded) return ok({ id: recorded.id ?? '<id of the Worker>', subdomain: { enabled: settings.workersDev, previews_enabled: settings.previews } });
+        return settings.adoptWorker
+          ? ok({ id: '<id of the Worker>', subdomain: { enabled: false, previews_enabled: false } })
+          : { status: 404, json: { success: false, errors: [], messages: [], result: null } };
+      case "set the Worker's addresses":
+        return ok({ enabled: settings.workersDev, previews_enabled: settings.previews });
       case 'create the Worker':
         return ok({ id: '<id of the new Worker>', subdomain: { enabled: settings.workersDev, previews_enabled: settings.previews } });
       case 'register the file list': {
@@ -64,7 +78,8 @@ export async function planPublish({ buildDir, settings, stateDir = null, apiBase
   };
 
   const client = createCloudflareClient({ accountId: settings.accountId, apiBase, transport, boundary: () => '----publisher-dry-run' });
-  if (!workerKnown) await client.ensureWorker(settings.workerName, { previews: settings.previews, workersDev: settings.workersDev });
+  if (workerKnown) await sameWorkerAgain({ client, settings, recorded });
+  else await firstWorker({ client, settings });
   const publishCalls = calls.length;
   const sent = await sendBuild({
     client,
@@ -86,10 +101,16 @@ export async function planPublish({ buildDir, settings, stateDir = null, apiBase
   await client.createDeployment(settings.workerName, { versionId: VERSION_ID, message: `Make live: version ${nextNumber}` });
 
   if (!workerKnown) {
+    const first = stateDir ? 'Our record has no Worker for this site yet' : 'No record was named (--state), so this is planned as a first publish';
     notes.push(
-      stateDir
-        ? 'Our record has no Worker for this site yet, so the Worker is looked up, and created if it is not there. The plan assumes it is not.'
-        : 'No record was named (--state), so this is planned as a first publish: the Worker is looked up, and created if it is not there.',
+      settings.adoptWorker
+        ? `${first}. The settings say to adopt the Worker "${settings.workerName}" ("adoptWorker": true), so the plan assumes it is there, with both addresses off: it is looked up, and an address the settings ask for is switched on. A real publish stops if there is none of that name.`
+        : `${first}: the Worker is looked up, and created if it is not there. The plan assumes it is not. If a Worker named "${settings.workerName}" is already on the account, a real publish stops there and changes nothing: this site's record did not create it.`,
+    );
+  }
+  if (workerKnown) {
+    notes.push(
+      `Our record names the Worker "${settings.workerName}" as this site's own. It is looked up first: a real publish stops if it is gone, or if a Worker of that name now has another id than the record holds.`,
     );
   }
   notes.push(

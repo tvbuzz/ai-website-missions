@@ -3,10 +3,10 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { link, mkdir, mkdtemp, readFile, rm, symlink, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { siteCopy, SAMPLE_SITE, SAMPLE_SETTINGS, SAMPLE_DIR } from './helpers.js';
+import { setUp, siteCopy, SAMPLE_SITE, SAMPLE_SETTINGS, SAMPLE_DIR } from './helpers.js';
 import { readBuild, buildDigest, checkSettings, loadSettings, servedPath } from '../src/index.js';
 import { openRecord } from '../src/record.js';
 import { checkHandlerSource } from '../src/settings.js';
@@ -62,6 +62,92 @@ test('a build is refused when it holds what should never be public or cannot be 
   // The one hidden folder a site needs is taken.
   const wellKnown = await readBuild(await siteCopy(dir, 'well-known', { '.well-known/security.txt': 'Contact: mailto:security@example.com\n' }));
   assert.ok(wellKnown.files.some((file) => file.path === '/.well-known/security.txt'));
+});
+
+test('a careless build folder: a second name for an outside file, private-looking names, and files too large to read', async (t) => {
+  const dir = await scratch(t);
+
+  // A hard link is a regular file to the system, and may be an outside file
+  // under a second name.
+  await writeFile(join(dir, 'outside.txt'), 'kept outside the build\n');
+  const hard = await siteCopy(dir, 'hard');
+  await link(join(dir, 'outside.txt'), join(hard, 'inside.txt'));
+  await assert.rejects(readBuild(hard), /"inside\.txt" is a hard link: the same file has another name somewhere/);
+
+  // Names that are almost never meant for the public, with no leading dot.
+  for (const [name, path] of [
+    ['env', 'env'],
+    ['key', 'id_rsa'],
+    ['dump', 'backup.sql'],
+    ['wrangler', 'wrangler.toml'],
+    ['package', 'package.json'],
+    ['cert', 'assets/server.PEM'],
+    ['editor', 'index.html~'],
+    ['swap', 'about/index.html.swp'],
+  ]) {
+    await assert.rejects(readBuild(await siteCopy(dir, name, { [path]: 'x' })), /has a name that is not meant to be public/, path);
+  }
+  await assert.rejects(readBuild(await siteCopy(dir, 'modules', { 'node_modules/left-pad/index.js': 'x' })), /"node_modules" is a folder that is not meant to be public/);
+
+  // A file's size is looked at before it is read: three gigabytes are refused
+  // without being read into memory. (The file is sparse: it takes no room.)
+  const huge = await siteCopy(dir, 'huge', { 'video.bin': '' });
+  await truncate(join(huge, 'video.bin'), 3 * 1024 ** 3);
+  const started = Date.now();
+  await assert.rejects(readBuild(huge), /"video\.bin" is 3221225472 bytes; Cloudflare takes at most 26214400 a file/);
+  assert.ok(Date.now() - started < 5000);
+  const justOver = await siteCopy(dir, 'just-over', { 'big.bin': '' });
+  await truncate(join(justOver, 'big.bin'), 25 * 1024 * 1024 + 1);
+  await assert.rejects(readBuild(justOver), /"big\.bin" is 26214401 bytes/);
+
+  // The rule files have a limit too: they are read into memory and copied
+  // into the record.
+  const rules = await siteCopy(dir, 'rules', { _headers: '' });
+  await truncate(join(rules, '_headers'), 60 * 1024 * 1024);
+  await assert.rejects(readBuild(rules), /"_headers" is 62914560 bytes; a rule file of more than 3145728 is not one Cloudflare would take/);
+  assert.deepEqual((await readBuild(await siteCopy(dir, 'ruled-ok', { _headers: '/*\n  X-Frame-Options: DENY\n' }))).special, { _headers: '/*\n  X-Frame-Options: DENY\n' });
+
+  // More files than a version takes: the read stops there, not at the end.
+  await assert.rejects(readBuild(SAMPLE_SITE, { maxFiles: 5, tooMany: 'a free Cloudflare plan takes 5 files a version' }), /The build has more than 5 files; a free Cloudflare plan takes 5 files a version/);
+  assert.equal((await readBuild(SAMPLE_SITE, { maxFiles: 11 })).files.length, 11);
+});
+
+test('the script of a site is one regular file in the settings file\'s own folder', async (t) => {
+  const dir = await scratch(t);
+  const raw = JSON.parse(await readFile(SAMPLE_SETTINGS, 'utf8'));
+  await mkdir(join(dir, 'site'));
+  await writeFile(join(dir, 'outside.js'), 'export default {};\n');
+  await writeFile(join(dir, 'site/own.js'), 'export default {};\n');
+  await symlink(join(dir, 'outside.js'), join(dir, 'site/linked.js'));
+  const check = (handler) => checkSettings({ ...raw, handler }, { baseDir: join(dir, 'site'), env: {} });
+  await assert.rejects(check('../outside.js'), /the handler "\.\.\/outside\.js" must be a file in the settings file's own folder, or below it/);
+  await assert.rejects(check(join(dir, 'outside.js')), /must be a file in the settings file's own folder/);
+  await assert.rejects(check('./linked.js'), /could not read the handler "\.\/linked\.js": it is a link or a folder, not a regular file/);
+  await assert.rejects(check('.'), /must be a file in the settings file's own folder/);
+  assert.equal((await check('./own.js')).worker.source, 'export default {};\n');
+  await assert.rejects(checkSettings({ ...raw, adoptWorker: 'yes' }, { baseDir: SAMPLE_DIR, env: {} }), /"adoptWorker" must be true or false/);
+  assert.equal((await checkSettings(raw, { baseDir: SAMPLE_DIR, env: {} })).adoptWorker, false, 'adopting is never the default');
+});
+
+test('a record that was tampered with cannot make "export" write outside its folder', async (t) => {
+  const { publisher, stateDir, settings, work } = await setUp(t);
+  await publisher.publish(SAMPLE_SITE);
+  const listPath = join(stateDir, settings.site, 'builds/1/files.json');
+  const list = JSON.parse(await readFile(listPath, 'utf8'));
+  const out = join(work, 'out');
+
+  for (const path of ['/../escaped.txt', '/a/../../escaped.txt', 'escaped.txt', '/a//b', '/', '/sp ace']) {
+    await writeFile(listPath, JSON.stringify([{ ...list[0], path }, ...list.slice(1)]));
+    await assert.rejects(publisher.exportBuild(1, out), /The file list of build 1 is not as it was written; the record is damaged/, path);
+  }
+  // A list that is well formed but not the one that was saved.
+  await writeFile(listPath, JSON.stringify([{ ...list[0], path: '/renamed.html' }, ...list.slice(1)]));
+  await assert.rejects(publisher.exportBuild(1, out), /no longer matches its digest; the record is damaged and nothing was written/);
+  await assert.rejects(readFile(join(work, 'escaped.txt')), /ENOENT/);
+  await assert.rejects(readFile(join(out, 'renamed.html')), /ENOENT/);
+
+  await writeFile(listPath, JSON.stringify(list));
+  assert.deepEqual(await publisher.exportBuild(1, out), { version: 1, files: 11 });
 });
 
 test('the digest of a build changes with any byte, path, rule, script or setting, and with nothing else', async (t) => {
