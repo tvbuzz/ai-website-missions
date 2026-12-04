@@ -1,0 +1,167 @@
+// The dry run: every call that a publish would make, written out, with no
+// network and no key.
+//
+// It runs the same code as a real publish (client and upload), over a
+// transport that sends nothing: it notes each call and hands back the answer
+// that Cloudflare's pages lead us to expect. It never reads the key's
+// environment variable.
+
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { readBuild } from './build.js';
+import { createCloudflareClient, REAL_API_BASE } from './cloudflare-client.js';
+import { sendBuild } from './upload.js';
+import { openRecord } from './record.js';
+import { scrub, TOKEN_VARIABLE } from './redact.js';
+import { MAX_FILES, runsWorkerFirst } from './cloudflare-rules.js';
+
+const UPLOAD_TOKEN = '<upload token>';
+const COMPLETION_TOKEN = '<completion token>';
+const VERSION_ID = '<id of the new version>';
+
+export async function planPublish({ buildDir, settings, stateDir = null, apiBase = REAL_API_BASE, message = '' }) {
+  const { files, special } = await readBuild(buildDir);
+  const notes = [];
+  const limit = MAX_FILES[settings.plan];
+  if (files.length > limit) notes.push(`The build has ${files.length} files; a ${settings.plan} plan takes ${limit} a version. A real publish would stop here.`);
+
+  // What our record says Cloudflare was sent before, if a record was named.
+  const sentBefore = new Set();
+  let workerKnown = false;
+  let nextNumber = 1;
+  if (stateDir) {
+    const record = openRecord({ stateDir, site: settings.site });
+    const data = await record.read();
+    workerKnown = Boolean(data.worker);
+    nextNumber = (data.versions.at(-1)?.number ?? 0) + 1;
+    for (const version of data.versions.filter((entry) => entry.status === 'uploaded')) {
+      for (const file of (await record.readBuild(version.number)).files) sentBefore.add(file.assetHash);
+    }
+  }
+
+  const calls = [];
+  const transport = async (description) => {
+    calls.push(description);
+    const ok = (result, status = 200) => ({ status, json: { success: true, errors: [], messages: [], result } });
+    switch (description.step) {
+      case 'look up the Worker':
+        return { status: 404, json: { success: false, errors: [], messages: [], result: null } };
+      case 'create the Worker':
+        return ok({ id: '<id of the new Worker>', subdomain: { enabled: settings.workersDev, previews_enabled: settings.previews } });
+      case 'register the file list': {
+        const wanted = [...new Set(files.map((file) => file.assetHash))].filter((hash) => !sentBefore.has(hash));
+        return wanted.length === 0 ? ok({ jwt: COMPLETION_TOKEN, buckets: [] }) : ok({ jwt: UPLOAD_TOKEN, buckets: [wanted] });
+      }
+      case 'upload files':
+        return ok({ jwt: COMPLETION_TOKEN }, 201);
+      case 'create a version':
+        return ok({ id: VERSION_ID, number: null, urls: [] });
+      case 'make a version live':
+        return ok({ id: '<id of the new deployment>' });
+      default:
+        throw new Error(`The dry run has no answer for "${description.step}"`);
+    }
+  };
+
+  const client = createCloudflareClient({ accountId: settings.accountId, apiBase, transport, boundary: () => '----publisher-dry-run' });
+  if (!workerKnown) await client.ensureWorker(settings.workerName, { previews: settings.previews, workersDev: settings.workersDev });
+  const publishCalls = calls.length;
+  const sent = await sendBuild({
+    client,
+    workerName: settings.workerName,
+    shape: {
+      compatibilityDate: settings.compatibilityDate,
+      htmlHandling: settings.htmlHandling,
+      notFoundHandling: settings.notFoundHandling,
+      handlerPaths: settings.worker.paths,
+    },
+    files,
+    special,
+    workerSource: settings.worker.source,
+    readBytes: (file) => readFile(join(buildDir, file.diskPath)),
+    message: message || `Build ${nextNumber}`,
+    tag: `build-${nextNumber}`,
+  });
+  const uploadEnd = calls.length;
+  await client.createDeployment(settings.workerName, { versionId: VERSION_ID, message: `Make live: version ${nextNumber}` });
+
+  if (!workerKnown) {
+    notes.push(
+      stateDir
+        ? 'Our record has no Worker for this site yet, so the Worker is looked up, and created if it is not there. The plan assumes it is not.'
+        : 'No record was named (--state), so this is planned as a first publish: the Worker is looked up, and created if it is not there.',
+    );
+  }
+  notes.push(
+    sent.reused > 0
+      ? `${sent.reused} files went up with an earlier version in our record, so the plan assumes Cloudflare will not ask for them again. It decides that itself when it answers the file list.`
+      : 'Cloudflare decides which files it still needs, and how to group them, when it answers the file list. The plan assumes it asks for all of them, in one group.',
+  );
+
+  if (settings.worker.paths) {
+    const behind = files.filter((file) => runsWorkerFirst(settings.worker.paths, file.path)).map((file) => file.path);
+    notes.push(
+      behind.length === 0
+        ? `The script runs first for ${settings.worker.paths.join(', ')} and for nothing else. No file of the build sits under those paths.`
+        : `The script runs first for ${settings.worker.paths.join(', ')}. These files of the build sit under those paths, so the script answers in their place: ${behind.join(', ')}`,
+    );
+  } else {
+    notes.push('The settings name no handler, so the built-in script goes up: it only hands a request to the files.');
+  }
+
+  return {
+    site: settings.site,
+    workerName: settings.workerName,
+    version: nextNumber,
+    files: files.length,
+    bytes: files.reduce((sum, file) => sum + file.size, 0),
+    filesToSend: sent.sent,
+    calls: calls.map((description, index) => ({
+      number: index + 1,
+      part: index < uploadEnd ? 'publish' : 'make live',
+      setup: index < publishCalls && !workerKnown,
+      step: description.step,
+      method: description.method,
+      url: description.url,
+      authorization: description.token === 'api' ? `Bearer $${TOKEN_VARIABLE}` : `Bearer ${UPLOAD_TOKEN} (from the answer to "register the file list")`,
+      contentType: description.contentType ?? null,
+      bodyBytes: description.body === undefined ? 0 : Buffer.byteLength(description.body),
+      body: description.show ?? null,
+    })),
+    notes,
+  };
+}
+
+const count = (number) => number.toLocaleString('en-US');
+
+export function formatPlan(plan) {
+  const lines = [];
+  lines.push(`Dry run for site "${plan.site}", Worker "${plan.workerName}". Nothing was sent, and no key was read.`);
+  lines.push(`The build: ${count(plan.files)} files, ${count(plan.bytes)} bytes. It would become version ${plan.version}; ${count(plan.filesToSend)} files would be sent.`);
+  lines.push('');
+  let part = null;
+  for (const call of plan.calls) {
+    if (call.part !== part) {
+      part = call.part;
+      lines.push(part === 'publish' ? 'A publish makes these calls. After them the version exists and is not live.' : 'Making that version live is one more call. Taking the site back is the same call with an earlier version\'s id.');
+      lines.push('');
+    }
+    lines.push(`${call.number}. ${call.step}`);
+    lines.push(`   ${call.method} ${call.url}`);
+    lines.push(`   Authorization: ${call.authorization}`);
+    if (call.contentType) lines.push(`   Content-Type: ${call.contentType}`);
+    if (call.bodyBytes) lines.push(`   Body: ${count(call.bodyBytes)} bytes`);
+    if (call.body?.manifest) {
+      lines.push('   {"manifest": {path: {hash, size}}} with:');
+      for (const [path, entry] of Object.entries(call.body.manifest)) lines.push(`     ${entry.hash}  ${String(entry.size).padStart(8)}  ${path}`);
+    } else if (call.body?.files) {
+      lines.push('   One form field per file: the name is the hash, the value the file as base64, the part\'s type the file\'s type:');
+      for (const file of call.body.files) lines.push(`     ${file.field}  ${file.contentType.padEnd(24)}  ${file.path}`);
+    } else if (call.body) {
+      for (const line of JSON.stringify(call.body, null, 2).split('\n')) lines.push(`   ${line}`);
+    }
+    lines.push('');
+  }
+  for (const note of plan.notes) lines.push(`Note: ${note}`);
+  return scrub(lines.join('\n'));
+}

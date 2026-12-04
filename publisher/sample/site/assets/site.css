@@ -1,0 +1,4 @@
+:root { --ink: #1b1f24; --paper: #fbfaf7; --accent: #0b6e4f; }
+body { margin: 0 auto; max-width: 40rem; padding: 1.5rem; font: 1rem/1.6 system-ui, sans-serif; color: var(--ink); background: var(--paper); }
+a { color: var(--accent); }
+header { margin-bottom: 2rem; }
