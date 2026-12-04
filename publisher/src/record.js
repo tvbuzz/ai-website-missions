@@ -68,6 +68,10 @@ export function openRecord({ stateDir, site, clock = () => new Date() }) {
     if (record.format !== RECORD_FORMAT) {
       throw new Error(`Record of "${site}" has format ${record.format}; this code reads ${RECORD_FORMAT}`);
     }
+    // A record copied into another site's folder would bring its Worker along.
+    if (record.site !== site) {
+      throw new Error(`The record in the folder of site "${site}" was written for site "${record.site}". A record is not used under another site id, so nothing was sent.`);
+    }
     return record;
   }
 

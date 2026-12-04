@@ -19,18 +19,19 @@
 // so that a switch whose answer was lost is found again and the record never
 // stays behind what visitors get.
 
-import { mkdir, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, writeFile } from 'node:fs/promises';
 import { dirname, resolve, sep } from 'node:path';
 import { readBuild, buildDigest } from './build.js';
 import { openRecord, sha256Hex } from './record.js';
 import { sendBuild } from './upload.js';
 import { MAX_FILES, SPECIAL_FILES } from './cloudflare-rules.js';
 import { CloudflareError } from './cloudflare-client.js';
+import { scrub } from './redact.js';
 import { assertSameWorker, firstWorker, sameWorkerAgain, certainlyNotDone } from './worker.js';
 
 const VERIFY_AGENT = 'ai-website-publisher/0.1 (checks that a site serves the files of its build)';
 
-export function createPublisher({ settings, stateDir, client, clock = () => new Date(), log = () => {} }) {
+export function createPublisher({ settings, stateDir, client, clock = () => new Date(), log = () => {}, secrets = () => [] }) {
   const record = openRecord({ stateDir, site: settings.site, clock });
   const workerName = settings.workerName;
 
@@ -40,6 +41,15 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
     return version;
   };
   const lastUpload = (version) => version.cloudflare.at(-1) ?? null;
+
+  // For the commands that only read our record: it is read, and held to its
+  // Worker like everywhere else, so that settings which name another Worker
+  // or account get no answer from this site's record.
+  async function readHeld() {
+    const data = await record.read();
+    if (data.worker) assertSameWorker(data.worker, settings);
+    return data;
+  }
 
   function describe(data, version, extra = {}) {
     const upload = lastUpload(version);
@@ -252,7 +262,9 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
         version = {
           number,
           createdAt: record.now(),
-          message: message || `Build ${number}`,
+          // The message is saved and sent, so a key typed into it by mistake
+          // is blanked first.
+          message: scrub(message, secrets()) || `Build ${number}`,
           digest,
           fileCount: files.length,
           bytes: files.reduce((sum, file) => sum + file.size, 0),
@@ -273,7 +285,7 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
   }
 
   async function previewUrl(number) {
-    const data = await record.read();
+    const data = await readHeld();
     const version = findVersion(data, number);
     const upload = lastUpload(version);
     if (!upload) throw new Error(`Version ${number} was saved but never reached Cloudflare; publish it again`);
@@ -385,6 +397,14 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
               'Look with "status", then name the version to go back to.',
           );
         }
+        // A "back" that was cut off and found made, by "status" or by another
+        // command in between, has been done: a second "back", as one runs
+        // after an error, must not undo it and go forward again.
+        const last = data.history.at(-1);
+        if (last?.recovered === true && last.action === 'take-back' && last.to === data.live.number) {
+          log(`The last "back" was cut off, and Cloudflare had made it: version ${last.to} is live. To go on from here, name the version, with "live" or "back --to"`);
+          return alreadyDone(data, { to: last.to, from: last.from, reuploaded: last.reuploaded });
+        }
         // The version that was live just before the one that is live now.
         const arrival = [...data.history].reverse().find((entry) => entry.to === data.live.number && entry.from !== entry.to);
         if (!arrival || arrival.from === null) {
@@ -402,12 +422,12 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
   }
 
   async function listVersions() {
-    const data = await record.read();
+    const data = await readHeld();
     return data.versions.map((version) => describe(data, version));
   }
 
   async function history() {
-    return (await record.read()).history;
+    return (await readHeld()).history;
   }
 
   // Compares our record with what Cloudflare says is deployed. It changes
@@ -444,7 +464,7 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
   // with our copy. "Byte for byte the earlier one" is this returning ok.
   async function verify(number, { baseUrl, fetch: fetcher = globalThis.fetch } = {}) {
     if (!baseUrl) throw new Error('verify needs the address to check, like "https://www.example.com"');
-    const data = await record.read();
+    const data = await readHeld();
     const version = findVersion(data, number);
     const build = await record.readBuild(number);
     const mismatches = [];
@@ -472,7 +492,7 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
   // version's digest first, and every path is held inside the target folder,
   // so a record that was tampered with cannot write elsewhere.
   async function exportBuild(number, targetDir) {
-    const data = await record.read();
+    const data = await readHeld();
     const version = findVersion(data, number);
     const build = await record.readBuild(number);
     const digest = buildDigest({ files: build.files, special: version.special, workerSource: build.worker, shape: version.shape });
@@ -480,6 +500,11 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
       throw new Error(`Our copy of version ${number} no longer matches its digest; the record is damaged and nothing was written`);
     }
     const root = resolve(targetDir);
+    // Into a new or an empty folder only: a link planted in the target could
+    // lead a file out of it.
+    const there = await lstat(root).catch(() => null);
+    if (there && !there.isDirectory()) throw new Error(`"${targetDir}" is not a folder; "export" writes into a new or an empty folder`);
+    if (there && (await readdir(root)).length > 0) throw new Error(`"${targetDir}" is not empty; "export" writes into a new or an empty folder`);
     const inside = (name) => {
       const target = resolve(root, name);
       if (target !== root && !target.startsWith(root + sep)) throw new Error(`"${name}" would be written outside "${targetDir}"; the record is damaged`);

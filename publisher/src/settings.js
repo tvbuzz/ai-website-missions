@@ -20,7 +20,7 @@
 //   notFoundHandling   what an unknown address gets (Cloudflare's names)
 //   plan               "free" or "paid": which file-count limit applies
 
-import { readFile, lstat } from 'node:fs/promises';
+import { readFile, lstat, realpath } from 'node:fs/promises';
 import { dirname, resolve, sep } from 'node:path';
 import { assertNoKeys } from './redact.js';
 import { PASS_THROUGH_SCRIPT } from './upload.js';
@@ -129,6 +129,11 @@ export async function checkSettings(raw, { baseDir = process.cwd(), env = proces
     try {
       const found = await lstat(path);
       if (!found.isFile()) throw new Error('it is a link or a folder, not a regular file');
+      // A folder on the way that is a link, or a second name for a file that
+      // lies elsewhere, would lead out of the settings file's folder.
+      const realBase = await realpath(base);
+      if (!(await realpath(path)).startsWith(realBase + sep)) throw new Error('a folder on its way is a link that leads out of the settings file\'s folder');
+      if (found.nlink > 1) throw new Error('it is a hard link: the same file has another name somewhere');
       if (found.size > MAX_HANDLER_BYTES) throw new Error(`it is ${found.size} bytes; the publisher takes at most ${MAX_HANDLER_BYTES}`);
       source = await readFile(path, 'utf8');
     } catch (error) {

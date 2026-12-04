@@ -3,11 +3,11 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { access, readFile } from 'node:fs/promises';
+import { access, copyFile, readFile, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { join } from 'node:path';
-import { setUp, siteCopy, filesUnder, localOnlyFetch, madeUpKey, SAMPLE_SITE, SAMPLE_SETTINGS, ROOT, DOMAIN } from './helpers.js';
+import { setUp, siteCopy, filesUnder, callLines, localOnlyFetch, madeUpKey, SAMPLE_SITE, SAMPLE_SETTINGS, ROOT, DOMAIN } from './helpers.js';
 import { run } from '../src/cli.js';
 
 async function cli(args, { env = {}, fetch = localOnlyFetch } = {}) {
@@ -164,4 +164,48 @@ test('the installed command runs the dry run as a process of its own', async () 
   assert.equal(stderr, '');
   assert.match(stdout, /^Dry run for site "sample-site", Worker "site-sample-site"\. Nothing was sent, and no key was read\./);
   assert.match(stdout, /6\. make a version live/);
+});
+
+test('the dry run of a later publish plans what a real one does: a switched-on address, an unchanged build, a build saved and not sent', async (t) => {
+  const { publisher, stateDir, work, fake, settings, key, env } = await setUp(t);
+  const numbersAndStates = async (from) => (await from.listVersions()).map((entry) => [entry.version, entry.status]);
+  await publisher.publish(SAMPLE_SITE);
+  const plan = async (folder, settingsFile = SAMPLE_SETTINGS) => JSON.parse((await cli(['dry-run', folder, '--settings', settingsFile, '--state', stateDir, '--json'], { fetch: noNetwork })).out);
+
+  // The same build as the latest version: nothing would be sent, as a real publish says.
+  const same = await plan(SAMPLE_SITE);
+  assert.deepEqual([same.version, same.unchanged, same.calls.length, same.filesToSend], [1, true, 0, 0]);
+  const before = fake.calls.length;
+  assert.equal((await publisher.publish(SAMPLE_SITE)).unchanged, true);
+  assert.equal(fake.calls.length, before);
+  assert.match((await cli(['dry-run', SAMPLE_SITE, '--settings', SAMPLE_SETTINGS, '--state', stateDir], { fetch: noNetwork })).out, /It is the same as version 1; nothing would be sent\./);
+
+  // The settings newly ask for the workers.dev address: the real publish
+  // switches it on, so the plan shows that call.
+  const raw = JSON.parse(await readFile(SAMPLE_SETTINGS, 'utf8'));
+  await copyFile(join(ROOT, 'sample/lead-form.js'), join(work, 'lead-form.js'));
+  await writeFile(join(work, 'with-address.json'), JSON.stringify({ ...raw, workersDev: true }));
+  const changed = await siteCopy(work, 'second', { 'index.html': 'second\n' });
+  const withAddress = await plan(changed, join(work, 'with-address.json'));
+  assert.deepEqual(withAddress.calls.map((call) => call.step), ['look up the Worker', "set the Worker's addresses", 'register the file list', 'upload files', 'create a version', 'make a version live']);
+  const mark = fake.calls.length;
+  const real = await run(['publish', changed, '--settings', join(work, 'with-address.json'), '--state', stateDir, '--api-base', fake.apiBase], { env: { CLOUDFLARE_API_TOKEN: key }, fetch: localOnlyFetch, out: () => {}, err: () => {} });
+  assert.equal(real, 0);
+  assert.deepEqual(callLines(fake, mark).slice(0, 2), [`GET /workers/${settings.workerName} 200`, `POST /scripts/${settings.workerName}/subdomain 200`]);
+  assert.equal(fake.inspect(settings.workerName).subdomainEnabled, true);
+
+  // A third build that was saved and never sent, since the key was missing:
+  // the plan takes it up under its own number, as the real publish then does.
+  const third = await siteCopy(work, 'third', { 'index.html': 'third\n' });
+  const noKey = await run(['publish', third, '--settings', join(work, 'with-address.json'), '--state', stateDir, '--api-base', fake.apiBase], { env: {}, fetch: localOnlyFetch, out: () => {}, err: () => {} });
+  assert.equal(noKey, 1);
+  const waiting = await numbersAndStates(publisher);
+  assert.deepEqual(waiting, [[1, 'uploaded'], [2, 'uploaded']], 'the command line saves nothing without a key');
+  env.CLOUDFLARE_API_TOKEN = '';
+  await assert.rejects(publisher.publish(third), /is not set, so nothing was sent/);
+  env.CLOUDFLARE_API_TOKEN = key;
+  assert.deepEqual(await numbersAndStates(publisher), [[1, 'uploaded'], [2, 'uploaded'], [3, 'saved']]);
+  const resumed = await plan(third, join(work, 'with-address.json'));
+  assert.deepEqual([resumed.version, resumed.unchanged ?? false], [3, false]);
+  assert.equal((await publisher.publish(third)).version, 3);
 });

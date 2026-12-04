@@ -300,3 +300,37 @@ test('a lock left by a killed run says who held it and how to clear it', async (
   await writeFile(join(lock, 'holder.json'), JSON.stringify({ pid: 1, host: 'another-machine', since: '2026-12-04T10:00:00.000Z' }));
   await assert.rejects(publisher.makeLive(1), /process 1 on "another-machine".*If no run is in progress, that run was cut off\./);
 });
+
+// ---- "back" made, its answer lost, and another command in between ----------
+
+for (const [between, act] of [
+  ['"status"', (made) => made.publisher.status()],
+  ['a publish', async (made) => made.publisher.publish(await siteCopy(made.work, 'third', { 'index.html': 'third\n' }))],
+]) {
+  test(`"back" made and its answer lost, then ${between}, then "back" again: the site stays back, and does not go forward`, async (t) => {
+    const made = await twoLive(t);
+    const { publisher, fake, settings, one, logs } = made;
+    await assert.rejects(made.connect({ fetch: cutAt(4, 'after').fetch }).takeBack(), /Could not reach Cloudflare for "make a version live"/);
+    assert.equal(fake.inspect(settings.workerName).liveVersionId, one.cloudflareVersionId, 'visitors get version 1');
+    // The lock's own message says to run "status" first; it settles the record.
+    await act(made);
+    assert.equal((await recordOf(made)).live.number, 1);
+    assert.equal((await recordOf(made)).pending, undefined);
+
+    // The person runs "back" again, as one does after an error.
+    const deployments = fake.inspect(settings.workerName).deployments.length;
+    const again = await publisher.takeBack();
+    assert.deepEqual([again.version, again.from, again.live, again.alreadyDone], [1, 2, true, true]);
+    assert.equal(fake.inspect(settings.workerName).deployments.length, deployments, 'nothing was switched');
+    assert.equal(fake.inspect(settings.workerName).liveVersionId, one.cloudflareVersionId);
+    assert.ok(logs.some((line) => /The last "back" was cut off, and Cloudflare had made it: version 1 is live\. To go on from here, name the version/.test(line)));
+    // And again: still there.
+    assert.equal((await publisher.takeBack()).alreadyDone, true);
+    assert.equal(fake.inspect(settings.workerName).liveVersionId, one.cloudflareVersionId);
+    // Named, the way forward is open, and "back" then means what it always does.
+    assert.equal((await publisher.makeLive(2)).live, true);
+    const back = await publisher.takeBack();
+    assert.deepEqual([back.version, back.from, back.alreadyDone ?? false], [1, 2, false]);
+    assert.equal((await publisher.status()).inStep, true);
+  });
+}

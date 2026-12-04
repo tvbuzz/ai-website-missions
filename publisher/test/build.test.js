@@ -124,6 +124,14 @@ test('the script of a site is one regular file in the settings file\'s own folde
   await assert.rejects(check(join(dir, 'outside.js')), /must be a file in the settings file's own folder/);
   await assert.rejects(check('./linked.js'), /could not read the handler "\.\/linked\.js": it is a link or a folder, not a regular file/);
   await assert.rejects(check('.'), /must be a file in the settings file's own folder/);
+  // A folder inside that is a link to one outside, and a second name for an
+  // outside file: both would lead out, and both are refused.
+  await mkdir(join(dir, 'elsewhere'));
+  await writeFile(join(dir, 'elsewhere/private.js'), 'export default {};\n');
+  await symlink(join(dir, 'elsewhere'), join(dir, 'site/sub'));
+  await link(join(dir, 'outside.js'), join(dir, 'site/hard.js'));
+  await assert.rejects(check('sub/private.js'), /could not read the handler "sub\/private\.js": a folder on its way is a link that leads out of the settings file's folder/);
+  await assert.rejects(check('./hard.js'), /could not read the handler "\.\/hard\.js": it is a hard link: the same file has another name somewhere/);
   assert.equal((await check('./own.js')).worker.source, 'export default {};\n');
   await assert.rejects(checkSettings({ ...raw, adoptWorker: 'yes' }, { baseDir: SAMPLE_DIR, env: {} }), /"adoptWorker" must be true or false/);
   assert.equal((await checkSettings(raw, { baseDir: SAMPLE_DIR, env: {} })).adoptWorker, false, 'adopting is never the default');
@@ -148,6 +156,20 @@ test('a record that was tampered with cannot make "export" write outside its fol
 
   await writeFile(listPath, JSON.stringify(list));
   assert.deepEqual(await publisher.exportBuild(1, out), { version: 1, files: 11 });
+
+  // "export" writes into a new or an empty folder only: a link planted in
+  // the target could lead a file out of it.
+  await assert.rejects(publisher.exportBuild(1, out), /is not empty; "export" writes into a new or an empty folder/);
+  const planted = join(work, 'planted');
+  await mkdir(planted);
+  await writeFile(join(work, 'precious.txt'), 'not to be overwritten\n');
+  await symlink(join(work, 'precious.txt'), join(planted, 'robots.txt'));
+  await assert.rejects(publisher.exportBuild(1, planted), /is not empty/);
+  assert.equal(await readFile(join(work, 'precious.txt'), 'utf8'), 'not to be overwritten\n');
+  await writeFile(join(work, 'a-file'), 'x');
+  await assert.rejects(publisher.exportBuild(1, join(work, 'a-file')), /is not a folder/);
+  await mkdir(join(work, 'empty'));
+  assert.deepEqual(await publisher.exportBuild(1, join(work, 'empty')), { version: 1, files: 11 });
 });
 
 test('the digest of a build changes with any byte, path, rule, script or setting, and with nothing else', async (t) => {

@@ -6,7 +6,7 @@ import { loadSettings } from './settings.js';
 import { planPublish, formatPlan } from './dry-run.js';
 import { connectPublisher } from './index.js';
 import { REAL_API_BASE, keyMayGoTo } from './cloudflare-client.js';
-import { scrub, readKey, TOKEN_VARIABLE } from './redact.js';
+import { scrub, readKey, secretsOf, TOKEN_VARIABLE } from './redact.js';
 
 const HELP = `publisher: puts a built static site on Cloudflare, as a Worker with static files.
 
@@ -180,7 +180,10 @@ export async function run(argv, { env = process.env, out = (text) => process.std
         throw new Error(`Unknown command "${command}"`);
     }
   } catch (error) {
-    err(scrub(`publisher: ${error.message}`, secrets));
+    // A refusal may repeat what was typed, and a key is sometimes typed where
+    // it does not belong. So the variable is looked at here, for blanking
+    // only, whatever the command was.
+    err(scrub(`publisher: ${error.message}`, [...secrets, ...secretsOf(env)]));
     return 1;
   }
 }

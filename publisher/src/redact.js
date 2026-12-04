@@ -48,11 +48,42 @@ function formsOf(secret) {
   return [...forms].filter((form) => form.length >= 6).sort((a, b) => b.length - a.length);
 }
 
+// The variable's value as it stands and as it is used, for blanking. Nothing
+// is checked here: a value that readKey() refuses is blanked all the same.
+export function secretsOf(env) {
+  const raw = env?.[TOKEN_VARIABLE];
+  return typeof raw === 'string' && raw.trim() !== '' ? [raw, raw.trim()] : [];
+}
+
+const literal = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const blank = (text, piece) => text.replace(new RegExp(literal(piece), 'gi'), HIDDEN);
+
+// A key that comes back cut short: any run of PIECE or more of its
+// characters, in a row, is blanked too.
+const PIECE = 16;
+function blankPieces(text, key) {
+  if (key.length <= PIECE) return text;
+  const lower = text.toLowerCase();
+  let seen = false;
+  for (let start = 0; start + PIECE <= key.length && !seen; start += 1) {
+    seen = lower.includes(key.slice(start, start + PIECE).toLowerCase());
+  }
+  if (!seen) return text;
+  let out = text;
+  for (let length = key.length - 1; length >= PIECE; length -= 1) {
+    for (let start = 0; start + length <= key.length; start += 1) out = blank(out, key.slice(start, start + length));
+  }
+  return out;
+}
+
+// Upper and lower case count as the same: an echo in capitals, or with
+// lower-case hexadecimal, is still the key.
 export function scrub(text, secrets = []) {
   let out = String(text);
   for (const secret of secrets) {
     if (typeof secret !== 'string') continue;
-    for (const form of formsOf(secret)) out = out.split(form).join(HIDDEN);
+    for (const form of formsOf(secret)) out = blank(out, form);
+    out = blankPieces(out, secret.trim());
   }
   return out.replace(/(Bearer\s+)(?!\$)[A-Za-z0-9._~+/=-]{6,}/g, `$1${HIDDEN}`);
 }

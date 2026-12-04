@@ -2,6 +2,7 @@
 
 import { createPublisher } from './publisher.js';
 import { createCloudflareClient, createFetchTransport, REAL_API_BASE } from './cloudflare-client.js';
+import { secretsOf } from './redact.js';
 
 export { createPublisher, servedPath } from './publisher.js';
 export { createCloudflareClient, createFetchTransport, CloudflareError, REAL_API_BASE, keyMayGoTo } from './cloudflare-client.js';
@@ -18,5 +19,5 @@ export { TOKEN_VARIABLE } from './redact.js';
 export function connectPublisher({ settings, stateDir, apiBase = REAL_API_BASE, env = process.env, fetch = globalThis.fetch, log, clock, sleep }) {
   const transport = createFetchTransport({ env, fetch, sleep });
   const client = createCloudflareClient({ accountId: settings.accountId, apiBase, transport });
-  return createPublisher({ settings, stateDir, client, log, clock });
+  return createPublisher({ settings, stateDir, client, log, clock, secrets: () => secretsOf(env) });
 }

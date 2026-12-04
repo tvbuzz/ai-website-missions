@@ -20,6 +20,10 @@
 
 import { CloudflareError } from './cloudflare-client.js';
 
+const hasId = (worker) => typeof worker?.id === 'string' && worker.id !== '';
+const noIdMessage = (name) =>
+  `Cloudflare's answer for the Worker "${name}" carries no id. The publisher tells a site's Worker by its id, so it changed nothing.`;
+
 const askedOf = (settings) => ({ previews: settings.previews, workersDev: settings.workersDev });
 
 // The record's Worker against the settings. No call is made.
@@ -60,8 +64,9 @@ export async function firstWorker({ client, settings, earlier = null, beforeCrea
   const existing = await client.getWorker(name);
   if (existing) {
     if (settings.adoptWorker !== true) throw new Error(takenMessage(name, earlier));
+    if (!hasId(existing)) throw new CloudflareError(noIdMessage(name), { step: 'look up the Worker' });
     const now = await client.switchOnAddresses(name, existing, asked);
-    return { created: false, adopted: true, id: existing.id ?? null, previews: now.previews, workersDev: now.workersDev, workersDevUrl: now.workersDevUrl };
+    return { created: false, adopted: true, id: existing.id, previews: now.previews, workersDev: now.workersDev, workersDevUrl: now.workersDevUrl };
   }
   if (settings.adoptWorker === true) {
     throw new Error(
@@ -71,9 +76,15 @@ export async function firstWorker({ client, settings, earlier = null, beforeCrea
   }
   await beforeCreate();
   const made = await client.createWorker(name, asked);
+  if (!hasId(made)) {
+    throw new CloudflareError(
+      `Cloudflare created the Worker "${name}", and its answer carries no id. The publisher tells a site's Worker by its id, so it stopped here: nothing is live, and nothing was sent to the Worker.`,
+      { step: 'create the Worker' },
+    );
+  }
   const now = client.addressesOf(made);
   const workersDev = now.workersDev ?? asked.workersDev;
-  return { created: true, adopted: false, id: made.id ?? null, previews: now.previews ?? asked.previews, workersDev, workersDevUrl: workersDev ? now.url : null };
+  return { created: true, adopted: false, id: made.id, previews: now.previews ?? asked.previews, workersDev, workersDevUrl: workersDev ? now.url : null };
 }
 
 // Every later run that calls Cloudflare. A name is not enough to know a
@@ -92,7 +103,15 @@ export async function sameWorkerAgain({ client, settings, recorded, addresses = 
         'To start again under that name, give the site a new "site" id; its versions are still in this record, and "export" writes one back to a folder.',
     );
   }
-  if (recorded.id && existing.id && recorded.id !== existing.id) {
+  // With no id on either side the question cannot be answered, and the
+  // answer is not taken for a yes.
+  if (!hasId(recorded)) {
+    throw new Error(
+      `The record of site "${settings.site}" holds no id for its Worker "${name}", so the publisher cannot tell whether the Worker of that name is still the same one. Nothing was sent.`,
+    );
+  }
+  if (!hasId(existing)) throw new CloudflareError(noIdMessage(name), { step: 'look up the Worker' });
+  if (recorded.id !== existing.id) {
     throw new Error(
       `A Worker named "${name}" is on the Cloudflare account, but it is not the one this site's record names: its id differs, so it was made anew since. ` +
         'The publisher left it alone, and nothing was changed.',

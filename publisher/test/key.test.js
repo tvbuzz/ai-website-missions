@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { copyFile, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setUp, siteCopy, filesUnder, madeUpKey, localOnlyFetch, sampleSettings, SAMPLE_SITE, SAMPLE_SETTINGS, SAMPLE_DIR, ROOT, DOMAIN } from './helpers.js';
 import { connectPublisher, checkSettings, planPublish, formatPlan, keyMayGoTo, REAL_API_BASE, TOKEN_VARIABLE } from '../src/index.js';
@@ -219,6 +219,64 @@ test('a key echoed back by an answer goes no further: not in an error\'s code, a
   }
   assert.equal(JSON.stringify([one, await publisher.listVersions(), generous.logs]).includes(key), false);
   assert.deepEqual(scrubDeep({ [`a-${key}`]: [key, { b: `x${key}y` }], n: 1, t: true, z: null }, [key]), { 'a-[hidden]': ['[hidden]', { b: 'x[hidden]y' }], n: 1, t: true, z: null });
+});
+
+test('a key that comes back cut short or in capitals is still blanked, and a key typed where it does not belong is not repeated', async (t) => {
+  const { stateDir, key, fake, work } = await setUp(t);
+  const env = { CLOUDFLARE_API_TOKEN: key };
+
+  // Echoed by an answer: all but the last character, the first half, in
+  // capitals, percent-encoded with lower-case hexadecimal.
+  const odd = `${key}/+=`;
+  for (const [secret, form] of [
+    [key, key.slice(0, -1)],
+    [key, key.slice(1)],
+    [key, key.slice(0, Math.ceil(key.length / 2))],
+    [key, key.toUpperCase()],
+    [key, key.toLowerCase()],
+    [odd, encodeURIComponent(odd).toLowerCase()],
+  ]) {
+    const echo = await againstAnswer(() => new Response(JSON.stringify({ success: false, errors: [{ code: 1, message: `seen ${form} here` }] }), { status: 400 }), { CLOUDFLARE_API_TOKEN: secret });
+    const error = await echo.connect(join(stateDir, 'echo')).publish(SAMPLE_SITE).then(() => null, (caught) => caught);
+    assert.match(error.message, /seen \[hidden\] here/, form);
+  }
+  // Fifteen characters of it in a row are let through: a shorter piece
+  // cannot be told from ordinary text.
+  assert.equal(scrub(`a ${key.slice(3, 18)} b`, [key]), `a ${key.slice(3, 18)} b`);
+  assert.equal(scrub(`a ${key.slice(3, 19)} b`, [key]), 'a [hidden] b');
+
+  // Typed on the command line where no key belongs. The refusal repeats what
+  // was typed, and the key is blanked from it, whatever the command.
+  const said = async (args) => {
+    const lines = [];
+    const code = await run(args, { env, fetch: localOnlyFetch, out: (text) => lines.push(text), err: (text) => lines.push(text) });
+    return { code, text: lines.join('\n') };
+  };
+  for (const args of [
+    [key, '--settings', SAMPLE_SETTINGS, '--state', stateDir],
+    ['publish', SAMPLE_SITE, `--token=${key}`, '--settings', SAMPLE_SETTINGS, '--state', stateDir, '--api-base', fake.apiBase],
+    ['dry-run', key, '--settings', SAMPLE_SETTINGS],
+    ['dry-run', SAMPLE_SITE, '--settings', key],
+    ['list', '--settings', SAMPLE_SETTINGS, '--state', stateDir, `--${key}`],
+  ]) {
+    const { code, text } = await said(args);
+    assert.notEqual(code, 0);
+    assert.equal(text.includes(key), false, args.join(' ').replace(key, '<the key>'));
+  }
+
+  // Typed as a publish's message: it is saved and sent, so it is blanked first.
+  await copyFile(join(SAMPLE_DIR, 'lead-form.js'), join(work, 'lead-form.js'));
+  await copyFile(SAMPLE_SETTINGS, join(work, 'site.settings.json'));
+  const state = join(work, 'state-message');
+  const sent = await said(['publish', SAMPLE_SITE, '--message', `first build ${key}`, '--settings', join(work, 'site.settings.json'), '--state', state, '--api-base', fake.apiBase]);
+  assert.equal(sent.code, 0, sent.text);
+  for (const path of await filesUnder(state)) {
+    assert.equal((await readFile(join(state, path))).includes(Buffer.from(key)), false, `the key is not in ${path}`);
+  }
+  assert.match((await said(['list', '--settings', join(work, 'site.settings.json'), '--state', state])).text, /first build \[hidden\]/);
+  const atCloudflare = JSON.stringify(fake.inspect('site-sample-site').versions);
+  assert.match(atCloudflare, /first build \[hidden\]/);
+  assert.equal(atCloudflare.includes(key), false);
 });
 
 test('the module itself sends the key to Cloudflare\'s interface or to this machine, and nowhere else', async (t) => {

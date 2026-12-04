@@ -5,9 +5,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { copyFile, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, cp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { setUp, siteCopy, sampleSettings, callLines, bodyOf, localOnlyFetch, SAMPLE_DIR, SAMPLE_SITE, SAMPLE_SETTINGS, DOMAIN } from './helpers.js';
+import { setUp, siteCopy, sampleSettings, callLines, bodyOf, localOnlyFetch, workerAnswersWithout, SAMPLE_DIR, SAMPLE_SITE, SAMPLE_SETTINGS, DOMAIN } from './helpers.js';
 import { run } from '../src/cli.js';
 
 const TAKEN = /A Worker named "site-sample-site" is already on this Cloudflare account, and this site's record did not create it\. The publisher left it alone, and nothing was changed\./;
@@ -253,4 +253,90 @@ test('a Worker that was deleted and made again under the same name is another Wo
   // Not even "adoptWorker" moves a record that has a Worker to another one.
   await assert.rejects(made.connect({ settings: await sampleSettings({ adoptWorker: true }) }).makeLive(1), /its id differs/);
   assert.equal(fake.inspect(settings.workerName).deployments.length, 0);
+});
+
+test('a Worker is told by its id: with no id in the answer or in the record, nothing is taken for a yes', async (t) => {
+  const made = await setUp(t);
+  const { publisher, fake, settings, stateDir, work } = made;
+  const recordPath = join(stateDir, settings.site, 'record.json');
+  const second = await siteCopy(work, 'second', { 'index.html': 'second\n' });
+
+  // The answer to "create the Worker" carries no id: the run stops, with the
+  // Worker made and empty, and the record does not call it the site's own.
+  const blind = made.connect({ fetch: workerAnswersWithout('id') });
+  await assert.rejects(blind.publish(SAMPLE_SITE), /Cloudflare created the Worker "site-sample-site", and its answer carries no id\. The publisher tells a site's Worker by its id, so it stopped here/);
+  assert.equal(JSON.parse(await readFile(recordPath, 'utf8')).worker, undefined);
+  assert.deepEqual([fake.inspect(settings.workerName).versions.length, fake.inspect(settings.workerName).deployments.length], [0, 0]);
+  // The next run finds a Worker it cannot show to be its own, and stops.
+  await assert.rejects(publisher.publish(SAMPLE_SITE), /this site's record cannot show that it created it: a run at .+ asked Cloudflare to create one and never got the answer/);
+  // Told to adopt it, still with no id in the answer: no.
+  await assert.rejects(made.connect({ fetch: workerAnswersWithout('id'), settings: await sampleSettings({ adoptWorker: true }) }).publish(SAMPLE_SITE), /Cloudflare's answer for the Worker "site-sample-site" carries no id\. The publisher tells a site's Worker by its id, so it changed nothing\./);
+  assert.equal(JSON.parse(await readFile(recordPath, 'utf8')).worker, undefined);
+
+  // With ids, the site adopts its own Worker and goes live.
+  const adopting = made.connect({ settings: await sampleSettings({ adoptWorker: true }) });
+  await adopting.publish(SAMPLE_SITE);
+  made.attachDomain();
+  await adopting.makeLive(1);
+  const before = pictureOf(fake, settings.workerName);
+
+  // A later look-up whose answer has no id is no proof that it is the same.
+  const mark = fake.calls.length;
+  for (const act of [() => blind.publish(second), () => blind.makeLive(1), () => blind.takeBack({ to: 1 }), () => blind.status()]) {
+    await assert.rejects(act(), /carries no id\. The publisher tells a site's Worker by its id, so it changed nothing\./);
+  }
+  assert.deepEqual([...new Set(callLines(fake, mark))], [`GET /workers/${settings.workerName} 200`]);
+
+  // Nor is a record that holds no id: taken out by hand here.
+  const saved = JSON.parse(await readFile(recordPath, 'utf8'));
+  await writeFile(recordPath, JSON.stringify({ ...saved, worker: { ...saved.worker, id: null } }));
+  for (const act of [() => publisher.publish(second), () => publisher.makeLive(1), () => publisher.status()]) {
+    await assert.rejects(act(), /holds no id for its Worker "site-sample-site", so the publisher cannot tell whether the Worker of that name is still the same one\. Nothing was sent\./);
+  }
+  assert.deepEqual(pictureOf(fake, settings.workerName), before);
+});
+
+test('taking a Worker up with an answer that says nothing of its addresses stops, when an address is asked for', async (t) => {
+  const made = await setUp(t, { settings: { adoptWorker: true } });
+  const { fake, settings, stateDir } = made;
+  fake.addWorker(settings.workerName, { previewsEnabled: false });
+  const blind = made.connect({ fetch: workerAnswersWithout('subdomain') });
+  await assert.rejects(blind.publish(SAMPLE_SITE), /does not say whether its two addresses are on or off, so the publisher changed nothing/);
+  assert.equal(callLines(fake).some((line) => line.includes('/subdomain')), false);
+  assert.equal(fake.inspect(settings.workerName).previewsEnabled, false);
+  assert.equal(JSON.parse(await readFile(join(stateDir, settings.site, 'record.json'), 'utf8')).worker, undefined, 'and the record does not call it the site\'s own');
+});
+
+test('a record copied into another site\'s folder does not bring its Worker along', async (t) => {
+  const made = await setUp(t);
+  const { publisher, fake, settings, stateDir, work } = made;
+  await publisher.publish(SAMPLE_SITE);
+  made.attachDomain();
+  await publisher.makeLive(1);
+  const before = pictureOf(fake, settings.workerName);
+  // Site B: another site id, the same Worker name, and A's record folder copied in as its own.
+  await cp(join(stateDir, settings.site), join(work, 'state-b', 'site-b'), { recursive: true });
+  const b = made.connect({ settings: await sampleSettings({ site: 'site-b', workerName: settings.workerName }), stateDir: join(work, 'state-b') });
+  const mark = fake.calls.length;
+  const words = /The record in the folder of site "site-b" was written for site "sample-site"\. A record is not used under another site id, so nothing was sent\./;
+  const bBuild = await siteCopy(work, 'b-build', { 'index.html': 'THIS IS SITE B\n' });
+  for (const act of [() => b.publish(bBuild), () => b.makeLive(1), () => b.takeBack({ to: 1 }), () => b.status(), () => b.listVersions(), () => b.exportBuild(1, join(work, 'b-out'))]) {
+    await assert.rejects(Promise.resolve().then(act), words);
+  }
+  assert.equal(fake.calls.length, mark, 'not one call was made');
+  assert.deepEqual(pictureOf(fake, settings.workerName), before);
+});
+
+test('the commands that only read the record are held to its Worker too', async (t) => {
+  const made = await setUp(t);
+  const { publisher, work } = made;
+  await publisher.publish(SAMPLE_SITE);
+  const other = made.connect({ settings: await sampleSettings({ workerName: 'another-worker' }) });
+  const words = /The publisher does not move a record to another Worker/;
+  await assert.rejects(other.listVersions(), words);
+  await assert.rejects(other.history(), words);
+  await assert.rejects(other.previewUrl(1), words);
+  await assert.rejects(other.exportBuild(1, join(work, 'out')), words);
+  await assert.rejects(other.verify(1, { baseUrl: DOMAIN, fetch: made.fake.siteFetch }), words);
+  assert.equal((await publisher.listVersions()).length, 1);
 });

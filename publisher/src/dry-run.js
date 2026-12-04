@@ -8,7 +8,7 @@
 
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { readBuild } from './build.js';
+import { readBuild, buildDigest } from './build.js';
 import { createCloudflareClient, REAL_API_BASE } from './cloudflare-client.js';
 import { sendBuild } from './upload.js';
 import { openRecord } from './record.js';
@@ -30,6 +30,7 @@ export async function planPublish({ buildDir, settings, stateDir = null, apiBase
   const sentBefore = new Set();
   let workerKnown = false;
   let recorded = null;
+  let unchanged = null;
   let nextNumber = 1;
   if (stateDir) {
     const record = openRecord({ stateDir, site: settings.site });
@@ -38,7 +39,19 @@ export async function planPublish({ buildDir, settings, stateDir = null, apiBase
     if (data.worker) assertSameWorker(data.worker, settings);
     workerKnown = Boolean(data.worker);
     recorded = data.worker ?? null;
-    nextNumber = (data.versions.at(-1)?.number ?? 0) + 1;
+    // As a real publish decides it: the same build as the latest version
+    // sends nothing if that one went up, and is taken up under its own number
+    // if it was saved and never sent.
+    const latest = data.versions.at(-1);
+    const shape = {
+      compatibilityDate: settings.compatibilityDate,
+      htmlHandling: settings.htmlHandling,
+      notFoundHandling: settings.notFoundHandling,
+      handlerPaths: settings.worker.paths ? [...settings.worker.paths] : null,
+    };
+    const same = latest && latest.digest === buildDigest({ files, special, workerSource: settings.worker.source, shape });
+    if (same && latest.status === 'uploaded') unchanged = latest.number;
+    nextNumber = same ? latest.number : (latest?.number ?? 0) + 1;
     for (const version of data.versions.filter((entry) => entry.status === 'uploaded')) {
       for (const file of (await record.readBuild(version.number)).files) sentBefore.add(file.assetHash);
     }
@@ -54,7 +67,8 @@ export async function planPublish({ buildDir, settings, stateDir = null, apiBase
         // that name, or, when the settings say to adopt one, a Worker that is
         // there with both of its addresses off.
         // For a site whose record names its Worker: that Worker, as recorded.
-        if (recorded) return ok({ id: recorded.id ?? '<id of the Worker>', subdomain: { enabled: settings.workersDev, previews_enabled: settings.previews } });
+        // Its addresses stand as the record last noted them.
+        if (recorded) return ok({ id: recorded.id, subdomain: { enabled: recorded.workersDev === true, previews_enabled: recorded.previews === true } });
         return settings.adoptWorker
           ? ok({ id: '<id of the Worker>', subdomain: { enabled: false, previews_enabled: false } })
           : { status: 404, json: { success: false, errors: [], messages: [], result: null } };
@@ -78,8 +92,24 @@ export async function planPublish({ buildDir, settings, stateDir = null, apiBase
   };
 
   const client = createCloudflareClient({ accountId: settings.accountId, apiBase, transport, boundary: () => '----publisher-dry-run' });
-  if (workerKnown) await sameWorkerAgain({ client, settings, recorded });
-  else await firstWorker({ client, settings });
+  if (unchanged !== null) {
+    return {
+      site: settings.site,
+      workerName: settings.workerName,
+      version: unchanged,
+      unchanged: true,
+      files: files.length,
+      bytes: files.reduce((sum, file) => sum + file.size, 0),
+      filesToSend: 0,
+      calls: [],
+      notes: [`This build is the same as version ${unchanged}, which our record says went up. A real publish sends nothing.`],
+    };
+  }
+  if (workerKnown) {
+    // As a real publish: an address the settings newly ask for is switched on.
+    const addresses = !(recorded.asked?.previews === settings.previews && recorded.asked?.workersDev === settings.workersDev);
+    await sameWorkerAgain({ client, settings, recorded, addresses });
+  } else await firstWorker({ client, settings });
   const publishCalls = calls.length;
   const sent = await sendBuild({
     client,
@@ -158,13 +188,19 @@ const count = (number) => number.toLocaleString('en-US');
 export function formatPlan(plan) {
   const lines = [];
   lines.push(`Dry run for site "${plan.site}", Worker "${plan.workerName}". Nothing was sent, and no key was read.`);
+  if (plan.unchanged) {
+    lines.push(`The build: ${count(plan.files)} files, ${count(plan.bytes)} bytes. It is the same as version ${plan.version}; nothing would be sent.`);
+    lines.push('');
+    for (const note of plan.notes) lines.push(note);
+    return lines.join('\n');
+  }
   lines.push(`The build: ${count(plan.files)} files, ${count(plan.bytes)} bytes. It would become version ${plan.version}; ${count(plan.filesToSend)} files would be sent.`);
   lines.push('');
   let part = null;
   for (const call of plan.calls) {
     if (call.part !== part) {
       part = call.part;
-      lines.push(part === 'publish' ? 'A publish makes these calls. After them the version exists and is not live.' : 'Making that version live is one more call. Taking the site back is the same call with an earlier version\'s id.');
+      lines.push(part === 'publish' ? 'A publish makes these calls. After them the version exists and is not live.' : 'Making that version live is one more call that changes something, after a look at the Worker and at the version. Taking the site back is the same call with an earlier version\'s id.');
       lines.push('');
     }
     lines.push(`${call.number}. ${call.step}`);

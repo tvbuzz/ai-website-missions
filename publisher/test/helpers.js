@@ -163,3 +163,18 @@ export async function photograph(fake, base, dir, htmlHandling, { disk = false }
   }
   return picture;
 }
+
+// A connection on which Cloudflare's answers about a Worker itself (looked up
+// or created, not its versions) come without one field: "id" or "subdomain".
+// For the cases where the real answer may be shaped otherwise than the pages
+// say.
+export function workerAnswersWithout(field) {
+  return async (input, init) => {
+    const response = await localOnlyFetch(input, init);
+    const { pathname } = new URL(typeof input === 'string' ? input : input.url);
+    if (!/\/workers\/workers(\/[^/]+)?$/.test(pathname) || !response.ok) return response;
+    const body = await response.json();
+    if (body.result) delete body.result[field];
+    return new Response(JSON.stringify(body), { status: response.status, headers: { 'content-type': 'application/json' } });
+  };
+}

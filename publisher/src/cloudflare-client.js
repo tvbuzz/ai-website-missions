@@ -149,7 +149,6 @@ export function createCloudflareClient({ accountId, apiBase = REAL_API_BASE, tra
     // guess could switch a live address off.
     async switchOnAddresses(name, found, { previews, workersDev }) {
       const now = client.addressesOf(found);
-      if (!now.hasSubdomain) return { previews: false, workersDev: false, workersDevUrl: null, changed: false };
       const needs = (previews && now.previews !== true) || (workersDev && now.workersDev !== true);
       if (!needs) {
         return { previews: now.previews === true, workersDev: now.workersDev === true, workersDevUrl: now.workersDev === true ? now.url : null, changed: false };
