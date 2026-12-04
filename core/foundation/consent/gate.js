@@ -1,0 +1,70 @@
+// The consent gate: one small decision about whether any tracking tag may load.
+// The two functions below are pure, tested in Node, and written into the page's
+// script as they stand, so what is tested is what runs.
+
+export function inEurope(timeZone) {
+  // No zone, or one that names no place (UTC, Etc/..., GMT): unknown, so ask.
+  if (!timeZone || !/^[A-Z][A-Za-z]+\/./.test(timeZone) || /^Etc\//.test(timeZone)) return true;
+  // Europe, and the parts of European countries that lie elsewhere and keep the same law.
+  return /^(Europe\/|Atlantic\/(Reykjavik|Canary|Madeira|Azores|Faroe)|Arctic\/Longyearbyen|Asia\/(Nicosia|Famagusta)|Africa\/Ceuta|Indian\/(Reunion|Mayotte)|America\/(Guadeloupe|Martinique|Cayenne|Marigot))/.test(timeZone);
+}
+
+// Returns 'load', 'ask' or 'blocked'.
+export function decide({ mode, europe, gpc, stored }) {
+  if (stored === 'yes') return 'load';
+  if (stored === 'no') return 'blocked';
+  if (gpc) return 'blocked'; // Global Privacy Control is a "no" the visitor already gave
+  if (mode === 'ask_everyone' || europe) return 'ask';
+  return 'load';
+}
+
+export function gateScript() {
+  return `// Consent gate. Built from core/foundation/consent/gate.js.
+(() => {
+  ${inEurope.toString()}
+  ${decide.toString()}
+  const config = JSON.parse(document.getElementById('consent-config').textContent);
+  const KEY = 'consent';
+  const read = () => { try { return localStorage.getItem(KEY); } catch { return null; } };
+  const write = (v) => { try { localStorage.setItem(KEY, v); } catch { /* the choice lasts for this page only */ } };
+  const load = () => {
+    for (const tag of config.tags) {
+      if (document.querySelector('script[data-tag="' + tag.id + '"]')) continue;
+      const s = document.createElement('script');
+      s.src = tag.src; s.async = true; s.dataset.tag = tag.id;
+      document.head.append(s);
+    }
+  };
+  let panel;
+  const close = () => { if (panel) { panel.remove(); panel = null; } };
+  const ask = () => {
+    if (panel) return;
+    panel = document.createElement('div');
+    panel.className = 'consent';
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-label', config.words.title);
+    const p = document.createElement('p');
+    p.textContent = config.words.text + ' ';
+    const more = document.createElement('a');
+    more.href = config.privacy; more.textContent = config.words.more;
+    p.append(more);
+    const yes = document.createElement('button');
+    yes.type = 'button'; yes.className = 'btn'; yes.textContent = config.words.accept; yes.dataset.consent = 'yes';
+    const no = document.createElement('button');
+    no.type = 'button'; no.className = 'btn btn--ghost'; no.textContent = config.words.decline; no.dataset.consent = 'no';
+    yes.addEventListener('click', () => { write('yes'); close(); load(); });
+    no.addEventListener('click', () => { write('no'); close(); });
+    panel.append(p, yes, no);
+    document.body.append(panel);
+  };
+  let zone;
+  try { zone = Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { zone = ''; }
+  const verdict = decide({ mode: config.mode, europe: inEurope(zone), gpc: navigator.globalPrivacyControl === true, stored: read() });
+  if (verdict === 'load') load();
+  if (verdict === 'ask') ask();
+  document.addEventListener('click', (event) => {
+    if (event.target.closest('[data-privacy-choices]')) { event.preventDefault(); ask(); }
+  });
+})();
+`;
+}

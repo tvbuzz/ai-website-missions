@@ -1,0 +1,1055 @@
+{
+  "schema_version": "1.0",
+  "brief_id": "sample-larkfield",
+  "kind": "merged",
+  "status": "approved",
+  "provenance": {
+    "method": "merged_by_system",
+    "created_at": "2026-12-04",
+    "test_data": true,
+    "note": "A fictional company, invented to exercise the generator. No client supplied any of this.",
+    "simulated_parts": [
+      "/company",
+      "/stakeholders",
+      "/audience",
+      "/offers",
+      "/proof",
+      "/references",
+      "/taste",
+      "/conflicts",
+      "/directions",
+      "/approval"
+    ]
+  },
+  "company": {
+    "name": "Larkfield Energy Audits",
+    "legal_name": "Larkfield Energy Audits Ltd",
+    "sector": "Building energy surveys",
+    "one_liner": "Independent energy audits and retrofit plans for small commercial buildings.",
+    "description": "Larkfield surveys offices, workshops, shops and small industrial units, shows where the energy goes, and writes a costed plan to cut it. The firm sells no equipment and takes no commission from installers.",
+    "based_in": "Leeds, United Kingdom",
+    "since": "2012"
+  },
+  "stakeholders": [
+    {
+      "id": "s1",
+      "role": "Managing director",
+      "lens": "commercial",
+      "is_decider": true,
+      "simulated": true
+    },
+    {
+      "id": "s2",
+      "role": "Lead energy assessor",
+      "lens": "subject_expert",
+      "simulated": true
+    },
+    {
+      "id": "s3",
+      "role": "Office and marketing manager",
+      "lens": "brand",
+      "simulated": true
+    }
+  ],
+  "audience": [
+    {
+      "id": "a1",
+      "label": "Owners and facilities managers of small commercial buildings",
+      "primary": true,
+      "who": "People who run one to five buildings and pay the energy bills themselves.",
+      "wants": "To know which changes pay back, in what order, and what they will cost.",
+      "worries": "Being sold equipment they do not need.",
+      "knows_the_field": 2
+    },
+    {
+      "id": "a2",
+      "label": "Landlords of let commercial property",
+      "wants": "To know what a building needs before it can be let again.",
+      "knows_the_field": 3
+    }
+  ],
+  "goals": {
+    "primary_action": {
+      "type": "book_call",
+      "label": "Book a survey call"
+    },
+    "secondary_actions": [
+      {
+        "type": "download",
+        "label": "Get the audit checklist"
+      },
+      {
+        "type": "subscribe",
+        "label": "Get the monthly briefing"
+      }
+    ],
+    "success_measure": "Survey calls booked per month."
+  },
+  "offers": [
+    {
+      "id": "energy-audit",
+      "name": "Energy audit",
+      "one_liner": "A survey of your building and a year of its meter data, turned into a ranked list of what to fix.",
+      "for_audience": [
+        "a1",
+        "a2"
+      ],
+      "priority": 1
+    },
+    {
+      "id": "retrofit-plan",
+      "name": "Retrofit plan",
+      "one_liner": "A costed, phased plan for insulation, heating and controls, written so a contractor can price it.",
+      "for_audience": [
+        "a1"
+      ],
+      "priority": 2
+    },
+    {
+      "id": "certificates",
+      "name": "Certificates and reports",
+      "one_liner": "Energy performance certificates and the reports a landlord or lender asks for, with the reasoning shown.",
+      "for_audience": [
+        "a2"
+      ],
+      "priority": 3
+    }
+  ],
+  "proof": [
+    {
+      "id": "p1",
+      "type": "years_in_business",
+      "text": "Surveying commercial buildings since 2012",
+      "may_show": "yes"
+    },
+    {
+      "id": "p2",
+      "type": "certification",
+      "text": "Accredited non-domestic energy assessors",
+      "may_show": "yes"
+    },
+    {
+      "id": "p3",
+      "type": "statistic",
+      "text": "Across our retrofit plans, the first phase alone has cut metered energy use by about a fifth.",
+      "may_show": "yes",
+      "note": "Invented for the sample."
+    },
+    {
+      "id": "p4",
+      "type": "testimonial",
+      "text": "The audit paid for itself in the first winter, and for once nobody tried to sell us a boiler.",
+      "may_show": "yes",
+      "note": "Operations manager, a forty-unit business park"
+    },
+    {
+      "id": "p5",
+      "type": "client_name",
+      "text": "Calder Mills Business Park",
+      "may_show": "no",
+      "note": "The client has not agreed to be named."
+    },
+    {
+      "id": "p6",
+      "type": "award",
+      "text": "Independent: we sell no equipment",
+      "may_show": "yes"
+    }
+  ],
+  "references": {
+    "liked": [
+      {
+        "url": "https://example.com/engineering-consultancy",
+        "name": "An engineering consultancy",
+        "by": "s1",
+        "because": [
+          {
+            "aspect": "layout",
+            "note": "Leads with figures, not photographs."
+          },
+          {
+            "aspect": "words",
+            "note": "Says what you get and what it costs to find out."
+          }
+        ],
+        "not_this": "Its long menus.",
+        "strength": 3,
+        "implies": [
+          {
+            "setting": "/taste/layout/hero",
+            "value": "data_led",
+            "confirmed": true
+          }
+        ]
+      },
+      {
+        "url": "https://example.org/building-surveyor",
+        "name": "A building surveyor",
+        "by": "s3",
+        "because": [
+          {
+            "aspect": "imagery",
+            "note": "Real buildings, photographed plainly."
+          },
+          {
+            "aspect": "overall_feel",
+            "note": "Calm, a bit like a good trade journal."
+          }
+        ],
+        "strength": 2,
+        "implies": [
+          {
+            "setting": "/taste/layout/hero",
+            "value": "split_media",
+            "confirmed": true
+          }
+        ]
+      }
+    ],
+    "disliked": [
+      {
+        "url": "https://example.net/green-tech-startup",
+        "name": "A green-technology start-up",
+        "by": "s2",
+        "because": [
+          {
+            "aspect": "words",
+            "note": "All promise, no numbers."
+          },
+          {
+            "aspect": "motion",
+            "note": "Everything slides and fades."
+          }
+        ],
+        "strength": 3
+      }
+    ],
+    "current_site": {
+      "keep": [
+        "The plain explanation of what a survey involves"
+      ],
+      "lose": [
+        "The stock photographs",
+        "The pop-up"
+      ]
+    }
+  },
+  "taste": {
+    "tone": {
+      "formality": {
+        "value": 3,
+        "state": "agreed",
+        "locked": false,
+        "confidence": "high",
+        "by": [
+          "s1",
+          "s2",
+          "s3"
+        ]
+      },
+      "technicality": {
+        "value": 2,
+        "state": "settled",
+        "locked": true,
+        "confidence": "high",
+        "by": [
+          "s1",
+          "s2",
+          "s3"
+        ],
+        "conflict": "c2",
+        "evidence": [
+          "/audience/0/knows_the_field"
+        ]
+      },
+      "assertiveness": {
+        "value": 3,
+        "state": "agreed",
+        "locked": false,
+        "confidence": "medium",
+        "by": [
+          "s1",
+          "s2",
+          "s3"
+        ]
+      },
+      "warmth": {
+        "value": 4,
+        "state": "agreed",
+        "locked": false,
+        "confidence": "high",
+        "by": [
+          "s1",
+          "s2",
+          "s3"
+        ]
+      },
+      "person": {
+        "value": "we_you",
+        "state": "agreed",
+        "locked": true,
+        "confidence": "high",
+        "by": [
+          "s1",
+          "s2",
+          "s3"
+        ]
+      }
+    },
+    "density": {
+      "value": "balanced",
+      "state": "agreed",
+      "locked": false,
+      "confidence": "medium",
+      "by": [
+        "s1",
+        "s2",
+        "s3"
+      ]
+    },
+    "colour": {
+      "scheme": {
+        "value": "mixed",
+        "state": "varies_by_direction",
+        "locked": false,
+        "confidence": "medium",
+        "by": [
+          "s1",
+          "s2",
+          "s3"
+        ]
+      },
+      "palette": {
+        "value": {
+          "background": "#FBFAF6",
+          "surface": "#F1EFE7",
+          "ink": "#17201B",
+          "muted": "#56635B",
+          "primary": "#1F6B4F",
+          "on_primary": "#FFFFFF",
+          "accent": "#A8501A",
+          "line": "#D9D5C8"
+        },
+        "state": "adopted",
+        "locked": false,
+        "confidence": "high",
+        "by": [
+          "s1",
+          "s2",
+          "s3"
+        ]
+      },
+      "saturation": {
+        "value": "moderate",
+        "state": "agreed",
+        "locked": false,
+        "confidence": "high",
+        "by": [
+          "s1",
+          "s2",
+          "s3"
+        ]
+      },
+      "contrast": {
+        "value": "standard",
+        "state": "agreed",
+        "locked": true,
+        "confidence": "high",
+        "by": [
+          "s1",
+          "s2",
+          "s3"
+        ]
+      },
+      "brand_colours": {
+        "value": {
+          "policy": "evolve",
+          "colours": [
+            "#1F6B4F"
+          ]
+        },
+        "state": "stated",
+        "locked": false,
+        "confidence": "high",
+        "by": [
+          "s3"
+        ]
+      }
+    },
+    "type": {
+      "heading_class": {
+        "value": "serif_modern",
+        "state": "varies_by_direction",
+        "locked": false,
+        "confidence": "medium",
+        "by": [
+          "s1",
+          "s2",
+          "s3"
+        ]
+      },
+      "body_class": {
+        "value": "sans_humanist",
+        "state": "agreed",
+        "locked": false,
+        "confidence": "high",
+        "by": [
+          "s1",
+          "s2",
+          "s3"
+        ]
+      },
+      "scale_ratio": {
+        "value": 1.25,
+        "state": "agreed",
+        "locked": false,
+        "confidence": "high",
+        "by": [
+          "s1",
+          "s2",
+          "s3"
+        ]
+      },
+      "heading_weight": {
+        "value": 600,
+        "state": "agreed",
+        "locked": false,
+        "confidence": "high",
+        "by": [
+          "s1",
+          "s2",
+          "s3"
+        ]
+      },
+      "heading_case": {
+        "value": "sentence",
+        "state": "agreed",
+        "locked": true,
+        "confidence": "high",
+        "by": [
+          "s1",
+          "s2",
+          "s3"
+        ]
+      }
+    },
+    "layout": {
+      "hero": {
+        "value": "data_led",
+        "state": "varies_by_direction",
+        "locked": false,
+        "confidence": "low",
+        "by": [
+          "s1",
+          "s2",
+          "s3"
+        ],
+        "conflict": "c1"
+      },
+      "grid": {
+        "value": "cards",
+        "state": "varies_by_direction",
+        "locked": false,
+        "confidence": "medium",
+        "by": [
+          "s1",
+          "s2",
+          "s3"
+        ]
+      },
+      "width": {
+        "value": "standard",
+        "state": "agreed",
+        "locked": true,
+        "confidence": "high",
+        "by": [
+          "s1",
+          "s2",
+          "s3"
+        ]
+      },
+      "align": {
+        "value": "left",
+        "state": "agreed",
+        "locked": false,
+        "confidence": "high",
+        "by": [
+          "s1",
+          "s2",
+          "s3"
+        ]
+      },
+      "nav": {
+        "value": "full",
+        "state": "agreed",
+        "locked": false,
+        "confidence": "high",
+        "by": [
+          "s1",
+          "s2",
+          "s3"
+        ]
+      }
+    },
+    "shape": {
+      "radius": {
+        "value": "medium",
+        "state": "agreed",
+        "locked": false,
+        "confidence": "high",
+        "by": [
+          "s1",
+          "s2",
+          "s3"
+        ]
+      },
+      "border": {
+        "value": "hairline",
+        "state": "agreed",
+        "locked": false,
+        "confidence": "high",
+        "by": [
+          "s1",
+          "s2",
+          "s3"
+        ]
+      },
+      "shadow": {
+        "value": "soft",
+        "state": "agreed",
+        "locked": false,
+        "confidence": "high",
+        "by": [
+          "s1",
+          "s2",
+          "s3"
+        ]
+      }
+    },
+    "imagery": {
+      "kind": {
+        "value": [
+          "diagram",
+          "photo_places_things"
+        ],
+        "state": "varies_by_direction",
+        "locked": false,
+        "confidence": "medium",
+        "by": [
+          "s1",
+          "s2",
+          "s3"
+        ]
+      },
+      "amount": {
+        "value": "sparse",
+        "state": "agreed",
+        "locked": false,
+        "confidence": "high",
+        "by": [
+          "s1",
+          "s2",
+          "s3"
+        ]
+      },
+      "treatment": {
+        "value": "full_colour",
+        "state": "agreed",
+        "locked": false,
+        "confidence": "high",
+        "by": [
+          "s1",
+          "s2",
+          "s3"
+        ]
+      },
+      "avoid": {
+        "value": [
+          "handshakes",
+          "lightbulbs with leaves"
+        ],
+        "state": "stated",
+        "locked": false,
+        "confidence": "high",
+        "by": [
+          "s2"
+        ]
+      }
+    },
+    "motion": {
+      "value": "subtle",
+      "state": "agreed",
+      "locked": false,
+      "confidence": "high",
+      "by": [
+        "s1",
+        "s2",
+        "s3"
+      ],
+      "evidence": [
+        "https://example.net/green-tech-startup"
+      ]
+    }
+  },
+  "must_haves": [
+    {
+      "id": "m1",
+      "text": "A way to book a survey call on every page",
+      "by": [
+        "s1"
+      ],
+      "kind": "feature",
+      "non_negotiable": true,
+      "check": {
+        "type": "element_present",
+        "target": "header a.btn[href=\"/contact/\"]"
+      }
+    },
+    {
+      "id": "m2",
+      "text": "Show how a survey works, step by step",
+      "by": [
+        "s2"
+      ],
+      "kind": "section",
+      "check": {
+        "type": "section_present",
+        "target": "method"
+      }
+    },
+    {
+      "id": "m3",
+      "text": "Plain words: our readers are owners, not engineers",
+      "by": [
+        "s1",
+        "s3"
+      ],
+      "kind": "style",
+      "check": {
+        "type": "setting_in",
+        "target": "/taste/tone/technicality",
+        "value": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "id": "m4",
+      "text": "Say that we sell no equipment",
+      "by": [
+        "s1"
+      ],
+      "kind": "content",
+      "non_negotiable": true,
+      "check": {
+        "type": "text_present",
+        "target": "sell no equipment"
+      }
+    }
+  ],
+  "must_nots": [
+    {
+      "id": "n1",
+      "text": "No price list: every building is different",
+      "by": [
+        "s1"
+      ],
+      "kind": "section",
+      "check": {
+        "type": "section_absent",
+        "target": "pricing"
+      }
+    },
+    {
+      "id": "n2",
+      "text": "No carousels, sliders or pop-ups",
+      "by": [
+        "s3"
+      ],
+      "kind": "feature",
+      "check": {
+        "type": "element_absent",
+        "target": ".carousel, .slider, dialog[open]"
+      }
+    },
+    {
+      "id": "n3",
+      "text": "No stock photographs of handshakes",
+      "by": [
+        "s2"
+      ],
+      "kind": "style",
+      "check": {
+        "type": "human_review"
+      }
+    },
+    {
+      "id": "n4",
+      "text": "Never call what we do \"solutions\"",
+      "by": [
+        "s2"
+      ],
+      "kind": "content",
+      "check": {
+        "type": "text_absent",
+        "target": "solutions"
+      }
+    }
+  ],
+  "content": {
+    "pages": [
+      {
+        "type": "home",
+        "title": "Home"
+      },
+      {
+        "type": "offer",
+        "title": "Energy audit"
+      },
+      {
+        "type": "offer",
+        "title": "Retrofit plan"
+      },
+      {
+        "type": "offer",
+        "title": "Certificates and reports"
+      },
+      {
+        "type": "about",
+        "title": "About"
+      },
+      {
+        "type": "articles_index",
+        "title": "Insights"
+      },
+      {
+        "type": "article",
+        "title": "Six opening articles"
+      },
+      {
+        "type": "contact",
+        "title": "Contact"
+      },
+      {
+        "type": "legal",
+        "title": "Privacy, content licence, editorial standards"
+      }
+    ],
+    "home_sections": [
+      {
+        "type": "hero",
+        "required": true
+      },
+      {
+        "type": "proof_bar"
+      },
+      {
+        "type": "problem"
+      },
+      {
+        "type": "offers",
+        "required": true
+      },
+      {
+        "type": "method",
+        "required": true
+      },
+      {
+        "type": "results"
+      },
+      {
+        "type": "insights"
+      },
+      {
+        "type": "faq"
+      },
+      {
+        "type": "cta_band",
+        "required": true
+      }
+    ],
+    "key_messages": [
+      "We are independent: we sell no equipment and take no commission.",
+      "You get a ranked list of what to fix, with costs and payback.",
+      "The cheapest savings usually come from controls, not from new kit."
+    ],
+    "vocabulary": {
+      "use": [
+        "survey",
+        "plan",
+        "payback"
+      ],
+      "avoid": [
+        "solutions",
+        "leverage",
+        "world-class"
+      ]
+    },
+    "assets": {
+      "logo": "have",
+      "photos": "need",
+      "brand_guidelines": "none"
+    }
+  },
+  "integrations": {
+    "articles_feed": "not_decided",
+    "lead_delivery": "email"
+  },
+  "conflicts": [
+    {
+      "id": "c1",
+      "field": "/taste/layout/hero",
+      "kind": "pure_taste",
+      "impact": "high",
+      "positions": [
+        {
+          "by": [
+            "s1",
+            "s2"
+          ],
+          "value": "data_led",
+          "strength": "strong",
+          "reason": "Owners want the numbers first."
+        },
+        {
+          "by": [
+            "s3"
+          ],
+          "value": "split_media",
+          "strength": "strong",
+          "reason": "A real building says who we are faster than a figure."
+        }
+      ],
+      "recommendation": {
+        "value": "data_led",
+        "why": "The primary audience asks what it will save before anything else.",
+        "basis": "show_both"
+      },
+      "resolution": {
+        "state": "carried_into_directions",
+        "method": "shown_as_directions",
+        "note": "Direction d1 takes the figures, d2 the picture."
+      }
+    },
+    {
+      "id": "c2",
+      "field": "/taste/tone/technicality",
+      "kind": "audience_answerable",
+      "impact": "medium",
+      "positions": [
+        {
+          "by": [
+            "s2"
+          ],
+          "value": 4,
+          "strength": "mild",
+          "reason": "Engineers check our work."
+        },
+        {
+          "by": [
+            "s1",
+            "s3"
+          ],
+          "value": 2,
+          "strength": "strong",
+          "reason": "The person who signs is an owner."
+        }
+      ],
+      "recommendation": {
+        "value": 2,
+        "why": "The primary audience rates its own knowledge of the field at 2 of 5.",
+        "basis": "audience"
+      },
+      "resolution": {
+        "state": "settled",
+        "method": "audience_evidence",
+        "value": 2,
+        "settled_by": "s1",
+        "settled_at": "2026-12-01"
+      }
+    }
+  ],
+  "directions": [
+    {
+      "id": "d1",
+      "name": "Measured",
+      "role": "closest_to_brief",
+      "organising_idea": "The figures a building owner gets back, first.",
+      "first_five_seconds": "These people measure, and they do not sell kit.",
+      "settings": {
+        "/taste/layout/hero": "data_led",
+        "/taste/layout/grid": "cards",
+        "/taste/colour/scheme": "mixed",
+        "/taste/type/heading_class": "serif_modern"
+      },
+      "section_order": [
+        "hero",
+        "proof_bar",
+        "problem",
+        "offers",
+        "method",
+        "results",
+        "insights",
+        "faq",
+        "cta_band"
+      ],
+      "carries": [
+        {
+          "conflict": "c1",
+          "side": [
+            "s1",
+            "s2"
+          ]
+        }
+      ],
+      "takes_from": [
+        {
+          "by": "s1",
+          "what": "Figures in the first screen"
+        },
+        {
+          "by": "s3",
+          "what": "The calm, journal-like type"
+        }
+      ],
+      "sets_aside": [
+        "A photograph in the first screen"
+      ],
+      "risks": [
+        "Reads cooler than the firm is in person"
+      ]
+    },
+    {
+      "id": "d2",
+      "name": "On site",
+      "role": "other_side",
+      "organising_idea": "A real building, and the people who walk round it.",
+      "first_five_seconds": "These people will come and look at my building.",
+      "settings": {
+        "/taste/layout/hero": "split_media",
+        "/taste/layout/grid": "ruled_columns",
+        "/taste/colour/scheme": "light",
+        "/taste/type/heading_class": "sans_grotesque",
+        "/taste/density": "airy",
+        "/taste/imagery/kind": [
+          "photo_places_things",
+          "diagram"
+        ]
+      },
+      "section_order": [
+        "hero",
+        "offers",
+        "problem",
+        "method",
+        "team",
+        "results",
+        "insights",
+        "cta_band",
+        "contact_form"
+      ],
+      "carries": [
+        {
+          "conflict": "c1",
+          "side": [
+            "s3"
+          ]
+        }
+      ],
+      "takes_from": [
+        {
+          "by": "s3",
+          "what": "A building in the first screen"
+        },
+        {
+          "by": "s2",
+          "what": "The team shown by name"
+        }
+      ],
+      "sets_aside": [
+        "Figures in the first screen"
+      ],
+      "risks": [
+        "Needs good photographs, which the firm does not have yet"
+      ]
+    },
+    {
+      "id": "d3",
+      "name": "Briefing",
+      "role": "stretch",
+      "organising_idea": "A trade journal that happens to do surveys.",
+      "first_five_seconds": "These people publish what they know.",
+      "settings": {
+        "/taste/layout/hero": "editorial_lead",
+        "/taste/layout/grid": "single_column",
+        "/taste/colour/scheme": "dark",
+        "/taste/type/heading_class": "sans_geometric",
+        "/taste/colour/palette": {
+          "background": "#101714",
+          "surface": "#18221D",
+          "ink": "#EEF2EC",
+          "muted": "#A9B5AD",
+          "primary": "#7BD3A8",
+          "on_primary": "#0C1A13",
+          "accent": "#F0B36A",
+          "line": "#2B3932"
+        },
+        "/taste/motion": "expressive"
+      },
+      "section_order": [
+        "hero",
+        "insights",
+        "offers",
+        "method",
+        "results",
+        "faq",
+        "cta_band"
+      ],
+      "takes_from": [
+        {
+          "by": "s2",
+          "what": "Articles as the way in"
+        }
+      ],
+      "sets_aside": [
+        "A light page"
+      ],
+      "risks": [
+        "A dark page is a larger step from the present site"
+      ]
+    }
+  ],
+  "approval": {
+    "state": "approved",
+    "brief_confirmed_by": [
+      "s1",
+      "s2",
+      "s3"
+    ],
+    "chosen_direction": "d1",
+    "rounds": [
+      {
+        "n": 1,
+        "version": "d1-r1",
+        "changes": [
+          {
+            "what": "Moved the questions above the closing call",
+            "asked_by": "s1"
+          }
+        ]
+      }
+    ],
+    "approved_version": "d1-r1",
+    "approved_by": "s1",
+    "approved_at": "2026-12-03T16:20:00Z",
+    "viewed": {
+      "desktop": true,
+      "phone": true
+    },
+    "checks": {
+      "must_haves_met": true,
+      "must_nots_clear": true,
+      "proof_confirmed": true
+    }
+  }
+}

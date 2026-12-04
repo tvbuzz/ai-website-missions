@@ -1,0 +1,62 @@
+{
+  "schema_version": "0.1",
+  "origin": "https://tidewater.example",
+  "language": "en-US",
+  "organization": {
+    "logo": "logo.svg",
+    "email": "books@tidewater.example"
+  },
+  "navigation": [
+    {
+      "label": "Bookkeeping",
+      "href": "/bookkeeping/"
+    },
+    {
+      "label": "Notes",
+      "href": "/notes/"
+    },
+    {
+      "label": "About",
+      "href": "/about/"
+    },
+    {
+      "label": "Contact",
+      "href": "/contact/"
+    }
+  ],
+  "articles": {
+    "path": "/notes/",
+    "title": "Notes",
+    "description": "Short notes on keeping a small kitchen's books in order.",
+    "per_page": 10,
+    "feed_items": 10,
+    "updated": "2026-10-02"
+  },
+  "topics": [
+    {
+      "slug": "cash",
+      "name": "Cash",
+      "description": "Notes on cash, tills and bank feeds for small kitchens."
+    }
+  ],
+  "forms": {
+    "action": "/api/lead",
+    "thanks": "/thanks/",
+    "privacy_note": "We use your details to reply to you, and for nothing else."
+  },
+  "legal": {
+    "privacy": "/privacy/",
+    "licence": "/content-licence/",
+    "editorial_standards": "/editorial-standards/"
+  },
+  "social_image": {
+    "src": "social/default.jpg",
+    "alt": "Tidewater Bookkeeping"
+  },
+  "icons": {
+    "svg": "icon.svg",
+    "png48": "icons/icon-48.png",
+    "png192": "icons/icon-192.png",
+    "apple": "icons/apple-touch-icon.png"
+  }
+}

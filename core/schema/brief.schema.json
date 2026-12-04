@@ -1,0 +1,2058 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ai-website:brief:1.0",
+  "title": "Website brief",
+  "description": "One client's brief for a website, as data. kind 'individual' is one person's input. kind 'merged' is the one brief a site generator reads: every taste setting holds a value a generator can apply, every disagreement between stakeholders is a record under conflicts, and no direction is generated while a conflict is open. The token values behind each setting are in taste-tokens.json.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "brief_id",
+    "kind",
+    "status",
+    "provenance",
+    "company",
+    "stakeholders",
+    "audience",
+    "goals",
+    "offers",
+    "proof",
+    "references",
+    "taste",
+    "must_haves",
+    "must_nots",
+    "content"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "brief_id": {
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "individual",
+        "merged"
+      ]
+    },
+    "status": {
+      "enum": [
+        "draft",
+        "submitted",
+        "conflicts_open",
+        "ready",
+        "directions_shown",
+        "approved"
+      ],
+      "description": "draft: being written. submitted: one person's brief is in. conflicts_open: merged, with at least one conflict unsettled. ready: every conflict settled or carried into the directions; a generator may run. directions_shown: the versions are on screen. approved: one version is approved."
+    },
+    "provenance": {
+      "type": "object",
+      "required": [
+        "method",
+        "created_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "method": {
+          "enum": [
+            "pasted_from_assistant",
+            "in_app_interview",
+            "written_by_team_from_public_sources",
+            "merged_by_system"
+          ]
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date"
+        },
+        "test_data": {
+          "type": "boolean",
+          "description": "True when no client supplied this brief."
+        },
+        "note": {
+          "type": "string"
+        },
+        "simulated_parts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "JSON pointers to parts that were invented to exercise the process."
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "url",
+              "what"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "url": {
+                "type": "string",
+                "format": "uri"
+              },
+              "what": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "company": {
+      "type": "object",
+      "required": [
+        "name",
+        "one_liner"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "legal_name": {
+          "type": "string"
+        },
+        "current_site": {
+          "type": "string",
+          "format": "uri"
+        },
+        "sector": {
+          "type": "string"
+        },
+        "one_liner": {
+          "type": "string",
+          "description": "What the business does, in one sentence a stranger understands."
+        },
+        "description": {
+          "type": "string"
+        },
+        "based_in": {
+          "type": "string"
+        },
+        "since": {
+          "type": "string"
+        },
+        "language": {
+          "type": "string",
+          "description": "Language of the site, as a tag such as en or en-GB. Default en."
+        }
+      }
+    },
+    "stakeholders": {
+      "type": "array",
+      "minItems": 1,
+      "description": "Who gave input. People are stored by role. A merged brief has exactly one decider.",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "role",
+          "lens"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string",
+            "description": "Their job, not their name."
+          },
+          "lens": {
+            "enum": [
+              "commercial",
+              "brand",
+              "subject_expert",
+              "sales",
+              "operations",
+              "technical",
+              "legal"
+            ],
+            "description": "The field where this person's word weighs most when the system recommends how to settle a conflict."
+          },
+          "is_decider": {
+            "type": "boolean",
+            "description": "The one person who settles conflicts and approves."
+          },
+          "simulated": {
+            "type": "boolean",
+            "description": "True when this voice was invented for a test."
+          }
+        }
+      }
+    },
+    "audience": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "wants"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "primary": {
+            "type": "boolean"
+          },
+          "who": {
+            "type": "string"
+          },
+          "wants": {
+            "type": "string"
+          },
+          "worries": {
+            "type": "string"
+          },
+          "knows_the_field": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5,
+            "description": "1 newcomer, 5 expert. Evidence for /taste/tone/technicality and /taste/density."
+          }
+        }
+      }
+    },
+    "goals": {
+      "type": "object",
+      "required": [
+        "primary_action"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "primary_action": {
+          "$ref": "#/$defs/action",
+          "description": "The one thing a visitor should do. Exactly one."
+        },
+        "secondary_actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/action"
+          },
+          "maxItems": 2
+        },
+        "success_measure": {
+          "type": "string"
+        }
+      }
+    },
+    "offers": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "one_liner"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "one_liner": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "for_audience": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "priority": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      }
+    },
+    "proof": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "type",
+          "text",
+          "may_show"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "client_name",
+              "case_study",
+              "testimonial",
+              "publication",
+              "statistic",
+              "award",
+              "partner",
+              "press",
+              "certification",
+              "years_in_business"
+            ]
+          },
+          "text": {
+            "type": "string"
+          },
+          "source_url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "may_show": {
+            "enum": [
+              "yes",
+              "confirm_first",
+              "no"
+            ],
+            "description": "confirm_first: a generator may place it in a draft, marked, and the client confirms wording and permission before approval."
+          },
+          "note": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "references": {
+      "type": "object",
+      "required": [
+        "liked",
+        "disliked"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "liked": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/reference"
+          }
+        },
+        "disliked": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/reference"
+          }
+        },
+        "current_site": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "keep": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "lose": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "taste": {
+      "type": "object",
+      "description": "The taste settings. Every leaf is one dial that a generator can set. In an individual brief each dial holds one person's wish and how strongly they hold it. In a merged brief each dial holds the outcome of the merge and whether it is locked for every direction.",
+      "required": [
+        "tone",
+        "density",
+        "colour",
+        "type",
+        "layout",
+        "shape",
+        "imagery",
+        "motion"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "tone": {
+          "type": "object",
+          "required": [
+            "formality",
+            "technicality",
+            "assertiveness",
+            "warmth"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "formality": {
+              "description": "How formal the copy is. 1 = talks like a person across a table, 5 = writes like a published paper. Generator: copy style: contractions on at 1-2 and off at 4-5; sentence length cap 16/20/24/28/32 words.",
+              "allOf": [
+                {
+                  "$ref": "#/$defs/setting_meta"
+                }
+              ],
+              "properties": {
+                "value": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 5
+                }
+              }
+            },
+            "technicality": {
+              "description": "How much specialist language the reader is assumed to know. 1 = plain words, every term explained, 5 = terms of the trade used without explanation. Generator: copy style: glossary terms allowed per section 0/1/3/6/no cap; shows or hides a 'how it works' depth block.",
+              "allOf": [
+                {
+                  "$ref": "#/$defs/setting_meta"
+                }
+              ],
+              "properties": {
+                "value": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 5
+                }
+              }
+            },
+            "assertiveness": {
+              "description": "How boldly the site claims. 1 = understated, lets evidence speak, 5 = strong claims in large type. Generator: headline pattern (finding / benefit / challenge) and hero heading step: --hero-step 3/3/4/5/6.",
+              "allOf": [
+                {
+                  "$ref": "#/$defs/setting_meta"
+                }
+              ],
+              "properties": {
+                "value": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 5
+                }
+              }
+            },
+            "warmth": {
+              "description": "How personal the voice is. 1 = detached, institutional, 5 = personal, first names and faces. Generator: copy person and whether people sections (team, signed articles) are offered.",
+              "allOf": [
+                {
+                  "$ref": "#/$defs/setting_meta"
+                }
+              ],
+              "properties": {
+                "value": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 5
+                }
+              }
+            },
+            "person": {
+              "description": "Grammatical voice. Generator: copy style: 'we help you' or 'the firm provides'.",
+              "allOf": [
+                {
+                  "$ref": "#/$defs/setting_meta"
+                }
+              ],
+              "properties": {
+                "value": {
+                  "enum": [
+                    "we_you",
+                    "third_person"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "density": {
+          "description": "How much sits on one screen. Generator: --section-pad 7rem/5rem/3rem; --gap 2.5rem/1.75rem/1rem; --leading 1.7/1.6/1.5; --measure 60ch/68ch/76ch; words per section cap 60/110/180; columns allowed 1/2/3-4.",
+          "allOf": [
+            {
+              "$ref": "#/$defs/setting_meta"
+            }
+          ],
+          "properties": {
+            "value": {
+              "enum": [
+                "airy",
+                "balanced",
+                "dense"
+              ]
+            }
+          }
+        },
+        "colour": {
+          "type": "object",
+          "required": [
+            "scheme",
+            "saturation",
+            "contrast"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "scheme": {
+              "description": "Light page, dark page, or dark hero on a light page. Generator: which palette roles are light and which dark: --bg, --surface, --ink.",
+              "allOf": [
+                {
+                  "$ref": "#/$defs/setting_meta"
+                }
+              ],
+              "properties": {
+                "value": {
+                  "enum": [
+                    "light",
+                    "dark",
+                    "mixed"
+                  ]
+                }
+              }
+            },
+            "palette": {
+              "description": "The colours by role, as hex. A person need not give these; the synthesis fills them from scheme, saturation, brand colours and the liked sites. Generator: --bg, --surface, --ink, --muted, --primary, --on-primary, --accent, --line, one to one.",
+              "allOf": [
+                {
+                  "$ref": "#/$defs/setting_meta"
+                }
+              ],
+              "properties": {
+                "value": {
+                  "type": "object",
+                  "required": [
+                    "background",
+                    "ink",
+                    "primary"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "background": {
+                      "type": "string",
+                      "pattern": "^#[0-9a-fA-F]{6}$"
+                    },
+                    "surface": {
+                      "type": "string",
+                      "pattern": "^#[0-9a-fA-F]{6}$"
+                    },
+                    "ink": {
+                      "type": "string",
+                      "pattern": "^#[0-9a-fA-F]{6}$"
+                    },
+                    "muted": {
+                      "type": "string",
+                      "pattern": "^#[0-9a-fA-F]{6}$"
+                    },
+                    "primary": {
+                      "type": "string",
+                      "pattern": "^#[0-9a-fA-F]{6}$"
+                    },
+                    "on_primary": {
+                      "type": "string",
+                      "pattern": "^#[0-9a-fA-F]{6}$"
+                    },
+                    "accent": {
+                      "type": "string",
+                      "pattern": "^#[0-9a-fA-F]{6}$"
+                    },
+                    "line": {
+                      "type": "string",
+                      "pattern": "^#[0-9a-fA-F]{6}$"
+                    }
+                  }
+                }
+              }
+            },
+            "saturation": {
+              "description": "How strong the colours are. Generator: chroma range of --primary and --accent when the palette is derived.",
+              "allOf": [
+                {
+                  "$ref": "#/$defs/setting_meta"
+                }
+              ],
+              "properties": {
+                "value": {
+                  "enum": [
+                    "muted",
+                    "moderate",
+                    "vivid"
+                  ]
+                }
+              }
+            },
+            "contrast": {
+              "description": "Text against background. Generator: minimum body contrast 4.5:1 or 7:1. Below 4.5:1 is never allowed: the shared core's rule wins.",
+              "allOf": [
+                {
+                  "$ref": "#/$defs/setting_meta"
+                }
+              ],
+              "properties": {
+                "value": {
+                  "enum": [
+                    "standard",
+                    "high"
+                  ]
+                }
+              }
+            },
+            "brand_colours": {
+              "description": "What to do with the colours the business already uses. Generator: keep_exact pins --primary to the first colour; evolve keeps its hue within 15 degrees; replace frees it.",
+              "allOf": [
+                {
+                  "$ref": "#/$defs/setting_meta"
+                }
+              ],
+              "properties": {
+                "value": {
+                  "type": "object",
+                  "required": [
+                    "policy"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "policy": {
+                      "enum": [
+                        "keep_exact",
+                        "evolve",
+                        "replace",
+                        "none_exist"
+                      ]
+                    },
+                    "colours": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "pattern": "^#[0-9a-fA-F]{6}$"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "type": {
+          "type": "object",
+          "required": [
+            "heading_class",
+            "body_class",
+            "scale_ratio"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "heading_class": {
+              "description": "The family of typeface for headings. Generator: --font-head, a font stack per class (see taste-tokens.json).",
+              "allOf": [
+                {
+                  "$ref": "#/$defs/setting_meta"
+                }
+              ],
+              "properties": {
+                "value": {
+                  "enum": [
+                    "serif_classic",
+                    "serif_modern",
+                    "slab",
+                    "sans_humanist",
+                    "sans_grotesque",
+                    "sans_geometric",
+                    "mono"
+                  ]
+                }
+              }
+            },
+            "body_class": {
+              "description": "The family of typeface for running text. Generator: --font-body.",
+              "allOf": [
+                {
+                  "$ref": "#/$defs/setting_meta"
+                }
+              ],
+              "properties": {
+                "value": {
+                  "enum": [
+                    "serif_classic",
+                    "serif_modern",
+                    "slab",
+                    "sans_humanist",
+                    "sans_grotesque",
+                    "sans_geometric",
+                    "mono"
+                  ]
+                }
+              }
+            },
+            "scale_ratio": {
+              "description": "How much bigger each heading level is than the one below: small ratios read calm and even, large ones dramatic. Generator: --ratio; --step-1..6 = 1rem x ratio^n.",
+              "allOf": [
+                {
+                  "$ref": "#/$defs/setting_meta"
+                }
+              ],
+              "properties": {
+                "value": {
+                  "enum": [
+                    1.125,
+                    1.2,
+                    1.25,
+                    1.333,
+                    1.5
+                  ]
+                }
+              }
+            },
+            "heading_weight": {
+              "description": "Weight of headings. Generator: --head-weight.",
+              "allOf": [
+                {
+                  "$ref": "#/$defs/setting_meta"
+                }
+              ],
+              "properties": {
+                "value": {
+                  "type": "integer",
+                  "minimum": 300,
+                  "maximum": 900,
+                  "multipleOf": 100
+                }
+              }
+            },
+            "heading_case": {
+              "description": "Capitalisation of headings. Generator: --head-case (text-transform) and --head-tracking.",
+              "allOf": [
+                {
+                  "$ref": "#/$defs/setting_meta"
+                }
+              ],
+              "properties": {
+                "value": {
+                  "enum": [
+                    "sentence",
+                    "title",
+                    "upper"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "layout": {
+          "type": "object",
+          "required": [
+            "hero",
+            "grid",
+            "width",
+            "align",
+            "nav"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "hero": {
+              "description": "What the first screen is built around: one big sentence; text beside a picture; a live-looking figure or chart; the latest article as on a journal's front page; a client result or logo row. Generator: which hero template is used.",
+              "allOf": [
+                {
+                  "$ref": "#/$defs/setting_meta"
+                }
+              ],
+              "properties": {
+                "value": {
+                  "enum": [
+                    "statement",
+                    "split_media",
+                    "data_led",
+                    "editorial_lead",
+                    "proof_led"
+                  ]
+                }
+              }
+            },
+            "grid": {
+              "description": "How sections arrange their parts. Generator: which section templates are used.",
+              "allOf": [
+                {
+                  "$ref": "#/$defs/setting_meta"
+                }
+              ],
+              "properties": {
+                "value": {
+                  "enum": [
+                    "single_column",
+                    "cards",
+                    "ruled_columns",
+                    "asymmetric"
+                  ]
+                }
+              }
+            },
+            "width": {
+              "description": "Width of the content. Generator: --width 46rem/70rem/82rem.",
+              "allOf": [
+                {
+                  "$ref": "#/$defs/setting_meta"
+                }
+              ],
+              "properties": {
+                "value": {
+                  "enum": [
+                    "narrow",
+                    "standard",
+                    "wide"
+                  ]
+                }
+              }
+            },
+            "align": {
+              "description": "Alignment of headings and hero text. Generator: --align.",
+              "allOf": [
+                {
+                  "$ref": "#/$defs/setting_meta"
+                }
+              ],
+              "properties": {
+                "value": {
+                  "enum": [
+                    "left",
+                    "centre"
+                  ]
+                }
+              }
+            },
+            "nav": {
+              "description": "A logo and one button, or a full menu. Generator: which header template is used.",
+              "allOf": [
+                {
+                  "$ref": "#/$defs/setting_meta"
+                }
+              ],
+              "properties": {
+                "value": {
+                  "enum": [
+                    "minimal",
+                    "full"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "shape": {
+          "type": "object",
+          "required": [
+            "radius",
+            "border",
+            "shadow"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "radius": {
+              "description": "Corner rounding. Generator: --radius 0/4px/10px/999px.",
+              "allOf": [
+                {
+                  "$ref": "#/$defs/setting_meta"
+                }
+              ],
+              "properties": {
+                "value": {
+                  "enum": [
+                    "none",
+                    "small",
+                    "medium",
+                    "pill"
+                  ]
+                }
+              }
+            },
+            "border": {
+              "description": "Lines around and between things. Generator: --border-w 0/1px/2px.",
+              "allOf": [
+                {
+                  "$ref": "#/$defs/setting_meta"
+                }
+              ],
+              "properties": {
+                "value": {
+                  "enum": [
+                    "none",
+                    "hairline",
+                    "heavy"
+                  ]
+                }
+              }
+            },
+            "shadow": {
+              "description": "Depth. Generator: --shadow none or 0 8px 24px rgb(0 0 0 / .08).",
+              "allOf": [
+                {
+                  "$ref": "#/$defs/setting_meta"
+                }
+              ],
+              "properties": {
+                "value": {
+                  "enum": [
+                    "none",
+                    "soft"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "imagery": {
+          "type": "object",
+          "required": [
+            "kind",
+            "amount"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "description": "Kinds of picture, most wanted first. Generator: which media slots templates offer and what fills them.",
+              "allOf": [
+                {
+                  "$ref": "#/$defs/setting_meta"
+                }
+              ],
+              "properties": {
+                "value": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": {
+                    "enum": [
+                      "none",
+                      "data_visualisation",
+                      "diagram",
+                      "photo_people",
+                      "photo_places_things",
+                      "photo_abstract",
+                      "illustration",
+                      "typographic"
+                    ]
+                  }
+                }
+              }
+            },
+            "amount": {
+              "description": "How many pictures. Generator: media slots per page: 0 / up to 2 / up to 5 / one per section.",
+              "allOf": [
+                {
+                  "$ref": "#/$defs/setting_meta"
+                }
+              ],
+              "properties": {
+                "value": {
+                  "enum": [
+                    "none",
+                    "sparse",
+                    "moderate",
+                    "rich"
+                  ]
+                }
+              }
+            },
+            "treatment": {
+              "description": "How pictures are coloured. Generator: image filter and chart palette.",
+              "allOf": [
+                {
+                  "$ref": "#/$defs/setting_meta"
+                }
+              ],
+              "properties": {
+                "value": {
+                  "enum": [
+                    "full_colour",
+                    "duotone",
+                    "mono"
+                  ]
+                }
+              }
+            },
+            "avoid": {
+              "description": "Pictures this client must never see, in a few words each. Generator: exclusion terms when pictures are chosen or made; a check before a direction is shown.",
+              "allOf": [
+                {
+                  "$ref": "#/$defs/setting_meta"
+                }
+              ],
+              "properties": {
+                "value": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "motion": {
+          "description": "Movement on the page. Generator: --motion 0/1/2: no transitions; 150ms fades; scroll reveals. Reduced-motion preference always wins.",
+          "allOf": [
+            {
+              "$ref": "#/$defs/setting_meta"
+            }
+          ],
+          "properties": {
+            "value": {
+              "enum": [
+                "none",
+                "subtle",
+                "expressive"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "must_haves": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/rule"
+      }
+    },
+    "must_nots": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/rule"
+      }
+    },
+    "content": {
+      "type": "object",
+      "required": [
+        "home_sections",
+        "key_messages"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "pages": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "type",
+              "title"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "enum": [
+                  "home",
+                  "offer",
+                  "about",
+                  "articles_index",
+                  "article",
+                  "case_study",
+                  "contact",
+                  "legal"
+                ]
+              },
+              "title": {
+                "type": "string"
+              },
+              "note": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "home_sections": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "enum": [
+                  "hero",
+                  "proof_bar",
+                  "problem",
+                  "offers",
+                  "method",
+                  "results",
+                  "case_studies",
+                  "insights",
+                  "about",
+                  "team",
+                  "faq",
+                  "pricing",
+                  "lead_magnet",
+                  "cta_band",
+                  "contact_form",
+                  "newsletter"
+                ]
+              },
+              "required": {
+                "type": "boolean"
+              },
+              "note": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "key_messages": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 5,
+          "items": {
+            "type": "string"
+          }
+        },
+        "topics": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Subjects the articles fall under, for topic pages."
+        },
+        "vocabulary": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "use": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "avoid": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "assets": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "logo": {
+              "enum": [
+                "have",
+                "need",
+                "unknown"
+              ]
+            },
+            "photos": {
+              "enum": [
+                "have_own",
+                "need",
+                "none_wanted",
+                "unknown"
+              ]
+            },
+            "brand_guidelines": {
+              "enum": [
+                "have",
+                "none",
+                "unknown"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "integrations": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "articles_feed": {
+          "enum": [
+            "none",
+            "yomli",
+            "other_feed",
+            "not_decided"
+          ]
+        },
+        "lead_delivery": {
+          "enum": [
+            "email",
+            "crm",
+            "webhook",
+            "not_decided"
+          ]
+        }
+      }
+    },
+    "conflicts": {
+      "type": "array",
+      "description": "Every disagreement between stakeholders, never averaged away. A generator must not run while any has resolution.state 'open'.",
+      "items": {
+        "$ref": "#/$defs/conflict"
+      }
+    },
+    "directions": {
+      "type": "array",
+      "maxItems": 5,
+      "description": "The distinct design directions the synthesis proposes. A direction's effective setting is settings[pointer] if present, else the brief's taste value at that pointer. A direction may not override a locked setting.",
+      "items": {
+        "$ref": "#/$defs/direction"
+      }
+    },
+    "approval": {
+      "$ref": "#/$defs/approval"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "merged"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "required": [
+          "conflicts"
+        ],
+        "properties": {
+          "must_haves": {
+            "items": {
+              "required": [
+                "check"
+              ]
+            }
+          },
+          "must_nots": {
+            "items": {
+              "required": [
+                "check"
+              ]
+            }
+          },
+          "stakeholders": {
+            "contains": {
+              "type": "object",
+              "properties": {
+                "is_decider": {
+                  "const": true
+                }
+              },
+              "required": [
+                "is_decider"
+              ]
+            },
+            "minContains": 1,
+            "maxContains": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "enum": [
+              "ready",
+              "directions_shown",
+              "approved"
+            ]
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "properties": {
+          "conflicts": {
+            "items": {
+              "properties": {
+                "resolution": {
+                  "properties": {
+                    "state": {
+                      "enum": [
+                        "settled",
+                        "carried_into_directions"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "enum": [
+              "directions_shown",
+              "approved"
+            ]
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "required": [
+          "directions"
+        ],
+        "properties": {
+          "directions": {
+            "minItems": 2
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "approved"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "required": [
+          "approval"
+        ],
+        "properties": {
+          "approval": {
+            "required": [
+              "approved_version",
+              "approved_by",
+              "approved_at",
+              "viewed",
+              "checks"
+            ],
+            "properties": {
+              "state": {
+                "const": "approved"
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "setting_meta": {
+      "type": "object",
+      "required": [
+        "value"
+      ],
+      "properties": {
+        "value": {},
+        "strength": {
+          "enum": [
+            "must",
+            "strong",
+            "mild",
+            "no_view"
+          ],
+          "description": "Individual brief: how much this person cares. 'no_view' means the value is a default, not a wish, and never causes a conflict."
+        },
+        "state": {
+          "enum": [
+            "stated",
+            "inferred",
+            "agreed",
+            "adopted",
+            "yielded",
+            "settled",
+            "varies_by_direction",
+            "open"
+          ],
+          "description": "stated: the person said it. inferred: read from their references and choices, then shown back to them. agreed: all who care want the same. adopted: only one person cares, so theirs stands. yielded: someone held another value, but only mildly, against others who agree and hold theirs strongly; the stronger value stands and the mild view is kept under evidence. settled: a conflict was decided. varies_by_direction: left free on purpose, each direction takes a side; the value here is the decision-maker's own side, which the direction closest to the brief takes. open: a conflict not yet decided."
+        },
+        "locked": {
+          "type": "boolean",
+          "description": "Merged brief: true means every direction keeps this value."
+        },
+        "confidence": {
+          "enum": [
+            "high",
+            "medium",
+            "low"
+          ],
+          "description": "Low-confidence settings are the first to vary between directions."
+        },
+        "by": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Stakeholder ids behind the value."
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "What the value rests on: a reference's url, a pair choice, a quote, a conflict id."
+        },
+        "conflict": {
+          "type": "string",
+          "description": "Id of the conflict record for this setting, if there was one."
+        }
+      }
+    },
+    "action": {
+      "type": "object",
+      "required": [
+        "type",
+        "label"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "enum": [
+            "book_call",
+            "request_demo",
+            "contact_form",
+            "get_quote",
+            "subscribe",
+            "download",
+            "buy",
+            "phone_call"
+          ]
+        },
+        "label": {
+          "type": "string",
+          "description": "The words on the button."
+        },
+        "note": {
+          "type": "string"
+        }
+      }
+    },
+    "reference": {
+      "type": "object",
+      "required": [
+        "because"
+      ],
+      "anyOf": [
+        {
+          "required": [
+            "url"
+          ]
+        },
+        {
+          "required": [
+            "description"
+          ]
+        }
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "url": {
+          "type": "string",
+          "format": "uri"
+        },
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string",
+          "description": "Only when the person can name no single site: the kind of site they mean. The interview asks for a real address first, because a kind of site cannot be looked at."
+        },
+        "by": {
+          "type": "string",
+          "description": "Stakeholder id."
+        },
+        "because": {
+          "type": "array",
+          "minItems": 1,
+          "description": "The reasons, each tied to one aspect of the site. A reference with no reason is not accepted: the same site is liked for its photographs by one person and for its calm by another.",
+          "items": {
+            "type": "object",
+            "required": [
+              "aspect",
+              "note"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "aspect": {
+                "enum": [
+                  "layout",
+                  "colour",
+                  "typography",
+                  "imagery",
+                  "density",
+                  "words",
+                  "navigation",
+                  "motion",
+                  "overall_feel"
+                ]
+              },
+              "note": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "not_this": {
+          "type": "string",
+          "description": "For a liked site: what should NOT be copied from it. For a disliked site: anything about it that is fine."
+        },
+        "strength": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3
+        },
+        "implies": {
+          "type": "array",
+          "description": "Filled by the system at playback: the settings this reference argues for or against, which the person confirmed.",
+          "items": {
+            "type": "object",
+            "required": [
+              "setting",
+              "value"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "setting": {
+                "type": "string",
+                "pattern": "^/taste/"
+              },
+              "value": {},
+              "confirmed": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    },
+    "rule": {
+      "type": "object",
+      "required": [
+        "id",
+        "text",
+        "kind"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string",
+          "description": "The rule in the client's own words."
+        },
+        "by": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Stakeholder ids."
+        },
+        "kind": {
+          "enum": [
+            "section",
+            "feature",
+            "content",
+            "style",
+            "integration",
+            "legal",
+            "technical"
+          ]
+        },
+        "non_negotiable": {
+          "type": "boolean",
+          "description": "One of this person's three non-negotiables. A direction that breaks one is never shown."
+        },
+        "check": {
+          "type": "object",
+          "description": "How a program tests the rule on a generated page. A person's own brief may leave it out; the merge adds it, and a merged brief must have it.",
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "enum": [
+                "section_present",
+                "section_absent",
+                "element_present",
+                "element_absent",
+                "text_present",
+                "text_absent",
+                "setting_equals",
+                "setting_in",
+                "setting_not",
+                "human_review"
+              ]
+            },
+            "target": {
+              "type": "string",
+              "description": "A section type, a CSS selector, a phrase, or a JSON pointer to a taste setting."
+            },
+            "value": {
+              "description": "For setting checks: the value or list of values."
+            }
+          }
+        }
+      }
+    },
+    "conflict": {
+      "type": "object",
+      "required": [
+        "id",
+        "field",
+        "kind",
+        "positions",
+        "resolution"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "field": {
+          "type": "string",
+          "pattern": "^/",
+          "description": "JSON pointer to what is disputed, for example /taste/colour/scheme or /goals/primary_action."
+        },
+        "kind": {
+          "enum": [
+            "fact",
+            "priority",
+            "rule",
+            "audience_answerable",
+            "pure_taste",
+            "hard_clash"
+          ],
+          "description": "Decides who settles it. fact: what is true of the business; the person whose lens it is, else the decider, before any direction is made. priority: only one can be first; the decider. rule: one side breaks the shared core, the law or the client's own brand rules; the rule wins, nobody votes. audience_answerable: the primary audience's needs point one way; the system recommends, the decider confirms. pure_taste: no fact can settle it; it is carried into the directions so people choose by seeing. hard_clash: one person's must-have is another's must-not; the decider, before any direction is made."
+        },
+        "impact": {
+          "enum": [
+            "high",
+            "medium",
+            "low"
+          ],
+          "description": "How much of the page changes with it."
+        },
+        "question": {
+          "type": "string",
+          "description": "The disagreement as one plain question, as the conflict board shows it."
+        },
+        "package": {
+          "type": "string",
+          "description": "Pure-taste conflicts whose sides are held by the same people travel together: a direction takes one whole package, never half of one."
+        },
+        "positions": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "type": "object",
+            "required": [
+              "by",
+              "value"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "by": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1
+              },
+              "value": {},
+              "strength": {
+                "enum": [
+                  "must",
+                  "strong",
+                  "mild"
+                ]
+              },
+              "reason": {
+                "type": "string",
+                "description": "In their own words."
+              },
+              "evidence": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "recommendation": {
+          "type": "object",
+          "required": [
+            "value",
+            "why"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "value": {},
+            "why": {
+              "type": "string"
+            },
+            "basis": {
+              "enum": [
+                "audience",
+                "goal",
+                "lens",
+                "rule",
+                "show_both"
+              ]
+            }
+          }
+        },
+        "resolution": {
+          "type": "object",
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "state": {
+              "enum": [
+                "open",
+                "settled",
+                "carried_into_directions"
+              ]
+            },
+            "method": {
+              "enum": [
+                "decider",
+                "lens_owner",
+                "rule",
+                "audience_evidence",
+                "shown_as_directions"
+              ]
+            },
+            "value": {},
+            "settled_by": {
+              "type": "string",
+              "description": "Stakeholder id, or 'rule'."
+            },
+            "settled_at": {
+              "type": "string",
+              "format": "date"
+            },
+            "note": {
+              "type": "string"
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "state": {
+                    "const": "settled"
+                  }
+                },
+                "required": [
+                  "state"
+                ]
+              },
+              "then": {
+                "required": [
+                  "method",
+                  "value",
+                  "settled_by"
+                ]
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "state": {
+                    "const": "carried_into_directions"
+                  }
+                },
+                "required": [
+                  "state"
+                ]
+              },
+              "then": {
+                "required": [
+                  "method"
+                ],
+                "properties": {
+                  "method": {
+                    "const": "shown_as_directions"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "direction": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "role",
+        "organising_idea",
+        "settings",
+        "section_order"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "closest_to_brief",
+            "other_side",
+            "stretch"
+          ],
+          "description": "closest_to_brief: the most likely reading of what was asked. other_side: takes the opposing side of each carried conflict, fully. stretch: led by the audience and the goal; may set aside mild wishes, never a locked setting, a must-have or a must-not."
+        },
+        "organising_idea": {
+          "type": "string",
+          "description": "One sentence: what the page is built around. Two directions may not share it."
+        },
+        "first_five_seconds": {
+          "type": "string",
+          "description": "What a visitor should take away from the first screen."
+        },
+        "settings": {
+          "type": "object",
+          "description": "Overrides, keyed by JSON pointer into taste. Only unlocked settings.",
+          "propertyNames": {
+            "pattern": "^/taste/"
+          },
+          "minProperties": 4
+        },
+        "section_order": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "hero",
+              "proof_bar",
+              "problem",
+              "offers",
+              "method",
+              "results",
+              "case_studies",
+              "insights",
+              "about",
+              "team",
+              "faq",
+              "pricing",
+              "lead_magnet",
+              "cta_band",
+              "contact_form",
+              "newsletter"
+            ]
+          },
+          "minItems": 2
+        },
+        "carries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "conflict",
+              "side"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "conflict": {
+                "type": "string"
+              },
+              "side": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "description": "Which side of each carried conflict this direction takes."
+        },
+        "takes_from": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "by",
+              "what"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "by": {
+                "type": "string"
+              },
+              "what": {
+                "type": "string"
+              }
+            }
+          },
+          "description": "Shown on screen: what this direction took from each stakeholder."
+        },
+        "sets_aside": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Shown on screen: the wishes this direction does not follow, and why."
+        },
+        "risks": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "file": {
+          "type": "string"
+        }
+      }
+    },
+    "approval": {
+      "type": "object",
+      "required": [
+        "state"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "state": {
+          "enum": [
+            "not_started",
+            "brief_confirmed",
+            "direction_chosen",
+            "approved"
+          ]
+        },
+        "brief_confirmed_by": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Stakeholders who confirmed the playback of their own brief."
+        },
+        "chosen_direction": {
+          "type": "string"
+        },
+        "rounds": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "n",
+              "version"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "n": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "version": {
+                "type": "string"
+              },
+              "changes": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "what",
+                    "asked_by"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "setting": {
+                      "type": "string"
+                    },
+                    "from": {},
+                    "to": {},
+                    "what": {
+                      "type": "string"
+                    },
+                    "asked_by": {
+                      "type": "string"
+                    },
+                    "problem": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "approved_version": {
+          "type": "string",
+          "description": "The fixed id of the exact pages that were approved."
+        },
+        "approved_by": {
+          "type": "string",
+          "description": "The decider's stakeholder id. Nobody else's approval counts."
+        },
+        "approved_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "viewed": {
+          "type": "object",
+          "required": [
+            "desktop",
+            "phone"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "desktop": {
+              "const": true
+            },
+            "phone": {
+              "const": true
+            }
+          },
+          "description": "The approve button stays off until the decider has opened the version at both widths."
+        },
+        "checks": {
+          "type": "object",
+          "required": [
+            "must_haves_met",
+            "must_nots_clear",
+            "proof_confirmed"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "must_haves_met": {
+              "const": true
+            },
+            "must_nots_clear": {
+              "const": true
+            },
+            "proof_confirmed": {
+              "const": true
+            }
+          }
+        }
+      }
+    }
+  }
+}
