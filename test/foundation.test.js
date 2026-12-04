@@ -2,10 +2,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { validateGraph, extractJsonLd, decide, inEurope } from '../core/index.js';
-import { renderMarkdown } from '../core/foundation/markdown.js';
+import { renderMarkdown, inlineMarkdown } from '../core/foundation/markdown.js';
+import { shell } from '../core/foundation/shell.js';
 import { createImageHelper } from '../core/foundation/image.js';
 import { createAssets } from '../core/foundation/assets.js';
-import { html, raw, esc, slugify, absolutize, readingMinutes } from '../core/foundation/util.js';
+import { html, raw, esc, slugify, absolutize, readingMinutes, isoFull } from '../core/foundation/util.js';
 import { pagePath, fileFor } from '../core/foundation/urls.js';
 import { clean } from '../core/foundation/jsonld/registry.js';
 import { gateScript } from '../core/foundation/consent/gate.js';
@@ -173,8 +174,9 @@ test('consent: the decision, case by case', () => {
   assert.equal(decide({ ...base, europe: true, stored: 'yes' }), 'load');
   assert.equal(decide({ ...base, stored: 'no' }), 'blocked');
   assert.equal(decide({ ...base, gpc: true, stored: 'yes' }), 'load', 'a choice the visitor made here outranks the browser signal');
-  for (const z of ['Europe/Berlin', 'Europe/London', 'Atlantic/Reykjavik', 'Atlantic/Canary', '', undefined]) assert.equal(inEurope(z), true, String(z));
-  for (const z of ['America/New_York', 'Asia/Tokyo', 'Atlantic/Bermuda', 'UTC']) assert.equal(inEurope(z), false, z);
+  for (const z of ['Europe/Berlin', 'Europe/London', 'Atlantic/Reykjavik', 'Atlantic/Canary', 'Asia/Nicosia', 'Indian/Reunion', 'America/Martinique', 'Africa/Ceuta']) assert.equal(inEurope(z), true, z);
+  for (const z of ['', undefined, 'UTC', 'Etc/UTC', 'Etc/Unknown', 'GMT']) assert.equal(inEurope(z), true, `an unknown zone asks: ${z}`);
+  for (const z of ['America/New_York', 'Asia/Tokyo', 'Atlantic/Bermuda', 'America/Sao_Paulo', 'Africa/Cairo']) assert.equal(inEurope(z), false, z);
 });
 
 test('consent: the script in the page is the tested decision, word for word', () => {
@@ -187,4 +189,27 @@ test('consent: the script in the page is the tested decision, word for word', ()
 test('reading time is never zero', () => {
   assert.equal(readingMinutes(0), 1);
   assert.equal(readingMinutes(690), 3);
+});
+
+test('a heading or a short line takes emphasis and links, never a block', () => {
+  assert.equal(inlineMarkdown('Find where it *goes*'), 'Find where it <em>goes</em>');
+  assert.equal(inlineMarkdown('1. Audit first'), '1. Audit first');
+  assert.equal(inlineMarkdown('# Hello'), '# Hello');
+  assert.equal(inlineMarkdown('one\n\ntwo'), 'one two');
+  assert.equal(inlineMarkdown(2026), '2026');
+  assert.equal(inlineMarkdown('<b>x</b> [bad](javascript:alert(1))'), '&lt;b&gt;x&lt;/b&gt; bad');
+});
+
+test('dates: a day, a time with no zone and a time with a zone are all read the same way on any machine', () => {
+  assert.equal(isoFull('2026-11-03'), '2026-11-03T00:00:00Z');
+  assert.equal(isoFull('2026-11-03T09:00:00'), '2026-11-03T09:00:00Z');
+  assert.equal(isoFull('2026-11-03 09:00'), '2026-11-03T09:00:00Z');
+  assert.equal(isoFull('2026-11-03T09:00:00+02:00'), '2026-11-03T07:00:00Z');
+  assert.throws(() => isoFull('next week'), /Not a date/);
+});
+
+test('a blank line inside a code block survives; blank lines between tags do not', () => {
+  const page = shell({ lang: 'en', head: raw('<title>t</title>'), header: '', main: raw('<pre><code>a\n\n\nb</code></pre>\n\n\n<p>x</p>'), footer: '', bodyClass: '' });
+  assert.ok(String(page).includes('<pre><code>a\n\n\nb</code></pre>'));
+  assert.ok(!String(page).replace(/<pre[\s\S]*?<\/pre>/, 'PRE').includes('\n\n'));
 });

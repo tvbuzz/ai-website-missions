@@ -13,7 +13,7 @@ npm install          # four small libraries, see "Dependencies"
 npm run build        # sites/sample  ->  dist/sample
 npm run serve        # http://127.0.0.1:8080, with the lead form working against a store kept in memory
 npm run check        # build, serve, score in Chromium, print tables, exit 1 on any miss
-npm test             # 56 tests for the core, the lead endpoint and the check itself
+npm test             # 67 tests for the core, the lead endpoint and the check itself
 ```
 
 Any site folder works in place of the sample:
@@ -43,7 +43,9 @@ One folder for each site. The sample is `sites/sample`; a second, smaller one is
 | `content/articles/*.md` | Articles. Front matter: title, description, date, updated, topics, author. |
 | `assets/` | Logo, icons, social images, pictures. `npm run assets` draws the icons and social images. |
 
-The generator refuses to build from one person's brief, from a brief with an open conflict, or from one that is not ready (unless `--draft`). It stops, with the file and the reason, on a missing description, an unknown topic, a missing or outside-hosted image, two pages at one address, text too faint to read, or a page that breaks one of the brief's own rules.
+The generator refuses to build from one person's brief, from a brief with an open conflict, or from one that is not ready (unless `--draft`). It stops, with the file and the reason, on a missing description, an unknown topic, a missing or outside-hosted image, two pages at one address, text too faint to read, a colour or weight that is not one, a link that is a script, or a page that breaks one of the brief's own rules.
+
+Content, the brief and the site settings are treated as untrusted: Markdown's raw HTML is escaped, every value in a template is escaped, design tokens are checked before they reach the stylesheet, and every finished page is scanned for addresses, scripts and elements that a page built here never holds.
 
 ## How the core is laid out
 
@@ -103,7 +105,7 @@ The same input builds the same bytes: no clock, no random value.
 
 A form posts to the address in `site.json` (`forms.action`). With scripts on, the page sends it in the background and shows the result in place; with scripts off, the browser posts it and lands on the thank-you page.
 
-The endpoint is `core/foundation/forms/lead-handler.js`: a portable function that takes a standard `Request` and returns a standard `Response`. `worker.js` is a thin wrapper in the **Cloudflare Workers with static assets** layout (not the Pages functions layout): it sends the form's address to the handler and everything else to the static files. It checks that the post comes from the site itself, limits the size, validates each field, has a trap field that bots fill and people never see, refuses a form filled faster than a person can type, and never drops a lead quietly. The page holds no key: the store's address and token come from the host's own secret store at run time.
+The endpoint is `core/foundation/forms/lead-handler.js`: a portable function that takes a standard `Request` and returns a standard `Response`. `worker.js` is a thin wrapper in the **Cloudflare Workers with static assets** layout (not the Pages functions layout): it sends the form's address to the handler and everything else to the static files. It checks that the post comes from the site itself, stops reading at 16 KB, validates each field and strips control characters, has a trap field that bots fill and people never see, refuses a form filled faster than a person can type, and never drops a lead quietly. If it runs on another host than the pages, `ALLOWED_ORIGIN` names the site: the handler then answers the browser's cross-origin checks for that one origin and sends people back to the site. The page holds no key: the store's address and token come from the host's own secret store at run time.
 
 **It has never run on Cloudflare.** Only the tests and the check run it, on this machine, against a store kept in memory. What it still lacks:
 
@@ -162,7 +164,7 @@ Where the project's notes on the reference sites were silent, or showed a fault 
 
 - **Addresses** always end in a slash and are files named `index.html`. The reference mixes both forms.
 - **Hosting files.** `_headers`, `_redirects` and the Worker config follow Cloudflare's conventions as I know them; none was tried against Cloudflare.
-- **Consent** asks visitors in Europe and loads tags elsewhere unless Global Privacy Control is on, as the reference does. Europe is guessed from the browser's time zone. `site.json` can ask everyone instead. This is not legal advice.
+- **Consent** asks visitors in Europe and loads tags elsewhere unless Global Privacy Control is on, as the reference does. Europe is guessed from the browser's time zone; a zone that names no place is asked too. `site.json` can ask everyone instead. A choice made on the site outranks the browser's signal. Declining after accepting stops tags from the next page on, not ones already running. A tag that reports to a host other than its own is blocked by the security header until that host is added by hand. This is not legal advice.
 - **Fonts** are system font stacks. No font is fetched from another host; self-hosted fonts are not built yet.
 - **Styles** are in the page (16 KB before compression) until a site passes 40 pages, then one shared file. The security header allows that one style block by its hash.
 - **Words the core writes** ("Skip to content", form labels, consent text) are English only.

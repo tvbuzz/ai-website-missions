@@ -12,6 +12,8 @@ export function createAssets(siteDir) {
   const out = new Map();   // served path -> Buffer
   const cache = new Map(); // source path -> record
 
+  const inside = (p) => p === root || p.startsWith(root + path.sep);
+
   function file(rel) {
     if (cache.has(rel)) return cache.get(rel);
     const src = path.join(root, rel);
@@ -36,7 +38,7 @@ export function createAssets(siteDir) {
     const base = path.basename(rel, ext).replace(/-\d+w$/, '');
     const dir = path.dirname(rel);
     const folder = path.join(root, dir);
-    if (!fs.existsSync(folder)) return [];
+    if (!inside(folder) || !fs.existsSync(folder)) return [];
     return fs.readdirSync(folder)
       .map((n) => new RegExp(`^${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-(\\d+)w${ext}$`).exec(n))
       .filter(Boolean)
@@ -51,6 +53,6 @@ export function createAssets(siteDir) {
     return url;
   }
 
-  const exists = (rel) => fs.existsSync(path.join(root, rel));
+  const exists = (rel) => inside(path.join(root, rel)) && fs.existsSync(path.join(root, rel));
   return { file, variants, generated, exists, out };
 }

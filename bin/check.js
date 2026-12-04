@@ -166,7 +166,7 @@ try {
   const articleUrls = manifest.pages.filter((p) => p.kind === 'article').map((p) => site.origin + p.path);
   ok('RSS feed is well-formed XML', !feed.error && feed.root === 'rss', feed.error || `${items.length} items`);
   ok('RSS channel has title, link, description and a self link', Boolean(feed.channel?.title && feed.channel?.link && feed.channel?.description && feed.channel?.self === site.urls.rss));
-  ok('Every RSS item has title, link, permalink, date and full text', items.length > 0 && items.every((i) => i.title && i.guid === i.link && articleUrls.includes(i.link) && !Number.isNaN(Date.parse(i.pubDate)) && i.content > 200), `${items.length} items; shortest text ${Math.min(...items.map((i) => i.content))} characters`);
+  ok('Every RSS item has title, link, permalink, date and full text', (items.length > 0 || articleUrls.length === 0) && items.every((i) => i.title && i.guid === i.link && articleUrls.includes(i.link) && !Number.isNaN(Date.parse(i.pubDate)) && i.content > 200), items.length ? `${items.length} items; shortest text ${Math.min(...items.map((i) => i.content))} characters` : 'the site has no articles yet');
   let jf = null;
   try { jf = JSON.parse((await get('/feed.json')).text); } catch { /* reported below */ }
   ok('JSON feed parses and is version 1.1', jf?.version === 'https://jsonfeed.org/version/1.1' && jf.feed_url === site.urls.jsonFeed, jf ? `${jf.items.length} items` : 'not valid JSON');
@@ -181,7 +181,7 @@ try {
   ok('AI-crawler file lists every page with a one-line description', llms.startsWith(`# ${site.name}`) && missingLlms.length === 0, `${wantLlms.length - missingLlms.length} of ${wantLlms.length} pages`);
 
   ok('No broken internal link', broken.length === 0, broken.length ? broken.slice(0, 5).join('; ') : `${targets.size} distinct addresses and anchors checked; ${Math.min(...linkCounts)} to ${Math.max(...linkCounts)} links a page`);
-  const slashless = manifest.pages.find((p) => p.kind === 'article');
+  const slashless = manifest.pages.find((p) => p.kind === 'article') || manifest.pages.find((p) => p.path !== '/' && p.kind !== 'notfound');
   const red = slashless && await get(slashless.path.replace(/\/$/, ''));
   ok('An address without its trailing slash redirects to the one with it', red?.status === 308);
   const csp = scores[0].headers['content-security-policy'] || '';

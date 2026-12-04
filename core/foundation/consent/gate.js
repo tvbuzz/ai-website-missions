@@ -3,8 +3,10 @@
 // script as they stand, so what is tested is what runs.
 
 export function inEurope(timeZone) {
-  if (!timeZone) return true; // unknown: ask
-  return /^(Europe\/|Atlantic\/(Reykjavik|Canary|Madeira|Azores|Faroe)|Arctic\/Longyearbyen)/.test(timeZone);
+  // No zone, or one that names no place (UTC, Etc/..., GMT): unknown, so ask.
+  if (!timeZone || !/^[A-Z][A-Za-z]+\/./.test(timeZone) || /^Etc\//.test(timeZone)) return true;
+  // Europe, and the parts of European countries that lie elsewhere and keep the same law.
+  return /^(Europe\/|Atlantic\/(Reykjavik|Canary|Madeira|Azores|Faroe)|Arctic\/Longyearbyen|Asia\/(Nicosia|Famagusta)|Africa\/Ceuta|Indian\/(Reunion|Mayotte)|America\/(Guadeloupe|Martinique|Cayenne|Marigot))/.test(timeZone);
 }
 
 // Returns 'load', 'ask' or 'blocked'.

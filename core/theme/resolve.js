@@ -6,6 +6,11 @@
 // This is the JavaScript twin of reports/intake/compile_tokens.py and reads the
 // same table, core/schema/taste-tokens.json.
 import { completePalette, bandPalette, contrast, luminance } from './colour.js';
+import { BuildError } from '../foundation/util.js';
+
+const HEX = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i;
+// What a design token's value may hold. Nothing that could close the style block or start a new rule.
+const TOKEN_VALUE = /^[\w\s#.,%()'"/+*-]*$/;
 
 export function tasteLeaves(taste, base = '/taste', out = {}) {
   for (const [key, node] of Object.entries(taste)) {
@@ -76,13 +81,23 @@ export function resolveTheme(brief, table, directionId) {
     Object.assign(copy, hit.copy || {});
   }
 
+  // Values that go into the stylesheet as they are must be what they claim to be.
+  const unsafe = [];
   const ratio = Number(settings['/taste/type/scale_ratio']);
+  if (!(ratio >= 1.05 && ratio <= 1.7)) unsafe.push(`/taste/type/scale_ratio must be a number from 1.05 to 1.7, not ${JSON.stringify(settings['/taste/type/scale_ratio'])}`);
+  const weight = settings['/taste/type/heading_weight'] ?? 600;
+  if (!(Number.isInteger(weight) && weight >= 100 && weight <= 900)) unsafe.push(`/taste/type/heading_weight must be a whole number from 100 to 900, not ${JSON.stringify(weight)}`);
+  const given = settings['/taste/colour/palette'] || {};
+  const brand = settings['/taste/colour/brand_colours'];
+  const colours = [...Object.entries(given).map(([k, v]) => [`palette colour "${k}"`, v]), ...(brand?.colours || []).map((v, i) => [`brand colour ${i + 1}`, v])];
+  for (const [what, v] of colours) if (!HEX.test(String(v))) unsafe.push(`The ${what} must be a hex colour such as #1F6B4F, not ${JSON.stringify(v)}`);
+  if (unsafe.length) throw new BuildError(unsafe);
   vars['--ratio'] = String(ratio);
   for (let n = -1; n <= 6; n++) vars[`--step-${n}`] = `${(ratio ** n).toFixed(3)}rem`;
   const heroStep = Number(vars['--hero-step'] ?? 4);
   delete vars['--hero-step'];
   vars['--step-hero'] = `${(ratio ** heroStep).toFixed(3)}rem`;
-  vars['--head-weight'] = String(settings['/taste/type/heading_weight'] ?? 600);
+  vars['--head-weight'] = String(weight);
   vars['--head-case'] ??= 'none';
   vars['--head-tracking'] ??= '-0.01em';
   vars['--img-filter'] ??= 'none';
@@ -127,6 +142,8 @@ export function resolveTheme(brief, table, directionId) {
 }
 
 export function themeCss(theme) {
+  const bad = Object.entries(theme.vars).filter(([k, v]) => !/^--[a-z0-9-]+$/.test(k) || !TOKEN_VALUE.test(String(v)));
+  if (bad.length) throw new BuildError(bad.map(([k, v]) => `The design token ${k} has a value a stylesheet must not hold: ${JSON.stringify(v)}`));
   const lines = Object.keys(theme.vars).sort().map((k) => `${k}:${theme.vars[k]}`);
   return `:root{${lines.join(';')}}`;
 }

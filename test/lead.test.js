@@ -152,3 +152,59 @@ test('no served file of a built site holds a key, a token or the store\'s addres
   assert.match(contact, /<form[^>]*action="\/api\/lead"[^>]*method="post"|<form[^>]*method="post"[^>]*action="\/api\/lead"/);
   assert.match(contact, /name="website"[^>]*tabindex="-1"|tabindex="-1"[^>]*name="website"/);
 });
+
+test('the size limit counts bytes as they arrive, whatever the request claims', async () => {
+  const s = store();
+  // No length stated, sent in pieces: reading stops at the limit.
+  let sent = 0;
+  const stream = new ReadableStream({
+    pull(controller) { sent += 1; if (sent > 400) controller.close(); else controller.enqueue(new TextEncoder().encode('x'.repeat(1024))); },
+  });
+  const chunked = new Request(`${ORIGIN}/api/lead`, { method: 'POST', headers: { origin: ORIGIN, 'content-type': 'application/json' }, body: stream, duplex: 'half' });
+  assert.equal((await handleLead(chunked, env, { fetch: s.fetch })).status, 413);
+  assert.ok(sent < 40, `the handler stopped reading early (it took ${sent} KB of 400)`);
+
+  // 6,000 three-byte characters are 18 KB, though only 6,000 characters long.
+  const wide = await handleLead(json({ ...good, message: '€'.repeat(6000) }), env, { fetch: s.fetch });
+  assert.equal(wide.status, 413);
+  // A length that is not a number does not switch the limit off.
+  const lying = new Request(`${ORIGIN}/api/lead`, { method: 'POST', headers: { origin: ORIGIN, 'content-type': 'application/json', 'content-length': 'abc' }, body: JSON.stringify({ ...good, message: 'x'.repeat(20000) }) });
+  assert.equal((await handleLead(lying, env, { fetch: s.fetch })).status, 413);
+  assert.equal(s.calls.length, 0);
+});
+
+test('no control character reaches the store: a carriage return cannot start a new header line', async () => {
+  assert.ok(validateLead({ name: 'Ann\rBcc: x@y.example', email: 'a@b.co' }).fields.name, 'a name with a line break is refused');
+  assert.ok(validateLead({ name: 'Ann Bcc', email: 'a@b.co' }).lead.name === 'AnnBcc');
+  assert.equal(validateLead({ name: 'Ann', email: 'a@b.co', message: 'one\r\ntwo\rthree\u0085four\tfive' }).lead.message, 'one\ntwo\nthreefourfive');
+  assert.ok(validateLead({ name: 'Ann', email: 'a@b.co\r\nBcc: x@y.example' }).fields.email);
+});
+
+test('the handler on another host than the pages: the browser\'s checks are answered for that one site, and people go back to it', async () => {
+  const API = 'https://api.example';
+  const away = { ...env, ALLOWED_ORIGIN: ORIGIN, THANKS_PATH: '/thanks/' };
+  const s = store();
+  const pre = await handleLead(new Request(`${API}/lead`, { method: 'OPTIONS', headers: { origin: ORIGIN, 'access-control-request-method': 'POST', 'access-control-request-headers': 'content-type' } }), away, { fetch: s.fetch });
+  assert.equal(pre.status, 204);
+  assert.equal(pre.headers.get('access-control-allow-origin'), ORIGIN);
+  assert.match(pre.headers.get('access-control-allow-headers'), /content-type/);
+  const stranger = await handleLead(new Request(`${API}/lead`, { method: 'OPTIONS', headers: { origin: 'https://elsewhere.example' } }), away, { fetch: s.fetch });
+  assert.equal(stranger.status, 403);
+  assert.equal(stranger.headers.get('access-control-allow-origin'), null);
+
+  const post = (body, type) => new Request(`${API}/lead`, { method: 'POST', headers: { origin: ORIGIN, 'content-type': type }, body });
+  const byScript = await handleLead(post(JSON.stringify(good), 'application/json'), away, { fetch: s.fetch });
+  assert.equal(byScript.status, 200);
+  assert.equal(byScript.headers.get('access-control-allow-origin'), ORIGIN, 'the page may read the answer');
+  const plain = await handleLead(post(new URLSearchParams({ name: 'Ada', email: 'ada@example.org', thanks: '/thanks/' }).toString(), 'application/x-www-form-urlencoded'), away, { fetch: s.fetch });
+  assert.equal(plain.status, 303);
+  assert.equal(plain.headers.get('location'), `${ORIGIN}/thanks/`, 'back to the site, not to the handler\'s host');
+  const refused = await handleLead(post(new URLSearchParams({ name: '', email: 'x' }).toString(), 'application/x-www-form-urlencoded'), away, { fetch: s.fetch });
+  assert.ok((await refused.text()).includes(`<a href="${ORIGIN}/">`));
+  assert.equal(s.calls.length, 2);
+
+  // On the site's own host there is nothing cross-origin to allow, and OPTIONS is not a way in.
+  const same = await handleLead(new Request(`${ORIGIN}/api/lead`, { method: 'OPTIONS', headers: { origin: ORIGIN } }), env, { fetch: s.fetch });
+  assert.equal(same.status, 405);
+  assert.equal((await handleLead(json(good), env, { fetch: s.fetch })).headers.get('access-control-allow-origin'), null);
+});

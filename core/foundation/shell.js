@@ -16,5 +16,5 @@ ${main}
 ${footer}
 ${after}
 </body>
-</html>`}\n`.replace(/\n{2,}/g, '\n');
+</html>`}\n`.split(/(<pre[\s\S]*?<\/pre>)/).map((part, i) => (i % 2 ? part : part.replace(/\n{2,}/g, '\n'))).join('');
 }

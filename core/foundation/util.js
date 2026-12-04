@@ -40,7 +40,11 @@ export function slugify(s) {
 
 // Dates. Content files carry plain days (2026-11-03) or full timestamps; both are read as UTC.
 export function toDate(v, what = 'date') {
-  const d = v instanceof Date ? v : new Date(/^\d{4}-\d{2}-\d{2}$/.test(String(v)) ? `${v}T00:00:00Z` : v);
+  const s = String(v).trim();
+  const d = v instanceof Date ? v
+    : /^\d{4}-\d{2}-\d{2}$/.test(s) ? new Date(`${s}T00:00:00Z`)
+    : /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(s) ? new Date(`${s.replace(' ', 'T')}Z`)
+    : new Date(s);
   if (Number.isNaN(d.getTime())) throw new Error(`Not a date (${what}): ${v}`);
   return d;
 }

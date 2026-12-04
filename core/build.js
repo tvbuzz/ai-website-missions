@@ -191,7 +191,8 @@ export async function buildSite({ siteDir, outDir, direction, draft = false, reg
   }
   pages.push(...articles);
 
-  const listFloor = isoFull(A.updated || input.home.updated);
+  A.updated ||= input.home.updated; // the feeds need a date even before the first article
+  const listFloor = isoFull(A.updated);
   const pageCount = Math.max(1, Math.ceil(articles.length / A.perPage));
   const listPath = (n) => (n === 1 ? A.path : `${A.path}page/${n}/`);
   for (let n = 1; n <= pageCount; n++) {
@@ -229,6 +230,16 @@ export async function buildSite({ siteDir, outDir, direction, draft = false, reg
   const consentData = site.tags.length ? {
     'consent-config': { mode: site.consentMode, tags: site.tags, privacy: site.urls.privacyPath, words: { title: S.privacyChoices, text: S.consentText, more: 'Privacy', accept: S.accept, decline: S.decline } },
   } : {};
+
+  // One page at each address: a page, an article, a listing and a topic can all claim one.
+  const claimed = new Map();
+  const clashes = [];
+  for (const p of pages) {
+    const what = p.source?.source || `the ${p.kind} page`;
+    if (claimed.has(p.path)) clashes.push(`Two pages want the address ${p.path}: ${claimed.get(p.path)} and ${what}`);
+    claimed.set(p.path, what);
+  }
+  if (clashes.length) throw new BuildError(clashes);
 
   // Render.
   const problems = [];

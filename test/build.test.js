@@ -138,3 +138,36 @@ test('the Worker layout is written beside the pages, with no secret in it', asyn
   const config = fs.readFileSync(path.join(b.out, 'wrangler.example.jsonc'), 'utf8');
   assert.ok(!/TOKEN"?\s*:\s*"[^"<]/.test(config), 'the example config holds a token value');
 });
+
+test('an address from a content file cannot be a script: the build names the page and stops', async () => {
+  const contact = copyOf(sample, (edit) => edit('content/pages/contact.md', (t) => t.replace(/^(\s*)href: .*$/m, '$1href: "javascript:alert(document.domain)"')));
+  assert.notEqual(fs.readFileSync(path.join(contact, 'content/pages/contact.md'), 'utf8'), fs.readFileSync(path.join(sample, 'content/pages/contact.md'), 'utf8'), 'the test changed a link');
+  await assert.rejects(buildSite({ siteDir: contact, outDir: tmp('x'), quiet: true }), /\/contact\/: has the address href="javascript:alert\(document\.domain\)", which is not allowed there/);
+  const nav = copyOf(minimal, (edit) => edit('site.json', (s) => { s.navigation[0].href = 'data:text/html,<script>alert(1)</script>'; }));
+  await assert.rejects(buildSite({ siteDir: nav, outDir: tmp('x'), quiet: true }), /site\.json|not allowed/);
+});
+
+test('two sources cannot claim one address', async () => {
+  const twins = copyOf(minimal, (edit, dir) => {
+    fs.mkdirSync(path.join(dir, 'content/articles/2025'));
+    fs.copyFileSync(path.join(dir, 'content/articles/counting-the-till.md'), path.join(dir, 'content/articles/2025/counting-the-till.md'));
+  });
+  await assert.rejects(buildSite({ siteDir: twins, outDir: tmp('x'), quiet: true }), /Two pages want the address \/notes\/counting-the-till\//);
+  const onListing = copyOf(minimal, (edit) => edit('content/pages/about.md', (t) => t.replace('path: "/about/"', 'path: "/notes/"')));
+  await assert.rejects(buildSite({ siteDir: onListing, outDir: tmp('x'), quiet: true }), /Two pages want the address \/notes\//);
+});
+
+test('a site with no articles yet still builds, with empty feeds and a listing page', async () => {
+  const dir = copyOf(minimal, (edit, d) => fs.rmSync(path.join(d, 'content/articles'), { recursive: true }));
+  const b = await buildSite({ siteDir: dir, outDir: tmp('none'), quiet: true });
+  assert.ok(b.manifest.pages.some((p) => p.kind === 'listing'));
+  assert.ok(!read(b, 'feed.xml').includes('<item>') && read(b, 'feed.xml').includes('<lastBuildDate>'));
+  assert.deepEqual(JSON.parse(read(b, 'feed.json')).items, []);
+});
+
+test('a redirect that could add a rule of its own is refused', async () => {
+  for (const bad of [{ from: '/old page', to: '/new/' }, { from: '/old/', to: '/new/\n/* https://evil.example/ 200' }]) {
+    const dir = copyOf(minimal, (edit) => edit('site.json', (s) => { s.redirects = [bad]; }));
+    await assert.rejects(buildSite({ siteDir: dir, outDir: tmp('x'), quiet: true }), /site\.json\/redirects/);
+  }
+});

@@ -68,7 +68,7 @@ export async function startServer({ dir, port = 0, withLeadStore = true } = {}) 
       const chunks = [];
       for await (const c of req) chunks.push(c);
       const body = Buffer.concat(chunks);
-      const origin = `http://${req.headers.host}`;
+      const origin = server.listening ? `http://127.0.0.1:${server.address().port}` : `http://${req.headers.host}`;
       if (withLeadStore && req.url === '/__lead-store' && req.method === 'POST') {
         const ok = req.headers.authorization === `Bearer ${storeToken}`;
         if (ok) leads.push(JSON.parse(body.toString('utf8')));

@@ -45,4 +45,19 @@ export function renderMarkdown(md, { img } = {}) {
   return { html: marked.parse(md || '').trim(), headings };
 }
 
-export const inlineMarkdown = (md) => renderMarkdown(md).html.replace(/^<p>|<\/p>$/g, '');
+// One line of text: emphasis, code and links, never a list, a heading or a second paragraph.
+const inlineOnly = new Marked({
+  gfm: true,
+  renderer: {
+    html({ text }) { return esc(text); },
+    image({ text }) { return esc(text); },
+    br() { return ' '; },
+    link({ href, tokens }) {
+      const inner = this.parser.parseInline(tokens);
+      if (!SAFE.test(href)) return inner;
+      const ext = isExternal(href) && !/^(mailto|tel):/i.test(href) ? ' rel="noopener noreferrer" target="_blank"' : '';
+      return `<a href="${esc(href)}"${ext}>${inner}</a>`;
+    },
+  },
+});
+export const inlineMarkdown = (md) => inlineOnly.parseInline(String(md ?? '').replace(/\s*\n\s*/g, ' ').trim());

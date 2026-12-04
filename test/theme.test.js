@@ -97,3 +97,26 @@ test('every home section the brief format can name has a building block', () => 
   const recipes = table.recipes?.list || [];
   for (const r of recipes) for (const t of r.section_order) assert.ok(types.includes(t), `recipe ${r.id} orders an unknown section "${t}"`);
 });
+
+test('nothing a brief holds can leave the stylesheet: bad weights, colours and ratios stop the build', () => {
+  const attack = '600}</style><script defer src="https://evil.example/x.js"></script><style>:root{--x:0';
+  const weight = brief();
+  weight.directions[0].settings['/taste/type/heading_weight'] = attack;
+  assert.throws(() => resolveTheme(weight, table, 'd1'), /heading_weight must be a whole number/);
+
+  const colour = brief();
+  colour.taste.colour.palette.value.accent = 'red;}</style><svg onload=alert(1)>';
+  assert.throws(() => resolveTheme(colour, table, 'd1'), /palette colour "accent" must be a hex colour/);
+
+  const ratio = brief();
+  ratio.taste.type.scale_ratio.value = '1.2;--x:url(https://evil.example)';
+  for (const d of ratio.directions) delete d.settings['/taste/type/scale_ratio'];
+  assert.throws(() => resolveTheme(ratio, table, 'd1'), /scale_ratio must be a number/);
+
+  // Whatever else gets into the tokens, the stylesheet writer refuses what could end a rule or the block.
+  const theme = resolveTheme(brief(), table, 'd1');
+  for (const bad of ['0}body{display:none', 'x</style>', 'url(javascript:1);', '1<2']) {
+    assert.throws(() => themeCss({ ...theme, vars: { ...theme.vars, '--gap': bad } }), /must not hold/, bad);
+  }
+  assert.throws(() => themeCss({ ...theme, vars: { ...theme.vars, '--x}body{': '1' } }), /must not hold/);
+});

@@ -18,7 +18,8 @@ export default {
     dateModified: page.modified,
     primaryImageOfPage: page.image && { '@type': 'ImageObject', url: page.image.url, width: page.image.width, height: page.image.height },
     breadcrumb: page.breadcrumbs.length > 1 ? ref(id.of(page, 'breadcrumb')) : undefined,
-    mainEntity: MAIN[page.kind] ? ref(id.of(page, MAIN[page.kind])) : undefined,
+    // A listing with nothing in it yet has no list to point at.
+    mainEntity: MAIN[page.kind] && !(MAIN[page.kind] === 'itemlist' && !page.items.length) ? ref(id.of(page, MAIN[page.kind])) : undefined,
     reviewedBy: page.article?.reviewer ? ref(id.person(page.article.reviewer.id)) : undefined,
   }),
 };
