@@ -97,7 +97,17 @@ function getOnce(url, pin, deadline, { maxBytes, accept }) {
     const lib = url.protocol === 'https:' ? https : http;
     const options = { method: 'GET', headers: { accept, 'user-agent': 'site-fetch' }, timeout: Math.max(1, deadline - Date.now()) };
     // Connect to the address that was checked, whatever the name says a moment later.
-    if (pin.address) options.lookup = (_h, o, cb) => (typeof o === 'function' ? o : cb)(null, o?.all ? [{ address: pin.address, family: pin.family }] : pin.address, pin.family);
+    // The answer is given a turn later, as a real lookup gives it. Given in the
+    // same turn, a connection that fails at once (no route to the address)
+    // reports its error before the request listens for one, and an error with
+    // no listener ends the whole process.
+    if (pin.address) {
+      options.lookup = (_host, opts, cb) => {
+        const done = typeof opts === 'function' ? opts : cb;
+        const all = typeof opts === 'object' && opts !== null && opts.all;
+        setImmediate(done, null, all ? [{ address: pin.address, family: pin.family }] : pin.address, pin.family);
+      };
+    }
     const tooBig = () => new InputError(`That address returned more than ${Math.round(maxBytes / 1024)} KB, which is over the limit.`);
     const req = lib.request(url, options, (res) => {
       const { statusCode: status, headers } = res;
