@@ -35,12 +35,16 @@ Chromium (the generator's check needs the same).
 ```sh
 npm ci                      # at the repository root: the generator
 cd mcp-server && npm ci
-npm test                    # 83 tests, about two and a half minutes
+npm test                    # 88 tests, a little over three minutes
 
 node bin/seed.js  --data ./data --site larkfield --account acct-1 --timezone Europe/London --live
 node bin/serve.js --data ./data                    # http://localhost:8787/mcp
 node bin/token.js direct --data ./data --account acct-1 --site larkfield   # a token for a local trial
 ```
+
+The server ends by itself in one case only: with exit code 70, after a fault
+that nothing in it handled (see "The rules it keeps"). Run it under something
+that starts it again.
 
 `./data` holds everything: the sites, the sign-in records, the builds (git
 leaves that folder alone). The live copy of a site is then at
@@ -122,12 +126,28 @@ gone everywhere?" needs it.
   sample, an entity), and no built page holds a live tag from any of them.
 - **An edit changes content and settings, never the design**: not the styles,
   not the layout, not where forms are sent, not trackers, not forwarding rules.
-- **One request does not end the server.** All sites are served by one
+- **No request that was found ends the server.** All sites are served by one
   process, so an error that nothing listens for, a promise that nothing
   handles, or memory used up by one call would take every client's site down.
   `test/stays-up.test.js` starts the server as it is started for real and
-  tries each way that was found (see "After the first review"); the start
-  command also has a last guard that writes such a fault down and goes on.
+  tries each way that was found (see "After the first review" and "After the
+  second review").
+- **A text is bounded twice, and a site once.** A text may be 60,000
+  characters long as it is sent, and the addresses and titles of its links and
+  images, counted at every place they are used, may come to no more than
+  that: a link named once and used a thousand times is built a thousand times
+  over. The pages and feeds of a whole site, as built, may take 16 MB (the
+  sample site takes less than 1 MB; `limits.builtBytes` of `startServer`
+  sets another figure). A change that would pass either limit is not saved.
+- **A fault nobody foresaw ends the process, in order.** The start command
+  has a last guard for an error that nothing listens for and a promise that
+  nothing handles. It writes the fault to the log and the output, takes no
+  new request, lets the answers under way go out (for `--grace` seconds, 5
+  unless told otherwise), and ends the process with exit code 70. It does
+  not go on, because after such a fault a piece of work may never finish,
+  and whatever waits behind it would wait for ever in a server that looks
+  alive. Whatever runs `bin/serve.js` has to start it again on that code;
+  nothing in this module does that yet.
 
 ## Sign-in
 
@@ -354,21 +374,21 @@ promise chain of its own. Found, mended and tested:
 | `edit_page` or `save_post` with a find-and-replace whose steps each multiply the text: a request of a few hundred bytes used up the memory, and the process ended | Each step is held to the longest text a field takes, before the new text is made (`src/edits.js`) | "a find-and-replace that multiplies the text…" |
 | A later fault of the listening socket had no listener after start-up | It has one (`src/server.js`) | none: I found no way to bring it about in a test |
 
-And for the path nobody thought of, `bin/serve.js` now has a last guard: an
+And for the path nobody thought of, `bin/serve.js` got a last guard: an
 error that nothing listens for, or a promise that nothing handles, is written
-to the log and the output, and the server goes on. The tests above also fail
-when a known path only survives by that guard.
+to the log and the output. At that commit the server then went on; since the
+second review it ends in order instead (see below). The tests above also fail
+when a known path reaches that guard.
 
 **What can still slow every site down, and is not mended here.** One process
 serves all sites and does one thing at a time. A signed-in assistant can
-still hand it work that takes long. Measured on this machine: a post of
-19,000 unclosed emphasis marks took 90 seconds to save, and takes as long
-each time it is read (the Markdown reader's own cost); `get_post` with a slug
-of 100,000 slashes took 3 seconds, and the time grows with the square of the
-length; a text with one run of 60,000 spaces took 5 seconds. With no sign-in,
-many requests can still grow the log and the sign-in store without limit.
-None of these ends the process. They need limits on work per request and per
-caller, which belong to making this ready to host.
+still hand it work that takes long: a few kinds of text and of argument cost
+the server far more time than their length suggests, from seconds to a minute
+and a half in what was measured here. With no sign-in, many requests can
+still grow the log and the sign-in store without limit. None of these ends
+the process. They need limits on work per request and per caller, which
+belong to making this ready to host. The inputs themselves are kept with that
+work and not listed in this file.
 
 **The smaller things.**
 
@@ -393,13 +413,102 @@ name starts with an underscore is refused on a built site's address as the
 address is given, not after decoding it (the review found no way to use
 that), and one helper's account still mentions a part of the stage it ran on.
 
+## After the second review
+
+A second review, of the commit "Make every entry of the hostile-text test show
+something, and correct the README", tried the first mend and the three other
+ways for real and found them closed. It found one more way of the same kind,
+and a weakness in the last guard.
+
+**The fault.** The text door bounded a text as it is sent, and not what it is
+built into. Markdown lets a text name a link once (`[label]: address "title"`)
+and use it by its label any number of times, and every use is built into the
+whole link. One article under the length limit, with one long address used
+7,000 times, was built into about 600 MB of pages and feeds, ten thousand
+times the text sent. The generator builds inside the server's own process, so
+with the memory of a small host that one request ended the server for every
+site; with more memory the article was stored, and every later change to that
+site built it again. After the first review I had looked at memory for
+find-and-replace only.
+
+**The mend.** The door now counts the address and the title of every link and
+image at every place it is used, and the sum may be no more than the text
+itself may be long (`src/text.js`). `test/stays-up.test.js` saves such an
+article three ways (a long address, a long title, a picture) to a server
+whose heap Node holds to 256 MB (`--max-old-space-size=256`). On the old code
+the process ends on the first; now each is one refusal in under a tenth of a
+second, nothing is stored, and a link named once and used forty times is taken
+as the ordinary writing it is. That flag bounds Node's heap and not the whole
+process, so I also tried it by hand with a true limit on the process, 1 GB
+and 512 MB in all: the system killed the old code, which no guard can catch,
+and the new code refused, also with 256 MB in all.
+
+**What else can make a text build into far more than was sent.** I read the
+generator's Markdown reader and what it writes a text into (the page, the two
+feeds), and saved the densest text of each kind of Markdown, just under the
+limit, to a server with that heap limit. Naming a link or a picture once and
+using it many times is the only form that multiplies. Every other form grows
+by a fixed factor: of what the door still takes, the largest is about 75
+times the text sent, some 4 MB of pages and feeds, and the server held each
+one. Two more things came of it:
+
+- `swap_image` wrote the new picture and its description at every place the
+  old picture was shown, and stored the text without asking the door again.
+  One short request could so make a stored text many times longer than a
+  text may be. The rewritten text is now held to the door's two limits
+  (`src/edits.js`), with a test.
+- Nothing bounded a site as a whole. The generator builds every page of a
+  site in memory on every change, so articles that each keep their limit add
+  up. A change is now refused when the site's pages and feeds would take
+  more than 16 MB as built (`src/tools.js`, with a test). It is the net
+  under the door, not a second door: the size is only known once the build
+  is done, in the server's own memory. Tried by hand with a true limit on
+  the whole process, on a site filled to that figure with the largest texts
+  the door takes: with 512 MB in all the server held (it took 316 MB at its
+  peak, with Node's own heap settings); with 256 MB in all it held only when
+  Node's heap was limited as well (`--max-old-space-size=128`), and was
+  killed without that. So 16 MB fits a host of 512 MB or more; a smaller
+  host needs a smaller figure and a heap limit.
+
+**Not done: the build in a process of its own.** With its own memory limit,
+such a build would turn any text that builds too large into a refusal,
+whatever the cause, also a cause nobody has found. It is not a small change:
+a process for every change (about 0.1 seconds on top of a build of 0.3), a
+new boundary whose own faults need handling and tests, and no decision yet
+on whether the hosted form can start a process at all. It belongs to making
+this ready to host. Until then a kind of text that multiplies and that nobody
+has found could still use up the memory during a build.
+
+**The last guard.** The review put a fault in the middle of a check. The guard
+wrote its line and the server went on, but that check never ended, and checks
+run one at a time: no site's preview answered again until the server was
+started anew, and nothing showed that it had to be. A site's own line of
+changes would be held the same way. The guard now ends the process in order,
+as "The rules it keeps" says. I chose that over a time limit on each turn of
+the two lines: after a fault that nothing handled, nobody knows which work is
+half done, and a server that stops and says so is better than one that looks
+alive while part of it waits. The price is plain: such a fault ends the
+service for every site until the process is started again, and nothing in
+this module starts it. Two tests in `test/stays-up.test.js`: a stray error
+and a stray promise while a photo is being fetched (both are written down, a
+new request is turned away, the swap under way gets its answer, and the
+process ends with code 70 well before the grace is over); and the review's
+case, with `test/fixtures/fault-in-check.mjs` (the process ends with code 70
+after the grace, and a server started again on the same data previews the
+change that was made before the fault). With a guard that goes on, as before,
+both fail.
+
+**In general words.** The section on the first review named three exact
+inputs that slow the server and are not mended yet, in a public file. It now
+says the same in general words.
+
 ## What the generator would need (noted, not changed)
 
 This module was built on the generator as it stood in pull request 1. Its
 mend, pull request 3, was opened while this was being built. On a scratch copy
 that joins the two, never pushed, all tests of this module pass (73 at the
-commit of the measured runs, 83 after the review's mends), so the two can go
-in together.
+commit of the measured runs, 83 after the first review's mends, 88 after the
+second's), so the two can go in together.
 
 Found while building this, and worked round here:
 
