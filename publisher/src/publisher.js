@@ -81,6 +81,15 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
       // off is switched on.
       const addresses = !(data.worker.asked?.previews === asked.previews && data.worker.asked?.workersDev === asked.workersDev);
       const now = await sameWorkerAgain({ client, settings, recorded: data.worker, addresses });
+      // The word to adopt names no Worker. It has done its work once the
+      // record holds one, and from then on it only waits for the day the
+      // record is lost. So every run says to take it out.
+      if (settings.adoptWorker === true) {
+        log(
+          `The settings still say "adoptWorker": true. This site's record holds its Worker, so the word does nothing now; take it out of the settings. ` +
+            'Left in, it would take up whatever Worker has this name if the record were ever lost.',
+        );
+      }
       if (!now) return;
       data.worker = { ...data.worker, asked, previews: now.previews, workersDev: now.workersDev, workersDevUrl: now.workersDevUrl, at: record.now() };
       await record.write(data);
@@ -307,11 +316,18 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
   // live at the next run.
   async function switchTo(data, version, action, { message, force }) {
     let reuploaded = false;
+    // The Worker was looked at when this run began. Sending a copy again
+    // takes time, and a refusal of the switch may mean that the Worker of
+    // this name is no longer the same one. So before a copy is sent to a
+    // Worker that just refused, and before the switch that follows any
+    // re-send, the Worker's id is compared with the record once more.
+    const sameWorkerStill = () => sameWorkerAgain({ client, settings, recorded: data.worker });
     const held = lastUpload(version);
     if (!held || !(await client.versionExists(workerName, held.versionId))) {
       log(`Cloudflare does not hold version ${version.number}; sending our copy again`);
       await send(data, version);
       reuploaded = true;
+      await sameWorkerStill();
     }
     const text = message || `${action === 'take-back' ? 'Take back to' : 'Make live:'} version ${version.number}`;
     const from = data.live?.number ?? null;
@@ -337,9 +353,11 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
     } catch (error) {
       const refusedThisVersion = error instanceof CloudflareError && [400, 404, 409, 422].includes(error.status);
       if (reuploaded || !refusedThisVersion) throw error;
+      await sameWorkerStill();
       log(`Cloudflare would not deploy its copy of version ${version.number}; sending our copy again`);
       await send(data, version);
       reuploaded = true;
+      await sameWorkerStill();
       deployment = await ask();
     }
     await noteSwitch(data, version, {
@@ -361,6 +379,23 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
     const version = findVersion(data, was.to);
     log(`Version ${version.number} is live: the earlier run had made the switch, so nothing more was sent`);
     return { ...describe(data, version), from: was.from, reuploaded: was.reuploaded, alreadyDone: true, workersDevUrl: data.worker?.workersDevUrl ?? null };
+  }
+
+  // A "back" that was cut off and that Cloudflare had made is answered "done"
+  // once: to the same command run again after the error. That answer is noted
+  // on the history entry. A plain "back" after that is refused, and changes
+  // nothing: "done" a second time could be read as "went back once more", and
+  // going on to "the version before" would undo the going back.
+  async function answerRepeatedBack(data, entry) {
+    if (entry.repeatAnswered === true) {
+      throw new Error(
+        `The last "back" of site "${settings.site}" was cut off, Cloudflare had made it, and the same command run again has been answered: version ${entry.to} is live, and nothing was changed now. ` +
+          `A plain "back" goes no further from here. Name the version, with "live <n>" or "back --to <n>".`,
+      );
+    }
+    entry.repeatAnswered = true;
+    await record.write(data);
+    return alreadyDone(data, { to: entry.to, from: entry.from, reuploaded: entry.reuploaded });
   }
 
   async function makeLive(number, { message = '', force = false } = {}) {
@@ -389,7 +424,9 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
         // rather than go back to the wrong version.
         const deployed = await client.currentDeployment(workerName);
         const was = data.pending;
-        if (was && (await settle(data, { deployed, onOther: 'throw' })) === 'made' && was.action === 'take-back') return alreadyDone(data, was);
+        if (was && (await settle(data, { deployed, onOther: 'throw' })) === 'made' && was.action === 'take-back') {
+          return answerRepeatedBack(data, data.history.at(-1));
+        }
         if (!data.live) throw new Error(`Site "${settings.site}" has no live version to take back`);
         if ((deployed?.versions?.length ?? 0) !== 1 || wholeVersionOf(deployed) !== data.live.cloudflareVersionId) {
           throw new Error(
@@ -402,8 +439,10 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
         // after an error, must not undo it and go forward again.
         const last = data.history.at(-1);
         if (last?.recovered === true && last.action === 'take-back' && last.to === data.live.number) {
-          log(`The last "back" was cut off, and Cloudflare had made it: version ${last.to} is live. To go on from here, name the version, with "live" or "back --to"`);
-          return alreadyDone(data, { to: last.to, from: last.from, reuploaded: last.reuploaded });
+          if (last.repeatAnswered !== true) {
+            log(`The last "back" was cut off, and Cloudflare had made it: version ${last.to} is live. To go on from here, name the version, with "live" or "back --to"`);
+          }
+          return answerRepeatedBack(data, last);
         }
         // The version that was live just before the one that is live now.
         const arrival = [...data.history].reverse().find((entry) => entry.to === data.live.number && entry.from !== entry.to);
@@ -415,8 +454,17 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
         const was = data.pending;
         if (was && (await settle(data, { onOther: 'drop' })) === 'made' && was.to === target) return alreadyDone(data, was);
         if (!data.live) throw new Error(`Site "${settings.site}" has no live version to take back`);
+        if (target === data.live.number) {
+          // "The live one already" is said from what Cloudflare serves, not
+          // from the record alone: if somebody switched the site elsewhere,
+          // the named version is what the command asks for, and it goes.
+          const deployed = await client.currentDeployment(workerName);
+          if ((deployed?.versions?.length ?? 0) === 1 && wholeVersionOf(deployed) === data.live.cloudflareVersionId) {
+            throw new Error(`Version ${target} is the live one already`);
+          }
+          log(`This record has version ${target} as live, and Cloudflare serves something else; switching to version ${target}`);
+        }
       }
-      if (target === data.live.number) throw new Error(`Version ${target} is the live one already`);
       return switchTo(data, findVersion(data, target), 'take-back', { message, force });
     });
   }

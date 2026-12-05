@@ -45,14 +45,22 @@ The key a real run needs may be able to change every Worker on the account. So t
 - **The one way past that stop** is the settings saying `"adoptWorker": true`, in so many words. Then the Worker is taken up as the site's own. An address the settings ask for is switched on; nothing is ever switched off, and if Cloudflare's answer does not say as a plain true or false how an address stands, the run stops instead of guessing. Nothing is live until `live` is run. Told to adopt a Worker that is not there, the publisher creates nothing.
 - **Every later run first looks at the Worker again** and compares its id with the record. A Worker that was deleted and made again under the same name is another Worker: the publisher leaves it alone. So does a Worker that is gone: it is not made a second time.
 - **No id is no proof.** If Cloudflare's answer for a Worker carries no id, or the record holds none, the publisher stops instead of taking the name for enough.
+- **`adoptWorker` is a word for one use.** It names no Worker, only the wish to take up whichever has the settings' name. Once the record holds the Worker the word does nothing, and every `publish`, `live` and `back` says to take it out. Left in, it would take up a Worker of that name again if the record were ever lost.
+
+What the fence rests on, and where it ends:
+
+- **On the id.** That Cloudflare's answer for a Worker always carries one, and that a Worker made again under an old name gets a new one, is on no page that was read. If the id is missing the publisher stops. If Cloudflare gave a Worker made anew the old id, the fence would not notice. The first trial tries it: step 9 of [A first real run](#a-first-real-run).
+- **On the moment of the look.** The Worker is looked at when a run begins, and the calls after it go by name: Cloudflare's calls for the file list, the addresses and the switch take nothing else. A Worker swapped in the seconds between the look and a call would get that call. Where a run takes longer or meets a refusal, the publisher looks again: before our copy of a version is sent to a Worker that just refused a switch, and before the switch that follows any re-send. So a Worker swapped during `live` or `back` gets no copy of the site because of a refusal, and nothing is made live on it after a re-send. What is left: a copy that was already on its way lands on the swapped Worker as a version that is not live, and a switch sent in the very seconds after the first look is made.
 
 If the answer to "create the Worker" is lost on the way back, the next run finds a Worker of that name which the record cannot show to be its own. It stops, and says that an earlier run asked for one at such a time. Look at the Worker in the dashboard; if it is new and empty, say `"adoptWorker": true`. The publisher does not take it up by itself: that would be the guess this fence is there to refuse.
 
 ### A switch that was cut off
 
-A switch is noted in the record before Cloudflare is asked for it. If the run dies after that, nobody knows whether Cloudflare made the switch, and the note is still there. The next `live`, `back`, `publish` or `status` reads what is live and settles it: made (the record follows, and the history marks the entry as recovered), or not made (the note goes). The same command run again after a cut ends where it was meant to: a `live` that was made is not made twice, and a `back` that was made is not undone by a second `back`. That holds also when `status` or a publish came in between and settled the record: as long as the last switch in the history is a `back` that was found made in this way, a `back` with no number answers that it is done and switches nothing. To go on from there, name the version, with `live` or `back --to`.
+A switch is noted in the record before Cloudflare is asked for it. If the run dies after that, nobody knows whether Cloudflare made the switch, and the note is still there. The next `live`, `back`, `publish` or `status` reads what is live and settles it: made (the record follows, and the history marks the entry as recovered), or not made (the note goes). The same command run again after a cut ends where it was meant to: a `live` that was made is not made twice, and a `back` that was made is not undone by a second `back`. That holds also when `status` or a publish came in between and settled the record.
 
-`back` with no number always reads what is live first. If Cloudflare serves another version than the record has as live, "the version before" is not known: it stops and asks for the version by number.
+A `back` that was cut off and found made is answered "done" once: to the same command run again after the error, with exit 0 and nothing switched. As long as that `back` is the last switch in the history, a `back` with no number after that is refused, with exit 1 and nothing switched: "done" a second time could be read as "went back once more", and going on to "the version before" would undo the going back. To go on from there, name the version, with `live` or `back --to`.
+
+`back` with no number always reads what is live first. If Cloudflare serves another version than the record has as live, "the version before" is not known: it stops and asks for the version by number. `back --to n`, where the record has version n as live, reads what is live too: it says "the live one already" only if Cloudflare serves that version, and otherwise makes it live, as the command asks.
 
 ### Our own record
 
@@ -150,6 +158,11 @@ The module itself, not only the command line, sends the key to one of two places
 
 Whatever Cloudflare answers is searched for the key before the module looks at it: every text in an answer, the names of fields included, and an error page that is not JSON before it is cut to length. The key is blanked as it is and in the usual encodings (base64, hexadecimal, percent-encoded), in capitals or small letters, and also cut short: any 16 or more of its characters in a row. So a key echoed back in an error's code, an id or an address reaches neither an error object nor the record. A shorter piece of it, or an echo in some other disguise, would not be caught.
 
+Blanking changes a value, and some values of an answer must go on exactly as they came. Two rules keep the one from breaking the other:
+
+- **The short-lived tokens of an upload are blanked from the text of a refusal, and from nothing else.** Cloudflare hands out an upload token with the file list and a completion token after the last file; each lasts an hour and opens nothing but that upload. A refusal that repeats the token its call carried (the upload token in the header of "upload files", the completion token in the body of "create a version") has it blanked. An answer that succeeds is not searched for them: it is where the next token is handed over, and two tokens of one kind begin alike, so blanking the one would cut the other. Neither token is ever written to the record or a log.
+- **A value that must go on is never used with a piece missing.** The Worker's id, the upload token, the hashes of the files to send, the completion token, a version's id and addresses, and the id of the version that is live: if the key, or 16 characters of it, was found inside one of them and blanked, the run stops at that answer and says which value it was. Nothing of the answer is saved or sent on. A real key is 40 random characters and shares no such run with an id or a token; the stop is there for the case that it ever does, and for a placeholder that stands in the variable (see step 2 of [A first real run](#a-first-real-run)).
+
 Nothing in this repository sets the variable. The tests use a made-up string, new on every run.
 
 ## What a real run needs from the owner
@@ -236,19 +249,20 @@ The pages disagree with themselves in three places. The guide says a file hash h
 The fake is written from the pages, so it can only agree with them. The first list is what a first trial must settle, most dangerous first; the review of this module drew it up, and it is kept in its order. The lists after it hold every single assumption.
 
 1. **That `deploy=false` is honoured.** If Cloudflare ignored it, every publish would be live at once, and the record would not know. Trial on a Worker with no domain, and run `status` straight after the first `publish`: it must report nothing live.
-2. **The shape of the answer for a Worker.** The publisher needs its `id`, and, to take one up on purpose, the two address switches as plain true or false. Either one missing stops the run. A first publish whose "create the Worker" answer had no id would stop with an empty Worker made, nothing live, and a change to make in the code.
-3. **How the key reaches the calls.** If a proxy adds the key to every request to Cloudflare's interface, the upload call must still carry its upload token: a proxy that overwrites the header breaks every upload. Step 2 below has the settings a proxy needs.
-4. **What the key can do.** Whether the account-wide key can create a Worker at all (one page maps it to a role that cannot), and whether a key for one Worker can register a file list. Step 8 below.
-5. **That the older calls work on a Worker made by the newer one.** The file list, the addresses and the deployments use `/workers/scripts/{name}` on a Worker created through `/workers/workers`, with no script yet.
-6. **The way back.** That a deployment naming an earlier version is accepted; and what Cloudflare answers for a version it has deleted. If that is not a 404, the look at the version stops the way back before our own copy can be sent again.
-7. **A refusal on the switch.** The publisher treats a 400, 404, 409 or 422 as "send our copy again", once. A refusal for another reason with one of those codes would also send the copy again, and leave one unused version behind each time.
-8. **The upload form and the hash.** A field named by the hash, the type on the part, the sample's hash rule. A mismatch fails closed.
-9. **The version's answer.** That it carries `id` and a filled `urls`, and that the first address is the preview.
-10. **Rule files.** That `_headers` and `_redirects` sent as text modules take effect, and are not also served as files. The fake stores them and never applies them.
-11. **The site as served.** Bytes and types unchanged, the 404 page with status 404 through the script, the redirects behind `html_handling`, how script paths are matched.
-12. **Timing.** A switch takes "up to a few seconds"; `verify` straight after may see the old version.
-13. **Busy or failing answers.** 429, a server error, a page that is not JSON. The fake gives none unless a test injects one.
-14. **Files of unfinished uploads.** Whether Cloudflare keeps them for the next try. The resume rests on it only for speed.
+2. **The shape of the answer for a Worker, and that an id tells one Worker from another.** The publisher needs its `id`, and, to take one up on purpose, the two address switches as plain true or false. Either one missing stops the run. A first publish whose "create the Worker" answer had no id would stop with an empty Worker made, nothing live, and a change to make in the code. The fence also rests on a Worker made again under an old name getting a new id: step 9 below tries it.
+3. **That the two tokens of an upload are what the pages call them, and that the second arrives whole.** The pages call both JWTs and show none. A publish that uploads at least one file and gets past "create a version" is the proof; nobody needs to look at a token. Before the second look of the review, the publisher cut the completion token whenever it began like the upload token, and every first publish would have stopped at that call.
+4. **How the key reaches the calls.** If a proxy adds the key to every request to Cloudflare's interface, the upload call must still carry its upload token: a proxy that overwrites the header breaks every upload. Step 2 below has the settings a proxy needs.
+5. **What the key can do.** Whether the account-wide key can create a Worker at all (one page maps it to a role that cannot), and whether a key for one Worker can register a file list. Step 8 below.
+6. **That the older calls work on a Worker made by the newer one.** The file list, the addresses and the deployments use `/workers/scripts/{name}` on a Worker created through `/workers/workers`, with no script yet.
+7. **The way back.** That a deployment naming an earlier version is accepted; and what Cloudflare answers for a version it has deleted. If that is not a 404, the look at the version stops the way back before our own copy can be sent again.
+8. **A refusal on the switch.** The publisher treats a 400, 404, 409 or 422 as "send our copy again", once, after looking whether the Worker is still its own. A refusal for another reason with one of those codes would also send the copy again, and leave one unused version behind each time.
+9. **The upload form and the hash.** A field named by the hash, the type on the part, the sample's hash rule. A mismatch fails closed.
+10. **The version's answer.** That it carries `id` and a filled `urls`, and that the first address is the preview.
+11. **Rule files.** That `_headers` and `_redirects` sent as text modules take effect, and are not also served as files. The fake stores them and never applies them.
+12. **The site as served.** Bytes and types unchanged, the 404 page with status 404 through the script, the redirects behind `html_handling`, how script paths are matched.
+13. **Timing.** A switch takes "up to a few seconds"; `verify` straight after may see the old version.
+14. **Busy or failing answers.** 429, a server error, a page that is not JSON. The fake gives none unless a test injects one. And a 404 on the first look for a Worker that comes from something between the publisher and Cloudflare: the publisher would read it as "no Worker" and try to create one.
+15. **Files of unfinished uploads.** Whether Cloudflare keeps them for the next try. The resume rests on it only for speed.
 
 **The upload**
 - That each file is a form field named by its hash, with the file's type on the part. The guide shows no form; this is read from its sample script.
@@ -282,14 +296,15 @@ The fake is written from the pages, so it can only agree with them. The first li
 On a throwaway Worker, with the owner's yes to each step that deploys. The account it runs on holds other Workers, all to be treated as live.
 
 1. **The name, and the look before.** The trial site is `zz-aiws-trial-20261204`, as `site` in its settings; the Worker's name follows it. It matched nothing on the account when the account was read on 4 December 2026. Read the account's list of Workers again just before the trial, and its Pages projects, and stop if anything carries that name. Set `"workersDev": true`, so that there is an address to check before any domain exists. **Never adopt an existing Worker in a trial:** the settings carry no `adoptWorker`, and the publisher creates its own Worker.
-2. **How the key reaches the calls.** If it is in the process's environment as `CLOUDFLARE_API_TOKEN`, nothing more is needed. If a proxy holds it and adds it to each request to `api.cloudflare.com`, two settings are needed, and neither has been tried: `NODE_USE_ENV_PROXY=1`, since Node's own fetch does not use the session's proxy without it (Node 22.21 or later); and the variable `CLOUDFLARE_API_TOKEN` set to a placeholder that is no key, such as the words `supplied-by-the-proxy`, since the publisher sends nothing while the variable is empty or shorter than 16 characters. (A test here refuses any file of this module that sets the variable to something key-like, this read-me included.)
+2. **How the key reaches the calls.** If it is in the process's environment as `CLOUDFLARE_API_TOKEN`, nothing more is needed. If a proxy holds it and adds it to each request to `api.cloudflare.com`, two settings are needed, and neither has been tried: `NODE_USE_ENV_PROXY=1`, since Node's own fetch does not use the session's proxy without it (Node 22.21 or later); and the variable `CLOUDFLARE_API_TOKEN` set to a placeholder that is no key, such as the words `supplied-by-the-proxy`, since the publisher sends nothing while the variable is empty or shorter than 16 characters. The publisher treats whatever stands in the variable as the key and blanks it from answers, so the placeholder must not be a piece of the Worker's name or of anything else Cloudflare answers with; if it were, the run would stop and say which value was cut. (A test here refuses any file of this module that sets the variable to something key-like, this read-me included.)
 3. `dry-run`, and read the calls.
-4. `publish`. This is where most of the lists above are settled: the lookup's answer, the creation, the file list, the uploads, the version and its addresses. If the proxy overwrites the upload token, it stops at "upload files" with an empty Worker made and nothing live. Then `status`: nothing may be live yet, so its `cloudflareVersionId` must be empty.
+4. `publish`. This is where most of the lists above are settled: the lookup's answer, the creation, the file list, the uploads, the version and its addresses. If the proxy overwrites the upload token, it stops at "upload files" with an empty Worker made and nothing live. Getting past "create a version" shows that the completion token arrived whole. Then `status`: nothing may be live yet, so its `cloudflareVersionId` must be empty.
 5. Open the preview address.
 6. `live 1`, then `verify 1 --url` with the `workers.dev` address that `live` printed.
 7. Publish a changed folder, `live 2`, `back`, and `verify 1` again. That is step 2 of the plan, proven. Then `status`.
 8. **The narrower key.** The trial Worker exists now, so a key can be limited to it: an account-owned token with the scope "Specified Workers", that one Worker, the role Editor. With that key in place of the first, publish a changed folder, then `live 3` and `back`. If "register the file list" goes through, a key for one Worker does every call but creating the Worker. If it is refused, nothing has changed, and the account-wide key stays the one that works.
-9. Delete the trial Worker in the dashboard, and both keys at Cloudflare and wherever they were placed.
+9. **The id.** In the dashboard, delete the trial Worker and make an empty one by hand under the same name. Then run `status`: it must refuse, saying that the Worker's id differs. If it does not refuse, Cloudflare gave the new Worker the old id, and the fence needs another mark than the id before any site shares an account with other Workers.
+10. Delete the trial Worker in the dashboard, and both keys at Cloudflare and wherever they were placed.
 
 ## The local fake
 
@@ -305,6 +320,7 @@ Where the pages are silent the fake had to pick. Each pick is marked `UNDOCUMENT
 - that the Worker must exist before a file list is registered;
 - both address switches default to on, the less safe answer, so that a publisher which forgot to say "off" would fail the tests;
 - a Worker's id is new each time one is made, also under a name used before;
+- the two tokens of an upload are in JWT form, with the same header and a payload that opens the same way, so that they begin alike for some 80 characters, as two tokens from one issuer do; the pages call both JWTs and show none;
 - a version's address starts with the first eight characters of its id;
 - a version outside the deployable window is refused with a 400;
 - the redirects behind `html_handling`, and the glob matching of script paths.
@@ -313,17 +329,17 @@ The review found further places, not marked, where the fake and the client simpl
 
 ## The tests
 
-`npm test` runs 117 tests in ten files:
+`npm test` runs 122 tests in ten files:
 
 | File | What it holds |
 |---|---|
 | `round-trip.test.js` | A build goes up, a second replaces it, and the site comes back: every address answers with the same status, type and bytes as before, and as the files on disk. |
-| `takeover.test.js` | Two sites with one Worker name: the second is refused, and the first one's live site, settings and versions are untouched. A lost record folder; a record copied under another site id. Adopting on purpose. A site's own second publish. A record held to its Worker and account, by every command. A Worker deleted and made again under the same name. Answers without an id, or without the address switches. |
-| `cut-off.test.js` | A first publish cut before and after each of its seven requests; `live` cut before and after each of its three; `back` cut before and after each of its four; the same command run again after each cut, also with `status` or a publish in between; a lock left by a killed run. |
+| `takeover.test.js` | Two sites with one Worker name: the second is refused, and the first one's live site, settings and versions are untouched. A lost record folder; a record copied under another site id. Adopting on purpose. A site's own second publish. A record held to its Worker and account, by every command. A Worker deleted and made again under the same name, also in the middle of a switch. Answers without an id, or without the address switches. The word to adopt left in the settings. |
+| `cut-off.test.js` | A first publish cut before and after each of its seven requests; `live` cut before and after each of its three; `back` cut before and after each of its four; the same command run again after each cut, also with `status` or a publish in between, and a plain `back` after that; `back --to` the version the record has as live; a lock left by a killed run. |
 | `way-back.test.js` | The way back when Cloudflare has deleted the version, deleted its files too, or will not deploy it, compared with the files on disk and not only through `verify`; a damaged copy. |
-| `upload.test.js` | The hash against the guide's sample, the order of calls, groups, files Cloudflare has already, rule files, answers without a token, tokens that run out, what is and is not tried again. |
+| `upload.test.js` | The hash against the guide's sample, the order of calls, groups, the two tokens of an upload beginning alike and each reaching the next call whole, files Cloudflare has already, rule files, answers without a token, tokens that run out, what is and is not tried again. |
 | `worker.test.js` | The Worker is created with nothing live; which addresses answer; the form script runs for its paths and for no file. |
-| `key.test.js` | No key, a wrong key; a key pasted with a space or a line break; a value that cannot be a key; the key in no file, log, error or output, also when an answer echoes it; the module sends it to no other address; the dry run reads none. |
+| `key.test.js` | No key, a wrong key; a key pasted with a space or a line break; a value that cannot be a key; the key in no file, log, error or output, also when an answer echoes it; a value that must go on, with the key inside it; the tokens of an upload in a refusal that repeats them; the module sends the key to no other address; the dry run reads none. |
 | `cli.test.js` | The dry run's output, also for a later publish, set beside what the real one then does; the guard words; up and back through the commands alone. |
 | `build.test.js` | What a build folder and a settings file may hold; a record that was tampered with; where `export` may write. |
 | `fake.test.js` | The fake refuses what the pages rule out. |
@@ -372,6 +388,50 @@ What stays as it was, and why:
 - **The fake still applies no rule file and gives no busy answer of its own**, as said above.
 - **`live n` after a cut `live n` that `status` has settled makes the switch a second time.** It ends on the same version; Cloudflare gets one deployment more.
 - **The dry run does not look at the lock.** It reads the record and writes nothing; a run in progress may change what it planned.
+
+### The second look
+
+The review looked at the mend, at the commit that ends in `4627941`. The fence held in every trial it made. It objected to one thing that the mend itself had brought in.
+
+**The fault.** To keep the key out of the record, the mend blanked secrets out of every answer before the module read it, and counted the upload token of the call among them, down to any 16 characters in a row. The last upload answers with the completion token. Cloudflare's pages call both tokens JWTs, and two JWTs from one issuer begin alike. So the start of the completion token would have been blanked, "create a version" would have been sent a damaged one, and every publish that uploads a file, so every first one, would have stopped there, with an empty Worker and nothing live. The fake's two tokens had five characters in common, so no test saw it.
+
+**The mend.** [The key](#the-key) has the two rules. An answer that succeeds is searched for the key only; the tokens of an upload are blanked from the text of a refusal and from nothing else. And a value that must go on is never used with a piece missing: the run stops at that answer and names the value. The fake now hands out tokens in JWT form that begin alike for some 80 characters, and a test publishes the sample through them and compares what each call carried with what the fake handed out.
+
+**The same fault elsewhere.** Looked for: every value that an answer hands back and that a later call sends on, or that the record keeps to tell things apart by, against every list of secrets that anything is blanked with.
+
+| Value | From the answer to | Goes on to | Now |
+|---|---|---|---|
+| The Worker's id | "look up the Worker", "create the Worker" | the record; compared at every later run | searched for the key only; a cut value stops the run |
+| The upload token | "register the file list" | the header of each upload; with no file to send it is the completion token | the same |
+| The hashes of the files to send | "register the file list" | the field names of the upload | the same |
+| The completion token | the last "upload files" | the body of "create a version" | no longer searched for the upload token; the same |
+| A version's id and addresses | "create a version" | the record; the look at a version; the switch; `preview` | the same |
+| The live version's id | "read what is live" | compared with the record's | the same |
+| A deployment's id; the Worker's own address | the switch; the Worker's answers | the record only; never sent on or compared | blanked if the key is in it, as before |
+
+Blanking happens in three other places, none of which feeds a later call: the text of an error, a line of the log or of the command's output, and the message of a publish, which is blanked on purpose before it is saved and sent. The one list of secrets that held more than the key was the transport's, and it was the fault. What stays possible is a key, or a placeholder in its place, that shares 16 characters with one of the values above; the run then stops with a message that says so, where before it would have gone on with a damaged value.
+
+**The smaller findings of the second look.**
+
+| Finding | Now |
+|---|---|
+| A refusal of the switch sent our copy again without another look at the Worker | Mended: the Worker's id is compared again before a copy goes to a Worker that just refused, and before the switch after any re-send. See [Which Worker a site may touch](#which-worker-a-site-may-touch). |
+| `back --to n` was refused as "the live one already" from the record alone | Mended: it reads what Cloudflare serves first. |
+| A plain `back` after a recovered `back` answered "done" with exit 0, every time | Mended: "done" is the answer to the command run again, once. After that a plain `back` is refused with exit 1. |
+| A refusal that repeats the upload token or the completion token showed it | Mended, as part of the fault above. |
+| A test named "never switches an address off" sent no address call | Mended: it now adopts a Worker whose own address is on, and looks at what the call sent back. |
+| `adoptWorker` is a standing word that names no Worker | Stays, with a warning on every run while the record holds a Worker. It could name one only by an id that a person would have to read off Cloudflare first, and no page read here says where the dashboard shows it. Refusing to run while the word is left in was weighed: it would stop a site's own publishes over a word that, with the record in place, does nothing. |
+| The fence rests on Cloudflare giving a Worker made anew a new id, and always answering with an id | Stays. No page says either. A missing id stops the run; a re-used id would not be noticed. Step 9 of the first real run tries it. |
+| A few seconds lie between the look at the Worker and the calls by name | Stays, narrowed as said in the first row. The calls for the file list, the addresses and the switch take the name only, so the look cannot be made part of them. |
+| A 404 on the first look, from something other than Cloudflare, reads as "no Worker" | Stays. The creating call would then be tried; that Cloudflare refuses it for a name that is taken is expected, and on no page that was read. In the list for a first trial. |
+| A cut-off switch is settled from one read of what is live | Stays. A switch that lands later than that read leaves the record behind; a plain `back` then stops and says to look with `status`. |
+| A record written by the first commit holds no Worker id, and is refused without saying why | Stays. No such record exists outside test folders; the refusal says that the record holds no id. |
+| The lock is not cleared by itself after a hard kill, and tells a live run by its process number | Stays. Clearing it without a person could let two runs write one record. |
+| An echo of fewer than 16 characters of the key is shown | Stays. A shorter piece cannot be told from ordinary text. |
+| Blanking by pieces is slow for a long token | Stays. It runs only when a refusal repeats 16 characters of a token. |
+| Gaps in what a build folder may hold: names that differ only in case, a page beside a folder of its name, very long paths, private-looking names off the list, honest files the list refuses | Stay. Cloudflare decides the first three; the list of names is a net for carelessness, said under [The build folder](#the-build-folder). |
+
+Run against the source of the commit the second look was made at, with only the test folder exchanged, 84 of the 122 tests fail: every test that publishes a file stops at "create a version" with the fake's refusal "assets.jwt is not a completion token", as a real first publish would have. With the blanking mended and the publisher's own file left as it was, nine fail: the tests of the smaller changes to the publisher. With only the stop at a cut value and the blanking of the completion token taken out, three fail.
 
 ## Not in this module
 

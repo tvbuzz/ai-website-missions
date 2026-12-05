@@ -9,7 +9,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import { setUp, siteCopy, callLines, bodyOf, sampleSettings, madeUpKey, localOnlyFetch, SAMPLE_SITE, DOMAIN } from './helpers.js';
 import { startFakeCloudflare } from './fake-cloudflare.js';
-import { createCloudflareClient, createFetchTransport, CloudflareError, readBuild } from '../src/index.js';
+import { connectPublisher, createCloudflareClient, createFetchTransport, CloudflareError, readBuild } from '../src/index.js';
 import { assetHash } from '../src/cloudflare-rules.js';
 import { sendBuild, versionBody } from '../src/upload.js';
 import { encodeMultipart, decodeMultipart } from '../src/multipart.js';
@@ -53,6 +53,55 @@ test('a first publish makes the documented calls in the documented order, one re
   assert.ok(fake.calls.every((call) => call.path.startsWith(`/client/v4/accounts/${settings.accountId}/workers/`)));
   assert.match(fake.calls[3].path, /\/assets\/upload\?base64=true$/);
   assert.match(fake.calls[6].path, /\/versions\?deploy=false$/);
+});
+
+test('the two tokens of an upload begin alike, as two JWTs do, and each reaches the next call whole', async (t) => {
+  // Cloudflare hands out an upload token with the file list, and a completion
+  // token when the last file is in. Its pages call both JWTs. Two JWTs from
+  // one issuer open with the same header, so the stand-in's do. A publisher
+  // that blanks the first token out of the answers it reads, and every run
+  // of characters shared with it, sends on a damaged second one, and "create
+  // a version" is refused: every first publish would stop there.
+  const { fake, settings, stateDir, work, key } = await setUp(t);
+  const sent = [];
+  const watching = (url, init) => {
+    sent.push({ url: String(url), authorization: init.headers.authorization, body: init.body });
+    return localOnlyFetch(url, init);
+  };
+  const publisher = connectPublisher({ settings, stateDir, apiBase: fake.apiBase, env: { CLOUDFLARE_API_TOKEN: key }, fetch: watching });
+  const one = await publisher.publish(SAMPLE_SITE);
+  assert.equal(one.status, 'uploaded');
+  assert.equal(one.filesSent, 11, 'every file of the build was uploaded');
+
+  // What the stand-in handed out: one of each, in JWT form, alike at the start.
+  const [uploadToken, completionToken] = fake.issuedTokens();
+  assert.equal(fake.issuedTokens().length, 2);
+  for (const token of [uploadToken, completionToken]) assert.match(token, /^eyJ[\w-]+\.eyJ[\w-]+\.[\w-]+$/);
+  let alike = 0;
+  while (uploadToken[alike] === completionToken[alike]) alike += 1;
+  assert.ok(alike >= 36, `the two tokens share their first ${alike} characters: more than the 16 that the blanking goes by`);
+  assert.notEqual(uploadToken, completionToken);
+
+  // The upload calls carried the upload token, whole, and "create a version"
+  // carried the completion token, whole.
+  const uploads = sent.filter((request) => request.url.includes('/assets/upload'));
+  assert.equal(uploads.length, 3);
+  for (const request of uploads) assert.equal(request.authorization, `Bearer ${uploadToken}`);
+  const version = sent.find((request) => request.url.includes('/versions'));
+  assert.equal(JSON.parse(version.body).assets.jwt, completionToken);
+  assert.deepEqual(callLines(fake).slice(-2), ['POST /assets/upload 201', `POST /workers/${settings.workerName}/versions 200`]);
+
+  // And the site is whole: live, every file byte for byte.
+  fake.attachDomain(new URL(DOMAIN).host, settings.workerName);
+  await publisher.makeLive(1);
+  const check = await publisher.verify(1, { baseUrl: DOMAIN, fetch: fake.siteFetch });
+  assert.deepEqual([check.ok, check.checked], [true, 11]);
+
+  // A second build, with one new file: its completion token comes from the
+  // one upload call, and goes on whole too.
+  const two = await publisher.publish(await siteCopy(work, 'second', { 'index.html': 'second\n' }));
+  assert.deepEqual([two.version, two.status, two.filesSent], [2, 'uploaded', 1]);
+  assert.equal(JSON.parse(sent.at(-1).body).assets.jwt, fake.issuedTokens().at(-1));
 });
 
 test('a build whose files Cloudflare all has already sends no file', async (t) => {

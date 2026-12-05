@@ -57,7 +57,25 @@ export async function startFakeCloudflare({
   const calls = []; // every request received, for the tests to count
   const moduleDir = await mkdtemp(join(tmpdir(), 'fake-cloudflare-'));
 
-  const token = (kind) => `fake.${kind}.${randomBytes(18).toString('base64url')}`;
+  // Cloudflare's pages call both tokens of an upload JWTs ("the JWT (upload
+  // token)", the field "jwt") and show none. A JWT is three base64url parts
+  // with dots between them: a header that names how it is signed, a payload,
+  // a signature. UNDOCUMENTED: what Cloudflare's own look like. The fake
+  // gives what two tokens from one issuer usually are: the same header, and
+  // a payload that opens the same way, so the upload token and the completion
+  // token begin alike for some 80 characters and differ after that. A client that
+  // takes one token for a piece of the other does not get through here.
+  const part = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  const issued = []; // every token handed out, for the tests to look for
+  const token = (kind) => {
+    const jwt = [
+      part({ alg: 'HS256', typ: 'JWT' }),
+      part({ iss: 'fake-cloudflare', sub: kind, jti: randomBytes(18).toString('base64url') }),
+      randomBytes(32).toString('base64url'),
+    ].join('.');
+    issued.push(jwt);
+    return jwt;
+  };
 
   function worker(name) {
     const found = workers.get(name);
@@ -770,6 +788,8 @@ export async function startFakeCloudflare({
       };
     },
     storedFileCount: () => store.size,
+    // Every upload token and completion token handed out so far, in order.
+    issuedTokens: () => [...issued],
     async close() {
       await new Promise((done) => server.close(done));
       await rm(moduleDir, { recursive: true, force: true });

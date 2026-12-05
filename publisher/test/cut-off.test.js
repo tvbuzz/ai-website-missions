@@ -12,7 +12,8 @@ import assert from 'node:assert/strict';
 import { readFile, readdir, mkdir, writeFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
-import { setUp, siteCopy, sampleSettings, cutAt, callLines, SAMPLE_SITE, DOMAIN } from './helpers.js';
+import { setUp, siteCopy, sampleSettings, cutAt, callLines, localOnlyFetch, SAMPLE_SITE, SAMPLE_SETTINGS, DOMAIN } from './helpers.js';
+import { run } from '../src/cli.js';
 
 const recordOf = async ({ stateDir, settings }) => JSON.parse(await readFile(join(stateDir, settings.site, 'record.json'), 'utf8'));
 const lockLeft = async ({ stateDir, settings }) => (await readdir(join(stateDir, settings.site))).includes('lock');
@@ -254,6 +255,12 @@ for (const [nth, when, name, wentBack] of [
     assert.equal((await wholeSite(made, 1)).ok, true);
     assert.equal((await publisher.status()).inStep, true);
     assert.deepEqual((await publisher.history()).at(-1).to, 1);
+    // Where the switch had been made, that was the one "done" for the command
+    // run again. A plain "back" after it is refused, and nothing moves.
+    if (wentBack) {
+      await assert.rejects(publisher.takeBack(), /the same command run again has been answered: version 1 is live, and nothing was changed now\./);
+      assert.equal(fake.inspect(settings.workerName).deployments.length, deployments);
+    }
   });
 }
 
@@ -273,6 +280,31 @@ test('"back" stops when something else is live than the record says, and names t
   // Named, it goes.
   assert.equal((await publisher.makeLive(2)).version, 2);
   assert.equal((await publisher.takeBack({ to: 1 })).version, 1);
+  assert.equal((await publisher.status()).inStep, true);
+});
+
+test('"back --to" the version the record has as live looks at what Cloudflare serves before it says "already"', async (t) => {
+  const made = await twoLive(t);
+  const { publisher, fake, settings, one, two, logs } = made;
+  // The record and Cloudflare agree on version 2: "already", after one look.
+  const mark = fake.calls.length;
+  await assert.rejects(publisher.takeBack({ to: 2 }), /Version 2 is the live one already/);
+  assert.deepEqual(callLines(fake, mark), [`GET /workers/${settings.workerName} 200`, `GET /scripts/${settings.workerName}/deployments 200`]);
+
+  // A person switched to version 1 in the dashboard. The record still has
+  // version 2 as live, and visitors get version 1.
+  await fetch(`${fake.apiBase}/accounts/${settings.accountId}/workers/scripts/${settings.workerName}/deployments`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${made.key}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ strategy: 'percentage', versions: [{ percentage: 100, version_id: one.cloudflareVersionId }] }),
+  });
+  assert.equal(fake.inspect(settings.workerName).liveVersionId, one.cloudflareVersionId);
+  // Named, version 2 goes live again: the record alone does not say "already".
+  const back = await publisher.takeBack({ to: 2 });
+  assert.deepEqual([back.version, back.live], [2, true]);
+  assert.equal(fake.inspect(settings.workerName).liveVersionId, two.cloudflareVersionId);
+  assert.ok(logs.includes('This record has version 2 as live, and Cloudflare serves something else; switching to version 2'));
+  assert.equal((await wholeSite(made, 2)).ok, true);
   assert.equal((await publisher.status()).inStep, true);
 });
 
@@ -324,8 +356,22 @@ for (const [between, act] of [
     assert.equal(fake.inspect(settings.workerName).deployments.length, deployments, 'nothing was switched');
     assert.equal(fake.inspect(settings.workerName).liveVersionId, one.cloudflareVersionId);
     assert.ok(logs.some((line) => /The last "back" was cut off, and Cloudflare had made it: version 1 is live\. To go on from here, name the version/.test(line)));
-    // And again: still there.
-    assert.equal((await publisher.takeBack()).alreadyDone, true);
+    // That was the answer to the command run again, and it is given once. A
+    // plain "back" after it is refused: "done" with exit 0 a second time
+    // could be read as "went back once more". Nothing moves, and the command
+    // line ends with 1.
+    const refusal = /The last "back" of site "sample-site" was cut off, Cloudflare had made it, and the same command run again has been answered: version 1 is live, and nothing was changed now\. A plain "back" goes no further from here\. Name the version, with "live <n>" or "back --to <n>"\./;
+    await assert.rejects(publisher.takeBack(), refusal);
+    const said = [];
+    const code = await run(['back', '--settings', SAMPLE_SETTINGS, '--state', made.stateDir, '--api-base', fake.apiBase], {
+      env: made.env,
+      fetch: localOnlyFetch,
+      out: (text) => said.push(text),
+      err: (text) => said.push(text),
+    });
+    assert.equal(code, 1);
+    assert.match(said.join('\n'), refusal);
+    assert.equal(fake.inspect(settings.workerName).deployments.length, deployments, 'still nothing was switched');
     assert.equal(fake.inspect(settings.workerName).liveVersionId, one.cloudflareVersionId);
     // Named, the way forward is open, and "back" then means what it always does.
     assert.equal((await publisher.makeLive(2)).live, true);

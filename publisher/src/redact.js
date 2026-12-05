@@ -6,6 +6,14 @@
 // the key and anything that looks like a bearer token, and whatever Cloudflare
 // answers passes through scrubDeep() before the module looks at it, so that a
 // key echoed back in an answer never reaches an error object or the record.
+//
+// Blanking changes a value, and some values of an answer must go on to the
+// next call exactly as they came: a token, an id, a file hash. So only the
+// key is blanked from an answer that succeeds; the short-lived tokens of an
+// upload are blanked from the text of a failure and from nothing else (two
+// tokens of one kind begin alike, and blanking one would cut the next). And a
+// value that has to go on is looked at with cutByBlanking() first: if the
+// blanking did cut into it, the run stops there and says so.
 
 export const TOKEN_VARIABLE = 'CLOUDFLARE_API_TOKEN';
 export const HIDDEN = '[hidden]';
@@ -87,6 +95,9 @@ export function scrub(text, secrets = []) {
   }
   return out.replace(/(Bearer\s+)(?!\$)[A-Za-z0-9._~+/=-]{6,}/g, `$1${HIDDEN}`);
 }
+
+// Whether blanking took a piece out of a value.
+export const cutByBlanking = (value) => typeof value === 'string' && value.includes(HIDDEN);
 
 // The same for every string inside a parsed answer, names of fields included.
 export function scrubDeep(value, secrets = []) {

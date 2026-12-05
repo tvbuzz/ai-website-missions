@@ -21,7 +21,7 @@
 
 import { randomBytes } from 'node:crypto';
 import { encodeMultipart } from './multipart.js';
-import { scrub, scrubDeep, readKey, TOKEN_VARIABLE } from './redact.js';
+import { scrub, scrubDeep, cutByBlanking, readKey, TOKEN_VARIABLE } from './redact.js';
 
 export const REAL_API_BASE = 'https://api.cloudflare.com/client/v4';
 
@@ -74,6 +74,20 @@ export function createCloudflareClient({ accountId, apiBase = REAL_API_BASE, tra
 
   const json = (value) => ({ contentType: 'application/json', body: JSON.stringify(value) });
 
+  // A value that the next call sends on, or that the record keeps to tell one
+  // thing from another, is of use only whole. The key is blanked from every
+  // answer before it gets here; if that took a piece out of such a value, the
+  // run stops at this call and says why, in place of failing at a later one
+  // with a damaged token or id.
+  function whole(value, what, step) {
+    if (!cutByBlanking(value)) return value;
+    throw new CloudflareError(
+      `Cloudflare's answer to "${step}" has the key, or 16 or more characters of it in a row, inside ${what}. ` +
+        `The publisher blanks the key wherever it turns up, so ${what} came out with a piece missing, and it stopped here: nothing was saved from this answer or sent on.`,
+      { step },
+    );
+  }
+
   const client = {
     // "Get details about a specific Worker." The identifier "can be ID or
     // name". Answers null when there is none. That a missing Worker answers
@@ -87,7 +101,9 @@ export function createCloudflareClient({ accountId, apiBase = REAL_API_BASE, tra
         allow: [404],
         retry: true,
       });
-      return status === 404 ? null : result;
+      if (status === 404) return null;
+      if (result) whole(result.id, "the Worker's id", 'look up the Worker');
+      return result;
     },
 
     // "Create a new Worker." Only the name is required, and no code goes with
@@ -106,6 +122,7 @@ export function createCloudflareClient({ accountId, apiBase = REAL_API_BASE, tra
         show: body,
         retry: false,
       });
+      if (result) whole(result.id, "the Worker's id", 'create the Worker');
       return result ?? {};
     },
 
@@ -181,6 +198,10 @@ export function createCloudflareClient({ accountId, apiBase = REAL_API_BASE, tra
           step: 'register the file list',
         });
       }
+      whole(result.jwt, 'the upload token', 'register the file list');
+      for (const bucket of result.buckets) {
+        for (const hash of Array.isArray(bucket) ? bucket : []) whole(hash, 'the hash of a file to send', 'register the file list');
+      }
       return { jwt: result.jwt, buckets: result.buckets };
     },
 
@@ -201,6 +222,9 @@ export function createCloudflareClient({ accountId, apiBase = REAL_API_BASE, tra
         method: 'POST',
         url: `${account}/workers/assets/upload?base64=true`,
         token: 'upload',
+        // The upload token travels in the header of this call. It is blanked
+        // from the text of a refusal, and never from an answer that succeeds:
+        // the last of those carries the completion token, which begins like it.
         tokenValue: uploadToken,
         contentType: form.contentType,
         body: form.body,
@@ -209,7 +233,7 @@ export function createCloudflareClient({ accountId, apiBase = REAL_API_BASE, tra
         },
         retry: true,
       });
-      return { jwt: typeof result?.jwt === 'string' ? result.jwt : null };
+      return { jwt: typeof result?.jwt === 'string' ? whole(result.jwt, 'the completion token', 'upload files') : null };
     },
 
     // Phase 3. "Create a new version for a Worker." deploy is "If true, a
@@ -222,6 +246,8 @@ export function createCloudflareClient({ accountId, apiBase = REAL_API_BASE, tra
         url: `${worker(name)}/versions?deploy=false`,
         token: 'api',
         ...json(body),
+        // The completion token is in the body: a refusal that repeats it is blanked.
+        hide: [body.assets?.jwt],
         show: {
           ...body,
           assets: { ...body.assets, jwt: '<completion token>' },
@@ -236,7 +262,10 @@ export function createCloudflareClient({ accountId, apiBase = REAL_API_BASE, tra
       if (typeof result?.id !== 'string') {
         throw new CloudflareError('Cloudflare created a version but returned no id for it', { step: 'create a version' });
       }
-      return { id: result.id, number: result.number ?? null, urls: Array.isArray(result.urls) ? result.urls : [] };
+      whole(result.id, "the version's id", 'create a version');
+      const urls = Array.isArray(result.urls) ? result.urls : [];
+      for (const url of urls) whole(url, "the version's address", 'create a version');
+      return { id: result.id, number: result.number ?? null, urls };
     },
 
     // "When a version is deleted: It no longer appears in the version list in
@@ -285,7 +314,10 @@ export function createCloudflareClient({ accountId, apiBase = REAL_API_BASE, tra
         token: 'api',
         retry: true,
       });
-      return result?.deployments?.[0] ?? null;
+      const latest = result?.deployments?.[0] ?? null;
+      // Compared with the record's ids to tell which version is live.
+      for (const entry of Array.isArray(latest?.versions) ? latest.versions : []) whole(entry?.version_id, "a live version's id", 'read what is live');
+      return latest;
     },
   };
   return client;
@@ -323,9 +355,16 @@ export function createFetchTransport({ env = process.env, fetch: fetcher = globa
         { step: description.step },
       );
     }
-    // Blanked from whatever comes back: the key as used, as it stands in the
-    // variable, and the upload token.
-    const secrets = [apiKey, env[TOKEN_VARIABLE], description.tokenValue];
+    // Two lists. The key, as used and as it stands in the variable, is
+    // blanked from whatever comes back. The short-lived tokens of an upload
+    // (the upload token in this call's header, the completion token in its
+    // body) are blanked from the text of a failure only. An answer that
+    // succeeds is where Cloudflare hands the next token over, and two of its
+    // tokens begin alike, as tokens of one kind do: blanking the one that was
+    // sent, and every run of 16 characters it shares, would cut the one that
+    // came back, and the next call would be refused.
+    const keyOnly = [apiKey, env[TOKEN_VARIABLE]];
+    const secrets = [...keyOnly, description.tokenValue, ...(description.hide ?? [])];
     const headers = { authorization: `Bearer ${key}` };
     if (description.contentType) headers['content-type'] = description.contentType;
 
@@ -365,7 +404,9 @@ export function createFetchTransport({ env = process.env, fetch: fetcher = globa
       try {
         // Every string of the answer is blanked before the module sees it, so
         // a key echoed in an id, a code or an address goes no further.
-        parsed = text ? scrubDeep(JSON.parse(text), secrets) : null;
+        const answered = text ? JSON.parse(text) : null;
+        const succeeded = response.status >= 200 && response.status <= 299 && answered?.success === true;
+        parsed = scrubDeep(answered, succeeded ? keyOnly : secrets);
       } catch {
         // Blanked first and cut second: a key across the cut would otherwise
         // leave its first half in the message.

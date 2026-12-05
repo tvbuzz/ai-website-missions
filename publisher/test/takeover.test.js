@@ -112,14 +112,21 @@ test('adopting on purpose still works: the settings say so, and the Worker becom
   assert.deepEqual([saved.name, saved.accountId, saved.created, saved.adopted], [settings.workerName, settings.accountId, false, true]);
 
   // From here it is the site's own Worker: it goes live and comes back, and
-  // the settings need not say "adopt" again.
+  // the settings need not say "adopt" again. They should not: the word names
+  // no Worker, and left in it would take up whatever Worker has this name if
+  // the record were lost. Every run with it still in says so.
+  const leftIn = /^The settings still say "adoptWorker": true\. This site's record holds its Worker, so the word does nothing now; take it out of the settings\. Left in, it would take up whatever Worker has this name if the record were ever lost\.$/;
+  assert.equal(logs.some((line) => leftIn.test(line)), false, 'not on the run that adopts');
   attachDomain();
   await publisher.makeLive(1);
-  const plain = made.connect({ settings: await sampleSettings() });
+  assert.equal(logs.filter((line) => leftIn.test(line)).length, 1);
+  const plainLogs = [];
+  const plain = made.connect({ settings: await sampleSettings(), logs: plainLogs });
   await plain.publish(await siteCopy(work, 'second', { 'index.html': 'second\n' }));
   await plain.makeLive(2);
   assert.equal((await plain.takeBack()).version, 1);
   assert.equal((await plain.verify(1, { baseUrl: DOMAIN, fetch: fake.siteFetch })).ok, true);
+  assert.equal(plainLogs.some((line) => leftIn.test(line)), false, 'with the word taken out, nothing is said');
 });
 
 test('adopting never switches an address off, and takes no missing answer for "off"', async (t) => {
@@ -130,6 +137,15 @@ test('adopting never switches an address off, and takes no missing answer for "o
   await publisher.publish(SAMPLE_SITE);
   assert.equal(callLines(fake).some((line) => line.includes('/subdomain')), false);
   assert.deepEqual([fake.inspect(settings.workerName).subdomainEnabled, fake.inspect(settings.workerName).previewsEnabled], [true, true]);
+
+  // And where the address call is sent, to switch version addresses on: the
+  // Worker's own address, which is on and not asked for, goes back as "on".
+  const other = await sampleSettings({ site: 'other-site', workerName: 'other-worker', adoptWorker: true, workersDev: false, previews: true });
+  fake.addWorker(other.workerName, { previewsEnabled: false, subdomainEnabled: true });
+  const mark = fake.calls.length;
+  await made.connect({ settings: other }).publish(SAMPLE_SITE);
+  assert.deepEqual(callLines(fake, mark).slice(0, 2), [`GET /workers/${other.workerName} 200`, `POST /scripts/${other.workerName}/subdomain 200`]);
+  assert.deepEqual([fake.inspect(other.workerName).subdomainEnabled, fake.inspect(other.workerName).previewsEnabled], [true, true]);
 });
 
 test('an answer that does not say how the addresses stand stops the run: nothing is guessed', async (t) => {
@@ -253,6 +269,60 @@ test('a Worker that was deleted and made again under the same name is another Wo
   // Not even "adoptWorker" moves a record that has a Worker to another one.
   await assert.rejects(made.connect({ settings: await sampleSettings({ adoptWorker: true }) }).makeLive(1), /its id differs/);
   assert.equal(fake.inspect(settings.workerName).deployments.length, 0);
+});
+
+test('a Worker swapped while a switch is under way gets no copy of the site and nothing live', async (t) => {
+  // The Worker is looked at when a run begins. These are the moments after
+  // that: somebody deletes the site's Worker and makes another of the same
+  // name while "back" is at work.
+  const swapAt = (fake, name, path) => {
+    let done = false;
+    return async (input, init) => {
+      if (!done && init.method === 'POST' && String(input).includes(path)) {
+        done = true;
+        fake.removeWorker(name);
+        fake.addWorker(name, { previewsEnabled: false });
+      }
+      return localOnlyFetch(input, init);
+    };
+  };
+  const twoLive = async () => {
+    const made = await setUp(t);
+    const one = await made.publisher.publish(SAMPLE_SITE);
+    made.attachDomain();
+    await made.publisher.makeLive(1);
+    await made.publisher.publish(await siteCopy(made.work, 'second', { 'index.html': 'second\n' }));
+    await made.publisher.makeLive(2);
+    return { ...made, one };
+  };
+  const NOT_OURS = /it is not the one this site's record names: its id differs, so it was made anew since\. The publisher left it alone, and nothing was changed\./;
+
+  // Swapped just before the switch arrives. The stranger's Worker does not
+  // know the version and refuses, which the publisher takes for "send our
+  // copy again". Before it does, it looks at the Worker once more.
+  const first = await twoLive();
+  const mark = first.fake.calls.length;
+  await assert.rejects(first.connect({ fetch: swapAt(first.fake, first.settings.workerName, '/deployments') }).takeBack(), NOT_OURS);
+  assert.deepEqual(callLines(first.fake, mark), [
+    `GET /workers/${first.settings.workerName} 200`,
+    `GET /scripts/${first.settings.workerName}/deployments 200`,
+    `GET /workers/${first.settings.workerName}/versions/${first.one.cloudflareVersionId} 200`,
+    `POST /scripts/${first.settings.workerName}/deployments 404`,
+    `GET /workers/${first.settings.workerName} 200`,
+  ]);
+  const stranger = first.fake.inspect(first.settings.workerName);
+  assert.deepEqual([stranger.versions.length, stranger.deployments.length, stranger.previewsEnabled], [0, 0, false], 'no copy of the site, nothing live, no address switched');
+
+  // Swapped while our copy is being sent again, because Cloudflare had
+  // deleted the old version. The copy lands on the stranger's Worker as a
+  // version that is not live, since that call goes by name. Before the
+  // switch, the publisher looks once more, and makes nothing live there.
+  const second = await twoLive();
+  second.fake.forgetVersion(second.settings.workerName, second.one.cloudflareVersionId);
+  await assert.rejects(second.connect({ fetch: swapAt(second.fake, second.settings.workerName, '/assets-upload-session') }).takeBack(), NOT_OURS);
+  const other = second.fake.inspect(second.settings.workerName);
+  assert.deepEqual([other.versions.length, other.deployments.length], [1, 0], 'one version that is not live, and nothing live');
+  assert.equal((await second.fake.siteFetch(`${DOMAIN}/`)).status, 404, 'the stranger\'s Worker serves nothing of this site');
 });
 
 test('a Worker is told by its id: with no id in the answer or in the record, nothing is taken for a yes', async (t) => {

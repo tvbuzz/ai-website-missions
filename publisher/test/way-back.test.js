@@ -56,6 +56,8 @@ test('Cloudflare deleted the old version: our copy goes up again and the site is
     `GET /workers/${settings.workerName}/versions/${one.cloudflareVersionId} 404`,
     `POST /scripts/${settings.workerName}/assets-upload-session 200`,
     `POST /workers/${settings.workerName}/versions 200`,
+    // Sending the copy took time: the Worker is looked at again before the switch.
+    `GET /workers/${settings.workerName} 200`,
     `POST /scripts/${settings.workerName}/deployments 200`,
   ]);
   assert.equal((await publisher.verify(1, { baseUrl: DOMAIN, fetch: fake.siteFetch })).ok, true);
@@ -94,8 +96,12 @@ test('Cloudflare still lists the old version but will not deploy it: our copy go
     `GET /scripts/${settings.workerName}/deployments 200`,
     `GET /workers/${settings.workerName}/versions/${one.cloudflareVersionId} 200`,
     `POST /scripts/${settings.workerName}/deployments 400`,
+    // A refusal: is it still this site's Worker? Looked at before the copy
+    // is sent, and again before the switch.
+    `GET /workers/${settings.workerName} 200`,
     `POST /scripts/${settings.workerName}/assets-upload-session 200`,
     `POST /workers/${settings.workerName}/versions 200`,
+    `GET /workers/${settings.workerName} 200`,
     `POST /scripts/${settings.workerName}/deployments 200`,
   ]);
   assert.equal((await publisher.verify(1, { baseUrl: DOMAIN, fetch: fake.siteFetch })).ok, true);
