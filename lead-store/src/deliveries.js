@@ -56,28 +56,37 @@ const settingRefused = (env) => {
 };
 // How far down the line a timed run looks. The line is kept as two, by the size that stands
 // on each row: the rows with no text to build and the notices of ordinary length (up to 600
-// letters) in one, the longer notices in the other, each in the order of its next time. A
-// run reads the head of each, up to two hundred rows, and takes at most forty things. So
-// however many long notices wait, the ordinary ones behind them are in what the run reads:
-// neither kind can hide the other, for one site or for all. (Whether a run then has room
-// for them is the bound's matter: with the store's own bound it has, see the walk below.)
+// letters) in one, the longer notices in the other, each in the order of its next time. And
+// each of the two is read site by site: one site's flood is one site's line, and the run
+// gives every site that has something due a turn (see `fair` below). So however many rows
+// of one kind or of one site wait, the rows of the other kind and of the other sites are in
+// what the run reads: no kind and no site can hide another behind it. (Whether a run then
+// has room for them is the bound's matter: with the store's own bound it has, see the walk
+// below.)
 // What "long" is stands in the table (migrations/0001_init.sql), which works it out from
-// the count, and in the index the two lists are read by. The run goes by the row's own
-// mark and holds no number for it, so the mark does not follow a bound that is set.
-// Two hundred of each is a choice and was not measured: five runs' worth of rows. Among the
-// long ones it lets a run find a shorter one that fits behind longer ones that do not. A
-// row past the two hundred of its own kind is not read by this run, whatever it is. The
-// rows name a lead and hold no word of it, only the count of its letters, and the database
-// reads no lead to list them.
+// the count, and in the index the lists are read by. The run goes by the row's own mark and
+// holds no number for it, so the mark does not follow a bound that is set.
+// A run reads, for each kind, the sites whose head of that kind is due, the forty (as many
+// as a run has places) whose heads have waited longest, and of each of those sites the
+// head of its line of that kind: two hundred rows shared among them, so a site alone is
+// read two hundred deep, as the one line was, two sites a hundred deep each, five forty
+// deep, forty sites five deep: about two hundred rows of each kind however many sites wait,
+// as before, since every row read is the Worker's to turn into an object and walk. With six
+// or more sites a run may so read fewer than its forty places: then only a site with more
+// rows waiting than were read of it sends fewer, and that is a flooded site. Two hundred is
+// a choice and was not measured: five runs' worth of rows. Among the long ones it lets a run find a shorter one that fits behind
+// longer ones that do not. A row past what is read of its own site and kind is not read by
+// this run, whatever it is. The rows name a lead and hold no word of it, only the count of
+// its letters, and the database reads no lead to list them.
 const LOOK = 200;
 // The order of the line: by next time, and where two rows have the same, by their own key.
-// The index holds each of the two lists in this order, so the database sorts nothing.
+// The index holds each site's two lists in this order, so the database sorts no row.
 const LINE = ['next_try_at', 'site_id', 'lead_id', 'kind', 'target'];
 const ahead = (a, b) => {
   for (const key of LINE) if (a[key] !== b[key]) return a[key] < b[key];
   return false;
 };
-// The two lists as one line again, each row in its place.
+// Two lists, each in the order of the line, as one line again, each row in its place.
 function inLine(plain, long) {
   const line = [];
   let i = 0;
@@ -87,6 +96,33 @@ function inLine(plain, long) {
   while (j < long.length) line.push(long[j++]);
   return line;
 }
+// The sites' lines as one line in which each site takes its turn: the first row of every
+// site, then the second of every site, and so on, the sites in the order of their first
+// rows. So the head of the whole line still comes first, and a site with two hundred rows
+// waiting takes one place in each round, as a site with one does: five enquiries for one
+// client behind two hundred for another go with the next run.
+export function fair(lines) {
+  const order = lines.filter((l) => l.length).sort((a, b) => (ahead(a[0], b[0]) ? -1 : ahead(b[0], a[0]) ? 1 : 0));
+  const line = [];
+  for (let round = 0; order.length; round += 1) {
+    for (let k = 0; k < order.length;) {
+      if (round < order[k].length) { line.push(order[k][round]); k += 1; } else order.splice(k, 1);
+    }
+  }
+  return line;
+}
+// The timer's two questions for the line, in the order a batch asks them.
+//   SITES: the sites whose head of one kind is due, the head's time beside each, those
+//   whose heads have waited longest first. Each site is one look into the index, at the
+//   head of its own line of that kind, so it costs by the number of sites, which are our
+//   clients, and not by what a stranger sends. A row always belongs to a site that exists:
+//   a site leaves in one step with every row of it (site-leads.js).
+//   HEAD: the head of one site's line of one kind, read by the index in its order.
+export const SITES = "SELECT id, first FROM (SELECT s.id AS id, (SELECT min(d.next_try_at) FROM deliveries AS d WHERE d.status = 'waiting' AND d.long = ?2 AND d.site_id = s.id) AS first FROM sites AS s) WHERE first <= ?1 ORDER BY first, id LIMIT ?3";
+export const HEAD = "SELECT d.site_id, d.lead_id, d.kind, d.target, d.attempts, d.letters, d.long, d.next_try_at FROM deliveries AS d WHERE d.status = 'waiting' AND d.long = ?2 AND d.site_id = ?3 AND d.next_try_at <= ?1 ORDER BY d.next_try_at, d.lead_id, d.kind, d.target LIMIT ?4";
+// For the overview: when the oldest waiting row was due, of either kind and any site. Two
+// looks into the index for each site.
+export const OLDEST = "SELECT min(t) AS t FROM (SELECT (SELECT min(d.next_try_at) FROM deliveries AS d WHERE d.status = 'waiting' AND d.long = 0 AND d.site_id = s.id) AS t FROM sites AS s UNION ALL SELECT (SELECT min(d.next_try_at) FROM deliveries AS d WHERE d.status = 'waiting' AND d.long = 1 AND d.site_id = s.id) FROM sites AS s)";
 
 export function siteFromRow(row) {
   return {
@@ -131,7 +167,8 @@ export function mailNotReady(env, mailer) {
 // The database is asked as few times as the work allows: Cloudflare's free plan gives one
 // run fifty questions to the database, and a batch counts as one. So the timer's pass costs
 // four questions and one more for each thing it sends, however many sites and leads are in
-// it; the pass right after a lead is kept has no cut-off sends to look for, and costs three.
+// it (one when nothing is due); the pass right after a lead is kept has no cut-off sends
+// to look for, and costs three.
 export async function deliver(env, { mailer, crm, clock, log, only = null, limit = 25 }) {
   const db = env.DB;
   const at = now(clock);
@@ -140,29 +177,37 @@ export async function deliver(env, { mailer, crm, clock, log, only = null, limit
   // was deleted meanwhile, or its lead was marked as seen while it was being sent.
   const done = { sent: 0, waiting: 0, failed: 0, dropped: 0, moved: 0 };
 
-  if (!only) {
-    // Sends that a cut-off run left claimed. One that was cut off at its last try is given up.
-    const cut = 'the run that was sending this was cut off';
-    await db.batch([
-      db.prepare("UPDATE deliveries SET status = 'failed', done_at = ?1, claimed_at = NULL, last_error = ?3 WHERE status = 'sending' AND claimed_at < ?2 AND attempts >= ?4").bind(at, at - STALE_CLAIM, cut, MAX_ATTEMPTS),
-      db.prepare("UPDATE deliveries SET status = 'waiting', claimed_at = NULL, last_error = ?2 WHERE status = 'sending' AND claimed_at < ?1").bind(at - STALE_CLAIM, cut),
-    ]);
-  }
   const size = Math.min(100, Math.max(1, Math.trunc(Number(limit)) || 25));
   // The timer's rows come with the letters of their lead's text, as it stands on each row:
-  // see RUN_LETTERS. It asks for the two lists of the line in one batch, which is one
-  // question to the database, as the one list was. The pass right after a lead is kept is not
-  // bound and asks as it always did: it sends one lead's mail, at most five notices of one
-  // text, which cost a run less here than forty ordinary enquiries cost the timer; and a
-  // notice it left behind would wait for the timer with no provider being down, behind
-  // whatever waits there.
+  // see RUN_LETTERS. It asks for the line in two questions to the database, as it asked
+  // before it gave each site a turn: the first batch puts back what a cut-off run left
+  // claimed and finds the sites that have something due, of each kind; the second reads the
+  // head of each of those sites' lines. The pass right after a lead is kept is not bound and
+  // asks as it always did: it sends one lead's mail, at most five notices of one text, which
+  // cost a run less here than forty ordinary enquiries cost the timer; and a notice it left
+  // behind would wait for the timer with no provider being down, behind whatever waits there.
   let due;
   if (only) {
     due = (await db.prepare("SELECT site_id, lead_id, kind, target, attempts FROM deliveries WHERE site_id = ?1 AND lead_id = ?2 AND status = 'waiting' AND next_try_at <= ?3 ORDER BY kind, target LIMIT ?4").bind(only.site, only.lead, at, size).all()).results;
   } else {
-    const head = (long) => db.prepare(`SELECT d.site_id, d.lead_id, d.kind, d.target, d.attempts, d.letters, d.long, d.next_try_at FROM deliveries AS d WHERE d.status = 'waiting' AND d.long = ?2 AND d.next_try_at <= ?1 ORDER BY ${LINE.map((key) => `d.${key}`).join(', ')} LIMIT ?3`).bind(at, long, Math.max(size, LOOK));
-    const [plain, long] = await db.batch([head(0), head(1)]);
-    due = inLine(plain.results, long.results);
+    // Sends that a cut-off run left claimed. One that was cut off at its last try is given up.
+    // They are back in line before the sites are looked at, in the same batch.
+    const cut = 'the run that was sending this was cut off';
+    const [, , plainSites, longSites] = await db.batch([
+      db.prepare("UPDATE deliveries SET status = 'failed', done_at = ?1, claimed_at = NULL, last_error = ?3 WHERE status = 'sending' AND claimed_at < ?2 AND attempts >= ?4").bind(at, at - STALE_CLAIM, cut, MAX_ATTEMPTS),
+      db.prepare("UPDATE deliveries SET status = 'waiting', claimed_at = NULL, last_error = ?2 WHERE status = 'sending' AND claimed_at < ?1").bind(at - STALE_CLAIM, cut),
+      db.prepare(SITES).bind(at, 0, size),
+      db.prepare(SITES).bind(at, 1, size),
+    ]);
+    const kinds = [[0, plainSites.results], [1, longSites.results]];
+    const heads = kinds.flatMap(([long, sites]) => sites.map((site) => ({ long, site: site.id, deep: Math.ceil(LOOK / sites.length) })));
+    const read = heads.length ? await db.batch(heads.map((h) => db.prepare(HEAD).bind(at, h.long, h.site, h.deep))) : [];
+    const lines = new Map();
+    heads.forEach((h, i) => {
+      const [plain, long] = lines.get(h.site) || [[], []];
+      lines.set(h.site, h.long ? [plain, read[i].results] : [read[i].results, long]);
+    });
+    due = fair([...lines.values()].map(([plain, long]) => inLine(plain, long)));
   }
   if (!due.length) return done;
 

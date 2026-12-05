@@ -86,9 +86,13 @@ CREATE TABLE IF NOT EXISTS deliveries (
   long INTEGER GENERATED ALWAYS AS (letters > 600) VIRTUAL,
   PRIMARY KEY (site_id, lead_id, kind, target)
 ) STRICT, WITHOUT ROWID;
--- The line of what is due, the ordinary rows and the long notices each in their own order,
--- so that a timed run reads the head of each and neither kind can hide the other behind it.
-CREATE INDEX IF NOT EXISTS deliveries_due_by_size ON deliveries (status, long, next_try_at);
+-- The line of what is due, kept for each site, the ordinary rows and the long notices each
+-- in their own order, so that a timed run reads the head of each site's two lines and no
+-- kind and no site can hide another behind it. It holds a copy of the row's state, size
+-- mark, site and next time, beside the row's own key, and nothing else.
+CREATE INDEX IF NOT EXISTS deliveries_due_by_site ON deliveries (status, long, site_id, next_try_at);
+-- The copy before this one had the line by state, mark and next time alone.
+DROP INDEX IF EXISTS deliveries_due_by_size;
 
 -- One row for each lead taken, to count how often one sender sends. The sender is a keyed
 -- fingerprint made by the site's function; no network address reaches this database.

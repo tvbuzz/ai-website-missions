@@ -20,7 +20,7 @@
 import { json, refuse, ownHeaders, now, sha256hex, sameText, randomToken, readJson, isEmail, safeReason, iso } from './util.js';
 import { checkLead, checkSite, SITE_ID, LEAD_ID, DEFAULT_LIMITS } from './validate.js';
 import { SiteLeads } from './site-leads.js';
-import { deliver, maintain, retryFailed, mailNotReady, siteFromRow, unannouncedBySite } from './deliveries.js';
+import { deliver, maintain, retryFailed, mailNotReady, siteFromRow, unannouncedBySite, OLDEST } from './deliveries.js';
 import { crmRegistry } from './crm.js';
 
 const MAX_BODY = 32 * 1024;
@@ -200,10 +200,10 @@ export function createLeadStore({ mailer = null, crm = [], clock = Date.now, log
     const at = now(clock);
     if (path === '/health' && method === 'GET') {
       const counts = await db.prepare('SELECT status, count(*) AS n FROM deliveries GROUP BY status').all();
-      // The line is kept as two, the ordinary rows and the long notices (deliveries.js): the
-      // head of each is one look into the index, where one question for both would read
-      // every waiting row.
-      const oldest = await db.prepare("SELECT min(t) AS t FROM (SELECT min(next_try_at) AS t FROM deliveries WHERE status = 'waiting' AND long = 0 UNION ALL SELECT min(next_try_at) FROM deliveries WHERE status = 'waiting' AND long = 1)").first('t');
+      // The line is kept for each site as two, the ordinary rows and the long notices
+      // (deliveries.js): the head of each is one look into the index, two for each site,
+      // where a question over all rows would read every waiting row.
+      const oldest = await db.prepare(OLDEST).first('t');
       return json(200, {
         ok: true,
         sites: await db.prepare('SELECT count(*) AS n FROM sites').first('n'),
