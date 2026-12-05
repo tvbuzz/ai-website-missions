@@ -31,7 +31,10 @@ const HELP = `publisher: puts a built static site on Cloudflare, as a Worker wit
       A version that is a draft is refused, and no word changes that.
   publisher back [--to <n>] --settings <file> --state <dir> --real
       Take the live site back to the version before, or to version n.
-      Never to a version that is a draft.
+      Never to a version that is a draft. To a version that was live before
+      it needs no word, also if that version's form has no token for the
+      lead store: it says so and goes back. To a version that was never live
+      it stops as "live" does, and takes no word to go on: "live" has it.
   publisher list --settings <file> --state <dir>
       List the versions, and which one is live.
   publisher status --settings <file> --state <dir> --real
@@ -114,6 +117,15 @@ export async function run(argv, { env = process.env, out = (text) => process.std
     // "live" or "back" it must not look as if it had been heard.
     if (options[DRAFT_PREVIEW] && command !== 'publish' && command !== 'dry-run') {
       throw new Error(`${DRAFT_PREVIEW_FLAG} goes with "publish" and "dry-run" only: it puts a draft up for a look. No word makes a draft live.`);
+    }
+    // The word for going live without the lead store's token belongs to
+    // "live". Beside "back" it must not look as if it had been heard: the way
+    // back needs no word, and "back --to" a version that was never live takes
+    // none.
+    if (options['form-without-token'] && command !== 'live') {
+      throw new Error(
+        '--form-without-token goes with "live" only. "back" needs no word to go back to a version that was live before, and takes none for a version that was never live: use "live <n> --form-without-token" for that.',
+      );
     }
     if (!options.settings) throw new Error('--settings <file> is needed');
     const settings = await loadSettings(resolve(options.settings), { env });

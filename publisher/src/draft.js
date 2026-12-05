@@ -101,125 +101,256 @@ function endOfScript(text, from) {
   }
 }
 
+// How sure the reading is of the rules a browser reads the next tag by.
+//
+//   HTML     Plain HTML: nothing has been read yet that could make a browser
+//            read a tag by other rules.
+//   SVG      Inside an <svg> that holds nothing but plain drawing elements,
+//            and a <title>, <desc> or <style> with text alone in it. A
+//            browser reads <![CDATA[ ... ]]> as text there. At the </svg>
+//            that closes it the reading is plain HTML again.
+//   SELECT   Inside a <select> that holds nothing but its options. An older
+//            browser passes over most tags in there; with options alone,
+//            old and new read the same. </select> ends it.
+//   UNSURE   Anything else that such a place can hold, and everything after
+//            it: <math>, <frameset>, an <svg> or <select> with other things
+//            inside. Whether a browser is then reading HTML or not depends
+//            on which elements it holds open, and that takes a whole browser
+//            to know: an end tag can be passed over, a <p> can close an
+//            <svg>. So from there on both readings are followed wherever
+//            they part, and a strip that either of them finds counts.
+const HTML = 0;
+const SVG = 1;
+const SELECT = 2;
+const UNSURE = 3;
+// Drawing elements that a browser reads inside <svg> as elements of the
+// drawing and nothing else. Not here, each for a reason: <script>, whose
+// content is text in HTML; <foreignObject>, inside which a browser reads HTML
+// again; and every name that HTML has too and that ends an <svg> where it
+// stands, like <p>, <div> or <img>.
+const DRAWING = new Set([
+  'svg', 'g', 'path', 'circle', 'ellipse', 'line', 'polygon', 'polyline', 'rect', 'use', 'defs', 'symbol', 'lineargradient', 'radialgradient', 'stop', 'clippath', 'mask', 'pattern',
+  'text', 'tspan', 'textpath', 'marker', 'filter', 'feblend', 'fecolormatrix', 'fecomposite', 'feflood', 'fegaussianblur', 'femerge', 'femergenode', 'feoffset', 'animate', 'animatetransform',
+]);
+// Read as drawing elements too, while they hold text and no tag: a drawing's
+// name, its description and its style sheet. Inside <title> and <desc> a
+// browser reads tags as HTML, and <style> is text only when the reading is
+// HTML, so a tag inside any of them makes the reading UNSURE.
+const TEXT_IN_DRAWING = new Set(['title', 'desc', 'style']);
+// No drawing is nested deeper than this; a page that is, is read as UNSURE.
+const MAX_DRAWING_DEPTH = 64;
+const OPTIONS = new Set(['option', 'optgroup', 'hr']);
+
 function holdsDraftElement(text) {
   const end = text.length;
-  let at = 0;
-  // How deep inside <svg> or <math> the reading is. In there a browser reads
-  // <style>, <title> and <script> as elements like any other.
-  let foreign = 0;
-  // Whether a "</noscript" may still lie ahead. Once a search for one has
-  // found none there is none, and no later <noscript> looks again.
-  let noscriptMayClose = true;
-  while (at < end) {
-    const open = text.indexOf('<', at);
-    if (open === -1) return false;
-    const next = text[open + 1];
-    if (next === '!' && text.startsWith('--', open + 2)) {
-      // A comment. "<!-->" and "<!--->" are whole, empty comments; any other
-      // ends at "-->" or "--!>", or runs to the end of the page.
-      if (text[open + 4] === '>') at = open + 5;
-      else if (text.startsWith('->', open + 4)) at = open + 6;
-      else {
-        const close = /--!?>/g;
-        close.lastIndex = open + 4;
-        const found = close.exec(text);
-        if (!found) return false;
-        at = found.index + found[0].length;
-      }
-      continue;
+  // The next place of something, from a place on. A search that was made
+  // once answers every later one that it covers, so that a page which
+  // repeats a tag without end is not read over for each of them.
+  const found = new Map();
+  const next = (what, pattern, from) => {
+    const known = found.get(what);
+    if (known && known.from <= from && (known.index === -1 || from <= known.index)) return known;
+    let index;
+    let length;
+    if (typeof pattern === 'string') {
+      index = text.indexOf(pattern, from);
+      length = pattern.length;
+    } else {
+      pattern.lastIndex = from;
+      const match = pattern.exec(text);
+      index = match ? match.index : -1;
+      length = match ? match[0].length : 0;
     }
-    if (foreign > 0 && text.startsWith('<![CDATA[', open)) {
-      const close = text.indexOf(']]>', open + 9);
-      if (close === -1) return false;
-      at = close + 3;
-      continue;
-    }
-    const closing = next === '/';
-    if (next === '!' || next === '?' || (closing && !isLetter(text.charCodeAt(open + 2)))) {
-      // A doctype, or what a browser drops as a comment: up to the next ">".
-      const close = text.indexOf('>', open + 2);
-      if (close === -1) return false;
-      at = close + 1;
-      continue;
-    }
-    const nameStart = open + (closing ? 2 : 1);
-    if (!isLetter(text.charCodeAt(nameStart))) {
-      at = open + 1;
-      continue;
-    }
-    // The tag's name, then its attributes up to the ">" that ends the tag.
-    // An end tag is read the same way, and what it holds counts for nothing.
-    let here = nameStart;
-    while (here < end && !isSpace(text.charCodeAt(here)) && text[here] !== '/' && text[here] !== '>') here += 1;
-    const tag = text.slice(nameStart, here).toLowerCase();
-    let slash = false;
-    while (here < end && text[here] !== '>') {
-      if (isSpace(text.charCodeAt(here))) {
-        here += 1;
+    const answer = { from, index, length };
+    found.set(what, answer);
+    return answer;
+  };
+  const closeOf = (tag, from) => next(`</${tag}`, new RegExp(`</${tag}(?=[\\t\\n\\f\\r />])`, 'gi'), from).index;
+
+  // The readings still to follow: a place, and how sure the reading is
+  // there. Plain HTML has one, and two where <noscript> is text to one
+  // browser and elements to another. UNSURE adds one wherever HTML and
+  // non-HTML rules part. Two readings that arrive at the same tag, both as
+  // HTML or both unsure, are one from there on (seen), so their number stays
+  // small. A reading inside a drawing or a <select> is not merged: it carries
+  // more than its place.
+  const readings = [{ at: 0, state: HTML, drawing: null }];
+  let seen = null;
+  const first = (place, bit) => {
+    if (!seen) return true;
+    if (seen[place] & bit) return false;
+    seen[place] |= bit;
+    return true;
+  };
+  const alsoFrom = (at, state) => {
+    if (!seen) seen = new Uint8Array(end + 1);
+    readings.push({ at, state, drawing: null });
+  };
+
+  while (readings.length > 0) {
+    let { at, state, drawing } = readings.pop();
+    while (at < end) {
+      const open = text.indexOf('<', at);
+      if (open === -1) break;
+      if ((state === HTML || state === UNSURE) && !first(open, state === HTML ? 1 : 2)) break;
+      const after = text[open + 1];
+      if (after === '!' && text.startsWith('--', open + 2)) {
+        // A comment. "<!-->" and "<!--->" are whole, empty comments; any other
+        // ends at "-->" or "--!>", or runs to the end of the page.
+        if (text[open + 4] === '>') at = open + 5;
+        else if (text.startsWith('->', open + 4)) at = open + 6;
+        else {
+          const close = next('-->', /--!?>/g, open + 4);
+          if (close.index === -1) break;
+          at = close.index + close.length;
+        }
         continue;
       }
-      if (text[here] === '/') {
-        slash = true;
-        here += 1;
+      if (state !== HTML && state !== SELECT && text.startsWith('<![CDATA[', open)) {
+        // Text up to "]]>" inside a drawing. In HTML it is what a browser
+        // drops as a comment, up to the next ">": that reading is the one
+        // below, and where the rules are not sure both are followed.
+        const close = next(']]>', ']]>', open + 9).index;
+        if (state === SVG) {
+          if (close === -1) break;
+          at = close + 3;
+          continue;
+        }
+        if (close !== -1) alsoFrom(close + 3, UNSURE);
+      }
+      const closing = after === '/';
+      if (after === '!' || after === '?' || (closing && !isLetter(text.charCodeAt(open + 2)))) {
+        // A doctype, or what a browser drops as a comment: up to the next ">".
+        const close = next('>', '>', open + 2).index;
+        if (close === -1) break;
+        at = close + 1;
         continue;
       }
-      slash = false;
-      let nameEnd = here + 1;
-      while (nameEnd < end && !isSpace(text.charCodeAt(nameEnd)) && text[nameEnd] !== '=' && text[nameEnd] !== '/' && text[nameEnd] !== '>') nameEnd += 1;
-      if (!closing && text.slice(here, nameEnd).toLowerCase() === DRAFT_ATTRIBUTE) return true;
-      here = nameEnd;
-      while (here < end && isSpace(text.charCodeAt(here))) here += 1;
-      if (text[here] !== '=') continue;
-      here += 1;
-      while (here < end && isSpace(text.charCodeAt(here))) here += 1;
-      if (text[here] === '"' || text[here] === "'") {
-        const close = text.indexOf(text[here], here + 1);
-        if (close === -1) return false;
-        here = close + 1;
-      } else {
-        while (here < end && !isSpace(text.charCodeAt(here)) && text[here] !== '>') here += 1;
+      const nameStart = open + (closing ? 2 : 1);
+      if (!isLetter(text.charCodeAt(nameStart))) {
+        at = open + 1;
+        continue;
       }
-    }
-    at = here + 1;
-    if (tag === 'svg' || tag === 'math') {
-      if (closing) foreign = Math.max(0, foreign - 1);
-      else if (!slash) foreign += 1;
-      continue;
-    }
-    if (closing || foreign > 0) continue;
-    if (tag === 'plaintext') return false;
-    if (tag === 'script') {
-      at = endOfScript(text, at);
-      if (at === -1) return false;
-    } else if (tag === 'noscript' && noscriptMayClose) {
-      // Text to a browser that runs scripts, and elements to one that does
-      // not: a strip in there is shown to somebody, so it counts. Then the
-      // reading goes on after it. One that is never closed is read on as
-      // elements.
-      const closes = /<\/noscript(?=[\t\n\f\r />])/gi;
-      closes.lastIndex = at;
-      const found = closes.exec(text);
-      if (found) {
-        if (holdsDraftElement(text.slice(at, found.index))) return true;
-        at = found.index;
-      } else {
-        noscriptMayClose = false;
+      // The tag's name, then its attributes up to the ">" that ends the tag.
+      // An end tag is read the same way, and what it holds counts for nothing.
+      let here = nameStart;
+      while (here < end && !isSpace(text.charCodeAt(here)) && text[here] !== '/' && text[here] !== '>') here += 1;
+      const tag = text.slice(nameStart, here).toLowerCase();
+      let slash = false;
+      let cutOff = false;
+      while (here < end && text[here] !== '>') {
+        if (isSpace(text.charCodeAt(here))) {
+          here += 1;
+          continue;
+        }
+        if (text[here] === '/') {
+          slash = true;
+          here += 1;
+          continue;
+        }
+        slash = false;
+        let nameEnd = here + 1;
+        while (nameEnd < end && !isSpace(text.charCodeAt(nameEnd)) && text[nameEnd] !== '=' && text[nameEnd] !== '/' && text[nameEnd] !== '>') nameEnd += 1;
+        if (!closing && text.slice(here, nameEnd).toLowerCase() === DRAFT_ATTRIBUTE) return true;
+        here = nameEnd;
+        while (here < end && isSpace(text.charCodeAt(here))) here += 1;
+        if (text[here] !== '=') continue;
+        here += 1;
+        while (here < end && isSpace(text.charCodeAt(here))) here += 1;
+        if (text[here] === '"' || text[here] === "'") {
+          const close = next(text[here], text[here], here + 1).index;
+          if (close === -1) {
+            cutOff = true;
+            break;
+          }
+          here = close + 1;
+        } else {
+          while (here < end && !isSpace(text.charCodeAt(here)) && text[here] !== '>') here += 1;
+        }
       }
-    } else if (TEXT_ONLY.has(tag)) {
-      // Up to the tag that closes it; with none, the rest of the page is its text.
-      const closes = new RegExp(`</${tag}(?=[\\t\\n\\f\\r />])`, 'gi');
-      closes.lastIndex = at;
-      const found = closes.exec(text);
-      if (!found) return false;
-      at = found.index;
+      // A quoted value that never ends takes the rest of the page with it.
+      if (cutOff) break;
+      at = here + 1;
+
+      // How sure the reading is after this tag.
+      if (state === SVG) {
+        // An end tag closes the nearest drawing element of its name, and
+        // every one inside that. One that names none of them is the
+        // browser's to make sense of.
+        const closes = closing ? drawing.lastIndexOf(tag) : -1;
+        if (closes !== -1) {
+          drawing.length = closes;
+          if (closes === 0) state = HTML;
+          continue;
+        }
+        if (!closing && (DRAWING.has(tag) || TEXT_IN_DRAWING.has(tag)) && !TEXT_IN_DRAWING.has(drawing.at(-1)) && drawing.length < MAX_DRAWING_DEPTH) {
+          if (!slash) drawing.push(tag);
+          continue;
+        }
+        state = UNSURE;
+      } else if (state === SELECT) {
+        if (closing ? tag === 'option' || tag === 'optgroup' : OPTIONS.has(tag)) continue;
+        if (closing && tag === 'select') {
+          state = HTML;
+          continue;
+        }
+        state = UNSURE;
+      } else if (state === HTML && !closing) {
+        if (tag === 'svg') {
+          // "<svg/>" is a whole, empty drawing.
+          if (!slash) {
+            state = SVG;
+            drawing = ['svg'];
+          }
+          continue;
+        }
+        if (tag === 'select') {
+          state = SELECT;
+          continue;
+        }
+        if (tag === 'math' || tag === 'frameset') state = UNSURE;
+      }
+      if (closing) continue;
+
+      // Elements whose content is text in HTML. Read as HTML, the reading
+      // goes on at the tag that closes them; where the rules are not sure,
+      // the content is read as tags too.
+      if (tag === 'plaintext') {
+        // The rest of the page is its text.
+        if (state === HTML) break;
+      } else if (tag === 'script') {
+        if (state === HTML) {
+          at = endOfScript(text, at);
+          if (at === -1) break;
+        } else if (closeOf('script', at) !== -1) {
+          const close = endOfScript(text, at);
+          if (close !== -1) alsoFrom(close, UNSURE);
+        }
+      } else if (tag === 'noscript') {
+        // Text to a browser that runs scripts, and elements to one that does
+        // not: a strip in there is shown to somebody, so it counts. Both are
+        // followed: on from the tag that closes it, and on from here, tag by
+        // tag. One that is never closed is read on as elements.
+        const close = closeOf('noscript', at);
+        if (close !== -1) alsoFrom(close, state);
+      } else if (TEXT_ONLY.has(tag)) {
+        // Up to the tag that closes it; with none, the rest of the page is its text.
+        const close = closeOf(tag, at);
+        if (state === HTML) {
+          if (close === -1) break;
+          at = close;
+        } else if (close !== -1) {
+          alsoFrom(close, UNSURE);
+        }
+      }
     }
   }
   return false;
 }
 
 // Whether a page holds an element that carries the attribute data-draft: the
-// draft strip. The page is read tag by tag, in one pass, by the rules a
-// browser reads tags by: the words "data-draft" in a text, in a comment, in a
+// draft strip. The page is read tag by tag, by the rules a browser reads tags
+// by, and once more from each place where two sets of rules part: the words "data-draft" in a text, in a comment, in a
 // script or a style sheet, in an end tag or inside another attribute's value
 // are not the attribute. HTML reads tag and attribute names without regard to
 // case. Where two readings are possible, the careful one is taken: a tag that

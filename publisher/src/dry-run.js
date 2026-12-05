@@ -7,7 +7,7 @@
 // environment variable.
 //
 // A build that is a draft is refused here as a real publish refuses it, with
-// the same words and before any call is planned. Told that the draft is wanted
+// nearly the same words and before any call is planned. Told that the draft is wanted
 // up for a look, the plan ends where a draft ends: at the version. It holds
 // no call that makes it live, since "live" refuses a draft.
 
@@ -16,7 +16,7 @@ import { join } from 'node:path';
 import { readBuild, buildDigest } from './build.js';
 import { createCloudflareClient, REAL_API_BASE } from './cloudflare-client.js';
 import { sendBuild, shapeOf } from './upload.js';
-import { INHERIT_REFUSED, LEAD_STORE_TOKEN_BINDING, TOKEN_CARRIED, TOKEN_NOT_SET } from './lead-store-link.js';
+import { INHERIT_REFUSED, LEAD_STORE_TOKEN_BINDING, TOKEN_CARRIED, TOKEN_NOT_SET, distrustOldCarried } from './lead-store-link.js';
 import { openRecord } from './record.js';
 import { scrub, TOKEN_VARIABLE } from './redact.js';
 import { MAX_FILES, runsWorkerFirst } from './cloudflare-rules.js';
@@ -62,7 +62,7 @@ export async function planPublish({ buildDir, settings, stateDir = null, apiBase
   let unchangedWaitsForToken = false;
   if (stateDir) {
     const record = openRecord({ stateDir, site: settings.site });
-    const data = await record.read();
+    const data = distrustOldCarried(await record.read());
     // The same stop as a real publish: a record is held to its Worker.
     if (data.worker) assertSameWorker(data.worker, settings);
     workerKnown = Boolean(data.worker);
@@ -78,7 +78,8 @@ export async function planPublish({ buildDir, settings, stateDir = null, apiBase
       .sort((a, b) => String(a.uploadedAt).localeCompare(String(b.uploadedAt)))
       .at(-1);
     tokenCarried = newest?.leadStoreToken === TOKEN_CARRIED;
-    unchangedWaitsForToken = unchanged !== null && Boolean(latest.shape.leadStore) && latest.cloudflare.at(-1)?.leadStoreToken !== TOKEN_CARRIED;
+    // A draft is not sent again to pick the token up, as in a real publish.
+    unchangedWaitsForToken = unchanged !== null && latest.draft !== true && Boolean(latest.shape.leadStore) && latest.cloudflare.at(-1)?.leadStoreToken !== TOKEN_CARRIED;
     nextNumber = same ? latest.number : (latest?.number ?? 0) + 1;
     for (const version of data.versions.filter((entry) => entry.status === 'uploaded')) {
       for (const file of (await record.readBuild(version.number)).files) sentBefore.add(file.assetHash);
@@ -126,7 +127,15 @@ export async function planPublish({ buildDir, settings, stateDir = null, apiBase
             json: { success: false, errors: [{ code: INHERIT_REFUSED, message: `inherit binding '${LEAD_STORE_TOKEN_BINDING}' is invalid` }], messages: [], result: null },
           };
         }
-        return ok({ id: VERSION_ID, number: null, urls: [] });
+        // The answer lists the new version's bindings, and the publisher
+        // reads from that list whether the token is in it. The plan assumes
+        // that a token which was carried over is listed as a secret.
+        return ok({
+          id: VERSION_ID,
+          number: null,
+          urls: [],
+          bindings: description.show.bindings.map((binding) => (binding.type === 'inherit' ? { type: 'secret_text', name: binding.name } : binding)),
+        });
       case 'make a version live':
         return ok({ id: '<id of the new deployment>' });
       default:
@@ -148,7 +157,7 @@ export async function planPublish({ buildDir, settings, stateDir = null, apiBase
       calls: [],
       notes: [
         unchangedWaitsForToken
-          ? `This build is the same as version ${unchanged}, which our record says went up without a token for the lead store. A real publish asks Cloudflare whether the Worker has one now: if so, the same copy goes up once more and carries it; if not, nothing is sent.`
+          ? `This build is the same as version ${unchanged}, whose copy at Cloudflare is not known by our record to carry the token for the lead store. A real publish asks Cloudflare to carry it over now: if the Worker has one, the same copy goes up once more and carries it; if Cloudflare refuses for want of one, nothing is sent.`
           : `This build is the same as version ${unchanged}, which our record says went up. A real publish sends nothing.`,
         ...notes,
         draftNote,
@@ -222,7 +231,7 @@ export async function planPublish({ buildDir, settings, stateDir = null, apiBase
             stateDir ? 'Our record shows no copy that carried one' : 'No record was named'
           }, so the plan assumes that Cloudflare refuses (error ${INHERIT_REFUSED}); the file list is then registered again and the version goes up without the token. ` +
           `Until the token is set at Cloudflare, as the secret ${LEAD_STORE_TOKEN_BINDING} of the Worker "${settings.workerName}", the form tells each visitor to write to you directly, and "live" stops unless it is told to go on. The readme says how to set it.`
-        : `The store's token is never sent: Cloudflare is asked to carry it over from the version before. Our record says the newest copy carried one, so the plan assumes that it does so again.`,
+        : `The store's token is never sent: Cloudflare is asked to carry it over from the version before. Our record says the newest copy carried one, so the plan assumes that it does so again, and that its answer lists the token among the new version's bindings. A real publish reads that list: a version whose answer does not show the token is one that "live" stops at.`,
     );
   }
 

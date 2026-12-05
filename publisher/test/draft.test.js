@@ -166,6 +166,88 @@ test('the draft strip is an element with the attribute data-draft, and nothing t
   }
 });
 
+test('where a browser may be reading by other rules than plain HTML\'s, both readings are followed, and a strip that either finds counts', () => {
+  // The reading used to keep count of <svg> and </svg>, and took what was
+  // inside for a drawing and what was outside for HTML. A browser does not:
+  // a <p> ends an <svg> where it stands, an end tag can be passed over, and
+  // inside <desc>, <foreignObject> or a formula's text a browser reads HTML
+  // again. Each of the first eight pages was shown to Chromium 158: it
+  // builds the element with data-draft in each, and the reading as it was
+  // found none.
+  for (const page of [
+    '<svg><p><style><!--</style><aside data-draft>',
+    '<svg><p><![CDATA[><aside data-draft>]]>',
+    '<svg><desc><div></svg></div></desc><style><b data-draft></style>',
+    '<svg></p><title><!--</title><aside data-draft>',
+    '<math><annotation-xml encoding="text/html"><section><![CDATA[</section><aside data-draft>]]>',
+    '<math><mi><style><!--</style><aside data-draft>',
+    '<math><svg></math><style><a title="</style><aside data-draft>',
+    '<frameset><style><frame data-draft></style>',
+    // To a browser that runs no scripts, <noscript> holds elements, and the
+    // drawing in it is still open after the </noscript> that it passes over.
+    '<noscript><svg><desc><div></noscript></div></desc><style><b data-draft></style>',
+    // An older browser passes over <style> inside <select>, so the element
+    // after </select> is one to it. From the rules; no such browser was tried.
+    '<select><style></select><aside data-draft></style>',
+    // What the count got right before is still right.
+    '<svg><foreignObject><textarea></svg></textarea><aside data-draft>',
+    '<svg><style><b data-draft></b></style></svg>',
+    '<svg><script><a data-draft></a></script></svg>',
+    '<math><![CDATA[x]]><aside data-draft>',
+    // Inside a formula <plaintext> is an element like any other.
+    '<math><plaintext><mi data-draft>',
+    // Five more that Chromium 158 builds the element in, one for each part
+    // of the reading that no page above holds up. Inside a drawing's name a
+    // browser reads HTML, so <style> there is text; the reading as it was
+    // missed this one and the last one too.
+    '<svg><title><style><!--</style><aside data-draft></aside>--></title></svg>',
+    // Inside a formula "<![CDATA[" opens text that ends at "]]>", not at the
+    // first ">".
+    '<math><![CDATA[ > <!-- ]]><mi data-draft>',
+    // After a formula a script is text again, up to the tag that closes it.
+    '<math></math><script><!-- </script><aside data-draft>',
+    // A drawing inside a drawing: the first </svg> closes the inner one, and
+    // what follows is still drawing, where <style> holds elements.
+    '<svg><svg></svg><style><g data-draft></g></style></svg>',
+    // An end tag that names nothing open: "</p>" ends the drawing.
+    '<svg></p><style><!--</style><aside data-draft>',
+  ]) {
+    assert.equal(carriesDraftStrip(page), true, page);
+  }
+  // A drawing of plain drawing elements, a name, a description and a style
+  // sheet, and a <select> of options, leave the reading as sure as before:
+  // the words in a script or a style sheet after them are not the attribute.
+  for (const page of [
+    '<svg viewBox="0 0 1 1"><path d="M0 0"/></svg><script>var s = "<aside data-draft>";</script>',
+    '<svg><g><circle r="1"></circle></g></svg><style>/* <aside data-draft> */</style>',
+    '<svg role="img"><title>A name</title><desc>What it shows</desc><style>.a { fill: red }</style><path class="a" d="M0 0"></path></svg><title><aside data-draft></title>',
+    '<svg><defs><linearGradient id="a"><stop offset="0"/></linearGradient></defs><rect fill="url(#a)"/></svg><textarea><aside data-draft></textarea>',
+    // An end tag closes what is still open inside the element it names.
+    '<svg><g><path d="M0 0"></svg><title><aside data-draft></title>',
+    '<svg><![CDATA[ <aside data-draft> ]]><title><![CDATA[ <aside data-draft> ]]></title></svg><script>"<aside data-draft>"</script>',
+    '<select name="a"><option value="1">One</option><optgroup label="x"><option>Two</optgroup><hr><option>Three</select><textarea><aside data-draft></textarea>',
+    '<select><option>a</select><script>var s = "<aside data-draft>";</script>',
+    // Not sure, and still no strip: nothing in either reading is a tag with
+    // the attribute.
+    '<math><mi>x</mi></math><style>[data-draft] { color: red }</style><script>var s = "data-draft";</script>',
+    '<svg><foreignObject><p>text</p></foreignObject></svg><!-- <aside data-draft> --><a title="<aside data-draft>">a</a>',
+    '<svg><p><![CDATA[ <aside data-draft> ]]>',
+    '<math><![CDATA[<aside data-draft>]]>',
+  ]) {
+    assert.equal(carriesDraftStrip(page), false, page);
+  }
+  // The price of following both: after such a place, a whole tag with the
+  // attribute inside a script or a style sheet counts, though no browser
+  // builds it. The readme says so.
+  for (const page of [
+    '<math></math><script>var s = "<aside data-draft>";</script>',
+    '<svg><foreignObject></foreignObject></svg><style>/* <aside data-draft> */</style>',
+    '<select><option><b>a</b></select><textarea><aside data-draft></textarea>',
+  ]) {
+    assert.equal(carriesDraftStrip(page), true, page);
+  }
+});
+
 test('a very large page, or one that repeats a tag without end, is read in one pass', () => {
   const kept = (text, times) => Buffer.from(text.repeat(times));
   const started = Date.now();
@@ -178,6 +260,16 @@ test('a very large page, or one that repeats a tag without end, is read in one p
     kept('<!--x', 200000),
     kept('<title></title>', 200000),
     kept('<svg>', 200000),
+    // Where both readings are followed, two that meet are one from there on.
+    kept('<math><style><!--</style><title><a b="</title><![CDATA[>]]><script><!--<script></script><noscript><svg><p></noscript>', 60000),
+    Buffer.concat([Buffer.from('<math>'), kept('<style>', 200000)]),
+    Buffer.concat([Buffer.from('<math>'), kept('<style><!--</style>', 100000)]),
+    Buffer.concat([Buffer.from('<math>'), kept('<title><a b="</title>', 100000)]),
+    Buffer.concat([Buffer.from('<math>'), kept('<![CDATA[', 300000)]),
+    Buffer.concat([Buffer.from('<math>'), kept('<script><!--<script>', 100000), Buffer.from('</script>')]),
+    Buffer.concat([Buffer.from('<math>'), kept('<', 3000000)]),
+    kept('<noscript><svg><!--</noscript>-->', 100000),
+    kept('<select><option>', 200000),
   ]) {
     assert.equal(carriesDraftStrip(page), false);
   }
