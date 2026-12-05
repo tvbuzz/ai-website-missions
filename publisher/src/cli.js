@@ -1,0 +1,189 @@
+// The command line. run() takes its arguments, environment and output from
+// the caller, so the tests can drive it without a child process.
+
+import { resolve } from 'node:path';
+import { loadSettings } from './settings.js';
+import { planPublish, formatPlan } from './dry-run.js';
+import { connectPublisher } from './index.js';
+import { REAL_API_BASE, keyMayGoTo } from './cloudflare-client.js';
+import { scrub, readKey, secretsOf, TOKEN_VARIABLE } from './redact.js';
+
+const HELP = `publisher: puts a built static site on Cloudflare, as a Worker with static files.
+
+  publisher dry-run <folder> --settings <file> [--state <dir>] [--json]
+      Print every call a publish of this folder would make. No network, no key.
+
+  publisher publish <folder> --settings <file> --state <dir> [--message <text>] --real
+      Send the folder up as a new version. It is not live yet.
+  publisher preview <n> --settings <file> --state <dir>
+      Print the address where version n can be seen before it is live.
+  publisher live <n> --settings <file> --state <dir> --real
+      Make version n the live site.
+  publisher back [--to <n>] --settings <file> --state <dir> --real
+      Take the live site back to the version before, or to version n.
+  publisher list --settings <file> --state <dir>
+      List the versions, and which one is live.
+  publisher status --settings <file> --state <dir> --real
+      Compare our record with what Cloudflare says is live. It changes nothing
+      at Cloudflare; a switch that was cut off is settled in our record.
+  publisher verify <n> --url <address> --settings <file> --state <dir>
+      Fetch every file of version n from the address and compare the bytes.
+  publisher export <n> <folder> --settings <file> --state <dir>
+      Write version n back to a folder from our own copy.
+
+--real means: call Cloudflare's real interface. The key is read from the
+environment variable ${TOKEN_VARIABLE} and from nowhere else.
+
+--api-base http://127.0.0.1:<port>/client/v4 takes the place of --real, for
+tests only: the calls go to a stand-in on this machine. No other address is
+taken, since the key must go to Cloudflare's interface or nowhere.
+
+A publish stops at a Worker of the settings' name that this site's record did
+not create. "adoptWorker": true in the settings says that it is this site's.`;
+
+const FLAGS_WITH_VALUE = new Set(['--settings', '--state', '--message', '--to', '--url', '--api-base']);
+const FLAGS = new Set(['--real', '--json', '--force', '--help']);
+
+function parse(argv) {
+  const positional = [];
+  const options = {};
+  for (let at = 0; at < argv.length; at += 1) {
+    const word = argv[at];
+    if (FLAGS_WITH_VALUE.has(word)) {
+      if (at + 1 >= argv.length) throw new Error(`${word} needs a value`);
+      options[word.slice(2)] = argv[(at += 1)];
+    } else if (FLAGS.has(word)) {
+      options[word.slice(2)] = true;
+    } else if (word.startsWith('--')) {
+      throw new Error(`Unknown option ${word}`);
+    } else {
+      positional.push(word);
+    }
+  }
+  return { positional, options };
+}
+
+function wholeNumber(text, what) {
+  if (!/^[1-9]\d*$/.test(text ?? '')) throw new Error(`${what} must be a version number, like 3`);
+  return Number(text);
+}
+
+// Which address the calls go to. Cloudflare's real one needs --real said in so
+// many words. Another one is taken only on this machine, for the tests' fake:
+// the key must never travel to a host that is not Cloudflare's.
+function apiBaseFor(options) {
+  const other = options['api-base'];
+  if (other !== undefined) {
+    if (!keyMayGoTo(other) || !other.startsWith('http:')) {
+      throw new Error('--api-base takes only an address on this machine (http://127.0.0.1:...), for tests');
+    }
+    return other;
+  }
+  if (!options.real) {
+    throw new Error('This command calls Cloudflare. Add --real to mean it, or use "dry-run" to see the calls first.');
+  }
+  return REAL_API_BASE;
+}
+
+export async function run(argv, { env = process.env, out = (text) => process.stdout.write(`${text}\n`), err = (text) => process.stderr.write(`${text}\n`), fetch = globalThis.fetch } = {}) {
+  // The key is looked at only by commands that call Cloudflare; the dry run
+  // and the commands that read our own record never touch the variable.
+  const secrets = [];
+  const say = (text) => out(scrub(text, secrets));
+  try {
+    const { positional, options } = parse(argv);
+    const [command, ...rest] = positional;
+    if (!command || options.help || command === 'help') {
+      say(HELP);
+      return command || options.help ? 0 : 2;
+    }
+    if (!options.settings) throw new Error('--settings <file> is needed');
+    const settings = await loadSettings(resolve(options.settings), { env });
+
+    if (command === 'dry-run') {
+      if (!rest[0]) throw new Error('dry-run needs the folder of the build');
+      const plan = await planPublish({
+        buildDir: resolve(rest[0]),
+        settings,
+        stateDir: options.state ? resolve(options.state) : null,
+        message: options.message ?? '',
+      });
+      say(options.json ? JSON.stringify(plan, null, 2) : formatPlan(plan));
+      return 0;
+    }
+
+    if (!options.state) throw new Error('--state <dir> is needed: the folder of the publisher\'s own record');
+    const stateDir = resolve(options.state);
+    const known = ['publish', 'preview', 'live', 'back', 'list', 'status', 'verify', 'export'];
+    if (!known.includes(command)) throw new Error(`Unknown command "${command}". Run "publisher help".`);
+    const local = ['preview', 'list', 'verify', 'export'].includes(command);
+    let apiBase = REAL_API_BASE;
+    if (!local) {
+      apiBase = apiBaseFor(options);
+      // Blanked from every line this command prints: the variable as it
+      // stands, before it is even checked, and the key as it is used.
+      secrets.push(env[TOKEN_VARIABLE]);
+      const key = readKey(env);
+      if (key === null) {
+        throw new Error(`The environment variable ${TOKEN_VARIABLE} is not set, so nothing was sent and nothing was saved`);
+      }
+      secrets.push(key);
+    }
+    const publisher = connectPublisher({
+      settings,
+      stateDir,
+      apiBase,
+      // A command that only reads our record gets no environment at all.
+      env: local ? {} : env,
+      fetch,
+      log: (text) => err(scrub(text, secrets)),
+    });
+    const print = (value) => say(JSON.stringify(value, null, 2));
+
+    switch (command) {
+      case 'publish':
+        if (!rest[0]) throw new Error('publish needs the folder of the build');
+        print(await publisher.publish(resolve(rest[0]), { message: options.message ?? '' }));
+        return 0;
+      case 'preview':
+        say(await publisher.previewUrl(wholeNumber(rest[0], 'preview <n>')));
+        return 0;
+      case 'live':
+        print(await publisher.makeLive(wholeNumber(rest[0], 'live <n>'), { message: options.message ?? '', force: Boolean(options.force) }));
+        return 0;
+      case 'back':
+        print(
+          await publisher.takeBack({
+            to: options.to === undefined ? null : wholeNumber(options.to, '--to <n>'),
+            message: options.message ?? '',
+            force: Boolean(options.force),
+          }),
+        );
+        return 0;
+      case 'list':
+        print(await publisher.listVersions());
+        return 0;
+      case 'status':
+        print(await publisher.status());
+        return 0;
+      case 'verify': {
+        if (!options.url) throw new Error('verify needs --url <address>');
+        const result = await publisher.verify(wholeNumber(rest[0], 'verify <n>'), { baseUrl: options.url, fetch });
+        print(result);
+        return result.ok ? 0 : 1;
+      }
+      case 'export':
+        if (!rest[1]) throw new Error('export needs a version number and a folder');
+        print(await publisher.exportBuild(wholeNumber(rest[0], 'export <n>'), resolve(rest[1])));
+        return 0;
+      default:
+        throw new Error(`Unknown command "${command}"`);
+    }
+  } catch (error) {
+    // A refusal may repeat what was typed, and a key is sometimes typed where
+    // it does not belong. So the variable is looked at here, for blanking
+    // only, whatever the command was.
+    err(scrub(`publisher: ${error.message}`, [...secrets, ...secretsOf(env)]));
+    return 1;
+  }
+}
