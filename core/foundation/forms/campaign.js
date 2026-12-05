@@ -16,9 +16,10 @@
 // itself, call for a consent banner anywhere, and the European regulators' guidance on what
 // a site keeps in or reads from a browser (EDPB Guidelines 2/2023 on Article 5(3) of the
 // ePrivacy Directive, version 2 of 7 October 2024) reads that rule broadly: any information,
-// any kind of storage, and campaign links among them. Whether a place has such a rule, and
-// what it asks of a site, is not judged here: it is the site owner's to settle, and the
-// setting is how they say it.
+// any kind of storage, and links that carry a tag for tracking among them. It does not name
+// campaign tags: that they fall under it is the careful reading that this default takes.
+// Whether a place has such a rule, and what it asks of a site, is not judged here: it is the
+// site owner's to settle, and the setting is how they say it.
 //
 // The scripts below are written into a site's files by the build. They are text here, so
 // that a site ships only the lines of its own way.
