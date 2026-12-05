@@ -2,7 +2,9 @@
 //
 // tryBuild: the generator's own build, in this process, on a throwaway copy.
 //   Every change to the draft goes through it first, so the draft always builds.
-//   It takes well under a second.
+//   It takes well under a second. It also says how large the pages and feeds
+//   came out, and a change that would take a site past its limit is not saved
+//   (see write in tools.js).
 // runCheck: the generator's check command in a process of its own: it builds,
 //   serves the pages on this machine and opens every one in a browser. A preview
 //   runs it. If the check cannot run, the answer is "not passed": a version is
@@ -35,15 +37,24 @@ export function plainProblems(list, siteDir) {
     .slice(0, 400));
 }
 
-// Builds a tree that is not a version yet. Returns { ok, problems, manifest }.
+// The pages and feeds of a build, in bytes: every text file a visitor's browser
+// or a feed reader is sent. Pictures are not counted.
+function textBytes(dir) {
+  let n = 0;
+  for (const f of fs.readdirSync(dir, { recursive: true, withFileTypes: true })) if (f.isFile() && /\.(html|xml|json|txt)$/.test(f.name)) n += fs.statSync(path.join(f.parentPath ?? f.path, f.name)).size;
+  return n;
+}
+
+// Builds a tree that is not a version yet. Returns { ok, problems, warnings,
+// pages, bytes }: bytes is the size of the pages and feeds it built.
 export async function tryBuild(store, tree) {
   const dir = scratch('site-try-');
   const siteDir = path.join(dir, 'site');
   const outDir = path.join(dir, 'out');
   try {
     store.materializeTree(tree, siteDir);
-    const { manifest } = await buildSite({ siteDir, outDir, quiet: true });
-    return { ok: true, problems: [], warnings: manifest.warnings || [], pages: manifest.pages.map((p) => ({ path: p.path, kind: p.kind, sha: p.sha })) };
+    const { manifest, pub } = await buildSite({ siteDir, outDir, quiet: true });
+    return { ok: true, problems: [], warnings: manifest.warnings || [], pages: manifest.pages.map((p) => ({ path: p.path, kind: p.kind, sha: p.sha })), bytes: textBytes(pub) };
   } catch (e) {
     if (e instanceof BuildError) return { ok: false, problems: plainProblems(e.problems, siteDir) };
     // Anything else the generator throws on odd input is still "this does not build".

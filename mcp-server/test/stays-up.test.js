@@ -30,10 +30,12 @@ const fixture = (name) => path.join(here, 'fixtures', name);
 const NAMES = { 'photos.no-route.example': '93.184.216.34', 'photos6.no-route.example': '2606:2800:220:1:248:1893:25c8:1946' };
 
 // Starts bin/serve.js, with a fixture loaded into it if one is named, and gives
-// it one site with a token.
-async function serverProcess({ fixture: file = null, env = {}, check = 'build-only' } = {}) {
-  const dataDir = tmp('mcp-proc-');
-  const child = spawn(process.execPath, [...(file ? ['--import', fixture(file)] : []), SERVE, '--data', dataDir, '--port', '0', '--check', check], { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+// it one site with a token. `node` is flags for Node itself, `args` more flags
+// for the server. With `dataDir`, it starts on a folder that an earlier server
+// left behind, as whatever runs the server does after it ended.
+async function serverProcess({ fixture: file = null, env = {}, check = 'build-only', node = [], args = [], dataDir: kept = null } = {}) {
+  const dataDir = kept || tmp('mcp-proc-');
+  const child = spawn(process.execPath, [...node, ...(file ? ['--import', fixture(file)] : []), SERVE, '--data', dataDir, '--port', '0', '--check', check, ...args], { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
   let out = '', err = '';
   child.stdout.on('data', (c) => { out += c; });
   child.stderr.on('data', (c) => { err += c; });
@@ -45,10 +47,10 @@ async function serverProcess({ fixture: file = null, env = {}, check = 'build-on
   }
   const url = /Website control server: (\S+)\/mcp/.exec(out)[1];
   const data = openData(dataDir, url);
-  seedSite(data, { id: 'north', account: 'acct-north', from: SAMPLE, name: 'Larkfield north' });
+  if (!kept) seedSite(data, { id: 'north', account: 'acct-north', from: SAMPLE, name: 'Larkfield north' });
   const token = data.auth.issueDirect({ account: 'acct-north', site: 'north', clientName: 'Test assistant' }).access_token;
   return {
-    url, mcpUrl: `${url}/mcp`, token, child, dataDir,
+    url, mcpUrl: `${url}/mcp`, token, child, dataDir, ended,
     errors: () => err,
     running: () => child.exitCode === null && child.signalCode === null,
     stop: async () => { child.kill('SIGKILL'); await ended; rm(dataDir); },
@@ -135,6 +137,38 @@ test('a find-and-replace that multiplies the text is refused at the step that wo
     assert.match(r.said, /would be \d+ characters long after replace_text\[1\]; the most it can be is 60000/);
     await stillServing(s);
     assert.equal((await tool(s, s.token, 'get_history', {})).data.versions.length, 1, 'nothing was changed');
+  } finally { await s.stop(); }
+});
+
+// What a text is built into is bounded, not only what is sent. Markdown lets a
+// text name a link once and use it by a short label; every use is built into
+// the whole link. One article under the length limit, with one long address
+// used 7,000 times, was built into 600 MB of pages and feeds, inside the
+// server's own process. With the memory of a small host that ended the server.
+test('an article that names one link and uses it thousands of times is refused at the door, by a server with little memory', async () => {
+  const s = await serverProcess({ node: ['--max-old-space-size=256'] });
+  try {
+    const words = 'Plain words that make a post long enough to be taken as an article by the server. '.repeat(6);
+    const post = (title, body) => ({ title, description: 'A description of ordinary length that says what the page is about, in plain words.', topics: ['retrofit'], body });
+    const long = 'a'.repeat(30000);
+    const bodies = {
+      'A long address': `${words}\n\n${'[x] '.repeat(7000)}\n\n[x]: https://example.com/${long}`,
+      'A long title': `${words}\n\n${'[x] '.repeat(7000)}\n\n[x]: https://example.com/ "${long}"`,
+      'A picture': `${words}\n\n${'![abc] '.repeat(8000)}\n\n[abc]: img/site-survey.jpg`,
+    };
+    for (const [title, body] of Object.entries(bodies)) {
+      assert.ok(body.length < 60000, `${title}: the text itself is under the limit`);
+      const r = await tool(s, s.token, 'save_post', post(title, body)).catch((e) => ({ failed: e.cause?.code || e.message }));
+      assert.equal(r.failed, undefined, `${title}: the server gave no answer (${r.failed}):\n${s.errors().slice(0, 400)}`);
+      assert.equal(r.isError, true, title);
+      assert.match(r.said, /"body" has links and images whose addresses and titles, counted at every place they are used, come to more than 60000 characters/, title);
+      await stillServing(s);
+    }
+    assert.equal((await tool(s, s.token, 'get_history', {})).data.versions.length, 1, 'nothing was changed');
+    // A link named once and used where it belongs is ordinary writing.
+    const honest = await tool(s, s.token, 'save_post', post('An honest article', `${words}\n\n${'Read [the guide][g] first. '.repeat(40)}\n\n[g]: https://example.com/${'a'.repeat(200)} "A guide to retrofits"`));
+    assert.equal(honest.isError, false, honest.said);
+    await stillServing(s);
   } finally { await s.stop(); }
 });
 

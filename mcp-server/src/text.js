@@ -3,6 +3,10 @@
 // A client or an assistant gives text in two forms only: plain fields and
 // Markdown. Neither may carry markup or script. The generator escapes raw HTML
 // again when it builds, so this is the first of two locks, not the only one.
+//
+// The door also bounds what a text is built into, not only what is sent. The
+// generator builds inside the server's own process, so a text that is small as
+// sent and enormous as built would take the memory of every client's site.
 import { Marked } from 'marked';
 
 // A fault in what the caller sent. Its message goes back to the assistant as
@@ -74,12 +78,37 @@ export function plainText(value, name, { max = 300, min = 0, multiline = false }
   return s;
 }
 
+// Markdown lets a text name a link or an image once, as [label]: address "title",
+// and use it by its label any number of times. Every use is built into the
+// whole link, address and title included, so a text of a few thousand
+// characters could be built into pages of hundreds of megabytes. The addresses
+// and titles of a text's links and images, counted at every place they are
+// used, may therefore come to no more than the text itself may be long.
+function refuseWhatGrows(tokens, subject, max) {
+  let n = 0;
+  walk(tokens, (t) => {
+    if (t.type !== 'link' && t.type !== 'image') return;
+    n += String(t.href || '').length + String(t.title || '').length;
+    if (n > max) throw new InputError(`${subject} links and images whose addresses and titles, counted at every place they are used, come to more than ${max} characters. A link named once ("[label]: address") is written out in full wherever its label stands: use it in fewer places, or shorten its address and title.`);
+  });
+}
+
 // A longer text in Markdown: headings, lists, links, emphasis, images from the
 // library. Raw HTML in any form is refused.
 export function markdownText(value, name, { max = 60000, images = true } = {}) {
   const s = clean(value, name, max).replace(/[ \t]+$/gm, '').trim();
-  refuseMarkup(lexer.lexer(s), name, { images });
+  const tokens = lexer.lexer(s);
+  refuseWhatGrows(tokens, `"${name}" has`, max);
+  refuseMarkup(tokens, name, { images });
   return s;
+}
+
+// The two limits of markdownText again, for a text that this module rewrote
+// itself, so that no text is stored that the door would not have taken.
+// `what` names the text in the refusal ("The text of /about/").
+export function markdownFits(md, what, { max = 60000 } = {}) {
+  if (md.length > max) throw new InputError(`${what} would be ${md.length} characters long; the most it can be is ${max}.`);
+  refuseWhatGrows(lexer.lexer(md), `${what} would have`, max);
 }
 
 // Every image a Markdown text shows, as { raw, href, rel, alt }.

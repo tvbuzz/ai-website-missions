@@ -206,6 +206,14 @@ function oneAtATime(siteId, fn) {
   return run;
 }
 
+// The most a site's pages and feeds may take when built, unless the server was
+// started with another figure (limits.builtBytes). The sample site builds into
+// less than a megabyte. The limit is a net under the text door: the generator
+// builds every page of a site in this process's memory on every change, so a
+// site that could grow without end would in the end take the memory of all.
+const BUILT_MOST = 16 * 1024 * 1024;
+const megabytes = (bytes) => (bytes / (1024 * 1024)).toFixed(1);
+
 async function write(ctx, tool, args, make) {
   const { store } = ctx;
   return oneAtATime(store.site.id, async () => {
@@ -218,6 +226,8 @@ async function write(ctx, tool, args, make) {
     if (treeHash(tree) === store.version(base).tree_hash) throw new InputError('The site already says exactly that; nothing was changed.');
     const built = await tryBuild(store, tree);
     if (!built.ok) throw new InputError(`Nothing was saved, because the site would not build with this change:\n- ${built.problems.join('\n- ')}`);
+    const most = ctx.env.limits?.builtBytes ?? BUILT_MOST;
+    if (built.bytes > most) throw new InputError(`Nothing was saved, because the site's pages and feeds would then take ${megabytes(built.bytes)} MB, and a site may take ${megabytes(most)} MB at most. Shorten the text, or take a page or a post away first. If the site has simply grown, the studio can raise this limit.`);
     const record = store.commit({ base, tree, by: ctx.by, tool, summary, reason });
     return { saved: true, draft_version: record.version, what: summary, ...result, live_version: store.live()?.version ?? null, next: next(record.version) };
   });

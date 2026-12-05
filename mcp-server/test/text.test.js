@@ -1,7 +1,7 @@
 // The door every word passes: plain text and Markdown only.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { plainText, markdownText, InputError, linkTarget, pageAddress, slugify } from '../src/text.js';
+import { plainText, markdownText, markdownFits, InputError, linkTarget, pageAddress, slugify } from '../src/text.js';
 
 const refused = (fn, hint) => assert.throws(fn, (e) => e instanceof InputError, hint);
 
@@ -30,6 +30,28 @@ test('length limits are kept', () => {
   refused(() => plainText('short', 'description', { min: 50 }));
   refused(() => plainText(42, 'title'));
   refused(() => markdownText('x'.repeat(60001), 'body'));
+});
+
+// A link or an image named once is built in full wherever its label stands.
+// What counts is the sum of addresses and titles over every place of use.
+test('the addresses and titles of links and images are counted at every place they are used', () => {
+  const named = (uses, address, title = '') => `${Array(uses).fill('[x]').join(' ')}\n\n[x]: ${address}${title ? ` "${title}"` : ''}`;
+  const address = `https://example.com/${'a'.repeat(100 - 'https://example.com/'.length)}`;
+  // 600 places of 100 characters come to exactly the limit; one more is over it.
+  assert.equal(markdownText(named(600, address), 'body'), named(600, address));
+  refused(() => markdownText(named(601, address), 'body'));
+  // A title counts like an address, and so does every way of using the label.
+  refused(() => markdownText(named(601, 'https://example.com/', 'a'.repeat(80)), 'body'));
+  for (const use of ['[words][x] ', '[x][] ', '![a van][x] ']) refused(() => markdownText(`${use.repeat(601)}\n\n[x]: ${use.startsWith('!') ? `img/${'a'.repeat(92)}.jpg` : address}`, 'body'), use);
+  // A link written out where it stands is part of the text's own length, so the
+  // longest such text still passes; and honest writing is far from the limit.
+  assert.ok(markdownText(`[a](https://example.com/${'a'.repeat(30000)}) [b](https://example.com/${'b'.repeat(29000)})`, 'body'));
+  assert.ok(markdownText(`${'Read [the guide][g] and [our prices](/prices/) first. '.repeat(200)}\n\n[g]: https://example.com/guide "A guide"`, 'body'));
+  assert.throws(() => markdownText(named(601, address), 'body'), /"body" has links and images whose addresses and titles, counted at every place they are used, come to more than 60000 characters/);
+  // The same two limits, for a text that the server rewrote itself.
+  assert.equal(markdownFits(named(600, address), 'The text of /about/'), undefined);
+  assert.throws(() => markdownFits(named(601, address), 'The text of /about/'), /The text of \/about\/ would have links and images whose addresses/);
+  assert.throws(() => markdownFits('x'.repeat(60001), 'The text of /about/'), /The text of \/about\/ would be 60001 characters long; the most it can be is 60000/);
 });
 
 test('Markdown takes headings, lists, links, emphasis, tables and library images', () => {

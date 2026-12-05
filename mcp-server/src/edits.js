@@ -12,7 +12,7 @@
 // stored here; tools.js tries a build of the result first and only then makes
 // the new version.
 import path from 'node:path';
-import { InputError, plainText, markdownText, markdownImages, markdownLinks, altForMarkdown, slugify, pageAddress, linkTarget, LIBRARY_PATH } from './text.js';
+import { InputError, plainText, markdownText, markdownFits, markdownImages, markdownLinks, altForMarkdown, slugify, pageAddress, linkTarget, LIBRARY_PATH } from './text.js';
 import { HOME, SETTINGS, LIBRARY, pageFile, postFile, archivedPageFile, archivedPostFile, composeDoc, findPage, findPost, mustFindPage, mustFindPost, knownPaths, libraryImages, sameImage, normalPath } from './content.js';
 
 const clone = (v) => structuredClone(v);
@@ -767,6 +767,9 @@ export function swapImage(site, args, { fetched, today, by }) {
       if (!sameImage(img.rel, old.name) || !text.includes(img.raw)) continue;
       text = text.split(img.raw).join(`![${alt}](${name})`); hit = true;
     }
+    // The new name and description stand at every place the picture is shown,
+    // so the text is held to the door's limits once more.
+    if (text !== doc.body) markdownFits(text, `With the new picture and its description at every place the old one is shown, the text of ${label}`);
     const hero = meta.sections?.hero?.image;
     if (hero && sameImage(hero.src, old.name)) { meta.sections.hero.image = { src: name, alt }; hit = true; }
     if (meta.image && sameImage(meta.image, old.name)) { meta.image = name; meta.image_alt = alt; hit = true; }

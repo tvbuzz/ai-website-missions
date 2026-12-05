@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { buildOnlyCheck } from '../src/build.js';
+import { buildOnlyCheck, tryBuild } from '../src/build.js';
 import { toolList, TOOLS } from '../src/tools.js';
 import { world, tool, mcp, localGet, makePng, webHost, builtPage, liveFile, sha256 } from './helpers.js';
 
@@ -274,6 +274,35 @@ test('a change that would not build is not saved', async () => {
   } finally { await w.close(); }
 });
 
+// The net under the text door: a site's pages and feeds, as built, have a limit
+// of their own. The generator builds every page in the server's memory on every
+// change, so a site that could grow without end would take the memory of all.
+test('a change that would make the site\'s pages take more room than a site may is not saved', async () => {
+  const limits = {};
+  const w = await world({ limits });
+  const S = w.server, T = w.north, store = w.stores.north;
+  try {
+    // Room for about two long articles more than the site has now.
+    const now = (await tryBuild(store, store.tree(store.head()))).bytes;
+    assert.ok(now > 100000, 'the size of the built pages is measured');
+    limits.builtBytes = now + 450000;
+    const article = (i) => ({ title: `A long article, part ${i}`, description: 'A description of ordinary length that says what the page is about, in plain words.', topics: ['retrofit'], body: `Sentence ${i} of an article of honest length, in plain words. `.repeat(900) });
+    let saved = 0, refusal = null;
+    for (let i = 1; i <= 8 && !refusal; i++) {
+      const r = await tool(S, T, 'save_post', article(i));
+      if (r.isError) refusal = r; else saved += 1;
+    }
+    assert.ok(saved >= 1, 'an article of full length fits');
+    assert.ok(refusal, 'eight long articles all fitted: the site grows without end');
+    assert.match(refusal.said, /Nothing was saved, because the site's pages and feeds would then take \d+\.\d MB, and a site may take \d+\.\d MB at most/);
+    assert.equal(store.head(), 1 + saved);
+    // What is there stays open to change, and to taking away.
+    assert.equal((await tool(S, T, 'edit_page', { path: '/about/', eyebrow: 'A small change' })).isError, false);
+    assert.equal((await tool(S, T, 'save_post', { slug: 'a-long-article-part-1', remove: true })).isError, false);
+    assert.equal((await tool(S, T, 'save_post', article(9))).isError, false, 'and there is room again');
+  } finally { await w.close(); }
+});
+
 test('two changes at the same moment both land, one after the other', async () => {
   const w = await world();
   try {
@@ -343,6 +372,26 @@ test('a photo comes by address or from the library, always with a description', 
     r = await tool(S, T, 'swap_image', { current: 'img/site-survey.jpg', page: '/', from_library: r.data.image, description: 'Our survey van parked outside a warehouse' });
     assert.equal(r.isError, false, r.said);
     assert.ok(w.stores.north.readText(3, 'content/home.md').includes('our-survey-van'));
+  } finally { await w.close(); await host.close(); }
+});
+
+// A swap writes the new picture and its description at every place the old
+// picture is shown, so it could make a text longer than the door lets one be.
+test('a swapped photo cannot make a text longer than a text may be', async () => {
+  const host = await webHost({ '/van.png': { type: 'image/png', body: makePng(1200, 800, [30, 90, 160]) } });
+  const w = await world({ fetchAllowOrigins: [host.origin] });
+  const S = w.server, T = w.north;
+  try {
+    const body = `${'Words about the survey, at ordinary length. '.repeat(10)}\n\n${'![Survey](img/site-survey.jpg) '.repeat(1500)}`;
+    assert.equal((await tool(S, T, 'save_post', { title: 'One picture in many places', description: 'A description of ordinary length that says what the page is about, in plain words.', topics: ['retrofit'], body })).isError, false);
+    const swap = (description) => tool(S, T, 'swap_image', { current: 'img/site-survey.jpg', page: 'one-picture-in-many-places', from_url: `${host.origin}/van.png`, description });
+    const long = await swap(`Our survey van parked outside a warehouse on a grey morning in the north. ${'It is white. '.repeat(15)}`.trim());
+    assert.equal(long.isError, true);
+    assert.match(long.said, /the text of \/insights\/one-picture-in-many-places\/ would be \d+ characters long; the most it can be is 60000/);
+    assert.equal(w.stores.north.head(), 2);
+    const short = await swap('Our van');
+    assert.equal(short.isError, false, short.said);
+    assert.ok(w.stores.north.readText(3, 'content/articles/one-picture-in-many-places.md').length < 61000);
   } finally { await w.close(); await host.close(); }
 });
 
