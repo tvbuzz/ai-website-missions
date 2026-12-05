@@ -5,24 +5,46 @@
 // transport that sends nothing: it notes each call and hands back the answer
 // that Cloudflare's pages lead us to expect. It never reads the key's
 // environment variable.
+//
+// A build that is a draft is refused here as a real publish refuses it, with
+// nearly the same words and before any call is planned. Told that the draft is wanted
+// up for a look, the plan ends where a draft ends: at the version. It holds
+// no call that makes it live, since "live" refuses a draft.
 
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { readBuild, buildDigest } from './build.js';
 import { createCloudflareClient, REAL_API_BASE } from './cloudflare-client.js';
 import { sendBuild, shapeOf } from './upload.js';
-import { INHERIT_REFUSED, LEAD_STORE_TOKEN_BINDING, TOKEN_CARRIED, TOKEN_NOT_SET } from './lead-store-link.js';
+import { INHERIT_REFUSED, LEAD_STORE_TOKEN_BINDING, TOKEN_CARRIED, TOKEN_NOT_SET, distrustOldCarried } from './lead-store-link.js';
 import { openRecord } from './record.js';
 import { scrub, TOKEN_VARIABLE } from './redact.js';
 import { MAX_FILES, runsWorkerFirst } from './cloudflare-rules.js';
 import { assertSameWorker, firstWorker, sameWorkerAgain } from './worker.js';
+import { BUILD_JSON, draftGate, draftWordOf, noStripWords } from './draft.js';
 
 const UPLOAD_TOKEN = '<upload token>';
 const COMPLETION_TOKEN = '<completion token>';
 const VERSION_ID = '<id of the new version>';
 
-export async function planPublish({ buildDir, settings, stateDir = null, apiBase = REAL_API_BASE, message = '' }) {
-  const { files, special } = await readBuild(buildDir);
+export async function planPublish({ buildDir, settings, stateDir = null, apiBase = REAL_API_BASE, message = '', draftForPreview = false }) {
+  const { files, special, draftPages, pageCount } = await readBuild(buildDir);
+  // The same stop as a real publish, before anything else is planned.
+  const word = await draftWordOf({ buildDir, draftPages, pageCount });
+  const draft = draftGate(word, {
+    site: settings.site,
+    asked: draftForPreview === true,
+    happened: 'nothing is planned, and a real publish would save and send nothing',
+    leadStore: settings.leadStore?.service ?? null,
+  });
+  // What was read about a draft, as the plan's last note.
+  const draftNote = draft
+    ? `This build is a draft (${word.reasons.join('; ')}), and it was asked for as a preview. It would go up as a version to look at; the record would say that it is a draft, and "live" and "back" refuse it. So the plan ends at the version and holds no call that makes it live. ` +
+      (settings.previews ? "The version's address is public to whoever has it." : 'The settings switch version addresses off, so there would be no address to look at it on.') +
+      (settings.leadStore ? ` It would be linked to the lead store "${settings.leadStore.service}" like any version: once the Worker has the store's token, an enquiry sent from the draft's form is kept in the real store.` : '')
+    : word.buildJson === 'final'
+      ? `Not a draft: ${BUILD_JSON} beside the folder says "draft": false, and ${noStripWords(pageCount)}.`
+      : `Not a draft, as far as the pages say: ${noStripWords(pageCount)}. There is no ${BUILD_JSON} beside the folder, so the generator's own word on it was not read.`;
   const notes = [];
   const limit = MAX_FILES[settings.plan];
   if (files.length > limit) notes.push(`The build has ${files.length} files; a ${settings.plan} plan takes ${limit} a version. A real publish would stop here.`);
@@ -40,7 +62,7 @@ export async function planPublish({ buildDir, settings, stateDir = null, apiBase
   let unchangedWaitsForToken = false;
   if (stateDir) {
     const record = openRecord({ stateDir, site: settings.site });
-    const data = await record.read();
+    const data = distrustOldCarried(await record.read());
     // The same stop as a real publish: a record is held to its Worker.
     if (data.worker) assertSameWorker(data.worker, settings);
     workerKnown = Boolean(data.worker);
@@ -49,14 +71,15 @@ export async function planPublish({ buildDir, settings, stateDir = null, apiBase
     // sends nothing if that one went up, and is taken up under its own number
     // if it was saved and never sent.
     const latest = data.versions.at(-1);
-    const same = latest && latest.digest === buildDigest({ files, special, workerSource: settings.worker.source, shape: shapeOf(settings) });
+    const same = latest && latest.digest === buildDigest({ files, special, workerSource: settings.worker.source, shape: shapeOf(settings), draft });
     if (same && latest.status === 'uploaded') unchanged = latest.number;
     const newest = data.versions
       .flatMap((version) => version.cloudflare)
       .sort((a, b) => String(a.uploadedAt).localeCompare(String(b.uploadedAt)))
       .at(-1);
     tokenCarried = newest?.leadStoreToken === TOKEN_CARRIED;
-    unchangedWaitsForToken = unchanged !== null && Boolean(latest.shape.leadStore) && latest.cloudflare.at(-1)?.leadStoreToken !== TOKEN_CARRIED;
+    // A draft is not sent again to pick the token up, as in a real publish.
+    unchangedWaitsForToken = unchanged !== null && latest.draft !== true && Boolean(latest.shape.leadStore) && latest.cloudflare.at(-1)?.leadStoreToken !== TOKEN_CARRIED;
     nextNumber = same ? latest.number : (latest?.number ?? 0) + 1;
     for (const version of data.versions.filter((entry) => entry.status === 'uploaded')) {
       for (const file of (await record.readBuild(version.number)).files) sentBefore.add(file.assetHash);
@@ -104,7 +127,15 @@ export async function planPublish({ buildDir, settings, stateDir = null, apiBase
             json: { success: false, errors: [{ code: INHERIT_REFUSED, message: `inherit binding '${LEAD_STORE_TOKEN_BINDING}' is invalid` }], messages: [], result: null },
           };
         }
-        return ok({ id: VERSION_ID, number: null, urls: [] });
+        // The answer lists the new version's bindings, and the publisher
+        // reads from that list whether the token is in it. The plan assumes
+        // that a token which was carried over is listed as a secret.
+        return ok({
+          id: VERSION_ID,
+          number: null,
+          urls: [],
+          bindings: description.show.bindings.map((binding) => (binding.type === 'inherit' ? { type: 'secret_text', name: binding.name } : binding)),
+        });
       case 'make a version live':
         return ok({ id: '<id of the new deployment>' });
       default:
@@ -122,11 +153,14 @@ export async function planPublish({ buildDir, settings, stateDir = null, apiBase
       files: files.length,
       bytes: files.reduce((sum, file) => sum + file.size, 0),
       filesToSend: 0,
+      ...(draft ? { draft: true } : {}),
       calls: [],
       notes: [
         unchangedWaitsForToken
-          ? `This build is the same as version ${unchanged}, which our record says went up without a token for the lead store. A real publish asks Cloudflare whether the Worker has one now: if so, the same copy goes up once more and carries it; if not, nothing is sent.`
+          ? `This build is the same as version ${unchanged}, whose copy at Cloudflare is not known by our record to carry the token for the lead store. A real publish asks Cloudflare to carry it over now: if the Worker has one, the same copy goes up once more and carries it; if Cloudflare refuses for want of one, nothing is sent.`
           : `This build is the same as version ${unchanged}, which our record says went up. A real publish sends nothing.`,
+        ...notes,
+        draftNote,
       ],
     };
   }
@@ -152,7 +186,8 @@ export async function planPublish({ buildDir, settings, stateDir = null, apiBase
     tag: `build-${nextNumber}`,
   });
   const uploadEnd = calls.length;
-  await client.createDeployment(settings.workerName, { versionId: VERSION_ID, message: `Make live: version ${nextNumber}` });
+  // A draft is never made live, so its plan has no such call.
+  if (!draft) await client.createDeployment(settings.workerName, { versionId: VERSION_ID, message: `Make live: version ${nextNumber}` });
 
   if (!workerKnown) {
     const first = stateDir ? 'Our record has no Worker for this site yet' : 'No record was named (--state), so this is planned as a first publish';
@@ -196,10 +231,11 @@ export async function planPublish({ buildDir, settings, stateDir = null, apiBase
             stateDir ? 'Our record shows no copy that carried one' : 'No record was named'
           }, so the plan assumes that Cloudflare refuses (error ${INHERIT_REFUSED}); the file list is then registered again and the version goes up without the token. ` +
           `Until the token is set at Cloudflare, as the secret ${LEAD_STORE_TOKEN_BINDING} of the Worker "${settings.workerName}", the form tells each visitor to write to you directly, and "live" stops unless it is told to go on. The readme says how to set it.`
-        : `The store's token is never sent: Cloudflare is asked to carry it over from the version before. Our record says the newest copy carried one, so the plan assumes that it does so again.`,
+        : `The store's token is never sent: Cloudflare is asked to carry it over from the version before. Our record says the newest copy carried one, so the plan assumes that it does so again, and that its answer lists the token among the new version's bindings. A real publish reads that list: a version whose answer does not show the token is one that "live" stops at.`,
     );
   }
 
+  notes.push(draftNote);
   return {
     site: settings.site,
     workerName: settings.workerName,
@@ -207,6 +243,7 @@ export async function planPublish({ buildDir, settings, stateDir = null, apiBase
     files: files.length,
     bytes: files.reduce((sum, file) => sum + file.size, 0),
     filesToSend: sent.sent,
+    ...(draft ? { draft: true } : {}),
     calls: calls.map((description, index) => ({
       number: index + 1,
       part: index < uploadEnd ? 'publish' : 'make live',
@@ -228,6 +265,7 @@ const count = (number) => number.toLocaleString('en-US');
 export function formatPlan(plan) {
   const lines = [];
   lines.push(`Dry run for site "${plan.site}", Worker "${plan.workerName}". Nothing was sent, and no key was read.`);
+  if (plan.draft) lines.push('This build is a draft, asked for as a preview: it would go up to be looked at, and could never be made live.');
   if (plan.unchanged) {
     lines.push(`The build: ${count(plan.files)} files, ${count(plan.bytes)} bytes. It is the same as version ${plan.version}; nothing would be sent.`);
     lines.push('');
@@ -240,7 +278,7 @@ export function formatPlan(plan) {
   for (const call of plan.calls) {
     if (call.part !== part) {
       part = call.part;
-      lines.push(part === 'publish' ? 'A publish makes these calls. After them the version exists and is not live.' : 'Making that version live is one more call that changes something, after a look at the Worker and at the version. Taking the site back is the same call with an earlier version\'s id.');
+      lines.push(part === 'publish' ? (plan.draft ? 'A publish makes these calls. After them the version exists, as a draft to look at.' : 'A publish makes these calls. After them the version exists and is not live.') : 'Making that version live is one more call that changes something, after a look at the Worker and at the version. Taking the site back is the same call with an earlier version\'s id.');
       lines.push('');
     }
     lines.push(`${call.number}. ${call.step}`);

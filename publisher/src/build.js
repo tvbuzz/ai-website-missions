@@ -11,6 +11,7 @@ import { createHash } from 'node:crypto';
 import { contentTypeOf } from './mime.js';
 import { assetHash, MAX_FILE_BYTES, MAX_RULE_FILE_BYTES, SPECIAL_FILES } from './cloudflare-rules.js';
 import { sha256Hex } from './record.js';
+import { carriesDraftStrip, isPage } from './draft.js';
 
 // A path segment the publisher accepts. Cloudflare's page on the upload calls
 // does not say how other characters must be written in the file list, so the
@@ -71,12 +72,19 @@ async function readRegularFile(path, diskPath, limit, limitWords) {
 
 // maxFiles: stop as soon as the folder holds more files than a version takes,
 // before reading the rest. tooMany: the words that say whose limit it is.
+//
+// Beside the file list it answers which pages carry the generator's draft
+// strip (draft.js), found in the same bytes that are hashed here. The copy
+// that is kept and every upload are held to that hash, so what was looked at
+// for the strip is what is saved and sent.
 export async function readBuild(dir, { maxFiles = Infinity, tooMany = 'that is more than a version takes' } = {}) {
   const top = await lstat(dir).catch(() => null);
   if (!top || !top.isDirectory()) throw new Error(`"${dir}" is not a folder`);
 
   const files = [];
   const special = {};
+  const draftPages = [];
+  let pageCount = 0;
 
   async function walk(relative) {
     const entries = await readdir(join(dir, relative), { withFileTypes: true });
@@ -115,6 +123,10 @@ export async function readBuild(dir, { maxFiles = Infinity, tooMany = 'that is m
       if (files.length >= maxFiles) throw new Error(`The build has more than ${maxFiles} files; ${tooMany}`);
       const bytes = await readRegularFile(join(dir, diskPath), diskPath, MAX_FILE_BYTES, `Cloudflare takes at most ${MAX_FILE_BYTES} a file`);
       const path = `/${diskPath}`;
+      if (isPage(path)) {
+        pageCount += 1;
+        if (carriesDraftStrip(bytes)) draftPages.push(path);
+      }
       files.push({
         path,
         diskPath,
@@ -129,13 +141,14 @@ export async function readBuild(dir, { maxFiles = Infinity, tooMany = 'that is m
   await walk('');
   if (files.length === 0) throw new Error(`"${dir}" holds no files`);
   files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  return { files, special };
+  draftPages.sort();
+  return { files, special, draftPages, pageCount };
 }
 
 // One hash for a whole build: the same files, script and settings give the
 // same digest, and nothing else does. "Byte for byte the earlier one" is this
 // digest being equal.
-export function buildDigest({ files, special = {}, workerSource, shape }) {
+export function buildDigest({ files, special = {}, workerSource, shape, draft = false }) {
   const hash = createHash('sha256');
   hash.update('build-digest-v1\n');
   for (const file of files) hash.update(`${file.path}\0${file.sha256}\0${file.size}\n`);
@@ -147,5 +160,10 @@ export function buildDigest({ files, special = {}, workerSource, shape }) {
   // existed still holds. The store's token is no part of any digest: the
   // publisher never has it.
   if (shape.leadStore) hash.update(`lead-store\0${shape.leadStore.service}\n`);
+  // Whether a version went up as a draft, for a look only, is part of what it
+  // is too: the same files sent once as a draft and once as a build to publish
+  // are two versions. The line is there only for a draft, so every other
+  // digest is what it was.
+  if (draft === true) hash.update('draft\n');
   return hash.digest('hex');
 }

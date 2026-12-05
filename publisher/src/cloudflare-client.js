@@ -284,7 +284,14 @@ export function createCloudflareClient({ accountId, apiBase = REAL_API_BASE, tra
       whole(result.id, "the version's id", 'create a version');
       const urls = Array.isArray(result.urls) ? result.urls : [];
       for (const url of urls) whole(url, "the version's address", 'create a version');
-      return { id: result.id, number: result.number ?? null, urls };
+      // The bindings that the answer lists for the new version, each cut down
+      // to its name and its type: null when the answer holds no list. "Reads
+      // omit secret values"; whatever else an entry holds goes no further
+      // than this line.
+      const bindings = Array.isArray(result.bindings)
+        ? result.bindings.map((binding) => ({ name: typeof binding?.name === 'string' ? binding.name : null, type: typeof binding?.type === 'string' ? binding.type : null }))
+        : null;
+      return { id: result.id, number: result.number ?? null, urls, bindings };
     },
 
     // "When a version is deleted: It no longer appears in the version list in

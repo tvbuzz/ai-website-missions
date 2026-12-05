@@ -3,16 +3,18 @@
 // passing through the publisher, and what happens while there is no token.
 //
 // The lead store here is a stand-in that knows each site by its token, as the
-// real one does. The real form function and the real store are tried with the
-// publisher in test/published-lead.test.js, at the top of the repository.
+// real one does (test/with-store.js). The real form function and the real
+// store are tried with the publisher in test/published-lead.test.js, at the
+// top of the repository. What "live" and "back" do while there is no token,
+// case by case, is in test/token-gate.test.js.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { setUp, siteCopy, filesUnder, callLines, localOnlyFetch, madeUpKey, noWait, SAMPLE_DIR, SAMPLE_SITE, DOMAIN } from './helpers.js';
+import { setUp, siteCopy, filesUnder, callLines, localOnlyFetch, madeUpKey, noWait, SAMPLE_SITE, DOMAIN } from './helpers.js';
+import { STORE, WITH_STORE, NAME, ASSETS, LINK, CARRY, madeUpToken, storeSettings, setUpWithStore, SESSION, VERSION, WORKER, LOOK_AT_STORE } from './with-store.js';
 import { startFakeCloudflare } from './fake-cloudflare.js';
 import { checkSettings, connectPublisher, createCloudflareClient, CloudflareError, planPublish, formatPlan, readBuild, buildDigest } from '../src/index.js';
 import { sendBuild, shapeOf, versionBody } from '../src/upload.js';
@@ -23,79 +25,8 @@ import {
   INHERIT_REFUSED,
   leadStoreBindings,
   noTokenToCarry,
+  tokenShownIn,
 } from '../src/lead-store-link.js';
-
-const STORE = 'lead-store';
-const WITH_STORE = join(SAMPLE_DIR, 'with-lead-store.settings.json');
-const NAME = 'site-sample-site';
-const ASSETS = { type: 'assets', name: 'ASSETS' };
-const LINK = { type: 'service', name: 'LEAD_STORE', service: STORE };
-const CARRY = { type: 'inherit', name: 'LEAD_STORE_TOKEN', version_id: 'latest' };
-
-// A made-up token of the store's, new on every run. It opens nothing anywhere.
-const madeUpToken = () => `made-up-store-token-${randomBytes(18).toString('base64url')}`;
-
-// A stand-in for the lead store. Like the real one it reads the site from the
-// token alone, and keeps nothing for a token it does not know.
-function standInStore() {
-  const sites = new Map();
-  const kept = [];
-  const refused = [];
-  return {
-    issue(site) {
-      const token = madeUpToken();
-      sites.set(token, site);
-      return token;
-    },
-    handler: async (request) => {
-      const token = /^Bearer (.+)$/.exec(request.headers.get('authorization') ?? '')?.[1];
-      const site = sites.get(token);
-      if (!site) {
-        refused.push(new URL(request.url).pathname);
-        return Response.json({ ok: false, error: 'unauthorized' }, { status: 401 });
-      }
-      kept.push({ site, lead: await request.json() });
-      return Response.json({ ok: true }, { status: 201 });
-    },
-    of: (site) => kept.filter((entry) => entry.site === site).map((entry) => entry.lead),
-    all: () => kept,
-    refused,
-  };
-}
-
-async function storeSettings(overrides = {}) {
-  const raw = { ...JSON.parse(await readFile(WITH_STORE, 'utf8')), ...overrides };
-  for (const name of Object.keys(raw)) if (raw[name] === undefined) delete raw[name];
-  return checkSettings(raw, { baseDir: SAMPLE_DIR, env: {} });
-}
-
-// A fake Cloudflare that has a lead store on the account, and a publisher for
-// the sample site whose settings name it. Everything that passes between the
-// publisher and Cloudflare is kept in `wire`, both ways.
-async function setUpWithStore(t, { storeThere = true, settings: overrides = {} } = {}) {
-  const made = await setUp(t);
-  const store = standInStore();
-  if (storeThere) made.fake.addWorker(STORE, { handler: store.handler });
-  const settings = await storeSettings(overrides);
-  const wire = [];
-  const watched = (inner = localOnlyFetch) => async (input, init = {}) => {
-    wire.push(String(input), JSON.stringify(init.headers ?? {}), init.body === undefined ? '' : Buffer.from(init.body).toString('latin1'));
-    const response = await inner(input, init);
-    wire.push(await response.clone().text());
-    return response;
-  };
-  const connect = (other = {}) => made.connect({ settings, ...other, fetch: watched(other.fetch) });
-  const publisher = connect();
-  const submit = (base = DOMAIN, lead = { name: 'A Visitor', email: 'visitor@example.com' }) =>
-    made.fake.siteFetch(`${base}/api/forms/submit`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(lead) });
-  const bindingsOf = () => made.fake.inspect(NAME).versions.map((version) => version.bindings);
-  return { ...made, settings, publisher, connect, store, wire, submit, bindingsOf };
-}
-
-const SESSION = `POST /scripts/${NAME}/assets-upload-session 200`;
-const VERSION = (status) => `POST /workers/${NAME}/versions ${status}`;
-const WORKER = `GET /workers/${NAME} 200`;
-const LOOK_AT_STORE = `GET /workers/${STORE} 200`;
 
 test('the upload names the link to the lead store beside the files, and asks for the token to be carried over, never sends it', async () => {
   const settings = await storeSettings();
@@ -171,7 +102,7 @@ test('"live" stops at a version whose form could keep nothing, and goes on only 
   );
   // It asked Cloudflare once more whether there is a token by now, with the
   // Worker looked at before and after, and sent no switch.
-  assert.deepEqual(callLines(fake, from), [WORKER, `GET /workers/${NAME}/versions/${fake.inspect(NAME).versions[0].id} 200`, WORKER, SESSION, VERSION(400), WORKER]);
+  assert.deepEqual(callLines(fake, from), [WORKER, `GET /workers/${NAME}/versions/${fake.inspect(NAME).versions[0].id} 200`, WORKER, LOOK_AT_STORE, SESSION, VERSION(400), WORKER]);
   assert.equal(fake.inspect(NAME).deployments.length, 0);
   assert.equal(fake.inspect(NAME).versions.length, 1, 'the question made no version');
   assert.equal((await fake.siteFetch(`${DOMAIN}/`)).status, 404, 'nothing is live');
@@ -213,8 +144,10 @@ test('once the token is set at Cloudflare, "live" sends the same copy again: it 
   assert.deepEqual(callLines(fake, from), [
     WORKER,
     `GET /workers/${NAME}/versions/${fake.inspect(NAME).versions[0].id} 200`,
-    // The copy goes up again, with the Worker looked at before and after.
+    // The copy goes up again, with the Worker looked at before and after,
+    // and the lead store looked up before anything is sent.
     WORKER,
+    LOOK_AT_STORE,
     SESSION,
     VERSION(200),
     WORKER,
@@ -316,7 +249,7 @@ test('publishing the same build again asks whether there is a token now: with no
   assert.equal(still.unchanged, true);
   assert.equal(still.sentAgain, undefined);
   assert.deepEqual(still.leadStore, { service: STORE, token: 'not set' });
-  assert.deepEqual(callLines(fake, from), [WORKER, SESSION, VERSION(400)]);
+  assert.deepEqual(callLines(fake, from), [WORKER, LOOK_AT_STORE, SESSION, VERSION(400)]);
   assert.equal(fake.inspect(NAME).versions.length, 1);
   assert.ok(logs.some((line) => line.startsWith('This build is the same as version 1, and the Worker still has no token for the lead store; nothing was sent.')));
 
@@ -328,7 +261,7 @@ test('publishing the same build again asks whether there is a token now: with no
   assert.equal(now.sentAgain, true);
   assert.equal(now.filesSent, 0);
   assert.deepEqual(now.leadStore, { service: STORE, token: 'carried' });
-  assert.deepEqual(callLines(fake, from), [WORKER, SESSION, VERSION(200)]);
+  assert.deepEqual(callLines(fake, from), [WORKER, LOOK_AT_STORE, SESSION, VERSION(200)]);
   assert.equal((await publisher.listVersions()).length, 1, 'still one version of ours');
 
   // From here on the same build is the same build: nothing is asked.
@@ -409,12 +342,14 @@ test('a lead store that is not on the account stops the publish before anything 
   const { publisher, fake } = await setUpWithStore(t, { storeThere: false });
   await assert.rejects(
     publisher.publish(SAMPLE_SITE),
-    new RegExp(`^Error: The settings name the lead store "${STORE}", and this Cloudflare account has no Worker of that name\\. A site's form reaches the store by that name, so nothing was sent and nothing was created\\.`),
+    new RegExp(`^Error: The settings name the lead store "${STORE}", and this Cloudflare account has no Worker of that name\\. A site's form reaches the store by that name, so nothing was saved, nothing was sent and nothing was created\\.`),
   );
   assert.deepEqual(callLines(fake), [`GET /workers/${STORE} 404`]);
   assert.equal(fake.hasWorker(NAME), false);
   assert.equal(fake.storedFileCount(), 0);
-  // Once the store is there, the same build is taken up where it stopped.
+  // The refused publish used up no version number: the record holds nothing.
+  assert.deepEqual(await publisher.listVersions(), []);
+  // Once the store is there, the same build goes up, as version 1.
   fake.addWorker(STORE);
   const one = await publisher.publish(SAMPLE_SITE);
   assert.equal(one.version, 1);
@@ -527,7 +462,7 @@ test('only Cloudflare\'s own "nothing to inherit" counts as "no token"; any othe
   assert.ok(unsure.error instanceof CloudflareError);
   assert.deepEqual(unsure.steps, ['register the file list', 'create a version']);
 
-  const none = await send([filesThere(), refused(400, 10057), filesThere(), ok({ id: 'v', number: 1, urls: [] })]);
+  const none = await send([filesThere(), refused(400, 10057), filesThere(), ok({ id: 'v', number: 1, urls: [], bindings: [ASSETS, LINK] })]);
   assert.equal(none.value.leadStoreToken, 'not set');
   assert.equal(none.value.versionId, 'v');
   assert.deepEqual(none.bodies, [[ASSETS, LINK, CARRY], [ASSETS, LINK]]);
@@ -535,9 +470,29 @@ test('only Cloudflare\'s own "nothing to inherit" counts as "no token"; any othe
   const asked = await send([filesThere(), refused(400, 10057)], { tokenOrNothing: true });
   assert.deepEqual(asked.value, { versionId: null, versionNumber: null, urls: [], sent: 0, reused: files.length, leadStoreToken: 'not set' });
   assert.deepEqual(asked.steps, ['register the file list', 'create a version']);
-  const carried = await send([filesThere(), ok({ id: 'v', number: 1, urls: [] })]);
+  // "Carried" is read from the bindings that the answer lists, never taken
+  // from the 200 alone.
+  const SECRET = { type: 'secret_text', name: 'LEAD_STORE_TOKEN' };
+  const carried = await send([filesThere(), ok({ id: 'v', number: 1, urls: [], bindings: [ASSETS, LINK, SECRET] })]);
   assert.equal(carried.value.leadStoreToken, 'carried');
+  assert.equal('tokenLeftOut' in carried.value, false);
   assert.deepEqual(carried.bodies, [[ASSETS, LINK, CARRY]]);
+  // A 200 whose list does not hold the token: the version was made without it.
+  const leftOut = await send([filesThere(), ok({ id: 'v', number: 1, urls: [], bindings: [ASSETS, LINK] })]);
+  assert.equal(leftOut.value.leadStoreToken, 'not set');
+  assert.equal(leftOut.value.tokenLeftOut, true);
+  assert.equal(leftOut.value.versionId, 'v');
+  // A 200 that shows no list, or names the token as something else than a
+  // value the script can read: not known.
+  for (const bindings of [undefined, null, 'none', [ASSETS, LINK, CARRY], [ASSETS, LINK, { type: 'service', name: 'LEAD_STORE_TOKEN', service: STORE }], [ASSETS, LINK, SECRET, { type: 'inherit', name: 'LEAD_STORE_TOKEN' }]]) {
+    const unknown = await send([filesThere(), ok({ id: 'v', number: 1, urls: [], ...(bindings === undefined ? {} : { bindings }) })]);
+    assert.equal(unknown.value.leadStoreToken, 'not confirmed', JSON.stringify(bindings));
+    assert.equal(unknown.value.versionId, 'v');
+  }
+  assert.equal(tokenShownIn([SECRET]), 'carried');
+  assert.equal(tokenShownIn([{ type: 'plain_text', name: 'LEAD_STORE_TOKEN' }]), 'carried');
+  assert.equal(tokenShownIn([]), 'not set');
+  assert.equal(tokenShownIn({}), 'not confirmed');
 });
 
 test('the settings take a lead store by its Worker\'s name, and nothing that could be a token', async () => {
@@ -591,12 +546,12 @@ test('the dry run shows the link, the question for the token and what the plan a
   await publisher.publish(SAMPLE_SITE);
   const waiting = await planPublish({ buildDir: SAMPLE_SITE, settings, stateDir });
   assert.equal(waiting.unchanged, true);
-  assert.match(waiting.notes[0], /went up without a token for the lead store\. A real publish asks Cloudflare whether the Worker has one now/);
+  assert.equal(waiting.notes[0], 'This build is the same as version 1, whose copy at Cloudflare is not known by our record to carry the token for the lead store. A real publish asks Cloudflare to carry it over now: if the Worker has one, the same copy goes up once more and carries it; if Cloudflare refuses for want of one, nothing is sent.');
   fake.setSecret(NAME, 'LEAD_STORE_TOKEN', store.issue('sample-site'));
   await publisher.publish(SAMPLE_SITE);
   const next = await planPublish({ buildDir: await siteCopy(work, 'second', { 'index.html': 'second\n' }), settings, stateDir });
   assert.deepEqual(next.calls.map((call) => call.step), ['look up the lead store', 'look up the Worker', 'register the file list', 'upload files', 'create a version', 'make a version live']);
-  assert.match(formatPlan(next), /Our record says the newest copy carried one, so the plan assumes that it does so again\./);
+  assert.match(formatPlan(next), /Our record says the newest copy carried one, so the plan assumes that it does so again, and that its answer lists the token among the new version's bindings\./);
 });
 
 test('through the commands: "live" stops without the token, goes on with --form-without-token, and carries the token once it is set', async (t) => {

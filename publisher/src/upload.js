@@ -4,7 +4,7 @@
 // through here, so what the dry run prints is what a publish sends.
 
 import { cut } from './cloudflare-client.js';
-import { leadStoreBindings, noTokenToCarry, TOKEN_CARRIED, TOKEN_NOT_SET } from './lead-store-link.js';
+import { leadStoreBindings, noTokenToCarry, tokenShownIn, TOKEN_NOT_SET } from './lead-store-link.js';
 
 export const WORKER_MODULE_NAME = 'worker.js';
 export const ASSETS_BINDING = 'ASSETS';
@@ -84,6 +84,13 @@ export function versionBody({ shape, special, workerSource, completionToken, mes
 // says so (leadStoreToken); with tokenOrNothing it does not go up at all, and
 // the answer holds no version: for a copy that is sent again only to pick the
 // token up.
+//
+// If Cloudflare takes the version that was asked for with the token, its
+// "yes" is not taken for "carried": the bindings that its answer lists for
+// the version are read (tokenShownIn). A version that was made without the
+// token, with no refusal, is noted as "not set" and says so (tokenLeftOut);
+// asked for as "token or nothing", it is at Cloudflare all the same, since
+// asking was making, and it is answered as the version it is.
 export async function sendBuild({ client, workerName, shape, files, special, workerSource, readBytes, message, tag, tokenOrNothing = false }) {
   const byHash = new Map();
   for (const file of files) {
@@ -132,13 +139,15 @@ export async function sendBuild({ client, workerName, shape, files, special, wor
 
   let version;
   let leadStoreToken = null;
+  let tokenLeftOut = false;
   const completionToken = await filesUp();
   if (!shape.leadStore) {
     version = await create(completionToken, false);
   } else {
     try {
       version = await create(completionToken, true);
-      leadStoreToken = TOKEN_CARRIED;
+      leadStoreToken = tokenShownIn(version.bindings);
+      tokenLeftOut = leadStoreToken === TOKEN_NOT_SET;
     } catch (error) {
       if (!noTokenToCarry(error)) throw error;
       leadStoreToken = TOKEN_NOT_SET;
@@ -158,5 +167,8 @@ export async function sendBuild({ client, workerName, shape, files, special, wor
     sent,
     reused: byHash.size - sent,
     leadStoreToken,
+    // Only for a version that Cloudflare made, asked to carry the token over,
+    // and whose listed bindings do not hold it.
+    ...(tokenLeftOut ? { tokenLeftOut: true } : {}),
   };
 }

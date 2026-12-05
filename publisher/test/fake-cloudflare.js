@@ -52,6 +52,7 @@ export async function startFakeCloudflare({
   bucketSize = 4,
   deployableVersions = 100,
   clock = () => Date.now(),
+  nothingToCarry = 'refuse',
 } = {}) {
   if (!apiToken || !accountId) throw new Error('The fake needs a made-up token and account id');
 
@@ -62,6 +63,10 @@ export async function startFakeCloudflare({
   const domains = new Map(); // host -> worker name
   const calls = []; // every request received, for the tests to count
   const moduleDir = await mkdtemp(join(tmpdir(), 'fake-cloudflare-'));
+  // What the fake does with an "inherit" binding that has nothing to carry:
+  // 'refuse' (error 10057, as Cloudflare's pages say) or 'leave out'.
+  if (!['refuse', 'leave out'].includes(nothingToCarry)) throw new Error('nothingToCarry is "refuse" or "leave out"');
+  let whenNothingToCarry = nothingToCarry;
 
   // Cloudflare's pages call both tokens of an upload JWTs ("the JWT (upload
   // token)", the field "jwt") and show none. A JWT is three base64url parts
@@ -401,6 +406,12 @@ export async function startFakeCloudflare({
         const from = key === 'latest' ? all.at(-1) : all.find((version) => version.id === key);
         const found = from?.bindings.find((other) => other.name === (binding.old_name ?? binding.name));
         if (!found) {
+          // UNTRIED on real Cloudflare: that this is refused at all. The
+          // other answer a caller has to be safe against is a version that is
+          // made all the same, without the binding, and a plain 200. A test
+          // picks that one with nothingToCarry: 'leave out' (or the setter
+          // of the same name below).
+          if (whenNothingToCarry === 'leave out') continue;
           // UNDOCUMENTED: the status of this refusal, its wording (taken here
           // from what Cloudflare's own command-line tool looks for), and
           // whether the refused call uses up the completion token. The fake
@@ -534,7 +545,10 @@ export async function startFakeCloudflare({
       annotations: version.annotations,
       compatibility_date: version.compatibility_date,
       main_module: version.main_module,
-      // "Reads omit secret values."
+      // "Reads omit secret values." UNDOCUMENTED: that the answer to the call
+      // which creates a version lists its bindings too, and a secret under
+      // the type secret_text. The publisher reads "carried" from this list;
+      // a test takes the list away to see that it then says "not confirmed".
       bindings: version.bindings.map((binding) => (binding.type === 'secret_text' ? { type: binding.type, name: binding.name } : { ...binding })),
     };
   }
@@ -890,6 +904,12 @@ export async function startFakeCloudflare({
       return this.setSecret(workerName, name, null);
     },
     hasWorker: (name) => workers.has(name),
+    // From here on: what "create a version" does with an "inherit" binding
+    // that has nothing to carry. See checkBindings.
+    nothingToCarry(what) {
+      if (!['refuse', 'leave out'].includes(what)) throw new Error('nothingToCarry is "refuse" or "leave out"');
+      whenNothingToCarry = what;
+    },
     // A person deleting a Worker in the dashboard.
     removeWorker(name) {
       worker(name);

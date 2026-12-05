@@ -5,8 +5,9 @@
 // site's own write token for that store (a secret). The publisher names the
 // first in every version it uploads, and has Cloudflare carry the second over
 // from the version before. It never holds the token: it cannot send one, read
-// one or print one. It only learns, from Cloudflare's yes or no, whether there
-// was one to carry.
+// one or print one. It only learns whether there was one to carry: from
+// Cloudflare's refusal, or from the bindings that its yes lists for the new
+// version, by name and type.
 //
 // Everything the publisher takes for granted about Cloudflare on this point is
 // in this file. Each line below says where it was read, or that it was not:
@@ -64,7 +65,7 @@ export function serviceLink(leadStore) {
 // to "latest"." The literal is sent in so many words.
 // "The most recently uploaded" is the one that counts here: a secret set
 // with Cloudflare's own tool makes a new version, which is the latest from
-// then on and is not live (see the readme, "The lead store's token").
+// then on and is not live (see the readme, "The first publish").
 // READ, SDK types: "Reads omit secret values", and "To copy a version ... use
 // inherit bindings for secrets": this is the way Cloudflare means a secret to
 // travel from one version to the next.
@@ -94,8 +95,58 @@ export function noTokenToCarry(error) {
 }
 
 // How an upload stands to the token, as the record notes it.
+//
+//   carried        Cloudflare took the version with the token asked for, and
+//                  its answer lists the token among the version's bindings
+//   not set        the version has none: Cloudflare refused to carry one over
+//                  (error 10057), or took the version and its answer lists
+//                  the bindings without the token
+//   not confirmed  Cloudflare took the version with the token asked for, and
+//                  its answer does not show whether the version has it
+//
+// Only "carried" lets a version go live without being told to.
 export const TOKEN_CARRIED = 'carried';
 export const TOKEN_NOT_SET = 'not set';
+export const TOKEN_NOT_CONFIRMED = 'not confirmed';
+
+// What Cloudflare's answer to "create a version" shows of the token, for a
+// version that was asked for with the token carried over.
+//
+// ASSUMED: that a missing token is refused with error 10057 (above). Nobody
+// here has seen the real call answer, so the publisher does not take a "yes"
+// for "carried": it reads the bindings that the answer lists for the new
+// version. If Cloudflare made the version and left the token out without a
+// refusal, the list shows it, and the copy is noted as "not set".
+// READ, SDK types: a version, as the API describes it, has its bindings, and
+// "Reads omit secret values": a secret is listed by name and type, with no
+// text. ASSUMED: that the answer to the creating call is such a description
+// and lists them, and lists a carried secret under its own type (secret_text)
+// and not as the "inherit" that was sent. Where it does not, the answer is "not confirmed",
+// and "live" stops as for a version without a token.
+//
+// bindings: the list from the answer, each entry cut down to name and type
+// (cloudflare-client.js), or null when the answer held no list.
+export function tokenShownIn(bindings) {
+  if (!Array.isArray(bindings)) return TOKEN_NOT_CONFIRMED;
+  const named = bindings.filter((binding) => binding?.name === LEAD_STORE_TOKEN_BINDING);
+  if (named.length === 0) return TOKEN_NOT_SET;
+  // A value that a script reads as text: a secret, or plain text.
+  return named.every((binding) => binding.type === 'secret_text' || binding.type === 'plain_text') ? TOKEN_CARRIED : TOKEN_NOT_CONFIRMED;
+}
+
+// A copy that the record noted as "carried" before the publisher read the
+// bindings of Cloudflare's answer was noted so on a bare yes. Such a copy has
+// no place among the record's uploads (order), which every copy since has.
+// Nobody looked whether it has the token, so it counts as "not confirmed",
+// and the record says so from its next write on. Answers the record.
+export function distrustOldCarried(data) {
+  for (const version of data.versions ?? []) {
+    for (const copy of version.cloudflare ?? []) {
+      if (copy.leadStoreToken === TOKEN_CARRIED && copy.order === undefined) copy.leadStoreToken = TOKEN_NOT_CONFIRMED;
+    }
+  }
+  return data;
+}
 
 // The lead store part of a site's settings: { "service": "<Worker name>" }.
 export function checkLeadStore(raw, { workerName, hasHandler }) {
