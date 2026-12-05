@@ -8,17 +8,27 @@ import { renderMarkdown } from '../foundation/markdown.js';
 import { leadForm } from '../foundation/forms/lead-form.js';
 import { btn, section, sectionHead, grid, inline, toConfirm } from './parts.js';
 import { hero } from './hero.js';
+import { figures, statedFigure, quotation, quoteFor, proofFor, sourceOf, sourceMark, shownIds } from './figures.js';
 import { articleCard } from './cards.js';
 
-const NAMES = ['client_name', 'partner', 'certification', 'award', 'press', 'publication', 'years_in_business'];
+// Proof that is a name, and proof that is a figure. A figure is shown with its source.
+const NAMES = ['client_name', 'partner', 'certification', 'award', 'press', 'publication'];
+const FIGURES = ['statistic', 'years_in_business'];
+const pick = (list, ids) => (ids ? ids.map((id) => list.find((p) => p.id === id)).filter(Boolean) : list);
 
 export const sections = {
   hero: (ctx, d) => hero(ctx, d),
 
   proof_bar(ctx, d) {
-    const list = ctx.proof.filter((p) => NAMES.includes(p.type));
-    if (!list.length) return null;
-    return section('proof_bar', html`${d.heading ? html`<p class="proof-bar__label">${d.heading}</p>` : ''}<ul class="proof-bar" role="list">${list.map((p) => html`<li>${p.text}${toConfirm(p, S)}</li>`)}</ul>`, { cls: 'section--tight' });
+    // "show" picks which of the brief's proof lines stand here, and in which order.
+    const ids = shownIds(d.show, ctx.brief.proof.map((p) => p.id), 'proof item');
+    const all = pick(ctx.proof, ids);
+    const figs = all.filter((p) => FIGURES.includes(p.type) && !ctx.shown.has(p.id));
+    const names = all.filter((p) => NAMES.includes(p.type));
+    if (!figs.length && !names.length) return null;
+    return section('proof_bar', html`${d.heading ? html`<p class="proof-bar__label">${d.heading}</p>` : ''}
+${figs.length ? html`<ul class="proof-bar proof-bar--figures" role="list">${figs.map((p) => statedFigure(ctx, p.text, { item: p }))}</ul>` : ''}
+${names.length ? html`<ul class="proof-bar" role="list">${names.map((p) => html`<li>${p.text}${toConfirm(p, S)}${p.source_url ? html` ${sourceMark(sourceOf(null, p), p.text)}` : ''}</li>`)}</ul>` : ''}`, { cls: 'section--tight' });
   },
 
   problem(ctx, d) {
@@ -27,7 +37,10 @@ export const sections = {
   },
 
   offers(ctx, d) {
-    const list = [...ctx.brief.offers].sort((x, y) => (x.priority ?? 99) - (y.priority ?? 99));
+    // "show" holds an offer back from the home page: only the listed ones stand here.
+    const ids = shownIds(d.show, ctx.brief.offers.map((o) => o.id), 'offer');
+    const list = [...ctx.brief.offers].filter((o) => !ids || ids.includes(o.id)).sort((x, y) => (x.priority ?? 99) - (y.priority ?? 99));
+    if (!list.length) return null;
     return section('offers', html`${sectionHead(d)}${grid(ctx, list, (o) => {
       const to = ctx.servicePages.get(o.id);
       return html`<h3>${to ? html`<a href="${to}">${o.name}</a>` : o.name}</h3><p>${o.one_liner}</p>`;
@@ -40,21 +53,35 @@ export const sections = {
   },
 
   results(ctx, d) {
-    const stats = d.stats || [];
-    const said = ctx.proof.filter((p) => p.type === 'statistic');
-    const quote = ctx.proof.find((p) => p.type === 'testimonial');
-    if (!stats.length && !said.length && !quote) return null;
+    const stats = figures(ctx, d.stats, { cls: 'figures--row' });
+    // What an earlier section of this page has shown is not said twice.
+    const said = ctx.proof.filter((p) => p.type === 'statistic' && !ctx.shown.has(p.id));
+    const quote = quoteFor(ctx, d.quote, { first: true });
+    if (!stats && !said.length && !quote) return null;
     return section('results', html`${sectionHead(d)}
-${stats.length ? html`<dl class="figures figures--row">${stats.map((s) => html`<div><dt>${s.label}</dt><dd>${s.value}</dd></div>`)}</dl>` : ''}
-${said.length ? html`<ul class="said" role="list">${said.map((p) => html`<li>${p.text}${toConfirm(p, S)}</li>`)}</ul>` : ''}
-${quote ? html`<figure class="quote"><blockquote><p>${quote.text}${toConfirm(quote, S)}</p></blockquote>${quote.note ? html`<figcaption>${quote.note}</figcaption>` : ''}</figure>` : ''}`);
+${stats}
+${said.length ? html`<ul class="said" role="list">${said.map((p) => statedFigure(ctx, p.text, { item: p }))}</ul>` : ''}
+${quote ? quotation(ctx, quote) : ''}`);
   },
 
   case_studies(ctx, d) {
-    const fromProof = ctx.proof.filter((p) => p.type === 'case_study').map((p) => ({ title: p.text, text: p.note, p }));
-    const list = d.items?.length ? d.items : fromProof;
+    // Three places to take them from, in this order: the copy's own list; the site's case
+    // study pages; the case studies in the brief's proof. Each result is a figure with its source.
+    const typed = (d.items || []).map((it) => {
+      const { item, shown } = proofFor(ctx, it.proof);
+      return shown ? { ...it, item, source: sourceOf(it.source, item) || (it.href ? { label: S.theCaseStudy, href: it.href } : null) } : null;
+    }).filter(Boolean);
+    const paged = ctx.caseStudies.map((p) => ({ title: p.title, text: p.description, href: p.path, item: p.caseStudy.item, result: p.caseStudy.headline, source: { label: S.theCaseStudy, href: p.path } }));
+    // The brief writes one as "Offices, Leeds: bills down 31%": what it is, a colon, what came of it.
+    const fromProof = ctx.proof.filter((p) => p.type === 'case_study').map((p) => {
+      const at = p.text.indexOf(': ');
+      const said = p.text.slice(at + 2);
+      return at > 0 ? { title: p.text.slice(0, at), result: said.charAt(0).toUpperCase() + said.slice(1), item: p, source: sourceOf(null, p) } : { result: p.text, item: p, source: sourceOf(null, p) };
+    });
+    const list = d.items?.length ? typed : paged.length ? paged : fromProof;
     if (!list.length) return null;
-    return section('case_studies', html`${sectionHead(d)}${grid(ctx, list, (it) => html`<h3>${it.title}${it.p ? toConfirm(it.p, S) : ''}</h3>${it.text ? html`<p>${inline(it.text)}</p>` : ''}${it.result ? html`<p class="item__result">${it.result}</p>` : ''}`)}`);
+    const more = ctx.caseStudiesIndex;
+    return section('case_studies', html`${sectionHead(d)}${grid(ctx, list, (it) => html`${it.title ? html`<h3>${it.href ? html`<a href="${it.href}">${it.title}</a>` : it.title}${it.item && !it.result ? toConfirm(it.item, S) : ''}</h3>` : ''}${it.text ? html`<p>${inline(it.text)}</p>` : ''}${it.result ? statedFigure(ctx, it.result, { item: it.item, source: it.source, tag: 'p', cls: 'item__result' }) : ''}`)}${more ? html`<p class="section__more"><a href="${more.path}">${d.link_label || S.allCaseStudies}</a></p>` : ''}`);
   },
 
   insights(ctx, d) {

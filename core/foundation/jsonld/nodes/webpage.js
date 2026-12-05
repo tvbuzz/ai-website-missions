@@ -1,6 +1,6 @@
 // The page. Its type follows the kind of page; its links to other nodes follow what the page holds.
-const TYPE = { about: 'AboutPage', contact: 'ContactPage', listing: 'CollectionPage', topic: 'CollectionPage' };
-const MAIN = { service: 'service', listing: 'itemlist', topic: 'itemlist', article: 'article' };
+const TYPE = { about: 'AboutPage', contact: 'ContactPage', listing: 'CollectionPage', topic: 'CollectionPage', case_studies: 'CollectionPage' };
+const MAIN = { service: 'service', listing: 'itemlist', topic: 'itemlist', case_studies: 'itemlist', article: 'article', case_study: 'article' };
 
 export default {
   name: 'webpage',

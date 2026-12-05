@@ -20,7 +20,7 @@ export function header(ctx, { minimal = ctx.theme.templates.header === 'header-m
   const flat = nav.flatMap((n) => [n, ...(n.children || [])]);
   return html`<header class="site-header">
 <div class="wrap site-header__in">
-<a class="brand" href="/">${img(site.logoFile, { alt: site.name, eager: true })}</a>
+<a class="brand" href="/">${site.logoFile ? img(site.logoFile, { alt: site.name, eager: true }) : html`<span class="brand__name">${site.name}</span>`}</a>
 ${minimal ? '' : html`<nav class="nav" aria-label="${S.primaryNav}"><ul role="list">${nav.map((n) => html`<li>${a(n, page)}${n.children?.length ? html`<ul class="nav__sub" role="list">${n.children.map((c) => html`<li>${a(c, page)}</li>`)}</ul>` : ''}</li>`)}</ul></nav>`}
 ${btn(ctx.actions.primary, 'btn--sm site-header__cta')}
 ${minimal ? '' : html`<details class="nav-m"><summary>${S.menu}</summary><nav aria-label="${S.primaryNav} (${S.menu})"><ul role="list">${flat.map((n) => html`<li>${a(n, page)}</li>`)}</ul></nav></details>`}

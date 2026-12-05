@@ -79,7 +79,8 @@ test('in the browser, every page of a clean site passes the head rules, and each
   try {
     const context = await browser.newContext({ viewport: { width: 1366, height: 900 }, timezoneId: 'Europe/London' });
     for (const p of b.manifest.pages) {
-      const s = await scorePage(context, `${server.url}${p.kind === 'notfound' ? '/no-such-page/' : p.path}`, { settle: 50 });
+      // The check's own wait, not a shorter one: on a busy machine the browser reports the largest paint later than 50 ms after load.
+      const s = await scorePage(context, `${server.url}${p.kind === 'notfound' ? '/no-such-page/' : p.path}`);
       // An unknown address answers 404, which the browser notes in its console; that note is the answer wanted.
       const misses = pageMisses(s, { head: headOf(b, p) }).filter((m) => !(p.kind === 'notfound' && /^console: Failed to load resource: the server responded with a status of 404/.test(m)));
       assert.deepEqual(misses, [], `${p.path} as built`);
@@ -160,19 +161,24 @@ test('the check command exits 1, and says why: a link to nothing, an article wit
   assert.match(run.stdout, /No broken internal link\s+\| MISS/);
   assert.match(run.stdout, /\/prices\/ \(answers 404; linked from \/about\/\)/);
   assert.match(run.stdout, /Every article has a social image of its own[^|]*\| MISS\s+\| missing for \/notes\/counting-the-till\//);
+  // The count is of articles with a picture of their own: the shared picture is not one article's own.
+  const own = run.stdout.match(/Every page names a social image, and each one loads\s+\| pass\s+\| (\d+) of (\d+) articles have one of their own/);
+  assert.ok(own, 'the row that counts them');
+  assert.equal(Number(own[1]), Number(own[2]) - 1);
   assert.match(run.stdout, /## Result: 2 misses/);
 });
 
-test('the check command exits 1 when a rule that says "on every page" is met on some pages only', { skip }, () => {
+test('the check command exits 1 when a rule that says "on every page" is met on some pages only', { skip }, async () => {
   need();
   const dir = copyOf(sample, (edit) => edit('brief.json', (brief) => {
     const rule = brief.must_haves.find((m) => m.id === 'm1');
     assert.match(rule.text, /on every page/);
     rule.check = { type: 'element_present', target: 'form.lead-form' };
   }));
+  const pages = String((await buildSite({ siteDir: sample, outDir: tmp('count'), quiet: true })).manifest.pages.length - 1);
   const run = check([dir, '--out', tmp('rule')]);
   assert.equal(run.status, 1, run.stdout.slice(-900) + run.stderr.slice(-600));
-  assert.match(run.stdout, /Brief rule m1: [^|]*\| MISS\s+\| "form\.lead-form" is on (\d+) of 22 pages; the rule says every page/);
+  assert.match(run.stdout, new RegExp(`Brief rule m1: [^|]*\\| MISS\\s+\\| "form\\.lead-form" is on (\\d+) of ${pages} pages; the rule says every page`));
   assert.match(run.stdout, /## Result: 1 miss\b/, 'the rule is the only miss');
   // The sample sets a tracking tag, so this run also plays the visitor outside Europe who reopens the panel.
   assert.match(run.stdout, /Consent gate: reopened where the tag already runs, the panel says that counting is on\s+\| pass/);

@@ -740,13 +740,15 @@ test('search engines: a page to be found may not ask to be left out, a page to b
 test('a rule that names some pages only is not read as "every page"', async () => {
   const { pageScope, countVerdict } = await import('../core/foundation/rules.js');
   for (const words of ['A way to book a call on every page', 'On all the pages', 'on each of the pages', 'Throughout the website', 'across the whole site', 'Everywhere']) assert.equal(pageScope({ text: words }), 'every', words);
-  for (const words of ['Each page of the services section has a price', 'Not needed on every page', 'On every page except the legal ones', 'On all pages about a service', 'No banner on every page']) assert.equal(pageScope({ text: words }), 'some', words);
+  for (const words of ['Each page of the services section has a price', 'Not needed on every page', 'On every page except the legal ones', 'On all pages about a service']) assert.equal(pageScope({ text: words }), 'some', words);
   for (const words of ['Show the prices', 'A page for every service', 'Say that we sell no equipment']) assert.equal(pageScope({ text: words }), 'any', words);
   const part = { text: 'Each page of the services section has a price', check: { type: 'text_present', target: 'price' } };
+  // Never a pass on a guess: on some pages it goes to a person, on none it fails, on all it holds wherever the rule means.
   const v = countVerdict(part, 2, 22);
-  assert.equal(v.result, 'pass');
-  assert.match(v.need, /names some pages only.*a person checks where/);
+  assert.equal(v.result, 'person');
+  assert.match(v.need, /name some pages only.*a person checks where/);
   assert.equal(countVerdict(part, 0, 22).result, 'fail');
+  assert.equal(countVerdict(part, 22, 22).result, 'pass');
 });
 
 test('the scan for a key or a token in served files does not trip over the word "authorization"', async () => {

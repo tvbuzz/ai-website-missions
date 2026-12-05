@@ -12,5 +12,6 @@ import blogposting from './blogposting.js';
 import team from './team.js';
 import person from './person.js';
 import faq from './faq.js';
+import casestudy from './casestudy.js';
 
-export const defaultRegistry = () => createRegistry([organization, website, webpage, breadcrumb, service, blog, itemlist, blogposting, team, person, faq]);
+export const defaultRegistry = () => createRegistry([organization, website, webpage, breadcrumb, service, blog, itemlist, blogposting, casestudy, team, person, faq]);

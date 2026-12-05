@@ -21,10 +21,14 @@
     "language": { "type": "string", "pattern": "^[a-z]{2}(-[A-Z]{2})?$" },
     "site_name": { "type": "string", "description": "Defaults to the brief's company name." },
     "notice": { "type": "string", "description": "A line shown in every footer, for example that a site is a sample." },
+    "draft": { "type": "boolean", "default": false, "description": "Marks every build of this site as a draft, like the --draft switch: a visible strip on every page, search engines kept out, and unconfirmed proof shown and marked." },
+    "draft_notice": { "type": "string", "minLength": 1, "description": "The words of the draft strip. Without it, the core's own." },
     "organization": {
-      "type": "object", "required": ["logo"], "additionalProperties": false,
+      "type": "object", "additionalProperties": false,
       "properties": {
-        "logo": { "$ref": "#/$defs/asset" },
+        "logo": { "$ref": "#/$defs/asset", "description": "Without one, the header shows the site's name in words." },
+        "legal_name": { "type": "string", "minLength": 1, "description": "The confirmed legal name, for the footer and the schema data. It wins over the brief's, which can hold a remark." },
+        "founding_date": { "type": "string", "pattern": "^[0-9]{4}(-[0-9]{2}(-[0-9]{2})?)?$", "description": "The confirmed year or day the company began, for the schema data. It wins over the brief's \"since\" line." },
         "logo_on_dark": { "$ref": "#/$defs/asset", "description": "The logo to show in the header when the theme is dark. Schema data always names the main logo." },
         "email": { "type": "string", "format": "email" },
         "telephone": { "type": "string" },

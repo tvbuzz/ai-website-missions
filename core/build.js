@@ -23,7 +23,7 @@ import { evaluateRules, avoidedWords } from './foundation/rules.js';
 import { saidIn, findLeaks, strings, proseOf, markdownLeft } from './foundation/leaks.js';
 import { S } from './foundation/strings.js';
 import { pagePath, fileFor } from './foundation/urls.js';
-import { BuildError, esc, hash, sha256b64, isoFull, longDate, wordCount, readingMinutes, toDate } from './foundation/util.js';
+import { BuildError, esc, raw, hash, sha256b64, isoFull, longDate, wordCount, readingMinutes, toDate, xmlSafe } from './foundation/util.js';
 import { resolveTheme, themeCss, directionsDistinct } from './theme/resolve.js';
 import { header, footer } from './blocks/frame.js';
 import { home } from './blocks/pages/home.js';
@@ -78,8 +78,33 @@ const TEMPLATES = { home, ...simple, ...articlePages };
 const minify = (css) => css.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\s*\n\s*/g, '').replace(/\s*([{};,])\s*/g, '$1').replace(/;}/g, '}').trim();
 const newest = (list, floor) => list.reduce((m, p) => (p.modified > m ? p.modified : m), floor);
 
-function siteModel({ brief, settings: s }, assets, pages) {
+// The brief's company lines are what the interviewer heard, and can hold a remark in place
+// of a fact ("Example Ltd (ask: is this the registered name?)", "Trading since about 1990").
+// A remark is not printed after the copyright sign, nor written into schema data as a
+// legal name or a founding date. The settings file holds the confirmed values, and wins.
+const plainName = (t) => typeof t === 'string' && t.length <= 80 && !/[():;?]|\b(to confirm|tbc|unknown|unsure|not sure)\b/i.test(t);
+const plainDate = (t) => /^\d{4}(-\d{2}(-\d{2})?)?$/.test(String(t ?? ''));
+
+// Every link to a page that has a name says so (data-link), so a rule's test can ask for
+// "a link to the pricing page" without knowing its address. The name comes from a content
+// file. The loader takes only a plain name, and it is escaped here all the same: this
+// function writes into finished markup, where no template escapes for it.
+export const markLinks = (markup, marks) => raw(String(markup).replace(/<a\b[^>]*>/g, (tag) => {
+  const m = /\shref="([^"#?]*)/.exec(tag);
+  const mark = m && marks.get(m[1]);
+  return mark && !/\sdata-link=/.test(tag) ? `${tag.slice(0, -1)} data-link="${esc(mark)}">` : tag;
+}));
+
+// A number in a sentence, as a reader would say it: "2,400", "35", "1990", "7.5".
+const numbersIn = (t) => (String(t).match(/\d[\d.,]*\d|\d/g) || []).filter((n) => n.replace(/\D/g, '').length >= 2);
+
+function siteModel({ brief, settings: s }, assets, pages, notes) {
   const c = brief.company;
+  const org = s.organization;
+  const legalName = org.legal_name ?? (plainName(c.legal_name) ? c.legal_name : undefined);
+  if (!org.legal_name && c.legal_name && !legalName) notes.push('the brief\'s legal name reads as a remark, not a name, so it is shown nowhere: the footer and the schema data use the company\'s name. Put the confirmed legal name in site.json (organization.legal_name)');
+  const since = org.founding_date ?? (plainDate(c.since) ? c.since : undefined);
+  if (!org.founding_date && c.since && !since) notes.push('the brief\'s "since" line is a sentence, not a year, so no founding date is written into the schema data. Put the confirmed year in site.json (organization.founding_date)');
   const origin = s.origin;
   const file = (rel) => { const f = assets.file(rel); return { ...f, abs: origin + f.url }; };
   const image = (rel) => { const f = file(rel); return { url: f.abs, width: f.width, height: f.height }; };
@@ -91,14 +116,14 @@ function siteModel({ brief, settings: s }, assets, pages) {
   const site = {
     origin,
     name: s.site_name || c.name,
-    legalName: c.legal_name,
+    legalName,
     oneLiner: c.one_liner,
     description: c.description,
-    since: c.since,
+    since,
     language: s.language,
     notice: s.notice,
-    logoFile: s.organization.logo,
-    logo: image(s.organization.logo),
+    logoFile: org.logo,
+    logo: org.logo && image(org.logo),
     email: s.organization.email,
     telephone: s.organization.telephone,
     address: s.organization.address,
@@ -130,16 +155,18 @@ function siteModel({ brief, settings: s }, assets, pages) {
   };
   const g = brief.goals;
   const actions = {
-    primary: { label: g.primary_action.label, href: primaryHref },
-    secondary: (g.secondary_actions || []).map((a, i) => ({ label: a.label, href: s.actions?.secondary?.[i] })).filter((a) => a.href),
+    primary: { label: g.primary_action.label, href: primaryHref, action: 'primary' },
+    secondary: (g.secondary_actions || []).map((a, i) => ({ label: a.label, href: s.actions?.secondary?.[i], action: 'secondary' })).filter((a) => a.href),
   };
   return { site, actions };
 }
 
-export async function buildSite({ siteDir, outDir, direction, draft = false, registry = defaultRegistry(), quiet = false } = {}) {
-  const input = loadSite(siteDir, { allowDraft: draft });
+export async function buildSite({ siteDir, outDir, direction, draft: asked = false, registry = defaultRegistry(), quiet = false } = {}) {
+  const input = loadSite(siteDir, { allowDraft: asked });
   const { brief, settings } = input;
-  const warnings = [];
+  // One setting marks a build as a draft: the --draft switch, or "draft": true in site.json.
+  const draft = asked === true || settings.draft === true;
+  const warnings = [...input.notes];
   const out = claimOutput(outDir, input.dir); // before any work: a folder that may not be emptied is said at once
   // An error that names no page gets the page it happened on.
   const placed = (where, fn) => {
@@ -162,7 +189,7 @@ export async function buildSite({ siteDir, outDir, direction, draft = false, reg
   if (themeProblems.length) throw new BuildError(themeProblems);
 
   const assets = createAssets(input.dir);
-  const { site, actions } = siteModel(input, assets, input.pages);
+  const { site, actions } = siteModel(input, assets, input.pages, warnings);
   if (theme.scheme === 'dark' && input.settings.organization.logo_on_dark) site.logoFile = input.settings.organization.logo_on_dark;
   const origin = site.origin;
 
@@ -181,6 +208,8 @@ export async function buildSite({ siteDir, outDir, direction, draft = false, reg
     };
     p.says = saidIn(quoted, src.raw);
     p.img = createImageHelper(assets, p);
+    p.held = new Set(); // proof lines the copy names and the brief does not let this build show
+    p.unsourced = []; // figures shown with no source
     return p;
   };
   const crumb = (name, p) => ({ name, path: p, url: origin + p });
@@ -189,10 +218,26 @@ export async function buildSite({ siteDir, outDir, direction, draft = false, reg
   const byPath = new Map();
 
   const homePage = make('home', '/', input.home, { breadcrumbs: [homeCrumb] });
+  // A direction may give the home page a title of its own, like its headline.
+  const ownTitle = input.home.directions?.[theme.direction?.id]?.full_title;
+  if (ownTitle) homePage.fullTitle = ownTitle;
   pages.push(homePage);
 
+  const pageProblems = [];
   for (const src of input.pages) {
     const p = make(src.template, src.path, src);
+    if (src.template === 'case_study') {
+      // A case study that stands on a line of the brief's proof is shown only when that line may be.
+      const item = src.proof == null ? null : brief.proof.find((x) => x.id === src.proof);
+      if (src.proof != null && !item) { pageProblems.push(`${src.source}: the brief has no proof item "${src.proof}"`); continue; }
+      if (item && !proof.includes(item)) {
+        warnings.push(`${src.source} is left out of this build: it stands on the brief's proof line ${item.id}, which ${item.may_show === 'no' ? 'may not be shown' : 'waits to be confirmed (a draft build shows it, marked)'}. A link to ${src.path} would lead nowhere`);
+        continue;
+      }
+      const first = (src.results || []).find((r) => r.proof == null || proof.some((x) => x.id === r.proof));
+      p.caseStudy = { item, headline: first ? `${first.value} ${first.label}` : null };
+    }
+    if (src.template === 'case_studies') p.items = [];
     p.noindex = src.template === 'thanks' || src.noindex === true;
     p.bodyHtml = placed(src.source, () => renderMarkdown(src.body, { img: p.img }).html);
     if (src.template === 'service') {
@@ -207,6 +252,10 @@ export async function buildSite({ siteDir, outDir, direction, draft = false, reg
     const trail = parts.slice(0, -1).map((_, i) => byPath.get(`/${parts.slice(0, i + 1).join('/')}/`)).filter(Boolean);
     p.breadcrumbs = [homeCrumb, ...trail.map((t) => crumb(t.source.nav_title || t.title, t.path)), crumb(p.source.nav_title || p.title, p.path)];
   }
+  if (pageProblems.length) throw new BuildError(pageProblems);
+  const caseStudies = pages.filter((p) => p.kind === 'case_study');
+  const caseStudiesIndex = pages.find((p) => p.kind === 'case_studies') || null;
+  if (caseStudiesIndex) caseStudiesIndex.items = caseStudies;
   const servicePages = new Map(input.pages.filter((p) => p.template === 'service' && p.offer).map((p) => [p.offer, p.path]));
 
   const A = site.articles;
@@ -299,11 +348,27 @@ export async function buildSite({ siteDir, outDir, direction, draft = false, reg
   }
   if (clashes.length) throw new BuildError(clashes);
 
+  // The pages that have a name, for the links that lead to them. A page names itself with
+  // "mark" in its content file; home, about, contact and the articles are named by the build.
+  const marks = new Map();
+  const named = new Map();
+  for (const p of pages) {
+    const mark = p.source?.mark;
+    if (!mark) continue;
+    if (named.has(mark)) clashes.push(`Two pages take the name "${mark}" (mark): ${named.get(mark).source.source} and ${p.source.source}`);
+    named.set(mark, p); marks.set(p.path, mark);
+  }
+  for (const [mark, at] of [['home', '/'], ['articles', A.path], ['about', site.urls.aboutPath], ['contact', pages.find((p) => p.kind === 'contact')?.path]]) {
+    if (at && !named.has(mark) && !marks.has(at)) marks.set(at, mark);
+  }
+  if (clashes.length) throw new BuildError(clashes);
+  const draftNotice = draft ? settings.draft_notice || S.draftNotice : '';
+
   // Render.
   const problems = [];
   for (const page of pages) {
     if (draft) page.noindex = true; // a draft is shown to the client, never to a search engine
-    const ctx = { site, brief, theme, page, img: page.img, actions, proof, articles, servicePages, draft };
+    const ctx = { site, brief, theme, page, img: page.img, actions, proof, articles, servicePages, caseStudies, caseStudiesIndex, draft, shown: new Set() };
     placed(page.source?.source || page.path, () => {
       const main = TEMPLATES[page.kind](ctx);
       const minimal = page.source.chrome === 'minimal' ? true : undefined;
@@ -312,14 +377,16 @@ export async function buildSite({ siteDir, outDir, direction, draft = false, reg
         scripts: [consentScript, page.forms ? formsScript : null].filter(Boolean),
       });
       page.html = shell({
-        lang: site.language, head, main,
-        header: header(ctx, minimal ? { minimal } : undefined), footer: footer(ctx),
+        lang: site.language, head, main: markLinks(main, marks), draft: draftNotice,
+        header: markLinks(header(ctx, minimal ? { minimal } : undefined), marks), footer: markLinks(footer(ctx), marks),
         bodyClass: `page--${page.kind} scheme-${theme.scheme} density-${theme.density} motion-${theme.motion}`,
       });
     });
     problems.push(...checkPage(page, page.html, site));
     const typed = markdownLeft(proseOf(page.html));
     if (typed) warnings.push(`${page.path} shows Markdown as it was typed (${typed.slice(0, 60)}): that field takes plain text`);
+    if (page.unsourced.length) warnings.push(`${page.path} shows ${page.unsourced.length === 1 ? 'a figure' : `${page.unsourced.length} figures`} with no source (${page.unsourced.slice(0, 3).map((x) => `"${String(x).slice(0, 50)}"`).join(', ')}): name a line of the brief's proof (proof: p1) or give a source (source: label and href)`);
+    if (page.held.size) warnings.push(`${page.path} leaves out what stands on the brief's proof ${[...page.held].join(', ')}: ${draft ? 'the brief says it may not be shown' : 'it may not be shown, or waits to be confirmed (a draft build shows what waits, marked)'}`);
   }
 
   // The brief's own rules.
@@ -338,12 +405,23 @@ export async function buildSite({ siteDir, outDir, direction, draft = false, reg
 
   // The files beside the pages. They are read for program-words too: a feed reader shows them as a page does.
   const indexable = pages.filter((p) => !p.noindex);
+  // A key message can carry a figure the company has not confirmed ("2,400 visits in 35
+  // towns"). The file for AI assistants is quoted as fact, so in a draft such a line is
+  // marked, and in a build to publish it is left out until the brief's proof says yes.
+  const sure = new Set(brief.proof.filter((x) => x.may_show === 'yes').flatMap((x) => numbersIn(x.text)));
+  const unsure = new Set(brief.proof.filter((x) => x.may_show !== 'yes').flatMap((x) => numbersIn(x.text)).filter((n) => !sure.has(n)));
+  const waits = (m) => numbersIn(m).some((n) => unsure.has(n));
+  const messages = (brief.content.key_messages || []).filter((m) => draft || !waits(m)).map((m) => (waits(m) ? `${m} (${S.toConfirm})` : m));
+  const dropped = (brief.content.key_messages || []).filter((m) => !draft && waits(m));
+  if (dropped.length) warnings.push(`llms.txt leaves out ${dropped.length === 1 ? 'a key message' : `${dropped.length} key messages`} of the brief that hold${dropped.length === 1 ? 's' : ''} a figure the brief's proof has not confirmed (${dropped.map((m) => `"${m.slice(0, 50)}"`).join(', ')})`);
+  // In a draft every page is marked noindex, so the list of pages is taken from all of them.
+  const listed = draft ? pages.filter((p) => p.kind !== 'notfound' && p.kind !== 'thanks' && p.source?.noindex !== true) : indexable;
   const files = {
-    'feed.xml': rss(site, articles),
+    'feed.xml': xmlSafe(rss(site, articles)),
     'feed.json': jsonFeed(site, articles),
-    'sitemap.xml': sitemap(indexable),
+    'sitemap.xml': xmlSafe(sitemap(indexable)),
     'robots.txt': robots(site, site.forms.action, { draft }),
-    'llms.txt': llmsTxt(site, indexable, brief.content.key_messages),
+    'llms.txt': llmsTxt(site, listed, messages, { draft: draftNotice }),
     '_headers': headersFile(site, { formAction: site.forms.action, tags: site.tags, styleHashes: [sha256b64(inlineCss)], hstsSubdomains: settings.security?.hsts_include_subdomains === true }),
     '_redirects': redirectsFile(settings.redirects),
   };
@@ -385,12 +463,13 @@ export async function buildSite({ siteDir, outDir, direction, draft = false, reg
   const manifest = {
     core: { name: core.name, version: core.version, digest: coreDigest },
     brief: { id: brief.brief_id, status: brief.status, schema_version: brief.schema_version },
-    draft,
+    draft, ...(draft ? { draft_notice: draftNotice } : {}),
+    marks: Object.fromEntries([...marks].map(([at, mark]) => [mark, at])),
     theme: { direction: theme.direction, templates: theme.templates, section_order: theme.sectionOrder, settings: theme.settings, contrasts: theme.contrasts },
     schema_builders: registry.names(),
     home_sections: homePage.sections,
     pages: pages.map((p) => ({
-      path: p.path, file: p.file, kind: p.kind, title: p.title, modified: p.modified, indexed: !p.noindex, forms: p.forms || 0, sha: hash(p.html, 12),
+      path: p.path, file: p.file, kind: p.kind, title: p.title, modified: p.modified, indexed: !p.noindex, ...(draft ? { listed: listed.includes(p) } : {}), forms: p.forms || 0, sha: hash(p.html, 12),
       ...(p.kind === 'article' ? { social_image: p.image ? 'own' : 'shared' } : {}),
       ...(p.says.length ? { says: p.says } : {}),
     })),
@@ -401,5 +480,5 @@ export async function buildSite({ siteDir, outDir, direction, draft = false, reg
     console.log(`Built ${pages.length} pages for ${site.name} with core ${core.version}${theme.direction ? `, direction "${theme.direction.id}"` : ''} -> ${path.relative(process.cwd(), out) || out}`);
     for (const w of warnings) console.log(`  note: ${w}`);
   }
-  return { out, pub, site, theme, pages, articles, manifest, rules, warnings };
+  return { out, pub, site, theme, pages, articles, manifest, rules, warnings, draft, draftNotice };
 }

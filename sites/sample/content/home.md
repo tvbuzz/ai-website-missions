@@ -14,10 +14,20 @@ sections:
     stats:
       - value: "2012"
         label: Surveying commercial buildings since
+        proof: p1
+      - value: "400+"
+        label: Buildings surveyed
+        proof: p7
       - value: "3 weeks"
         label: From survey to written report
+        source:
+          label: How we survey
+          href: /how-we-survey/
       - value: "0"
         label: Boilers, panels or pumps we sell
+        source:
+          label: About us
+          href: /about/
   proof_bar:
     heading: Why owners ask us first
   problem:
@@ -35,9 +45,11 @@ sections:
     eyebrow: What we do
     heading: Three services, one after the other
     lead: Most clients start with an audit and decide the rest once they have seen the numbers.
+    show: [energy-audit, retrofit-plan, certificates]
   method:
     heading: How a survey works
-    lead: The same four steps for a corner shop or a business park.
+    lead: "The same four steps for a corner shop or a business park. Each is set out in [how we survey](/how-we-survey/)."
+    quote: p4
     steps:
       - title: A call
         text: Twenty minutes about the building, the bills and what worries you. No charge.
@@ -47,13 +59,21 @@ sections:
         text: We read your half-hourly data, so we can see what the building uses at night and at weekends.
       - title: A report you can act on
         text: Every finding has a cost, a saving and a payback time, and the list is in the order we would do it.
+  case_studies:
+    heading: Buildings we have surveyed
+    lead: Each figure is read off the client's own meter. The link beside it opens the whole case.
   results:
     heading: What clients get back
     stats:
       - value: "1 in 3"
         label: Savings in a typical report that cost nothing but a change of settings
+        source:
+          label: Our survey reports, 2012 to 2026
       - value: "20 min"
         label: The first call, free of charge
+        source:
+          label: Book a call
+          href: /contact/
   insights:
     heading: From our surveys
     lead: What we find, written up so you can check your own building.
@@ -75,4 +95,20 @@ sections:
     heading: Tell us about your building
     lead: A few lines are enough. We reply within two working days.
     offer: survey-call
+# One site's words, and three openings: each direction may say its first screen its own way.
+directions:
+  d2:
+    full_title: "Larkfield Energy Audits | We walk the building first"
+    sections:
+      hero:
+        headline: "We walk the building *before* we say a word about it"
+        lead: A day on site with a thermal camera, a year of meter data, and a ranked list of what to fix. We sell no equipment.
+  d3:
+    sections:
+      hero:
+        eyebrow: The Larkfield briefing
+        headline: "What a year of meter data *says* about a building"
+        lead: We write up what we find on surveys, so you can check your own building before you pay anyone. We sell no equipment.
+      offers:
+        leave_out: [eyebrow, lead]
 ---

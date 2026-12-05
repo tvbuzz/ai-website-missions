@@ -2,7 +2,7 @@
 // One command: build a site, serve it on this machine, open every page in
 // Chromium and score it against the targets. Prints tables; exits 1 on a miss.
 //
-//   node bin/check.js <site folder> [--reference <url>] [--direction <id>] [--out <folder>] [--lighthouse]
+//   node bin/check.js <site folder> [--reference <url>] [--direction <id>] [--out <folder>] [--draft] [--lighthouse]
 //
 // Without --reference the check asks no host but this machine. --reference is the
 // one option that reaches outside: it loads one live page, once, and scores it with
@@ -24,12 +24,17 @@ import { TRAP_FIELD } from '../core/foundation/forms/names.js';
 import { S } from '../core/foundation/strings.js';
 
 const require = createRequire(import.meta.url);
-const { values, positionals } = parseArgs({
-  allowPositionals: true,
-  options: { reference: { type: 'string' }, direction: { type: 'string' }, out: { type: 'string' }, lighthouse: { type: 'boolean', default: false } },
-});
+const USAGE = 'Usage: node bin/check.js <site folder> [--direction <id>] [--out <folder>] [--draft] [--lighthouse] [--reference <url of a live page to load once and score beside it>]';
+let values, positionals;
+try {
+  ({ values, positionals } = parseArgs({
+    allowPositionals: true,
+    options: { reference: { type: 'string' }, direction: { type: 'string' }, out: { type: 'string' }, draft: { type: 'boolean', default: false }, lighthouse: { type: 'boolean', default: false }, help: { type: 'boolean', short: 'h', default: false } },
+  }));
+} catch (e) { console.error(`${e.message}\n${USAGE}`); process.exit(2); }
+if (values.help) { console.log(`${USAGE}\n\nBuilds the site, serves it on this machine, opens every page in a browser and scores it. --draft checks a draft build: a visible draft mark on every page, and search engines kept out.`); process.exit(0); }
 const siteDir = positionals[0];
-if (!siteDir) { console.error('Usage: node bin/check.js <site folder> [--direction <id>] [--out <folder>] [--lighthouse] [--reference <url of a live page to load once and score beside it>]'); process.exit(2); }
+if (!siteDir) { console.error(USAGE); process.exit(2); }
 if (values.reference !== undefined && !/^https:\/\/[^\s/]+(\/\S*)?$/.test(values.reference)) { console.error('--reference takes one full https address.'); process.exit(2); }
 let chromium;
 try { ({ chromium } = require('playwright')); } catch { console.error('The check needs Playwright with its Chromium. It is not installed here.'); process.exit(2); }
@@ -46,12 +51,13 @@ const say = (s = '') => { console.log(s); report.push(s); };
 // 1. Build.
 let build;
 const outDir = values.out || path.join('dist', path.basename(path.resolve(siteDir)));
-try { build = await buildSite({ siteDir, outDir, direction: values.direction, quiet: true }); } catch (e) {
+try { build = await buildSite({ siteDir, outDir, direction: values.direction, draft: values.draft, quiet: true }); } catch (e) {
   if (!(e instanceof BuildError)) throw e;
   console.error(e.message); process.exit(1);
 }
 const { site, manifest } = build;
-say(`# Check: ${site.name}`);
+const draft = manifest.draft === true;
+say(`# Check: ${site.name}${draft ? ' (a draft build)' : ''}`);
 say();
 say(`Built ${manifest.pages.length} pages with core ${manifest.core.version} (${manifest.core.digest})${manifest.theme.direction ? `, direction "${manifest.theme.direction.id}" (${manifest.theme.direction.name})` : ''}. Served from this machine; scored in headless Chromium at 1366 pixels wide, and at 390 for the phone check.`);
 
@@ -90,8 +96,17 @@ try {
   // Phone width: nothing may scroll sideways.
   const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, timezoneId: 'Europe/London', isMobile: true, hasTouch: true });
   const ph = await phone.newPage();
+  // The brief's rules that need a browser are counted on the same visit: on how many pages, and on the home page or not.
+  const elementRules = manifest.rules.filter((r) => r.result === 'browser');
+  const seen = new Map(elementRules.map((r) => [r, { on: 0, home: false, bad: null }]));
+  let draftMarks = 0;
   for (const s of scores) {
     await ph.goto(s.url.replace(/^https?:\/\/[^/]+/, server.url), { waitUntil: 'load' });
+    if (await ph.locator('[data-draft]:visible').count()) draftMarks += 1;
+    if (s.page.kind !== 'notfound') for (const [r, c] of seen) {
+      const n = await ph.locator(r.target).count().catch((e) => { c.bad = String(e.message).split('\n')[0]; return 0; });
+      if (n) { c.on += 1; if (s.page.kind === 'home') c.home = true; }
+    }
     const fit = await ph.evaluate(() => {
       const wide = document.documentElement.clientWidth;
       // Anything a visitor is meant to see or press that ends beyond the right edge is cut off, even if the page does not scroll.
@@ -104,19 +119,14 @@ try {
     if (fit.cut.length) s.misses.push(`cut off at the right edge at 390 wide: ${fit.cut.slice(0, 3).join(', ')}`);
   }
 
-  // The brief's rules that need a browser.
-  const elementRules = manifest.rules.filter((r) => r.result === 'browser');
-  for (const r of elementRules) {
-    let on = 0;
-    for (const s of scores.filter((x) => x.page.kind !== 'notfound')) {
-      await ph.goto(server.url + s.page.path, { waitUntil: 'domcontentloaded' });
-      if (await ph.locator(r.target).count()) on += 1;
-    }
+  for (const [r, c] of seen) {
     const total = scores.length - 1;
+    // A test the browser cannot read tests nothing: a person takes the rule.
+    if (c.bad) { r.result = 'person'; r.detail = `the browser could not read the rule's test "${r.target}" (${c.bad.slice(0, 80)}), so a person checks this rule`; continue; }
     // "On every page" in the client's words means every page; one page is not enough.
-    const v = countVerdict(r, on, total);
+    const v = countVerdict(r, c.on, total, c.home);
     r.result = v.result;
-    r.detail = `"${r.target}" is on ${on} of ${total} pages; ${v.need}`;
+    r.detail = `"${r.target}" is on ${c.on} of ${total} pages; ${v.need}${r.by_construction ? `. ${r.by_construction.join(', ')}: no building block writes this mark, so its absence holds by construction` : ''}`;
   }
   await phone.close();
 
@@ -203,9 +213,18 @@ try {
   ok('Feeds, sitemap and AI-crawler file hold no word that only a program writes ("[object Object]", "undefined", "null", "NaN")', fileLeaks.length === 0, fileLeaks.slice(0, 3).join('; '));
 
   const robotsTxt = (await get('/robots.txt')).text;
-  ok('Robots file names the sitemap and shuts no crawler out of the pages', robotsTxt.includes(`Sitemap: ${site.urls.sitemap}`) && !/^Disallow: \/$/m.test(robotsTxt));
+  if (draft) {
+    // A draft is for the client's eyes: every page says so, and no search engine is let in.
+    ok('Draft: every page shows the draft mark', draftMarks === scores.length, `${draftMarks} of ${scores.length} pages`);
+    ok('Draft: the robots file shuts every crawler out', /^User-agent: \*\nDisallow: \/$/m.test(robotsTxt));
+    ok('Draft: every page asks search engines to leave it out', scores.every((s) => s.robots === 'noindex'), `${scores.filter((s) => s.robots === 'noindex').length} of ${scores.length} pages`);
+  } else {
+    ok('No page shows a draft mark', draftMarks === 0, `${draftMarks} of ${scores.length} pages`);
+    ok('Robots file names the sitemap and shuts no crawler out of the pages', robotsTxt.includes(`Sitemap: ${site.urls.sitemap}`) && !/^Disallow: \/$/m.test(robotsTxt));
+  }
   const llms = (await get('/llms.txt')).text;
-  const wantLlms = manifest.pages.filter((p) => p.indexed && !(p.kind === 'listing' && /\/page\/\d+\/$/.test(p.path)));
+  const wantLlms = manifest.pages.filter((p) => (draft ? p.listed : p.indexed) && !(p.kind === 'listing' && /\/page\/\d+\/$/.test(p.path)));
+  if (draft) ok('Draft: the file for AI assistants says that it is a draft', llms.includes(build.draftNotice), `"${build.draftNotice.slice(0, 50)}"`);
   const missingLlms = wantLlms.filter((p) => !llms.includes(`](${site.origin + p.path}): `));
   ok('AI-crawler file lists every page with a one-line description', llms.startsWith(`# ${site.name}`) && missingLlms.length === 0, `${wantLlms.length - missingLlms.length} of ${wantLlms.length} pages`);
 
@@ -219,7 +238,9 @@ try {
   ok('The security header states each rule once, and no page may be framed', new Set(cspRules).size === cspRules.length && /(^|;)\s*frame-ancestors 'none'\s*(;|$)/.test(csp) && !/[*]/.test(csp), cspRules.length ? `${cspRules.length} rules` : 'no header');
   let ogBad = 0;
   for (const img of new Set(scores.map((s) => s.ogImage))) if (!img || !img.startsWith(site.origin) || (await get(new URL(img).pathname)).status !== 200) ogBad += 1;
-  const ownImages = new Set(scores.filter((s) => s.page.kind === 'article').map((s) => s.ogImage)).size;
+  // Counted from what the build recorded for each article, not from how many different pictures there are:
+  // the shared picture is one picture too.
+  const ownImages = manifest.pages.filter((p) => p.kind === 'article' && p.social_image === 'own').length;
   ok('Every page names a social image, and each one loads', ogBad === 0, `${ownImages} of ${articleUrls.length} articles have one of their own`);
   const shared = manifest.pages.filter((p) => p.kind === 'article' && p.social_image !== 'own').map((p) => p.path);
   ok('Every article has a social image of its own (the image script draws them; the build does not)', shared.length === 0, shared.length ? `missing for ${shared.slice(0, 3).join(', ')}${shared.length > 3 ? ', ...' : ''}; run: node bin/render-assets.js <site folder>` : `${articleUrls.length} of ${articleUrls.length}`);
@@ -307,7 +328,7 @@ try {
 
   // 8. The brief's own rules.
   for (const r of manifest.rules) {
-    if (r.result === 'person') results.push([`Brief rule ${r.id}: ${r.text}`, 'person', 'only a person can check this']);
+    if (r.result === 'person') results.push([`Brief rule ${r.id}: ${r.text}`, 'person', r.detail || 'only a person can check this']);
     else ok(`Brief rule ${r.id}: ${r.text}`, r.result === 'pass', r.detail);
   }
 
@@ -370,6 +391,7 @@ try {
     say('## Lighthouse');
     say();
     say(await runLighthouse(server.url + '/', chromium.executablePath()));
+    if (draft) say('This is a draft build: it keeps search engines out on purpose, so the search score is lower than the published site\'s will be.');
   }
 
   say();

@@ -23,12 +23,12 @@
   },
   "company": {
     "name": "Larkfield Energy Audits",
-    "legal_name": "Larkfield Energy Audits Ltd",
+    "legal_name": "Larkfield Energy Audits Ltd (or is it Limited, spelled out? Ask whoever keeps the company papers)",
     "sector": "Building energy surveys",
-    "one_liner": "Independent energy audits and retrofit plans for small commercial buildings.",
+    "one_liner": "Independent energy audits and retrofit plans for small commercial buildings. We sell no equipment.",
     "description": "Larkfield surveys offices, workshops, shops and small industrial units, shows where the energy goes, and writes a costed plan to cut it. The firm sells no equipment and takes no commission from installers.",
     "based_in": "Leeds, United Kingdom",
-    "since": "2012"
+    "since": "Surveying since 2012, as a company a little later"
   },
   "stakeholders": [
     {
@@ -36,19 +36,28 @@
       "role": "Managing director",
       "lens": "commercial",
       "is_decider": true,
-      "simulated": true
+      "simulated": true,
+      "status": "answered",
+      "answered_at": "2026-11-24",
+      "brief_id": "sample-larkfield-s1"
     },
     {
       "id": "s2",
       "role": "Lead energy assessor",
       "lens": "subject_expert",
-      "simulated": true
+      "simulated": true,
+      "status": "answered",
+      "answered_at": "2026-11-25",
+      "brief_id": "sample-larkfield-s2"
     },
     {
       "id": "s3",
       "role": "Office and marketing manager",
       "lens": "brand",
-      "simulated": true
+      "simulated": true,
+      "status": "answered",
+      "answered_at": "2026-11-26",
+      "brief_id": "sample-larkfield-s3"
     }
   ],
   "audience": [
@@ -113,6 +122,15 @@
         "a2"
       ],
       "priority": 3
+    },
+    {
+      "id": "staff-briefings",
+      "name": "Staff briefings",
+      "one_liner": "An hour on site for the people who run the building, on the settings that the audit changed.",
+      "for_audience": [
+        "a1"
+      ],
+      "priority": 4
     }
   ],
   "proof": [
@@ -120,12 +138,14 @@
       "id": "p1",
       "type": "years_in_business",
       "text": "Surveying commercial buildings since 2012",
-      "may_show": "yes"
+      "may_show": "yes",
+      "source_url": "https://larkfield.example/about/"
     },
     {
       "id": "p2",
       "type": "certification",
       "text": "Accredited non-domestic energy assessors",
+      "source_url": "https://larkfield.example/about/",
       "may_show": "yes"
     },
     {
@@ -133,14 +153,15 @@
       "type": "statistic",
       "text": "Across our retrofit plans, the first phase alone has cut metered energy use by about a fifth.",
       "may_show": "yes",
-      "note": "Invented for the sample."
+      "note": "Invented for the sample. The interviewer's remark, never printed.",
+      "source_url": "https://larkfield.example/insights/what-an-energy-audit-covers/"
     },
     {
       "id": "p4",
       "type": "testimonial",
-      "text": "The audit paid for itself in the first winter, and for once nobody tried to sell us a boiler.",
+      "text": "\"The audit paid for itself in the first winter, and for once nobody tried to sell us a boiler.\" Operations manager, a forty-unit business park",
       "may_show": "yes",
-      "note": "Operations manager, a forty-unit business park"
+      "note": "The manager asked us not to print a name. Two more letters of this kind are in the folder."
     },
     {
       "id": "p5",
@@ -154,6 +175,30 @@
       "type": "award",
       "text": "Independent: we sell no equipment",
       "may_show": "yes"
+    },
+    {
+      "id": "p7",
+      "type": "statistic",
+      "text": "Over 400 buildings surveyed",
+      "source_url": "https://larkfield.example/about/",
+      "may_show": "confirm_first",
+      "note": "The managing director said 'four hundred or so': the office is counting the job files."
+    },
+    {
+      "id": "p8",
+      "type": "case_study",
+      "text": "Business park, West Yorkshire (heating controls): heating hours cut 38%; metered gas use down 21% in the first winter.",
+      "source_url": "https://larkfield.example/case-studies/business-park-heating/",
+      "may_show": "yes",
+      "note": "The client agreed to the figures, not to its name."
+    },
+    {
+      "id": "p9",
+      "type": "case_study",
+      "text": "Print works, Bradford (roof insulation): gas use down 17% over the first year.",
+      "source_url": "https://larkfield.example/case-studies/print-works-roof/",
+      "may_show": "confirm_first",
+      "note": "The second winter's readings are not in yet."
     }
   ],
   "references": {
@@ -602,7 +647,7 @@
       "non_negotiable": true,
       "check": {
         "type": "element_present",
-        "target": "header a.btn[href=\"/contact/\"]"
+        "target": "a[data-action='primary']"
       }
     },
     {
@@ -636,7 +681,7 @@
     },
     {
       "id": "m4",
-      "text": "Say that we sell no equipment",
+      "text": "Say that we sell no equipment on every page",
       "by": [
         "s1"
       ],
@@ -645,6 +690,43 @@
       "check": {
         "type": "text_present",
         "target": "sell no equipment"
+      }
+    },
+    {
+      "id": "m5",
+      "text": "A link from the home page straight to the page that explains our survey",
+      "by": [
+        "s2"
+      ],
+      "kind": "feature",
+      "check": {
+        "type": "element_present",
+        "target": "a[data-link='method']"
+      }
+    },
+    {
+      "id": "m6",
+      "text": "A short form on the home page itself, so nobody has to go looking for a contact page",
+      "by": [
+        "s3"
+      ],
+      "kind": "feature",
+      "check": {
+        "type": "element_present",
+        "target": "form[data-form='contact']"
+      }
+    },
+    {
+      "id": "m7",
+      "text": "Our phone number where a visitor never has to look for it",
+      "by": [
+        "s1"
+      ],
+      "kind": "content",
+      "scope": "every_page",
+      "check": {
+        "type": "text_present",
+        "target": "113 496 0123"
       }
     }
   ],
@@ -663,14 +745,14 @@
     },
     {
       "id": "n2",
-      "text": "No carousels, sliders or pop-ups",
+      "text": "No carousel",
       "by": [
         "s3"
       ],
       "kind": "feature",
       "check": {
         "type": "element_absent",
-        "target": ".carousel, .slider, dialog[open]"
+        "target": "[data-carousel]"
       }
     },
     {
@@ -681,7 +763,8 @@
       ],
       "kind": "style",
       "check": {
-        "type": "human_review"
+        "type": "human_review",
+        "target": "every photograph"
       }
     },
     {
@@ -694,6 +777,19 @@
       "check": {
         "type": "text_absent",
         "target": "solutions"
+      }
+    },
+    {
+      "id": "n5",
+      "text": "Never a bare figure: each one says, right beside it, which survey, article or page backs it",
+      "by": [
+        "s2"
+      ],
+      "kind": "content",
+      "non_negotiable": true,
+      "check": {
+        "type": "element_absent",
+        "target": "[data-stat]:not(:has(a, [data-source]))"
       }
     }
   ],
@@ -718,6 +814,11 @@
       {
         "type": "about",
         "title": "About"
+      },
+      {
+        "type": "case_study",
+        "title": "Case studies",
+        "note": "Two to begin with."
       },
       {
         "type": "articles_index",
@@ -759,6 +860,10 @@
         "type": "results"
       },
       {
+        "type": "case_studies",
+        "note": "Use the clients' own meter readings, and send the reader on to the whole story."
+      },
+      {
         "type": "insights"
       },
       {
@@ -767,12 +872,18 @@
       {
         "type": "cta_band",
         "required": true
+      },
+      {
+        "type": "contact_form",
+        "required": true,
+        "note": "People can send a message without leaving the page."
       }
     ],
     "key_messages": [
       "We are independent: we sell no equipment and take no commission.",
       "You get a ranked list of what to fix, with costs and payback.",
-      "The cheapest savings usually come from controls, not from new kit."
+      "The cheapest savings usually come from controls, not from new kit.",
+      "Over 400 buildings surveyed since 2012."
     ],
     "vocabulary": {
       "use": [
@@ -783,7 +894,8 @@
       "avoid": [
         "solutions",
         "leverage",
-        "world-class"
+        "world-class",
+        "writing the firm's name any way but Larkfield (never Lark Field, never Larkfields)"
       ]
     },
     "assets": {
@@ -868,6 +980,48 @@
         "settled_by": "s1",
         "settled_at": "2026-12-01"
       }
+    },
+    {
+      "id": "c3",
+      "field": "/proof/4/may_show",
+      "kind": "fact",
+      "impact": "low",
+      "positions": [
+        {
+          "by": [
+            "s3"
+          ],
+          "value": "yes",
+          "strength": "mild",
+          "reason": "The business park is our best-known client."
+        },
+        {
+          "by": [
+            "s1"
+          ],
+          "value": "no",
+          "strength": "strong",
+          "reason": "Their contract says we may not name them."
+        }
+      ],
+      "recommendation": {
+        "value": "no",
+        "why": "A contract is not a matter of taste.",
+        "basis": "rule"
+      },
+      "resolution": {
+        "state": "settled",
+        "method": "rule",
+        "value": "no",
+        "settled_by": "rule",
+        "settled_at": "2026-12-01",
+        "rule": {
+          "what": "The survey contract with the client, clause 9: the client is not named without written leave.",
+          "stated_by": "s1",
+          "confirmed_by": "s1",
+          "confirmed_at": "2026-12-01"
+        }
+      }
     }
   ],
   "directions": [
@@ -889,10 +1043,12 @@
         "problem",
         "offers",
         "method",
+        "case_studies",
         "results",
         "insights",
         "faq",
-        "cta_band"
+        "cta_band",
+        "contact_form"
       ],
       "carries": [
         {
@@ -943,6 +1099,7 @@
         "problem",
         "method",
         "team",
+        "case_studies",
         "results",
         "insights",
         "cta_band",
@@ -1001,9 +1158,11 @@
         "insights",
         "offers",
         "method",
+        "case_studies",
         "results",
         "faq",
-        "cta_band"
+        "cta_band",
+        "contact_form"
       ],
       "takes_from": [
         {

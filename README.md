@@ -13,7 +13,7 @@ npm install          # four small libraries, see "Dependencies"
 npm run build        # sites/sample  ->  dist/sample
 npm run serve        # http://127.0.0.1:8080, with the lead form working against a store kept in memory
 npm run check        # build, serve, score in Chromium, print tables, exit 1 on any miss. Asks no host but this machine
-npm test             # 260 tests: the core, the lead form's function, the lead store, a published site's form, and the check itself.
+npm test             # 292 tests: the core, the lead form's function, the lead store, a published site's form, and the check itself.
                      # The end-to-end ones need Cloudflare's local runtime first: see "The lead form"
 ```
 
@@ -27,11 +27,12 @@ Any site folder works in place of the sample:
 
 ```
 node bin/build.js <site folder> [--out <folder>] [--direction <id>] [--draft]
-node bin/check.js <site folder> [--out <folder>] [--direction <id>] [--reference <url>] [--lighthouse]
+node bin/check.js <site folder> [--out <folder>] [--direction <id>] [--draft] [--reference <url>] [--lighthouse]
+node bin/format-lock.js [--write | --compare <folder>]
 ```
 
 - `--direction` builds one of the brief's design directions. Without it the build takes the one the brief's approval names.
-- `--draft` builds from a brief that is not yet ready, shows proof marked "confirm first" with a visible mark, and keeps every page out of search engines.
+- `--draft` (or `"draft": true` in `site.json`) builds a draft: see "A draft build".
 - `--reference` is the one option that reaches outside this machine. It loads one live page, once, scores it with the same scorer and prints it beside the built site: `node bin/check.js sites/sample --reference https://<a live site>/`. It is off unless you type it; no script in `package.json` passes it, and a test keeps it so. If the network refuses the page, the check says so and goes on.
 - `--lighthouse` adds a Lighthouse run of the home page. Lighthouse is not a dependency: install it for one run with `npm install --no-save lighthouse`. It does run with the Chromium that Playwright installs (tried with Lighthouse 13.7.0).
 
@@ -47,10 +48,10 @@ One folder for each site. The sample is `sites/sample`; a second, smaller one is
 
 | File | What it holds |
 |---|---|
-| `brief.json` | The merged brief, in the intake format (`core/schema/brief.schema.json`, copied unchanged from the intake design). Company, offers, proof, taste settings, must-haves and must-nots, home sections, design directions. |
+| `brief.json` | The merged brief, exactly as the intake's interview writes it (`core/schema/brief.schema.json`; see "One format, in one place"). Company, offers, proof, taste settings, must-haves and must-nots, home sections, design directions. It holds only what the client's people say. |
 | `site.json` | What a build needs and the intake brief has no place for: the site's address, navigation, people, the form's address, topics, lead offers, tracking tags, legal pages, icons, redirects (`core/schema/site.schema.json`). |
-| `content/home.md` | The home page's words, one block for each home section. |
-| `content/pages/*.md` | Service, about, contact, landing, legal and thank-you pages. Front matter names the template and the address. |
+| `content/home.md` | The home page's words, one block for each home section, and under `directions` the words that differ in one design direction. |
+| `content/pages/**/*.md` | Service, about, contact, landing, legal and thank-you pages, a plain page (`page`), a case study (`case_study`) and the page that lists them (`case_studies`). Front matter names the template and the address. |
 | `content/articles/*.md` | Articles. Front matter: title, description, date, updated, topics, author. The type of every field a template reads is in `core/schema/content.schema.json`. |
 | `assets/` | Logo, icons, social images, pictures. `npm run assets` draws the icons and social images. |
 
@@ -61,6 +62,22 @@ It also stops on a field that should be text and is not. YAML reads `- Controls 
 A site is built only from plain files in its own folder. A shortcut (symbolic link) anywhere under it stops the build, wherever it points, and so does a pipe, a device or a file with a second name somewhere else on the machine (a hard link). The image script reads and writes by the same rule.
 
 Content, the brief and the site settings are treated as untrusted: Markdown's raw HTML is escaped, every value in a template is escaped, design tokens are checked before they reach the stylesheet, and every finished page is scanned for addresses, scripts and elements that a page built here never holds.
+
+## What a brief's lines do on a page
+
+**One format, in one place.** Three files state the format: `core/schema/brief.schema.json` (what a brief may hold), `taste-tokens.json` (what each look setting means) and `marks.json` (the marks a rule's test may look for). The intake keeps the same three files beside its receiving check. `core/schema/format.lock.json` holds the digest of each. A test here fails when a file no longer matches the lock, and the intake's receiving check fails by name when its copy does not. After a change made on purpose: `node bin/format-lock.js --write`, then copy the three files and the lock to the intake's folder (`--compare <folder>` says whether they agree). One test compares the two copies byte for byte; it runs when `INTAKE_FORMAT_DIR` names the intake's folder, and is listed as skipped otherwise.
+
+**Proof and figures.** Every number a page shows is a figure (`data-stat`) and names where it comes from (`data-source`): a link, or plain words when there is no public page. A figure of the copy either names a line of the brief's proof (`proof: p3`; the brief then decides whether it may be shown, and gives the source) or carries its own `source` (`label`, and `href` when there is a page). A figure with neither is built and named in a note. Proof marked `confirm_first` is left out of a build to publish and shown marked "to confirm" in a draft; proof marked `no` is never shown. A proof line's `note` is the interviewer's remark to the team and is never printed. A quotation is written as the intake writes it, the words in quotation marks and then who said them; `quote: p4` under any home section places it there.
+
+**Company facts.** The brief's `legal_name` and `since` are what the client's people said, remarks included ("to be confirmed with the accountant"). A remark is never printed. The confirmed values go in `site.json` (`organization.legal_name`, `organization.founding_date`), beside the site's address, navigation, people and form address.
+
+**Rules.** A must-have or must-not carries a test. Where it must hold is read from the optional line `scope` first (`every_page`, `home_page`, `any_page`), and from the rule's own words when the line is absent. "On every page", "on all our pages", "everywhere" and "site-wide" mean every page, also after a "no" or "not" that belongs to the thing and not to the place ("say that we sell no equipment on every page"). Words that name some pages only are never passed on a guess: such a rule fails when the thing is nowhere, passes when it is on every page, and otherwise goes to a person. A test that looks for a `data-` mark must name one from `marks.json`: `data-section`, `data-part`, `data-action` (primary, secondary), `data-link` (home, about, contact, articles, or the name a content file gives itself with `mark: method`), `data-form` (contact, newsletter, download), `data-stat`, `data-source`, `data-draft`. A test that names any other mark would test nothing, so the rule goes to a person and the build says why.
+
+**A draft build.** `--draft`, or `"draft": true` in `site.json`, marks the whole build: every page opens with a visible strip (`data-draft`; its words are `draft_notice` in `site.json`, or the core's own), every page carries `noindex`, `robots.txt` shuts every crawler out, and `llms.txt` opens by saying it is a draft and marks a key message that holds an unconfirmed number "(to confirm)". In a build to publish such a key message is left out of `llms.txt`, with a note. `node bin/check.js <site> --draft` checks all of this, and a check without `--draft` fails if any page shows the strip.
+
+**Case studies.** A content file with `template: case_study` is a page for one case: `proof: p8` ties it to the brief's proof line (so an unconfirmed case is built only in a draft), `facts` and `results` are its figures, `source` names where they come from. `template: case_studies` lists them. The home section `case_studies` shows the copy's own items, else the case study pages, else the brief's case-study proof lines.
+
+**Words for one direction.** Three directions are one site's content, not three sites. `content/home.md` holds the words once; under `directions: { d2: { sections: { hero: { heading: ... } } } }` it holds what differs in one direction, field by field. A direction the brief does not have is refused by name.
 
 ## How the core is laid out
 
@@ -154,7 +171,9 @@ npm test
 - for the site: sitemap and RSS parsed by the browser, the JSON feed, robots, llms.txt listing every page, every sitemap address answering, no broken internal link or anchor, the security header with each rule once, social images, each article's own social image, feeds that list every article and hold no program's word, full addresses in the JSON feed;
 - that at least one page carries the lead form, then the form from a real page to the store, with scripts off, with the trap filled, from another site, with a bad address, and a search of every served file for a key;
 - the consent gate as a visitor in Europe, one outside it (who is told that counting is on when the panel is reopened), and one who sends Global Privacy Control;
-- the brief's own must-haves and must-nots. A rule whose words say "on every page" (or each page, all pages, everywhere, site-wide) must hold on every page; any other "must have" must hold on at least one. The brief format has no field for this, so it is read from the rule's words.
+- the brief's own must-haves and must-nots, each where it must hold (the rule's `scope` line, else its words; see "Rules" above). A rule that only a person can check, or whose test names a mark no page carries, is listed as such with the reason and is never counted as passed;
+- in a draft, the draft strip, `noindex` and the closed `robots.txt` on every page; in a build to publish, that no page shows the strip;
+- the count of pages that have a social image of their own, from the build's record.
 
 Two of its answers come from the check's own stand-in server and say nothing about a real host: the redirect to a trailing slash, and the 404 for an unknown address. The report marks them.
 
@@ -181,7 +200,7 @@ The intake design decided that directions differ in structure, not one layout in
 - the order of home sections taken from the direction;
 - a building block for each of the sixteen home section types the brief format names;
 - the brief's rule that two directions must differ on enough main settings, checked at build;
-- the sample's three directions, which build to three different first screens and all pass the check.
+- the sample's three directions, which build to three different first screens, each with a headline of its own, and all pass the check.
 
 What the full template set would still take:
 

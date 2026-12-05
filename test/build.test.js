@@ -86,7 +86,7 @@ test('content mistakes stop the build with the file and the reason', async () =>
 test('proof the client has not cleared is never shown; "confirm first" shows only in a draft, marked', async () => {
   const b = await built(sample);
   const hidden = b.manifest.proof_withheld.map((p) => p.id);
-  assert.deepEqual(hidden, ['p5']);
+  assert.deepEqual(hidden, ['p5', 'p7', 'p9'], 'p5 may not be shown; p7 and p9 wait to be confirmed');
   const all = b.manifest.pages.map((p) => read(b, p.file)).join('\n');
   assert.ok(!all.includes('Calder Mills'), 'withheld proof is on a page');
 
@@ -103,7 +103,7 @@ test('proof the client has not cleared is never shown; "confirm first" shows onl
 
 test('a word a must-not rule forbids stops the build; a word the brief only asks to avoid is a note', async () => {
   const dir = copyOf(sample, (edit) => edit('content/pages/about.md', (t) => `${t}\nWe offer energy solutions.\n`));
-  await assert.rejects(buildSite({ siteDir: dir, outDir: tmp('x'), quiet: true }), /\(n4\) does not hold: "solutions" is on 1 of 22 pages; must be on none/);
+  await assert.rejects(buildSite({ siteDir: dir, outDir: tmp('x'), quiet: true }), /\(n4\) does not hold: "solutions" is on 1 of \d+ pages; must be on none/);
   const avoid = copyOf(minimal, (edit) => {
     edit('brief.json', (b) => { b.content.vocabulary = { ...(b.content.vocabulary || {}), avoid: ['synergy'] }; });
     edit('content/pages/about.md', (t) => `${t}\nWe believe in synergy.\n`);
