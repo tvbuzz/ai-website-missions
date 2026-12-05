@@ -102,8 +102,11 @@ export function salesPage(ctx) {
       <a class="button" href="/sign-up?tier=${id}">Choose ${t.name}</a>
     </li>`;
   });
+  // Each plan's latest day is its own days for changes, read from the same place as the
+  // line "Changes on screen for N days" above and as what Stripe is asked for.
+  const windows = s.tier_order.map((id) => `${s.tiers[id].name} ${s.tiers[id].days_for_changes}`).join(', ');
   const starts = s.subscription.starts === 'when_site_goes_live'
-    ? html`The monthly fee starts the day your site goes live, or ${s.subscription.latest_days} days after you sign up if it is not live by then.`
+    ? html`The monthly fee starts the day your site goes live. If it is not live when your plan's days for changes are over, the fee starts then: ${windows} days after you sign up.`
     : html`The monthly fee starts when you sign up.`;
   return layout(ctx, { title: 'Plans and prices' }, html`
 <h1>A website your people agree on before it is built.</h1>
@@ -133,7 +136,7 @@ function summary(ctx, quote) {
   return html`<div class="sum">
 <table>${rows}</table>
 <table>${later}</table>
-${quote.recurring_waits ? html`<p class="note">If your site is not live ${quote.latest_days} days after you sign up, the ${quote.billing === 'yearly' ? 'yearly' : 'monthly'} fee starts on that day.</p>` : ''}
+${quote.recurring_waits ? html`<p class="note">If your site is not live ${quote.latest_days} days after you sign up, when this plan's days for changes are over, the ${quote.billing === 'yearly' ? 'yearly' : 'monthly'} fee starts on that day.</p>` : ''}
 ${quote.setup_later_cents > 0 ? html`<p class="note">The rest of the setup fee, ${money(quote.setup_later_cents)}, is due when you approve a design.</p>` : ''}
 ${s.stripe_collects_tax ? html`<p class="note">Tax, where it applies, is added on the payment page.</p>` : ''}
 </div>`;
@@ -193,11 +196,19 @@ ${action ? html`<p><a class="button" href="${action.href}">${action.label}</a></
   };
 }
 
-export function backPage(ctx, { signup, canResume }) {
+// The page behind "Back, without paying" on Stripe's payment page. `known` says what we
+// could find out: 'open' (Stripe says the page is open and unpaid), 'closed' (it ran out
+// or was replaced, unpaid), or 'unknown' (no such sign-up here, or Stripe could not be
+// asked). "Nothing was charged" is said only where we know it.
+export function backPage(ctx, { signup, canResume, known = 'unknown' }) {
   const again = `/sign-up?tier=${encodeURIComponent(signup?.tier || ctx.settings.usual_tier)}&billing=${encodeURIComponent(signup?.billing || 'monthly')}&yomli_experts=${encodeURIComponent(signup?.yomli_experts ?? '')}`;
-  return layout(ctx, { title: 'Nothing was charged', narrow: true }, html`
-<h1>Nothing was charged</h1>
-<p>You left the payment page before paying. No account was made, and no money has moved.</p>
+  const sure = known === 'open' || known === 'closed';
+  const title = sure ? 'Nothing was charged' : 'You left the payment page';
+  return layout(ctx, { title, narrow: true }, html`
+<h1>${title}</h1>
+${sure
+    ? html`<p>You left the payment page before paying. No account was made, and no money has moved.</p>`
+    : html`<p>We could not look this payment up just now. If you left the payment page before paying, nothing was charged. If you did pay, your sign-in link arrives by mail, and you do not need to pay again.</p>`}
 ${canResume ? html`<form method="post" action="/sign-up/resume">
   <input type="hidden" name="signup" value="${signup.id}">
   <p><button type="submit">Back to the payment page</button></p>
@@ -322,5 +333,18 @@ export function outboxPage(ctx, mails) {
 ${mails.length === 0 ? html`<p>No mail yet.</p>` : mails.map((mail) => html`<article class="sum">
   <p><strong>To:</strong> ${mail.to_address}<br><strong>Subject:</strong> ${mail.subject}</p>
   ${mail.body.split('\n').map((line) => (/^https?:\/\/\S+$/.test(line) ? html`<p><a href="${line}">${line}</a></p>` : line ? html`<p>${line}</p>` : ''))}
+</article>`)}`);
+}
+
+// What waits for a person, for one's own machine. The same list is what `needsAPerson`
+// hands to whoever builds the owner's own view of it.
+export function attentionPage(ctx, notes) {
+  return layout(ctx, { title: 'Waiting for a person', narrow: true }, html`
+<h1>Waiting for a person</h1>
+<p class="gap">A tool for one's own machine. Each line is something the module would not decide alone: money that fits no account, a second payment, money that went back.</p>
+${notes.length === 0 ? html`<p>Nothing is waiting.</p>` : notes.map((note) => html`<article class="sum">
+  <p><strong>${note.what}</strong></p>
+  <p class="note">${note.kind} · ${note.ref} · ${day(note.created_at)}</p>
+  <p class="note">${note.detail}</p>
 </article>`)}`);
 }

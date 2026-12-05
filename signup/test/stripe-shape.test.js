@@ -37,7 +37,7 @@ test('nested fields are written the way Stripe reads them, and read back the sam
   const text = formEncode(params);
   assert.match(decodeURIComponent(text), /line_items\[0\]\[price_data\]\[unit_amount\]=590000/);
   assert.match(decodeURIComponent(text), /line_items\[1\]\[price_data\]\[recurring\]\[interval\]=month/);
-  assert.match(decodeURIComponent(text), /subscription_data\[trial_period_days\]=30/);
+  assert.match(decodeURIComponent(text), /subscription_data\[trial_period_days\]=45/);
   const back = parseForm(text);
   assert.equal(back.line_items.length, 3);
   assert.equal(back.line_items[2].quantity, '1');
@@ -138,6 +138,13 @@ test('Stripe\'s own mock accepts the form of every request we make', { skip: moc
   for (const field of ['status', 'attempt_count', 'next_payment_attempt', 'amount_due']) assert.ok(field in invoice, `invoice.${field}`);
   const session = await client.getCheckoutSession('cs_shape');
   for (const field of ['status', 'payment_status', 'customer', 'subscription', 'customer_details', 'amount_total', 'client_reference_id', 'metadata', 'livemode', 'expires_at', 'url']) assert.ok(field in session, `session.${field}`);
+  // Money that goes back: the charge and the dispute are read again from Stripe.
+  const charge = await client.getCharge('ch_shape');
+  assert.equal(charge.object, 'charge');
+  for (const field of ['id', 'customer', 'amount', 'amount_refunded', 'refunded', 'livemode']) assert.ok(field in charge, `charge.${field}`);
+  const dispute = await client.getDispute('dp_shape');
+  assert.equal(dispute.object, 'dispute');
+  for (const field of ['id', 'charge', 'amount', 'status', 'reason']) assert.ok(field in dispute, `dispute.${field}`);
 });
 
 test('where the mock is missing, the test above says so rather than passing', () => {

@@ -75,10 +75,10 @@ export async function startWorld({ env = {}, withStandIn = true } = {}) {
     }),
     // Empties every table and the stand-in's memory of what was sent, between tests.
     async reset() {
-      for (const table of ['sessions', 'signin_links', 'sites', 'signups', 'accounts', 'stripe_events', 'outbox', 'attention']) await db.prepare(`DELETE FROM ${table}`).run();
+      for (const table of ['sessions', 'signin_links', 'sites', 'signups', 'accounts', 'stripe_events', 'outbox', 'attention', 'pages_to_close', 'form_sends']) await db.prepare(`DELETE FROM ${table}`).run();
       standIn.reset();
     },
-    browser: () => browser(world),
+    browser: (options) => browser(world, options),
     async tick() { const worker = await mf.getWorker(); return worker.scheduled({ cron: '*/5 * * * *' }); },
     async stop() { await mf.dispose(); if (withStandIn) await standIn.stop(); },
   };
@@ -86,13 +86,19 @@ export async function startWorld({ env = {}, withStandIn = true } = {}) {
 }
 
 // A browser without a screen: it keeps cookies, follows nothing by itself, and sends
-// what a browser sends with a form.
-export function browser(world) {
+// what a browser sends with a form. Each one comes from a network address of its own,
+// made up from the range kept for examples (203.0.113.0/24 and a second number), as
+// Cloudflare would report it: forms are counted for each address.
+let browsers = 0;
+export function browser(world, { address = null } = {}) {
   const jar = new Map();
+  browsers += 1;
+  const from = address || `203.0.113.${browsers % 250 + 1}:${process.pid}:${browsers}`;
   const send = async (method, address, form) => {
     const url = address.startsWith('http') ? address : `${world.origin}${address}`;
     const target = new URL(url);
     const headers = {};
+    if (target.origin === world.origin) headers['cf-connecting-ip'] = from;
     if (target.origin === world.origin && jar.size) headers.cookie = [...jar].map(([k, v]) => `${k}=${v}`).join('; ');
     let body;
     if (form) {
@@ -112,7 +118,7 @@ export function browser(world) {
     return { status: res.status, location: res.headers.get('location'), headers: res.headers, text: await res.text() };
   };
   return {
-    jar,
+    jar, address: from,
     get: (address) => send('GET', address),
     post: (address, form = {}) => send('POST', address, form),
     // Fills in the sign-up form as a browser does: it opens the form for the chosen plan,

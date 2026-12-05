@@ -63,6 +63,7 @@ Sign-up and payment, on this machine only.
 
   The sales page        ${local.origin}/
   The stand-in mailbox  ${local.origin}/dev/outbox   (the sign-in link arrives here)
+  Waiting for a person  ${local.origin}/dev/attention   (a second payment, a refund, a dispute)
   The stand-in Stripe   ${local.stripeOrigin}   (no card is asked for, no money moves)
 
 Stop with Ctrl-C. Everything is forgotten then.

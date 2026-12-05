@@ -13,8 +13,9 @@
   ],
 
   // The timer: every five minutes it settles a payment whose event never came, sends a
-  // welcome mail that could not be sent and starts the fee of a live site whose go-live
-  // call failed. Once a day it reads each subscription again.
+  // welcome mail that could not be sent, starts the fee of a live site whose go-live
+  // call failed, closes a payment page that could not be closed in time, and says in the
+  // log how many things wait for a person. Once a day it reads each subscription again.
   "triggers": { "crons": ["*/5 * * * *"] },
 
   "vars": {
@@ -22,10 +23,15 @@
     // refused until the settings file holds the terms and privacy pages and a real mailer
     // is built. "stand-in" is for one's own machine only.
     "STRIPE_MODE": "sandbox",
-    // The public address of this service, with no slash at the end.
+    // The public address of this service, with no slash at the end. Needed in every
+    // mode: sign-in links and the addresses Stripe sends a client back to are made from
+    // it alone. Without it the module takes no sign-up and writes no sign-in link.
     "PUBLIC_ORIGIN": "https://<where this is served>"
     // MAILER: only "stand-in" exists, which sends nothing and keeps the mail in the
     // database. A trial can run on it if a person reads the link out of the `outbox` table.
+    // ATTENTION_MAIL_TO: optional. The address of whoever looks after the money. Each new
+    // thing that waits for a person (a second payment, a refund, a dispute, a fee that
+    // could not be started) is mailed there once. Of use only with a real mailer.
   }
 
   // Secrets are set with `wrangler secret put`, never written in a file:

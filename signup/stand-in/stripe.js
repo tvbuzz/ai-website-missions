@@ -16,6 +16,8 @@
 //     unknown field
 //   - the signature header, with a `v0` entry and an unknown entry beside `v1`, as in
 //     Stripe's own example
+//   - the fields of a Charge and a Dispute that this module reads when money goes back
+//     (customer, amount, amount_refunded, refunded; charge, amount, status, reason)
 //
 // What it cannot show is listed in the README under "What the stand-in cannot show".
 import http from 'node:http';
@@ -68,6 +70,8 @@ export function createStandIn({ webhookUrl = null, webhookSecret, clock = () => 
   const subscriptions = new Map();
   const invoices = new Map();
   const customers = new Map();
+  const charges = new Map();
+  const disputes = new Map();
   const portals = new Map();
   const idempotency = new Map();
   const state = {
@@ -86,7 +90,8 @@ export function createStandIn({ webhookUrl = null, webhookSecret, clock = () => 
 
   function sessionView(s) {
     return {
-      id: s.id, object: 'checkout.session', mode: 'subscription', livemode: false, ui_mode: 'hosted_page',
+      // `livemode` is false unless a test says this page stands on the real-money side.
+      id: s.id, object: 'checkout.session', mode: 'subscription', livemode: s.livemode === true, ui_mode: 'hosted_page',
       status: s.status, payment_status: s.payment_status,
       amount_total: s.amount_total, currency: s.currency,
       client_reference_id: s.client_reference_id, metadata: s.metadata,
@@ -122,6 +127,18 @@ export function createStandIn({ webhookUrl = null, webhookSecret, clock = () => 
       parent: { type: 'subscription_details', quote_details: null, subscription_details: { subscription: inv.subscription, metadata: {} } },
       created: inv.created,
     };
+  }
+
+  function chargeView(ch) {
+    return {
+      id: ch.id, object: 'charge', livemode: false, status: 'succeeded', paid: true, customer: ch.customer,
+      amount: ch.amount, amount_refunded: ch.amount_refunded, refunded: ch.amount_refunded >= ch.amount, disputed: ch.disputed,
+      currency: ch.currency, created: ch.created,
+    };
+  }
+
+  function disputeView(d) {
+    return { id: d.id, object: 'dispute', livemode: false, charge: d.charge, amount: d.amount, currency: d.currency, reason: d.reason, status: d.status, created: d.created };
   }
 
   // ---- events ----
@@ -166,6 +183,15 @@ export function createStandIn({ webhookUrl = null, webhookSecret, clock = () => 
     return inv;
   }
 
+  // The money that a paid invoice took, as Stripe's Charge. Only made when money moved.
+  function makeCharge(inv) {
+    if (!(inv.amount_due > 0)) return null;
+    const ch = { id: rid('ch'), customer: inv.customer, invoice: inv.id, amount: inv.amount_due, amount_refunded: 0, disputed: false, currency: inv.currency, created: clock() };
+    charges.set(ch.id, ch);
+    inv.charge = ch.id;
+    return ch;
+  }
+
   const recurringTotal = (sub) => sub.items.reduce((sum, item) => sum + item.unit_amount * item.quantity, 0);
   const periodLength = (sub) => (sub.interval === 'year' ? 365 : 30) * 86400;
 
@@ -195,7 +221,7 @@ export function createStandIn({ webhookUrl = null, webhookSecret, clock = () => 
     subscriptions.set(sub.id, sub);
     const settled = paysBy === 'card';
     const inv = makeInvoice(sub, oneTime + (trialDays ? 0 : recurringTotal(sub)), 'subscription_create', settled);
-    if (!settled) { inv.attempt_count = 0; inv.next_payment_attempt = null; }
+    if (!settled) { inv.attempt_count = 0; inv.next_payment_attempt = null; } else makeCharge(inv);
     Object.assign(s, { status: 'complete', payment_status: settled ? 'paid' : 'unpaid', customer: customer.id, subscription: sub.id, invoice: inv.id });
     await emit('customer.subscription.created', subscriptionView(sub));
     if (settled) await emit('invoice.paid', invoiceView(inv));
@@ -208,7 +234,7 @@ export function createStandIn({ webhookUrl = null, webhookSecret, clock = () => 
     const s = sessions.get(sessionId);
     const inv = invoices.get(s.invoice);
     if (arrived) {
-      inv.status = 'paid'; inv.attempt_count = 1; s.payment_status = 'paid';
+      inv.status = 'paid'; inv.attempt_count = 1; s.payment_status = 'paid'; makeCharge(inv);
       await emit('invoice.paid', invoiceView(inv));
       await emit('checkout.session.async_payment_succeeded', sessionView(s));
     } else {
@@ -224,6 +250,35 @@ export function createStandIn({ webhookUrl = null, webhookSecret, clock = () => 
     s.status = 'expired';
     await emit('checkout.session.expired', sessionView(s));
     return s;
+  }
+
+  // Money goes back. Someone on our side refunds the payment of a page, in part or in
+  // full, from Stripe's dashboard; or the client's bank disputes it.
+  function chargeOf(sessionId) {
+    const s = sessions.get(sessionId);
+    const ch = s && charges.get(invoices.get(s.invoice)?.charge);
+    if (!ch) throw new Error('stand-in: this payment page took no money');
+    return ch;
+  }
+  async function refund(sessionId, { amount = null } = {}) {
+    const ch = chargeOf(sessionId);
+    ch.amount_refunded = Math.min(ch.amount, ch.amount_refunded + (amount ?? ch.amount - ch.amount_refunded));
+    await emit('charge.refunded', chargeView(ch));
+    return chargeView(ch);
+  }
+  async function dispute(sessionId, { reason = 'fraudulent', amount = null } = {}) {
+    const ch = chargeOf(sessionId);
+    ch.disputed = true;
+    const d = { id: rid('dp'), charge: ch.id, amount: amount ?? ch.amount, currency: ch.currency, reason, status: 'needs_response', created: clock() };
+    disputes.set(d.id, d);
+    await emit('charge.dispute.created', disputeView(d));
+    return disputeView(d);
+  }
+  async function closeDispute(disputeId, status = 'lost') {
+    const d = disputes.get(disputeId);
+    d.status = status;
+    await emit('charge.dispute.closed', disputeView(d));
+    return disputeView(d);
   }
 
   // A period ends: Stripe makes the next invoice and tries the card.
@@ -349,6 +404,16 @@ export function createStandIn({ webhookUrl = null, webhookSecret, clock = () => 
       if (!inv) throw new Refused(404, `No such invoice: '${m[1]}'`, 'invalid_request_error', 'resource_missing');
       return invoiceView(inv);
     }
+    if ((m = /^\/v1\/charges\/([A-Za-z0-9_]+)$/.exec(path)) && method === 'GET') {
+      const ch = charges.get(m[1]);
+      if (!ch) throw new Refused(404, `No such charge: '${m[1]}'`, 'invalid_request_error', 'resource_missing');
+      return chargeView(ch);
+    }
+    if ((m = /^\/v1\/disputes\/([A-Za-z0-9_]+)$/.exec(path)) && method === 'GET') {
+      const d = disputes.get(m[1]);
+      if (!d) throw new Refused(404, `No such dispute: '${m[1]}'`, 'invalid_request_error', 'resource_missing');
+      return disputeView(d);
+    }
     if (method === 'POST' && path === '/v1/billing_portal/sessions') {
       for (const key of Object.keys(form)) if (!['customer', 'return_url'].includes(key)) throw new Refused(400, `Received unknown parameter: ${key}`, 'invalid_request_error', 'parameter_unknown');
       if (!customers.has(form.customer)) throw new Refused(400, `No such customer: '${form.customer}'`, 'invalid_request_error', 'resource_missing');
@@ -462,7 +527,7 @@ ${portal.return_url ? `<p><a href="${esc(portal.return_url)}">Back</a></p>` : ''
 
   return {
     state,
-    sessions, subscriptions, invoices, customers,
+    sessions, subscriptions, invoices, customers, charges, disputes,
     async start(port = 0) {
       await new Promise((resolve) => server.listen(port, '127.0.0.1', resolve));
       state.origin = `http://127.0.0.1:${server.address().port}`;
@@ -472,12 +537,12 @@ ${portal.return_url ? `<p><a href="${esc(portal.return_url)}">Back</a></p>` : ''
     setReceiver(address) { state.webhookUrl = address; },
     // Forgets everything, as a new Stripe account would.
     reset() {
-      for (const map of [sessions, subscriptions, invoices, customers, portals, idempotency]) map.clear();
+      for (const map of [sessions, subscriptions, invoices, customers, charges, disputes, portals, idempotency]) map.clear();
       state.hold = false; state.failApi = null; state.failSaved = null;
       state.requests.length = 0; state.events.length = 0; state.deliveries.length = 0;
     },
     // What happens at Stripe, driven by a test or by the pages above.
-    pay, settleBank, expire, renew, retry, retriesEnd, cancel,
+    pay, settleBank, expire, renew, retry, retriesEnd, cancel, refund, dispute, closeDispute,
     cardFails(subId, fails = true) { subscriptions.get(subId).card_fails = fails; },
     // Events by hand.
     makeEvent, deliver,

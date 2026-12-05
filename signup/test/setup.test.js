@@ -2,7 +2,7 @@
 // set-up, real money taken with no terms, tools for one's own machine left on.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { setupProblems, wentLive } from '../src/app.js';
+import { publicOrigin, setupProblems, wentLive } from '../src/app.js';
 import { settings } from '../src/settings.js';
 import { startWorld, MIRA } from './helpers.js';
 
@@ -14,7 +14,7 @@ const SANDBOX_NARROW = shaped('rk', 'test');
 const LIVE = shaped('sk', 'live');
 const LIVE_NARROW = shaped('rk', 'live');
 const db = {};
-const standInEnv = { DB: db, STRIPE_MODE: 'stand-in', STRIPE_SECRET_KEY: 'standin-not-a-key', STRIPE_WEBHOOK_SECRET: 'standin-signing', STRIPE_API_BASE: 'http://127.0.0.1:9', STRIPE_PAGES_ORIGIN: 'http://127.0.0.1:9', MAILER: 'stand-in', DEV_TOOLS: 'on' };
+const standInEnv = { DB: db, STRIPE_MODE: 'stand-in', STRIPE_SECRET_KEY: 'standin-not-a-key', STRIPE_WEBHOOK_SECRET: 'standin-signing', STRIPE_API_BASE: 'http://127.0.0.1:9', STRIPE_PAGES_ORIGIN: 'http://127.0.0.1:9', MAILER: 'stand-in', DEV_TOOLS: 'on', PUBLIC_ORIGIN: 'http://127.0.0.1:8787' };
 const sandboxEnv = { DB: db, STRIPE_MODE: 'sandbox', STRIPE_SECRET_KEY: SANDBOX, STRIPE_WEBHOOK_SECRET: shaped('whsec'), PUBLIC_ORIGIN: 'https://signup.example', MAILER: 'stand-in' };
 const problems = (env, s = settings) => setupProblems(env, s);
 const has = (list, pattern) => list.some((line) => pattern.test(line));
@@ -26,6 +26,18 @@ test('the stand-in set-up is ready, and each missing piece is named', () => {
   assert.ok(has(problems({ ...standInEnv, STRIPE_MODE: 'test' }), /STRIPE_MODE/));
   assert.ok(has(problems({ ...standInEnv, STRIPE_SECRET_KEY: '' }), /STRIPE_SECRET_KEY/));
   assert.ok(has(problems({ ...standInEnv, STRIPE_WEBHOOK_SECRET: '' }), /STRIPE_WEBHOOK_SECRET/));
+});
+
+test('our own address is a setting in every mode, on one\'s own machine too, and is read from nowhere else', () => {
+  for (const missing of [undefined, '', '   ']) assert.ok(has(problems({ ...standInEnv, PUBLIC_ORIGIN: missing }), /PUBLIC_ORIGIN/), JSON.stringify(missing));
+  for (const odd of ['signup.example', 'ftp://signup.example', 'https://signup.example/path', 'https://signup.example?x=1', 'https://user@signup.example', 'javascript:alert(1)', 'https://', 'https://a b.example', 12]) {
+    assert.ok(has(problems({ ...standInEnv, PUBLIC_ORIGIN: odd }), /PUBLIC_ORIGIN/), String(odd));
+    assert.equal(publicOrigin({ PUBLIC_ORIGIN: odd }), '', String(odd));
+  }
+  assert.equal(publicOrigin({ PUBLIC_ORIGIN: 'https://Signup.Example/' }), 'https://signup.example');
+  assert.equal(publicOrigin({ PUBLIC_ORIGIN: ' http://127.0.0.1:8787 ' }), 'http://127.0.0.1:8787');
+  assert.equal(publicOrigin({}), '');
+  assert.equal(publicOrigin(undefined), '');
 });
 
 test('stand-in mode never talks to Stripe and never holds a real key', () => {

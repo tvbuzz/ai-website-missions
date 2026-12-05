@@ -54,7 +54,8 @@ test('a made-up client gets from the sales page to an account, an empty site rec
   assert.equal(account.paid_at_signup_cents, 590000);
   assert.equal(account.setup_still_due_cents, 0);
   assert.equal(account.subscription_status, 'trialing', 'the monthly fee has not started');
-  assert.ok(account.trial_end > account.created_at + 29 * 86400 && account.trial_end <= account.created_at + 30 * 86400 + 60);
+  // Team has 45 days for changes: that is the latest day the fee starts.
+  assert.ok(account.trial_end > account.created_at + 44 * 86400 && account.trial_end <= account.created_at + 45 * 86400 + 60);
   const site = await world.one('SELECT * FROM sites');
   assert.deepEqual([site.account_id, site.state, site.went_live_at], [account.id, 'empty', null]);
   assert.equal((await world.one('SELECT state FROM signups')).state, 'paid');
@@ -116,7 +117,7 @@ test('what Stripe is asked to charge is what the client was shown', async () => 
   assert.equal(asked.mode, 'subscription');
   // Setup $9,900 once; the site at ten months of $799; Yomli at twelve months of $99, five times.
   assert.deepEqual(asked.line_items.map((l) => [l.price_data.unit_amount, l.price_data.recurring?.interval ?? 'once', l.quantity]), [['990000', 'once', '1'], ['799000', 'year', '1'], ['118800', 'year', '5']]);
-  assert.equal(asked.subscription_data.trial_period_days, '30');
+  assert.equal(asked.subscription_data.trial_period_days, '60', 'Firm: the fee starts after its 60 days for changes at the latest');
   assert.equal(asked.customer_email, MIRA);
   const session = world.standIn.view.session(sessionIdFrom(started.location));
   assert.equal(session.amount_total, 990000, 'today: the setup fee and nothing else');

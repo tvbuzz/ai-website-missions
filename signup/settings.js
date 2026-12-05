@@ -31,11 +31,12 @@ export default {
       for_whom: 'An owner-led firm where one person decides.',
       setup_fee: 2900,
       site_monthly: 199,
+      days_for_changes: 30,
       yomli_experts: { fewest: 0, starts_at: 0, most: 1 },
       includes: [
         'One person gives the brief',
         'Three design directions to choose from',
-        'Changes on screen for 30 days before you approve',
+        'Changes on screen for {days_for_changes} days before you approve',
         'Up to 10 pages at launch',
         'One lead funnel',
         'Help by email',
@@ -46,11 +47,12 @@ export default {
       for_whom: 'An established firm where several people have a say.',
       setup_fee: 5900,
       site_monthly: 399,
+      days_for_changes: 45,
       yomli_experts: { fewest: 1, starts_at: 1, most: 4 },
       includes: [
         'Up to four people give the brief, with a summary of where they agree and differ',
         'Four design directions to choose from',
-        'Changes on screen for 45 days before you approve',
+        'Changes on screen for {days_for_changes} days before you approve',
         'Up to 25 pages at launch',
         'Three lead funnels',
         'Priority email, and a review each quarter',
@@ -61,11 +63,12 @@ export default {
       for_whom: 'A firm with several practice leads or product lines.',
       setup_fee: 9900,
       site_monthly: 799,
+      days_for_changes: 60,
       yomli_experts: { fewest: 4, starts_at: 4, most: 8 },
       includes: [
         'Up to eight people give the brief, with the same summary',
         'Five design directions to choose from',
-        'Changes on screen for 60 days before you approve',
+        'Changes on screen for {days_for_changes} days before you approve',
         'Up to 50 pages at launch',
         'Ten lead funnels',
         'A named contact, and a review each month',
@@ -122,16 +125,17 @@ export default {
   // ---------------------------------------------------------------------------------
   // Money rule 2. When does the monthly (or yearly) fee start?
   //   starts = 'when_site_goes_live'   nothing recurring is charged at sign-up. The first
-  //                                    charge is made the day the site goes live, or
-  //                                    `at_the_latest_days_after_sign_up` days after
-  //                                    sign-up if the client stalls, whichever is first.
-  //                                    (Working choice, with 30 days.)
+  //                                    charge is made the day the site goes live, or at
+  //                                    the end of the tier's own days for changes
+  //                                    (`days_for_changes` of the tier, above) if the
+  //                                    site is not live by then, whichever is first.
+  //                                    (Working choice.)
   //   starts = 'at_sign_up'            the first month is charged with the setup fee.
-  // Stripe allows from 2 to 730 days here.
+  // The latest day is not written here: it is each tier's `days_for_changes`, so that
+  // what the sales page promises and what Stripe is asked for are one number.
   // ---------------------------------------------------------------------------------
   subscription: {
     starts: 'when_site_goes_live',
-    at_the_latest_days_after_sign_up: 30,
   },
 
   // ---------------------------------------------------------------------------------
@@ -161,6 +165,17 @@ export default {
     links_at_most: 3,
     // How long a browser stays signed in.
     stays_signed_in_days: 14,
+  },
+
+  // ---------------------------------------------------------------------------------
+  // How often one visitor may send a form (sign-up, sign-in, the billing button). Each
+  // sign-up asks Stripe for a payment page, so a form that can be sent without end is a
+  // way to flood the Stripe account. Counted for each network address; a visitor over
+  // the limit is asked to wait. A limit in front of the Worker can be added on top.
+  // ---------------------------------------------------------------------------------
+  forms: {
+    sends_at_most: 20,
+    within_minutes: 10,
   },
 
   // How long Stripe's payment page stays open for one sign-up. Stripe allows from 30

@@ -26,6 +26,15 @@ function webAddress(value, name) {
   return url.href;
 }
 
+// A line of the settings file with its {words} filled in. An unknown {word} is a slip
+// of the hand, and is refused rather than printed on the sales page.
+function fillIn(line, values, name) {
+  return line.replace(/\{([^{}]*)\}/g, (_, word) => {
+    if (!Object.hasOwn(values, word)) throw new SettingsError(`settings: ${name} has {${word}}, which is not a value this file knows`);
+    return String(values[word]);
+  });
+}
+
 // Checks a settings object and returns it in the form the rest of the module uses.
 export function checkSettings(s) {
   if (!s || typeof s !== 'object') throw new SettingsError('settings: the file must export one object');
@@ -42,6 +51,10 @@ export function checkSettings(s) {
     const fewest = whole(experts.fewest, `tiers.${id}.yomli_experts.fewest`, { max: 99 });
     const most = whole(experts.most, `tiers.${id}.yomli_experts.most`, { min: fewest, max: 99 });
     const startsAt = whole(experts.starts_at, `tiers.${id}.yomli_experts.starts_at`, { min: fewest, max: most });
+    // The tier's days for changes are also the latest day on which the recurring fee
+    // starts. Stripe: a trial given as a point in time "has to be at least 48 hours in
+    // the future", and "the maximum free trial length is 2 years (730 days)".
+    const daysForChanges = whole(t.days_for_changes, `tiers.${id}.days_for_changes`, { min: 2, max: 730 });
     tiers[id] = {
       id,
       name: t.name.trim(),
@@ -49,7 +62,8 @@ export function checkSettings(s) {
       setup_fee_cents: whole(t.setup_fee, `tiers.${id}.setup_fee`, { min: 1, max: 999999 }) * 100,
       site_monthly_cents: whole(t.site_monthly, `tiers.${id}.site_monthly`, { min: 1, max: 999999 }) * 100,
       yomli_experts: { fewest, starts_at: startsAt, most },
-      includes: Array.isArray(t.includes) ? t.includes.map(String) : [],
+      days_for_changes: daysForChanges,
+      includes: (Array.isArray(t.includes) ? t.includes : []).map((line) => fillIn(String(line), { days_for_changes: daysForChanges }, `tiers.${id}.includes`)),
     };
   }
   if (!tiers[s.usual_tier]) throw new SettingsError('settings: usual_tier must name one of the tiers');
@@ -78,9 +92,12 @@ export function checkSettings(s) {
   if (starts !== 'when_site_goes_live' && starts !== 'at_sign_up') {
     throw new SettingsError('settings: subscription.starts must be "when_site_goes_live" or "at_sign_up"');
   }
-  // Stripe: a trial given as a point in time "has to be at least 48 hours in the future",
-  // and "the maximum free trial length is 2 years (730 days)".
-  const latestDays = whole(s.subscription?.at_the_latest_days_after_sign_up, 'subscription.at_the_latest_days_after_sign_up', { min: 2, max: 730 });
+  // One number for every tier is how the sales page (45 and 60 days of changes) and the
+  // billing (30 days for all) once disagreed. A file that still carries it is refused,
+  // so that nobody sets it and believes it counts.
+  if (s.subscription && 'at_the_latest_days_after_sign_up' in s.subscription) {
+    throw new SettingsError('settings: subscription.at_the_latest_days_after_sign_up is no longer read: the latest day is each tier\'s days_for_changes');
+  }
 
   const fail = s.when_payments_finally_fail || {};
   const policy = {
@@ -99,6 +116,10 @@ export function checkSettings(s) {
   };
   // Stripe: a payment page "can be anywhere from 30 minutes to 24 hours" open.
   const pageSeconds = whole(s.payment_page?.open_for_minutes, 'payment_page.open_for_minutes', { min: 30, max: 24 * 60 }) * 60;
+  const forms = {
+    sends_at_most: whole(s.forms?.sends_at_most, 'forms.sends_at_most', { min: 1, max: 10000 }),
+    within_seconds: whole(s.forms?.within_minutes, 'forms.within_minutes', { min: 1, max: 24 * 60 }) * 60,
+  };
 
   return Object.freeze({
     currency: s.currency,
@@ -110,10 +131,11 @@ export function checkSettings(s) {
     yomli,
     yearly,
     deposit: { on: depositOn, cents: depositCents },
-    subscription: { starts, latest_days: latestDays },
+    subscription: { starts },
     policy,
     sign_in: signIn,
     payment_page_seconds: pageSeconds,
+    forms,
     legal: {
       terms_url: webAddress(s.legal?.terms_url ?? null, 'legal.terms_url'),
       privacy_url: webAddress(s.legal?.privacy_url ?? null, 'legal.privacy_url'),
@@ -165,7 +187,8 @@ export function quoteFor(choice, s = settings) {
       yomli_each_cents: yomliEachCents,
       recurring_cents: recurringCents,
       recurring_waits: recurringWaits,
-      latest_days: s.subscription.latest_days,
+      // The latest day the recurring fee starts: the end of this tier's days for changes.
+      latest_days: tier.days_for_changes,
       due_today_cents: setupNowCents + (recurringWaits ? 0 : recurringCents),
     },
   };

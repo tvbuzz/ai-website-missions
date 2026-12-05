@@ -53,9 +53,9 @@ test('the fee starts the day the site goes live, and only once', async () => {
   assert.ok(page.text.includes('Live.'));
 });
 
-test('a client who stalls: after 30 days Stripe starts the fee by itself, and we follow', async () => {
+test('a client who stalls: when the plan\'s days for changes are over Stripe starts the fee by itself, and we follow', async () => {
   const { b, sub } = await client();
-  await standIn.renew(sub);              // what Stripe does when the 30 days are over
+  await standIn.renew(sub);              // what Stripe does when the days are over
   const a = await account();
   assert.equal(a.subscription_status, 'active');
   assert.equal((await world.one('SELECT state FROM sites')).state, 'empty', 'the site is not live, the fee runs all the same');
@@ -229,7 +229,11 @@ test('Stripe fails when the site is published: the site is live, and the timer s
   assert.equal(invoicesOf(sub).length, 2, 'and the next round starts nothing more');
 });
 
-test('Stripe cannot be reached when the site is published: the timer starts the fee later, under the same key', async () => {
+// Stripe answers "503": an answer, though a failed one. Stripe keeps no result for a call
+// it turned away at the door, but it does keep a failure that came after its work began,
+// and we cannot tell the two apart. So the next try takes a new key. (The case where no
+// answer comes at all, and the key must stay, is in gaps.test.js.)
+test('Stripe answers "unavailable" when the site is published: the timer starts the fee later, under a new key', async () => {
   const { b, sub } = await client();
   standIn.state.failApi = (method) => (method === 'POST' ? 503 : 0);
   await b.post('/dev/site-live');
@@ -238,6 +242,9 @@ test('Stripe cannot be reached when the site is published: the timer starts the 
   await world.tick();
   assert.equal((await account()).subscription_status, 'active');
   assert.equal(invoicesOf(sub).length, 2);
+  const keys = standIn.state.requests.filter((r) => r.method === 'POST' && r.path === `/v1/subscriptions/${sub}`).map((r) => r.idempotencyKey.split(':').pop());
+  assert.deepEqual(keys, ['0', '1'], 'the first try and the timer\'s: two keys');
+  assert.equal((await world.counts()).attention, 0, 'an outage is no reason to call a person');
 });
 
 test('a client who cancelled while the site was built: going live starts no fee, and a person is told', async () => {

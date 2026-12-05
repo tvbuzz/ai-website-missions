@@ -3,17 +3,30 @@ import { settings as fileSettings, quoteFor, standing } from './settings.js';
 import { stripeClient, StripeError, STRIPE_API_BASE } from './stripe.js';
 import { checkSignature } from './signature.js';
 import { checkoutParams } from './checkout.js';
-import { handleEvent, reconcile, settleSession, siteWentLive } from './accounts.js';
+import { closeNote, closePage, handleEvent, openNotes, reconcile, settleSession, siteWentLive } from './accounts.js';
 import { mailerFor } from './mail.js';
-import { linkIsOpen, redeemLink, requestLink, sessionCookie, signedInAccount, signOut } from './signin.js';
+import { canWriteLinks, linkIsOpen, redeemLink, requestLink, sessionCookie, signedInAccount, signOut } from './signin.js';
 import * as pages from './pages.js';
-import { cleanEmail, cleanLine, fromOurOwnPage, newId, nowSeconds, page, plain, readForm, readText, redirect } from './util.js';
+import { cleanEmail, cleanLine, fromOurOwnPage, newId, nowSeconds, page, plain, readForm, readText, redirect, sha256Hex } from './util.js';
 
 const STRIPE_PAGE_ORIGINS = ['https://checkout.stripe.com', 'https://billing.stripe.com'];
 const LIVE_KEY = /^(sk|rk)_live_/;
 const TEST_KEY = /^(sk|rk)_test_/;
 // Anything that looks like a key of Stripe's, wherever it stands in the text.
 const KEY_SHAPE = /(sk|rk|pk)_(live|test)_/i;
+
+// Our own public address: the setting PUBLIC_ORIGIN, and nothing else. It is never read
+// from a request, whose Host header anyone can write: the address goes into the sign-in
+// links we mail, and a link built on a stranger's host would hand them a client's secret.
+// Returns '' unless the setting is a plain http or https address with no path.
+export function publicOrigin(env) {
+  const raw = typeof env?.PUBLIC_ORIGIN === 'string' ? env.PUBLIC_ORIGIN.trim().replace(/\/+$/, '') : '';
+  if (!/^https?:\/\/[^/?#@\s\\]+$/i.test(raw)) return '';
+  try {
+    const { origin } = new URL(raw);
+    return /^https?:\/\/[^/]+$/.test(origin) ? origin : '';
+  } catch { return ''; }
+}
 
 // What stands in the way of taking a payment, as a list of plain reasons. Empty means
 // ready. The point of each line is a quiet fault that it stops: a live key on a trial
@@ -35,6 +48,12 @@ export function setupProblems(env, settings = fileSettings) {
   let host = null;
   try { host = new URL(env.STRIPE_API_BASE || STRIPE_API_BASE).hostname.toLowerCase(); } catch { problems.push('STRIPE_API_BASE is not an address'); }
   const stripesOwn = host === 'stripe.com' || Boolean(host?.endsWith('.stripe.com'));
+  // In every mode, on one's own machine too: without our own address no sign-in link
+  // can be written, and a payment that ends in no link is not taken.
+  const own = publicOrigin(env);
+  if (!env.PUBLIC_ORIGIN) problems.push('PUBLIC_ORIGIN, the address of this service, is not set');
+  else if (!own) problems.push('PUBLIC_ORIGIN must be an address with no path, like https://signup.example');
+  else if (mode !== 'stand-in' && !own.startsWith('https://')) problems.push('PUBLIC_ORIGIN must be an https address with no path');
 
   if (mode === 'stand-in') {
     if (!env.STRIPE_API_BASE || stripesOwn) problems.push('stand-in mode needs STRIPE_API_BASE, the address of the stand-in');
@@ -44,8 +63,6 @@ export function setupProblems(env, settings = fileSettings) {
     if (env.STRIPE_API_BASE) problems.push(`${mode} mode must talk to Stripe itself: unset STRIPE_API_BASE`);
     if (env.STRIPE_PAGES_ORIGIN) problems.push(`${mode} mode sends clients to Stripe's own pages: unset STRIPE_PAGES_ORIGIN`);
     if (env.DEV_TOOLS === 'on') problems.push('DEV_TOOLS must be off outside stand-in mode');
-    if (!env.PUBLIC_ORIGIN) problems.push('PUBLIC_ORIGIN, the address of this service, is not set');
-    else if (!/^https:\/\/[^/]+$/.test(String(env.PUBLIC_ORIGIN).replace(/\/+$/, ''))) problems.push('PUBLIC_ORIGIN must be an https address with no path');
     if (mode === 'sandbox' && !TEST_KEY.test(key)) problems.push('sandbox mode needs a sandbox key (sk_test_ or rk_test_)');
     if (mode === 'live') {
       if (!LIVE_KEY.test(key)) problems.push('live mode needs a live key');
@@ -59,7 +76,9 @@ export function setupProblems(env, settings = fileSettings) {
 function makeContext(env, request, options = {}) {
   const settings = options.settings || fileSettings;
   const mode = env.STRIPE_MODE;
-  const origin = env.PUBLIC_ORIGIN ? String(env.PUBLIC_ORIGIN).replace(/\/+$/, '') : request ? new URL(request.url).origin : '';
+  // '' when the setting is missing: then no link, no payment page and no billing page
+  // is made. The request's own address is never used in its place.
+  const origin = publicOrigin(env);
   const ctx = {
     env,
     settings,
@@ -67,6 +86,9 @@ function makeContext(env, request, options = {}) {
     mode,
     live: mode === 'live',
     origin,
+    // Whether the cookie is a Secure one. With no address of our own, the request says
+    // how it came; that decides the cookie's name and nothing else.
+    secure: origin ? origin.startsWith('https://') : Boolean(request && new URL(request.url).protocol === 'https:'),
     now: options.now || nowSeconds,
     log: options.log || ((line) => console.log(JSON.stringify({ signup: line }))),
     pageOrigins: mode === 'stand-in' ? [String(env.STRIPE_PAGES_ORIGIN || '').replace(/\/+$/, '')] : STRIPE_PAGE_ORIGINS,
@@ -148,7 +170,6 @@ async function startPayment(ctx, request) {
     }));
   }
 
-  const now = ctx.now();
   // One open sign-up for one address: the database refuses a second (see the index).
   let signup = await ctx.db.prepare("SELECT * FROM signups WHERE email = ? AND state IN ('new', 'open')").bind(email).first();
   if (signup && signup.state === 'open' && signup.stripe_session_id) {
@@ -161,9 +182,9 @@ async function startPayment(ctx, request) {
     }
     const sameChoice = signup.tier === quote.tier && signup.billing === quote.billing && signup.yomli_experts === quote.yomli_experts && signup.quote === JSON.stringify(quote);
     const url = settled.result === 'open' ? stripePage(ctx, settled.url || signup.stripe_session_url) : null;
-    if (url && sameChoice && signup.session_expires_at > now + 60) {
+    if (url && sameChoice && signup.session_expires_at > ctx.now() + 60) {
       // The company is whatever was typed last, by whoever goes on to pay.
-      await ctx.db.prepare("UPDATE signups SET company = ?, updated_at = ? WHERE id = ? AND state = 'open'").bind(company, now, signup.id).run();
+      await ctx.db.prepare("UPDATE signups SET company = ?, updated_at = ? WHERE id = ? AND state = 'open'").bind(company, ctx.now(), signup.id).run();
       return redirect(url);
     }
     if (settled.result === 'open') {
@@ -174,9 +195,14 @@ async function startPayment(ctx, request) {
         return stripeDown(ctx);
       }
     }
-    await ctx.db.prepare("UPDATE signups SET state = 'expired', updated_at = ? WHERE id = ? AND state = 'open'").bind(now, signup.id).run();
+    await ctx.db.prepare("UPDATE signups SET state = 'expired', updated_at = ? WHERE id = ? AND state = 'open'").bind(ctx.now(), signup.id).run();
     signup = null;
   }
+
+  // The time is read here, after every call to Stripe above, and not when the request
+  // came in: reading or closing an old page can take many seconds, and a sign-up written
+  // with a time that old could be taken over by a second tab at once.
+  const now = ctx.now();
 
   const oneMoment = () => show(ctx, pages.messagePage(ctx, { title: 'One moment', status: 409, lines: ['Your payment page is already being opened. Nothing was charged.'], action: { href: `/sign-up?tier=${quote.tier}&billing=${quote.billing}&yomli_experts=${quote.yomli_experts}`, label: 'Try again' } }));
 
@@ -215,6 +241,8 @@ async function startPayment(ctx, request) {
   const url = stripePage(ctx, session.url);
   if (!url || typeof session.id !== 'string') {
     ctx.log({ stripe: 'the payment page has an address that is not Stripe\'s' });
+    // No browser is sent to it, and it is not left open either.
+    if (typeof session.id === 'string' && /^cs_[A-Za-z0-9_]{1,200}$/.test(session.id)) await closePage(ctx, session.id, { signupId: signup.id, why: 'its address was not Stripe\'s' });
     await ctx.db.prepare("UPDATE signups SET state = 'failed', updated_at = ? WHERE id = ? AND state = 'new' AND attempt = ?").bind(ctx.now(), signup.id, signup.attempt).run();
     return stripeDown(ctx);
   }
@@ -223,7 +251,7 @@ async function startPayment(ctx, request) {
   const kept = await ctx.db.prepare("UPDATE signups SET stripe_session_id = ?, stripe_session_url = ?, session_expires_at = ?, state = 'open', updated_at = ? WHERE id = ? AND state = 'new' AND attempt = ?")
     .bind(session.id, url, Number.isInteger(session.expires_at) ? session.expires_at : signup.attempt_at + ctx.settings.payment_page_seconds, ctx.now(), signup.id, signup.attempt).run();
   if (kept.meta.changes !== 1) {
-    try { await ctx.stripe.expireCheckoutSession(session.id); } catch (error) { ctx.log({ stripe: 'could not close a payment page that lost its turn', status: error?.status ?? null }); }
+    await closePage(ctx, session.id, { signupId: signup.id, why: 'its request lost its turn' });
     return oneMoment();
   }
   return redirect(url);
@@ -249,11 +277,30 @@ async function done(ctx, url) {
   return show(ctx, pages.donePage(ctx, { result: settled.result, email: settled.account?.email || '' }));
 }
 
+// The page behind "Back, without paying". It says "Nothing was charged" only when that
+// is known: Stripe is asked about the page first. A sign-up that has been paid since, in
+// another tab say, is told so and not invited to pay again.
 async function back(ctx, url) {
   const id = url.searchParams.get('signup') || '';
-  const signup = /^su_[A-Za-z0-9_-]{10,40}$/.test(id) ? await ctx.db.prepare('SELECT id, tier, billing, yomli_experts, state, session_expires_at FROM signups WHERE id = ?').bind(id).first() : null;
-  const canResume = Boolean(signup && signup.state === 'open' && signup.session_expires_at > ctx.now() + 60);
-  return show(ctx, pages.backPage(ctx, { signup, canResume }));
+  const signup = /^su_[A-Za-z0-9_-]{10,40}$/.test(id) ? await ctx.db.prepare('SELECT id, tier, billing, yomli_experts, state, stripe_session_id, session_expires_at FROM signups WHERE id = ?').bind(id).first() : null;
+  if (signup?.state === 'paid') {
+    return show(ctx, pages.messagePage(ctx, { title: 'This sign-up is paid', lines: ['A payment for this sign-up has arrived. You do not need to pay again.', 'Your sign-in link goes to the address that paid.'], action: { href: '/sign-in', label: 'Sign in' } }));
+  }
+  let known = 'unknown';
+  let canResume = false;
+  if (signup && signup.state !== 'open') known = 'closed';
+  else if (signup?.stripe_session_id && setupProblems(ctx.env, ctx.settings).length === 0) {
+    try {
+      const settled = await settleSession(ctx, signup.stripe_session_id);
+      if (settled.result === 'open') { known = 'open'; canResume = signup.session_expires_at > ctx.now() + 60; }
+      else if (settled.result === 'expired') known = 'closed';
+      // Paid, or a bank payment on its way: the page that says so.
+      else return redirect(`/sign-up/done?session=${encodeURIComponent(signup.stripe_session_id)}`);
+    } catch (error) {
+      ctx.log({ stripe: 'could not read a payment page', status: error?.status ?? null });
+    }
+  }
+  return show(ctx, pages.backPage(ctx, { signup, canResume, known }));
 }
 
 async function resume(ctx, request) {
@@ -337,6 +384,12 @@ async function askForLink(ctx, request) {
   const email = cleanEmail(form.email);
   if (!email) return show(ctx, pages.signInPage(ctx, { problem: 'Please give an email address.' }), { status: 422 });
   if (!ctx.mailer) return show(ctx, pages.messagePage(ctx, { title: 'We cannot send mail just now', status: 503, lines: ['Please try again later.'] }));
+  // Refused, and said: with no address of our own set, no sign-in link is written, for
+  // anyone. The same answer whoever asks, so it tells nobody who is a client.
+  if (!canWriteLinks(ctx)) {
+    ctx.log({ sign_in: 'refused: PUBLIC_ORIGIN is not set to a plain address, so no sign-in link is written' });
+    return show(ctx, pages.messagePage(ctx, { title: 'We cannot send a sign-in link just now', status: 503, lines: ['This service has not been told its own address yet, so it writes no sign-in link. Nothing was sent. Please try again later.'] }));
+  }
   await requestLink(ctx, email);
   return show(ctx, pages.signInPage(ctx, { sent: true }));
 }
@@ -376,6 +429,26 @@ async function billing(ctx, request) {
 
 const devTools = (ctx) => ctx.mode === 'stand-in' && ctx.env.DEV_TOOLS === 'on' && ctx.env.MAILER === 'stand-in';
 
+async function attentionList(ctx) {
+  return show(ctx, pages.attentionPage(ctx, await openNotes(ctx)));
+}
+
+// ---- how often a form may be sent ---------------------------------------------------------------
+
+// Counts the forms one visitor sends, and says how long to wait once there are too many.
+// A visitor is a network address: on Cloudflare the header below is written by Cloudflare
+// and a client cannot set it. Only a hash of the address is kept, for the stretch of
+// time that is counted. One address can be many people (an office), and one person can
+// have many addresses, so this slows a flood from one place and is no more than that.
+async function formsToWaitFor(ctx, request) {
+  const { sends_at_most: most, within_seconds: seconds } = ctx.settings.forms;
+  const who = (await sha256Hex(`form:${request.headers.get('cf-connecting-ip') || 'no-address'}`)).slice(0, 32);
+  const now = ctx.now();
+  const period = Math.floor(now / seconds);
+  const row = await ctx.db.prepare('INSERT INTO form_sends (who, period, n) VALUES (?, ?, 1) ON CONFLICT (who, period) DO UPDATE SET n = n + 1 RETURNING n').bind(who, period).first();
+  return row.n > most ? (period + 1) * seconds - now : 0;
+}
+
 async function outbox(ctx) {
   const mails = await ctx.db.prepare('SELECT to_address, subject, body FROM outbox ORDER BY id DESC LIMIT 20').all();
   return show(ctx, pages.outboxPage(ctx, mails.results));
@@ -413,12 +486,20 @@ export async function handle(request, env, options = {}) {
       }
       case 'GET /account': return account(ctx, request);
       case 'GET /dev/outbox': return devTools(ctx) ? outbox(ctx) : notFound(ctx);
+      case 'GET /dev/attention': return devTools(ctx) ? attentionList(ctx) : notFound(ctx);
       default: return notFound(ctx);
     }
   }
 
   if (request.method === 'POST') {
     if (!fromOurOwnPage(request)) return plain('This form must be sent from our own page.', 403);
+    if (env.DB) {
+      const wait = await formsToWaitFor(ctx, request);
+      if (wait > 0) {
+        ctx.log({ forms: 'too many from one address' });
+        return show(ctx, pages.messagePage(ctx, { title: 'Too many tries', status: 429, lines: [`This form was sent too often from your network. Please wait ${Math.ceil(wait / 60)} minutes and try again. Nothing was charged by this page.`] }), { headers: { 'retry-after': String(wait) } });
+      }
+    }
     switch (route) {
       case 'POST /sign-up': return startPayment(ctx, request);
       case 'POST /sign-up/resume': return resume(ctx, request);
@@ -455,6 +536,14 @@ export async function wentLive(env, siteId, options = {}) {
   const ctx = makeContext(env, null, options);
   if (setupProblems(env, ctx.settings).length > 0) return { result: 'not_set_up' };
   return siteWentLive(ctx, siteId);
+}
+// For whoever builds the owner's own view: what waits for a person, and "I have dealt
+// with this one". Closing a note changes nothing else.
+export async function needsAPerson(env, options = {}) {
+  return openNotes(makeContext(env, null, options));
+}
+export async function dealtWith(env, noteId, options = {}) {
+  return closeNote(makeContext(env, null, options), noteId);
 }
 export async function standingOf(env, accountId, options = {}) {
   const ctx = makeContext(env, null, options);

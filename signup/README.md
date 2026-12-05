@@ -33,7 +33,10 @@ sales page ──> sign-up form ──> Stripe's payment page ──> "thank you
    claimed by its id, and the payment page is **read again from Stripe**. Only a page that
    Stripe reports as complete and paid makes an account.
 4. The account's address is the one Stripe reports for the payment. A sign-in link goes
-   to that address: no password, single use, 15 minutes.
+   to that address: no password, single use, 15 minutes. The link is built from our own
+   address as it is set (`PUBLIC_ORIGIN`), never from what a request says of itself. With
+   that setting missing or not a plain address, no link is written at all: the module
+   refuses, and says so on the page and in the log.
 5. `GET /account` shows the plan and what is due. `POST /account/billing` opens Stripe's
    own billing page for that client's customer record.
 
@@ -44,7 +47,7 @@ Needs Node 22.13 or later. Nothing else: the local runtime comes with `npm ci`.
 ```
 cd signup
 npm ci
-npm test          # 108 tests, about 10 seconds
+npm test          # 168 tests, about 25 seconds
 npm run local     # the whole thing on http://127.0.0.1:8787, to click through by hand
 npm run walk      # the same way in a real browser, with a picture of each step
                   # (needs Playwright and its Chromium, which this module does not install)
@@ -69,9 +72,10 @@ is refused when the Worker starts.
 | Tiers and prices | Setup $2,900 / $5,900 / $9,900; the site $199 / $399 / $799 a month; Yomli $99 a month for each expert | yes |
 | Yearly payment | offered: the site fee for 10 months of 12, Yomli at 12 | yes |
 | **Money rule 1.** Setup fee in full at sign-up | in full; a deposit is a setting, off | The deposit is charged if switched on. **Nothing collects the rest**: it is only recorded as still due. |
-| **Money rule 2.** When the recurring fee starts | the day the site goes live, or 30 days after sign-up if the client stalls | yes |
+| **Money rule 2.** When the recurring fee starts | the day the site goes live, or the day the plan's days for changes are over, whichever comes first: Solo 30, Team 45, Firm 60 days after sign-up | yes. Each plan has **one** number, `days_for_changes`. The sales page, the sign-up form and the request to Stripe all read it, and a test fails if any of them says another. |
 | **Money rule 3.** When payments finally fail | editing stops at once, the site stays up 30 days, its content is kept 90 more | The dates are worked out and shown to the client. Stopping the editing and taking the site down belong to the modules that edit and publish: they ask `standingOf()`. |
 | Sign-in link | 15 minutes, at most 3 open at a time, signed in for 14 days | yes |
+| How often a form may be sent | 20 times in 10 minutes from one network address | yes, see "Known limits" |
 | Terms and privacy pages | none | The pages show a marked gap. Real money is refused until both are set. |
 | Tax | Stripe does not work out tax | one switch for Stripe Tax; untried |
 
@@ -86,9 +90,11 @@ is also the version that Stripe's own Node library (23.2.0) pins; a test compare
 | --- | --- |
 | Stripe's hosted payment page, one session in `subscription` mode | One-time and recurring lines may be mixed in subscription mode: "Line items with one-time Prices will be on the initial invoice only." |
 | Prices sent inline (`price_data`), not made in Stripe beforehand | So the settings file is the only place a price lives, and nothing has to exist in the Stripe account. |
-| The recurring fee waits for go-live: a trial period of 30 days, ended early by `trial_end=now` | The Checkout page on free trials (`subscription_data.trial_period_days`) carries no "legacy" mark. The newer "trial offers" are in private preview with Checkout, and of them Stripe says "You can't modify the trial length after you create the subscription", which go-live must do. "To end a trial early, make an update subscription API call, setting the trial_end value to ... now". |
+| The recurring fee waits for go-live: a trial period as long as the plan's days for changes, ended early by `trial_end=now` | The Checkout page on free trials (`subscription_data.trial_period_days`) carries no "legacy" mark. The newer "trial offers" are in private preview with Checkout, and of them Stripe says "You can't modify the trial length after you create the subscription", which go-live must do. "To end a trial early, make an update subscription API call, setting the trial_end value to ... now". |
 | The go-live call also sends `proration_behavior=always_invoice` and `off_session=true` | Under billing mode flexible, moving the billing date "doesn't automatically generate a new invoice" unless `proration_behavior` is `always_invoice`. Whether that holds for the end of a trial, Stripe's pages do not settle: a trial in its test area will. `off_session` "Defaults to false (on-session)", and the client is not at the screen when a site is published. |
-| A go-live call that Stripe answered with an error is tried again under a new key | Stripe keeps the answer to a request under its idempotency key for 24 hours, "including 500 errors": the same key would get the same failure back all day. |
+| A go-live call that Stripe answered with an error or a refusal is tried again under a new key; one that got no answer at all, "too many requests" or "another request with this key is running" keeps its key | "Stripe saves the status code and body of the first request made with a given idempotency key after endpoint execution begins. Retries with the same key return the saved response, including `500` errors." So the same key would get the same failure back for a day. And: "If incoming parameters fail validation, or the request conflicts with another request that's executing concurrently, we don't save the idempotent result". A call with no answer may still be running at Stripe: the same key is what keeps it from running twice. The page does not name refusals such as a declined card; that they are kept too is read from the first sentence. |
+| Refunds and disputes are read again from Stripe, and only noted for a person | `charge.refunded`: "Occurs whenever a charge is refunded, including partial refunds." It carries the charge; the two dispute events carry the dispute. `amount_refunded` "can be less than the amount attribute on the charge if a partial refund was issued"; `refunded` is "Whether the charge has been fully refunded." |
+| A payment page is closed with the expire call, and a call that is refused is followed by a reading | "A Checkout Session can be expired when it is in one of these statuses: `open`". It "Returns an error if the Checkout Session has already expired or isn't in an expireable state." |
 | The payment page stays open "about 24 hours": five minutes short of it | `expires_at` "can be anywhere from 30 minutes to 24 hours after Checkout Session creation", by Stripe's clock, not ours. |
 | An event is a notice; the object is read again | "Stripe doesn't guarantee the delivery of events in the order that they're generated." "Don't use `created` to determine event order." And: "fetch the latest version of the resource from the API before acting on the data". |
 | Each event acted on once | "guard against duplicated event receipts by logging the event IDs you've processed" |
@@ -101,15 +107,18 @@ is also the version that Stripe's own Node library (23.2.0) pins; a test compare
 Events acted on: `checkout.session.completed`, `checkout.session.async_payment_succeeded`,
 `checkout.session.async_payment_failed`, `checkout.session.expired`; `invoice.paid`,
 `invoice.payment_failed`, `invoice.payment_action_required`, `invoice.marked_uncollectible`
-and `invoice.voided`; and every `customer.subscription.*` (created, updated, deleted).
+and `invoice.voided`; every `customer.subscription.*` (created, updated, deleted, paused,
+resumed); and `charge.refunded`, `charge.dispute.created` and `charge.dispute.closed`.
 Anything else is answered with success at once and set aside. That matters for
 `invoice.created`: "If Stripe fails to receive a successful response to invoice.created,
 we delay finalizing all invoices with automatic collection for up to 72 hours."
 
 A timer every five minutes does what an event or a visit did not: it settles payment pages
 that are still open (the one looked at longest ago first), sends a welcome mail that could
-not be sent, starts the fee of a live site whose go-live call failed, and reads each
-subscription again once a day.
+not be sent, starts the fee of a live site whose go-live call failed, reads each
+subscription again once a day, closes the payment pages that could not be closed when
+they should have been, and says in the log, on every round, how many things wait for a
+person. With `ATTENTION_MAIL_TO` set, it also mails each new one, once, to that address.
 
 ## What keeps it right when things go wrong
 
@@ -120,15 +129,20 @@ subscription again once a day.
 | A forged or stale signature | refused before anything is read or written; a signed event for the other mode (live or test) is refused too |
 | A payment with no account | the event, the landing page and a timer every five minutes each settle a paid page by themselves; a failed reading answers 500, so Stripe sends the event again |
 | An account with no payment | an account is made only from a page that Stripe reports complete **and** paid; a bank debit waits for the money |
-| A client who pays twice | a client with an account gets a sign-in link, not a payment page; a second click within 30 seconds opens no second page; an old payment page is closed at Stripe before a new one opens; a second payment that still gets through makes no second account and is listed for a person in the `attention` table, with the second subscription, **which a person must cancel at Stripe**: nothing here cancels or refunds |
+| A client who pays twice | a client with an account gets a sign-in link, not a payment page; a second click within 30 seconds opens no second page; an old payment page is closed at Stripe before a new one opens; when one page of a sign-up is paid, its other page is closed at once; a second payment that still gets through makes no second account and is listed for a person, with the second subscription, **which a person must cancel at Stripe**: nothing here cancels or refunds |
+| Two requests take over one half-made sign-up at the same moment | each must change the sign-up's turn number in one UPDATE that names the number it read: one wins, the others are answered "already in progress" and ask Stripe for nothing. A request that was slow and lost its turn meanwhile cannot record its page, and closes it. The 30 seconds count from when Stripe answered, not from when the request arrived |
+| A payment page that should be closed, and Stripe does not answer | it is written down (`pages_to_close`) and the timer closes it; if Stripe refuses because the page was paid meanwhile, it is settled like any paid page |
+| Money that goes back: a refund or a dispute | the charge or dispute is read from Stripe and noted for a person, once for each new total. **The account is not changed**: what a refund or a lost dispute does to an account is a rule the owner has not set |
 | A bank debit that fails, or never arrives | the address is freed to sign up again, at once when Stripe says it failed and after 14 days when Stripe says nothing; a person is told, since Stripe made a subscription beside the failed payment |
 | A paid page that cannot become an account | listed for a person; the client is shown "you do not need to pay again", not a new payment page |
 | The prices change while a sign-up form is open | the form carries the sum it showed; if the sum is no longer right the client sees the new one before Stripe is asked for anything |
-| Stripe fails when a site is published | the site is live; the timer starts the fee, under a new key if Stripe had answered with an error |
+| Stripe fails when a site is published | the site is live; the timer starts the fee. No answer at all: the same key again, and Stripe is asked first whether the fee already runs. An error: a new key. A refusal (a declined card, say): a new key, and a person is told once; the note closes itself when the fee starts |
 | A client who cancelled while the site was built | going live starts no fee and a person is told |
 | A sign-in link used twice, or by another address | one UPDATE redeems it; only its SHA-256 is kept; it is written only for an account, to the address that paid; opening it shows a button and uses nothing, since mail scanners open links |
-| A client who closes the payment page | nothing exists yet; they can return to the same page; an abandoned page runs out after 24 hours |
+| A client who closes the payment page | nothing exists yet; they can return to the same page; an abandoned page runs out after 24 hours. The page behind "Back, without paying" asks Stripe first: it says "Nothing was charged" only when Stripe reports the page open or closed unpaid, sends a client who did pay to the thank-you page, and claims nothing when Stripe cannot be asked |
 | A real key on a trial set-up | three modes, `stand-in`, `sandbox`, `live`. A key of the wrong kind, an address for Stripe other than Stripe's own outside stand-in mode, an address of our own that is not https, or tools for one's own machine left on, shut every route to Stripe before any call is made: the pages, the timer and go-live alike. `live` is refused today. |
+| Our own address is not set, or someone sends a request under another host name | `PUBLIC_ORIGIN` is needed in every mode, on one's own machine too. Links and return addresses are made from it alone. Without it sign-up and sign-in answer 503, the timer does nothing, and no sign-in link is written anywhere |
+| One visitor sends forms without end | after 20 in 10 minutes from one network address, every form is answered "Too many tries" until the 10 minutes are over, and Stripe is asked for nothing. Stripe's events are not counted. Only a fingerprint of the address is kept, for about 20 minutes |
 | A form sent from another site | a form is taken only from our own pages, by what the browser says of where it comes from; a body larger than a form or an event can be is cut off as it is read |
 
 ## The stand-in for Stripe, and Stripe's own mock
@@ -173,7 +187,17 @@ shows:
 - Stripe's retries of a failed payment, their timing, and what the account's own settings
   do when they end;
 - the billing page: what a client can change there depends on a setting of the account;
-- tax, currencies other than US dollars, refunds and disputes: none is built.
+- refunds and disputes: the stand-in sends the three events as Stripe's pages describe
+  them. Which events Stripe really sends for a refund made in its dashboard, for a
+  refund that fails later, and for a dispute through its stages, only a trial shows;
+- whether Stripe keeps a refusal (a declined card at go-live) under its idempotency key,
+  as its page on keys is read here, and how often a refused go-live should be tried
+  again: today every five minutes, each time under a new key;
+- what Stripe answers when a page that was paid a moment ago is asked to close: its page
+  says "an error", and the module then reads the page, whatever the error's number;
+- whether Stripe takes an address whose domain is not in plain Latin letters in the form
+  this module keeps it in (`xn--…`), and what its mails to such an address look like;
+- tax and currencies other than US dollars: neither is built.
 
 ## What a trial in Stripe's test area needs
 
@@ -182,15 +206,20 @@ Nothing here has been tried against Stripe. A first trial is the owner's to open
 1. **A sandbox** in the Stripe account. Stripe: "For new integrations, use general
    sandboxes". Nothing in a sandbox touches live money or live customers.
 2. **A restricted key of that sandbox** (it starts `rk_test_`), allowed to write Checkout
-   Sessions, Billing Portal sessions and Subscriptions and to read Invoices. Stripe's
-   pages name these permissions `checkout_session_write`, `customer_portal_write`,
-   `subscription_write` and `invoice_read`.
+   Sessions, Billing Portal sessions and Subscriptions and to read Invoices, Charges and
+   Disputes. Stripe's pages name the first four permissions `checkout_session_write`,
+   `customer_portal_write`, `subscription_write` and `invoice_read`; for the last two its
+   page on restricted keys shows "Disputes: Read" and does not spell out the name for
+   charges. A key without them still works, but poorly: every refund or dispute on the
+   Stripe account, of this product or of another, is then noted as "could not be read:
+   look in Stripe".
 3. **Somewhere to run the Worker** that Stripe can reach, or Stripe's command-line tool
    forwarding events to one's own machine (`stripe listen --forward-to`), which prints a
    signing secret of its own.
 4. **A webhook endpoint in the sandbox** (Stripe calls it an event destination), pointed
    at `/stripe/webhook`, for snapshot events, API version `2026-11-18.endive`, for the
-   events listed above. Its signing secret is the second secret.
+   events listed above, the three for refunds and disputes among them. Its signing secret
+   is the second secret.
 5. **The billing page switched on** in the sandbox's settings: Stripe keeps that
    configuration separately for a sandbox and for live.
 6. **One setting to choose**, under the subscription settings: what happens when all
@@ -200,6 +229,8 @@ Nothing here has been tried against Stripe. A first trial is the owner's to open
 7. `STRIPE_MODE=sandbox`, `PUBLIC_ORIGIN` (https, with no path), and the two secrets, set
    as secrets of the deployment and written in no file. `STRIPE_API_BASE` and
    `STRIPE_PAGES_ORIGIN` must not be set. The module refuses a live key in sandbox mode.
+   `ATTENTION_MAIL_TO` may name the address of whoever looks after the money: it is of
+   use only once a real mailer exists.
 
 Sandbox mode still has no real mailer: the sign-in link is read from the `outbox` table.
 
@@ -212,6 +243,11 @@ Sandbox mode still has no real mailer: the sign-in link is read from the `outbox
   the settings file.
 - **A mail service.** None is chosen; only a stand-in exists.
 - **The deposit.** If it is switched on, something must collect the rest at approval.
+- **What a second payment, a refund and a dispute do.** Today each is noted for a person
+  and nothing else happens: no refund is made, no subscription cancelled, no account
+  shut. Whether any of that should happen by itself is a rule about money.
+- **Who looks at what waits for a person**, and how they hear of it: the log line and
+  `needsAPerson()` exist, the mail needs a mailer, and no screen is built.
 - **The trial above, and going live.** No deployment exists.
 
 ## Known limits
@@ -226,8 +262,20 @@ Sandbox mode still has no real mailer: the sign-in link is read from the `outbox
   page shows, see anything, or get the account, which goes to the address that paid.
 - **A client whose subscription ended cannot sign up again with the same address.** They
   are sent a sign-in link, and nothing here starts a new subscription for an account.
-- Nothing limits how often a form can be sent, here or at sign-in, beyond three links for
-  one account in 15 minutes. A rate limit belongs in front of the Worker.
+- The limit on forms counts by network address, as Cloudflare reports it. Many visitors
+  behind one office address share one count, and someone with many addresses has many
+  counts. Cloudflare's pages say the header "reflects the client's IP address" when a
+  visitor reaches the Worker directly. If this Worker is ever called by another Worker,
+  that no longer holds: from another zone every visitor arrives under one fixed address
+  and shares one count, as they do where no address is reported at all. The limit must
+  then be looked at again. The count starts anew every 10 minutes by the clock, so 40
+  sends can fall around one such moment. It keeps one visitor from filling Stripe with payment pages;
+  against a real flood, a rate limit in front of the Worker is still the right tool.
+- **A request for a payment page that gets no answer leaves, perhaps, a page at Stripe
+  that nobody knows.** The sign-up is marked failed and the client starts again under a
+  new key. If Stripe did make the first page, its address reached nobody, so nobody can
+  pay on it, and it runs out by itself within a day. It is not closed by us, since we
+  never learned its id.
 - The sign-in form answers a little later for a client's address than for another, since
   only then is a mail written. Someone measuring could tell the two apart.
 - A sign-in link carries its secret in its address for the 15 minutes it lasts. The page
@@ -243,7 +291,15 @@ Sandbox mode still has no real mailer: the sign-in link is read from the `outbox
   Stripe would time out and send again, which is safe but slow.
 - A payment page on a custom domain of the Stripe account would be refused as "not
   Stripe's": only `checkout.stripe.com` and `billing.stripe.com` are let through.
-- The `attention` table lists money that needs a person. Nothing shows it to anyone yet.
+- The `attention` table lists what needs a person. It is counted in the log on every
+  round of the timer, mailed once to `ATTENTION_MAIL_TO` if that is set, listed by
+  `needsAPerson()` and, with the tools for one's own machine on, at `/dev/attention`. A
+  note stays open until `dealtWith()` closes it; only "the fee could not be started"
+  closes itself. There is no screen for the owner yet, and no real mailer.
+- An address whose domain is not in plain Latin letters is kept in the form mail servers
+  use (`bücher.example` becomes `xn--bcher-kva.example`). The part before the @ is kept
+  as typed, in small letters; letters outside plain Latin are let through there, and
+  whether the mail service and Stripe take them is untried.
 - A bank debit that is still on its way after 14 days is given up here, so that the
   address can sign up again. If the money then arrives, the account is still made.
 - The local runtime that the tests use (`miniflare`) brings packages that `npm audit`
@@ -253,12 +309,17 @@ Sandbox mode still has no real mailer: the sign-in link is read from the `outbox
 ## For the modules that come next
 
 ```js
-import { wentLive, standingOf } from './src/app.js';
+import { wentLive, standingOf, needsAPerson, dealtWith } from './src/app.js';
 
 await wentLive(env, siteId);          // the site is live: the recurring fee starts today, once.
                                       // If Stripe fails, the timer tries again.
 await standingOf(env, accountId);     // { state, may_edit, site_up, content_kept, site_down_at, … }
+await needsAPerson(env);              // what waits for a person: [{ id, kind, what, ref, detail, since }]
+await dealtWith(env, noteId);         // a person has dealt with it: true the first time
 ```
+
+Nothing here calls `wentLive` yet: the link between publishing a site and this module is
+a later piece of work.
 
 ## Files
 
@@ -267,7 +328,7 @@ await standingOf(env, accountId);     // { state, may_edit, site_up, content_kep
 | `settings.js` | the one settings file |
 | `src/settings.js` | checks it; works out a quote; the policy of money rule 3 |
 | `src/checkout.js` | the request for Stripe's payment page |
-| `src/stripe.js` | the seven calls to Stripe, over plain `fetch` |
+| `src/stripe.js` | the nine calls to Stripe, over plain `fetch` |
 | `src/signature.js` | the check of Stripe's signature |
 | `src/accounts.js` | what a payment does; reading a subscription; go-live; the timer |
 | `src/signin.js`, `src/mail.js` | the sign-in link; the stand-in mailer |
@@ -276,7 +337,7 @@ await standingOf(env, accountId);     // { state, may_edit, site_up, content_kep
 | `stand-in/stripe.js` | the stand-in for Stripe |
 | `bin/local.js`, `bin/walk.js` | run it by hand; walk it in a browser |
 | `wrangler.example.jsonc` | a sketch of a deployment, never tried |
-| `test/` | the tests |
+| `test/` | the tests. `races.test.js` and `door.js`: requests that cross each other, with a door that holds, fails or drops a call to Stripe. `probes.test.js` and `gaps.test.js`: the review's trials, and a test for each guard that had none |
 
 The Worker has no dependency at run time. `miniflare` (Cloudflare's local runtime) and
 `stripe` (for the signature comparison) are used by the tests only.

@@ -103,14 +103,39 @@ CREATE TABLE outbox (
 );
 
 -- What a person on our side has to look at: money that came in and fits no account,
--- or a second payment for a client who already has one. Never dropped quietly.
+-- a second payment for a client who already has one, money that went back. Never dropped
+-- quietly: the timer counts the open ones in the log each round, and mails the new ones
+-- to ATTENTION_MAIL_TO where that is set. A note stays open until a person closes it.
 CREATE TABLE attention (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   kind        TEXT NOT NULL,
   ref         TEXT NOT NULL,
   detail      TEXT NOT NULL DEFAULT '',
   created_at  INTEGER NOT NULL,
+  told_at     INTEGER,      -- when it was mailed to the person who looks
+  closed_at   INTEGER,      -- when a person dealt with it
   UNIQUE (kind, ref)
+);
+CREATE INDEX attention_open ON attention (closed_at, created_at);
+
+-- Payment pages at Stripe that must not stay open and that we could not close when we
+-- tried: Stripe failed just then. The timer tries again until Stripe says the page is
+-- closed, paid or gone. Without this row such a page would be known to nobody.
+CREATE TABLE pages_to_close (
+  stripe_session_id  TEXT PRIMARY KEY,
+  signup_id          TEXT,
+  why                TEXT NOT NULL,
+  noted_at           INTEGER NOT NULL,
+  tries              INTEGER NOT NULL DEFAULT 0
+);
+
+-- How many forms one visitor has sent in the present stretch of time. `who` is a hash of
+-- the visitor's network address, never the address itself. Old rows are tidied away.
+CREATE TABLE form_sends (
+  who     TEXT NOT NULL,
+  period  INTEGER NOT NULL,     -- the stretch of time, counted from 1970
+  n       INTEGER NOT NULL,
+  PRIMARY KEY (who, period)
 );
 
 -- One address has at most one sign-up with a payment page asked for or open. A double

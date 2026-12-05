@@ -77,6 +77,9 @@ export function stripeClient({ base = STRIPE_API_BASE, key, fetch: doFetch = (..
     getSubscription: async (id) => call('GET', `/v1/subscriptions/${idOf(id, 'subscription')}`),
     updateSubscription: async (id, params, idempotencyKey) => call('POST', `/v1/subscriptions/${idOf(id, 'subscription')}`, params, { idempotencyKey }),
     getInvoice: async (id) => call('GET', `/v1/invoices/${idOf(id, 'invoice')}`),
+    // Read only, for money that went back: a refund, or a payment that a client's bank disputes.
+    getCharge: async (id) => call('GET', `/v1/charges/${idOf(id, 'charge')}`),
+    getDispute: async (id) => call('GET', `/v1/disputes/${idOf(id, 'dispute')}`),
     createPortalSession: async (params) => call('POST', '/v1/billing_portal/sessions', params),
   };
 }

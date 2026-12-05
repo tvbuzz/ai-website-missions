@@ -438,9 +438,9 @@ test('a sign-up whose request died before its payment page was recorded can be t
 
 test('more open payment pages than the timer takes in one round: a paid one behind them still gets its account', async () => {
   standIn.state.hold = true;
-  const b = world.browser();
+  // 27 clients, each at their own desk: forms are counted for each network address.
   let last;
-  for (let i = 0; i < 27; i += 1) last = await b.signUp({ email: `client${i}@many-clients.example`, tier: 'solo', yomli_experts: 0 });
+  for (let i = 0; i < 27; i += 1) last = await world.browser().signUp({ email: `client${i}@many-clients.example`, tier: 'solo', yomli_experts: 0 });
   // The newest of them pays, its events are lost, and the client is gone.
   await standIn.pay(sessionIdFrom(last.location));
   await world.run('UPDATE signups SET attempt_at = attempt_at - 600 - (27 - rowid)');
@@ -536,8 +536,19 @@ test('a form whose browser will not say where it comes from is refused', async (
 
 test('a body larger than a form or an event can be is cut off, whatever length it claims', async () => {
   const big = (bytes) => new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(`email=${'a'.repeat(bytes)}`)); controller.close(); } });
-  const form = await fetch(`${world.origin}/sign-in`, { method: 'POST', duplex: 'half', headers: { 'content-type': 'application/x-www-form-urlencoded', origin: world.origin }, body: big(200_000) });
+  // The Worker answers and stops reading while the body is still on its way. On a busy
+  // machine the sender then sometimes sees the connection close before it has read the
+  // answer ("fetch failed"). That is the cut-off too, but it shows no status, so the
+  // body is sent again until an answer is read: the status is what is checked.
+  const send = async (address, headers, bytes) => {
+    for (let i = 0; i < 12; i += 1) {
+      try { return await fetch(`${world.origin}${address}`, { method: 'POST', duplex: 'half', headers, body: big(bytes) }); } catch (error) { if (error?.message !== 'fetch failed') throw error; }
+      await world.reset();
+    }
+    throw new Error('twelve tries, and the answer could not be read once');
+  };
+  const form = await send('/sign-in', { 'content-type': 'application/x-www-form-urlencoded', origin: world.origin }, 200_000);
   assert.equal(form.status, 400);
-  const event = await fetch(`${world.origin}/stripe/webhook`, { method: 'POST', duplex: 'half', headers: { 'content-type': 'application/json', 'stripe-signature': 't=1,v1=00' }, body: big(900_000) });
+  const event = await send('/stripe/webhook', { 'content-type': 'application/json', 'stripe-signature': 't=1,v1=00' }, 900_000);
   assert.equal(event.status, 413);
 });

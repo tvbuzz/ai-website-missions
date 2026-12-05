@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import raw from '../settings.js';
 import { checkSettings, quoteFor, standing, money, SettingsError } from '../src/settings.js';
 import { checkoutParams } from '../src/checkout.js';
+import { salesPage, signUpPage } from '../src/pages.js';
 
 const DAY = 86400;
 const copy = () => structuredClone(raw);
@@ -64,13 +65,13 @@ test('money rule 1: the setup fee in full by default, a deposit with one setting
   assert.equal(deposit.due_today_cents, 150000);
 });
 
-test('money rule 2: the fee waits for go-live with a cap of 30 days, or starts at sign-up with one setting', () => {
+test('money rule 2: the fee waits for go-live, at the latest until the plan\'s days for changes are over, or starts at sign-up with one setting', () => {
   const waits = quote({ tier: 'team', billing: 'monthly', yomli_experts: 1 });
   assert.equal(waits.recurring_waits, true);
-  assert.equal(waits.latest_days, 30);
+  assert.equal(waits.latest_days, 45);
   const signup = { id: 'su_x', email: 'a@b.example', attempt_at: 1_800_000_000 };
   const asked = checkoutParams({ signup, quote: waits, settings, origin: 'https://app.example' });
-  assert.equal(asked.subscription_data.trial_period_days, 30);
+  assert.equal(asked.subscription_data.trial_period_days, 45);
 
   const changed = copy();
   changed.subscription.starts = 'at_sign_up';
@@ -128,8 +129,16 @@ test('a settings file that does not add up is refused', () => {
   broken((s) => { s.setup_fee.deposit.on = true; delete s.setup_fee.deposit.amounts.firm; }, /deposit/);
   broken((s) => { s.subscription.starts = 'whenever'; }, /subscription\.starts/);
   // Stripe's own limits: a trial of at least two days and at most 730.
-  broken((s) => { s.subscription.at_the_latest_days_after_sign_up = 1; }, /at_the_latest/);
-  broken((s) => { s.subscription.at_the_latest_days_after_sign_up = 731; }, /at_the_latest/);
+  broken((s) => { s.tiers.team.days_for_changes = 1; }, /days_for_changes/);
+  broken((s) => { s.tiers.firm.days_for_changes = 731; }, /days_for_changes/);
+  broken((s) => { delete s.tiers.solo.days_for_changes; }, /days_for_changes/);
+  broken((s) => { s.tiers.solo.days_for_changes = '30'; }, /days_for_changes/);
+  // The one number for every plan is gone. A file that still sets it is refused, so that
+  // nobody sets it and believes it counts.
+  broken((s) => { s.subscription.at_the_latest_days_after_sign_up = 30; }, /no longer read/);
+  broken((s) => { s.tiers.team.includes.push('Changes for {days} days'); }, /\{days\}/);
+  broken((s) => { s.forms.sends_at_most = 0; }, /forms/);
+  broken((s) => { delete s.forms; }, /forms/);
   broken((s) => { s.when_payments_finally_fail.editing_stops_after_days = 31; }, /editing/);
   broken((s) => { s.payment_page.open_for_minutes = 10; }, /payment_page/);
   broken((s) => { s.legal.terms_url = 'http://plain.example/terms'; }, /https/);
@@ -140,4 +149,81 @@ test('money is written the way a page shows it', () => {
   assert.equal(money(590000), '$5,900');
   assert.equal(money(9900), '$99');
   assert.equal(money(1050), '$10.50');
+});
+
+// ---- one number for a plan's days ---------------------------------------------------------------
+//
+// The sales page once promised Team 45 and Firm 60 days of changes while the fee started
+// after 30 days for every plan. Each plan now has one number, `days_for_changes`, and the
+// sales page and the billing both read it. These tests fail if they ever part again.
+
+function whatEachPlaceSays(s) {
+  const said = {};
+  const sales = String(salesPage({ settings: s }));
+  const note = /the fee starts then: ([^<]+) days after you sign up/.exec(sales);
+  assert.ok(note, 'the sales page says when the fee starts at the latest');
+  const inNote = Object.fromEntries(note[1].split(', ').map((part) => { const at = part.lastIndexOf(' '); return [part.slice(0, at), Number(part.slice(at + 1))]; }));
+  for (const id of s.tier_order) {
+    const tier = s.tiers[id];
+    const card = new RegExp(`<h3>${tier.name}</h3>[\\s\\S]*?</li>\\s*(?=<li class="tier|</ul>)`).exec(sales);
+    assert.ok(card, `the sales page has a card for ${tier.name}`);
+    const onCard = [...card[0].matchAll(/Changes on screen for (\d+) days/g)].map((m) => Number(m[1]));
+    const choice = { tier: id, billing: 'monthly', yomli_experts: tier.yomli_experts.starts_at };
+    const q = quote(choice, s);
+    const form = String(signUpPage({ settings: s }, { choice, quote: q }));
+    const onForm = /If your site is not live (\d+) days after you sign up/.exec(form);
+    const asked = checkoutParams({ signup: { id: 'su_x', email: 'a@b.example', attempt_at: 1_800_000_000 }, quote: q, settings: s, origin: 'https://app.example' });
+    said[id] = {
+      settings: tier.days_for_changes,
+      sales_card: onCard,
+      sales_note: inNote[tier.name],
+      sign_up_form: onForm ? Number(onForm[1]) : null,
+      quote: q.latest_days,
+      stripe_is_asked: asked.subscription_data.trial_period_days,
+    };
+  }
+  return said;
+}
+
+test('a plan\'s days for changes: the sales page, the sign-up form and what Stripe is asked say the same number', () => {
+  const said = whatEachPlaceSays(settings);
+  assert.deepEqual(Object.fromEntries(Object.entries(said).map(([id, v]) => [id, v.settings])), { solo: 30, team: 45, firm: 60 }, 'the working windows');
+  for (const [id, v] of Object.entries(said)) {
+    assert.deepEqual(v, { settings: v.settings, sales_card: [v.settings], sales_note: v.settings, sign_up_form: v.settings, quote: v.settings, stripe_is_asked: v.settings }, id);
+  }
+});
+
+test('a plan\'s days for changes: changed in the one place, every place follows', () => {
+  const changed = copy();
+  changed.tiers.solo.days_for_changes = 14;
+  changed.tiers.team.days_for_changes = 50;
+  changed.tiers.firm.days_for_changes = 90;
+  const said = whatEachPlaceSays(checkSettings(changed));
+  for (const [id, days] of [['solo', 14], ['team', 50], ['firm', 90]]) {
+    assert.deepEqual(said[id], { settings: days, sales_card: [days], sales_note: days, sign_up_form: days, quote: days, stripe_is_asked: days }, id);
+  }
+});
+
+test('a plan\'s days for changes: no line of the settings file types a number of days by hand', () => {
+  // A line like "Changes on screen for 45 days" is how the two came apart. Every line a
+  // client reads takes the number from {days_for_changes}, or names no days at all.
+  const lines = [...raw.every_tier_includes];
+  for (const tier of Object.values(raw.tiers)) lines.push(tier.for_whom, ...tier.includes);
+  for (const line of lines) assert.equal(/\d+\s*(?:-\s*)?(?:days?|weeks?|months?)\b/i.test(line), false, `"${line}" types a length of time by hand`);
+  for (const [id, tier] of Object.entries(raw.tiers)) {
+    assert.equal(tier.includes.filter((line) => line.includes('{days_for_changes}')).length, 1, `${id} says its days for changes once, from the setting`);
+  }
+  // And the checked settings carry no second number that could be read in its place.
+  assert.deepEqual(Object.keys(settings.subscription), ['starts']);
+});
+
+test('a plan\'s days for changes: with the fee set to start at sign-up, no page speaks of a latest day and Stripe is asked for no wait', () => {
+  const changed = copy();
+  changed.subscription.starts = 'at_sign_up';
+  const s = checkSettings(changed);
+  const sales = String(salesPage({ settings: s }));
+  assert.match(sales, /The monthly fee starts when you sign up\./);
+  assert.equal(/days after you sign up/.test(sales), false);
+  const choice = { tier: 'firm', billing: 'monthly', yomli_experts: 4 };
+  assert.equal(/days after you sign up/.test(String(signUpPage({ settings: s }, { choice, quote: quote(choice, s) }))), false);
 });

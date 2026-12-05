@@ -50,3 +50,19 @@ export function signInMail(settings, account, link) {
     ].join('\n'),
   };
 }
+
+// For the person on our side who looks at what the module would not decide alone. It
+// names no client: each line is a kind of event and the number it goes by at Stripe or
+// here. The full note is in the `attention` table.
+export function attentionMail(settings, to, notes) {
+  return {
+    to,
+    subject: `${settings.product_name}: ${notes.length === 1 ? 'one thing waits' : `${notes.length} things wait`} for a person`,
+    text: [
+      'Sign-up and payment has set these aside for a person. Nothing was refunded, cancelled or shut by itself.',
+      '',
+      ...notes.flatMap((note) => [`- ${note.what}`, `  ${note.kind}, ${note.ref}`, '']),
+      'Each stays open until someone closes it.',
+    ].join('\n'),
+  };
+}

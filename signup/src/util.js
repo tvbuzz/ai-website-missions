@@ -32,12 +32,31 @@ function render(value) {
 
 // An email address as we keep it: trimmed, small letters, one @, no spaces or control
 // characters, at most 254 characters. Returns null for anything else.
+//
+// A domain that is not written in plain Latin letters (bücher.example) is kept in the
+// form that mail servers and Stripe's records use for it, xn--bcher-kva.example, so the
+// same firm is one address however it was typed. The part before the @ is kept as typed.
+const DOMAIN = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/;
 export function cleanEmail(value) {
   if (typeof value !== 'string') return null;
-  const email = value.trim().toLowerCase();
-  if (email.length < 3 || email.length > 254) return null;
-  if (!/^[^\s@<>"',;:\\()[\]\u0000-\u001f\u007f]+@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/.test(email)) return null;
-  return email;
+  const typed = value.trim().toLowerCase();
+  if (typed.length < 3 || typed.length > 254) return null;
+  const at = typed.lastIndexOf('@');
+  if (at < 1) return null;
+  const local = typed.slice(0, at);
+  let domain = typed.slice(at + 1);
+  if (!/^[^\s@<>"',;:\\()[\]\u0000-\u001f\u007f]+$/.test(local)) return null;
+  if (!DOMAIN.test(domain)) {
+    // Only letters, digits, dots and hyphens of any script may reach the converter:
+    // nothing that an address parser reads as a port, a path, a user or a number.
+    if (!/^[\p{L}\p{M}\p{N}.-]+$/u.test(domain)) return null;
+    try { domain = new URL(`http://${domain}`).hostname; } catch { return null; }
+    if (!DOMAIN.test(domain)) return null;
+  }
+  // No part of a domain is longer than 63 characters: mail to such a name goes nowhere.
+  if (domain.split('.').some((part) => part.length > 63)) return null;
+  const email = `${local}@${domain}`;
+  return email.length > 254 ? null : email;
 }
 
 // One line of plain text, cut to size, with control characters taken out.
