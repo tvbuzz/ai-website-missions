@@ -1,7 +1,8 @@
 // Scores one page in a real browser. The same function scores a page of a
 // locally built site and a page of any live site, so the two can stand side by side.
 import { validateGraph } from '../core/foundation/jsonld/validate.js';
-import { headMisses } from '../core/foundation/head-rules.js';
+import { headMisses, DESCRIPTION } from '../core/foundation/head-rules.js';
+import { unmarked } from '../core/foundation/unconfirmed.js';
 import { findLeaks, strings, markdownLeft } from '../core/foundation/leaks.js';
 
 // Runs in the page before anything else: records paints and layout shifts.
@@ -157,8 +158,10 @@ export function pageMisses(s, { expectCanonical, head, says = [] } = {}) {
   if (!s.skip) m.push('no skip link');
   if (!s.lang) m.push('no language');
   if (!s.title) m.push('no title');
-  if (!s.description || s.description.length < 50) m.push('description missing or under 50 characters');
-  if (s.description && s.description.length > 170) m.push(`description is ${s.description.length} characters`);
+  // A draft's mark on an unconfirmed fact is no part of the description's own length.
+  const described = unmarked(s.description || '').length;
+  if (described < DESCRIPTION.min) m.push(`description missing or under ${DESCRIPTION.min} characters`);
+  if (described > DESCRIPTION.max) m.push(`description is ${described} characters`);
   if (!head && expectCanonical !== undefined && s.canonical !== expectCanonical) m.push(`canonical is ${s.canonical}`);
   if (s.imagesNoSize) m.push(`${s.imagesNoSize} image(s) without a stated size`);
   if (s.imagesNoAlt) m.push(`${s.imagesNoAlt} image(s) without alt text`);

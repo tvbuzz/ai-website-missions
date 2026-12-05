@@ -474,6 +474,7 @@ test('an older cookie is taken away with every kind of answer the function build
     'forgetting asked from a stranger\'s site': [at({ method: 'DELETE', headers: { cookie, origin: 'https://elsewhere.example' } }), 403],
     'a body of a kind it does not read': [at(post('hello', { 'content-type': 'text/plain' })), 415],
     'a body that is not JSON': [at(post('{')), 400],
+    'a body that is JSON and no form': [at(post('[]')), 400],
     'the trap filled in': [at(post(JSON.stringify({ ...good, [TRAP_FIELD]: 'http://spam.example' }))), 200],
     'a form filled in too fast': [at(post(JSON.stringify({ ...good, elapsed_ms: 100 }))), 422],
     'a form with a field at fault': [at(post(JSON.stringify({ ...good, email: 'nobody' }))), 422],
@@ -493,6 +494,13 @@ test('an older cookie is taken away with every kind of answer the function build
   // With no store to pass a form on to, and through the site's own script.
   const noStore = await handleLead(at(post(JSON.stringify(good))), {});
   assert.deepEqual([noStore.status, noStore.headers.get('set-cookie')], [503, cleared]);
+  // With the store bound and this site's token for it not set: the store is not asked.
+  const bound = { fetch: async () => { throw new Error('the store was asked'); } };
+  const noToken = await handleLead(at(post(JSON.stringify(good))), { LEAD_STORE: bound });
+  assert.deepEqual([noToken.status, (await noToken.json()).error, noToken.headers.get('set-cookie')], [503, 'not_configured', cleared]);
+  // Too many forms in a short while, said by the host's own fence before the form is read.
+  const fenced = await handleLead(at(post(JSON.stringify(good), { 'cf-connecting-ip': '203.0.113.9' })), { ...plainEnv, LEAD_LIMITER: { limit: async () => ({ success: false }) } }, { fetch: s.fetch });
+  assert.deepEqual([fenced.status, (await fenced.json()).error, fenced.headers.get('set-cookie')], [429, 'rate_limited', cleared]);
   const throughScript = await worker.fetch(new Request(`${ORIGIN}/api/lead`, { headers: { cookie } }), plainEnv);
   assert.equal(throughScript.headers.get('set-cookie'), cleared);
   // On another host than the pages the function never set this cookie. It takes one away all the same.

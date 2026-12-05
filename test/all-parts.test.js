@@ -28,6 +28,12 @@ test('npm run test:all runs every part\'s tests, and each test once', () => {
   // none left out. So the command must not run the lead store's own command as well.
   const brought = [...read('test', 'lead-store.test.js').matchAll(/^import '\.\.\/lead-store\/test\/([^']+)';$/gm)].map((m) => m[1]).sort();
   assert.deepEqual(brought, testFiles('lead-store', 'test'), 'test/lead-store.test.js imports every test file of the lead store, once');
+  // And by nothing else: each file of this folder is a run of its own, so a lead-store test
+  // file that a second one loads runs a second time. However the line that loads it is
+  // written, each mention of such a file is one of the imports counted above.
+  const mentions = (file) => read('test', file).split('\n').filter((l) => !l.trim().startsWith('//')).join('\n').match(/lead-store\/test\/[^'"`\s]*\.test\.js/g) || [];
+  assert.equal(mentions('lead-store.test.js').length, brought.length, 'test/lead-store.test.js names no lead-store test file a second time, in whatever form');
+  for (const file of testFiles('test')) if (file !== 'lead-store.test.js') assert.deepEqual(mentions(file), [], `${file} loads no test file of the lead store: test/lead-store.test.js already runs each of them`);
   // Those are all the test files the lead store has, and the very ones its own command runs:
   // none lies in a folder below, where neither run would find it.
   assert.deepEqual(testFilesBelow('lead-store').map((f) => f.replace(/^test\//, '')), brought, 'the lead store has no test file outside lead-store/test');

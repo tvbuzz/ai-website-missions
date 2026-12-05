@@ -31,7 +31,7 @@ ${a.inShort ? html`<aside class="in-short"><h2>${S.inShort}</h2><p>${a.inShort.t
 <div class="prose">${raw(withOffer(a.bodyHtml, String(offerBox(ctx, offer))))}</div>
 ${a.faq?.length ? faq(ctx, a.faq) : ''}
 <ul class="tags" role="list" aria-label="${S.topics}">${a.topics.map((t) => html`<li><a href="${t.path}">${t.name}</a></li>`)}</ul>
-<p class="meta">${S.standardsLine[0]}<a href="${site.urls.standardsPath}">${S.standardsLine[1]}</a>${S.standardsLine[2]}<a href="${site.urls.licencePath}">${S.standardsLine[3]}</a>${S.standardsLine[4]}</p>
+<p class="meta">${S.standardsLine[0]}<a href="${site.urls.standardsPath}">${S.standardsLine[1]}</a>${S.standardsLine[2]}<a href="${site.urls.licencePath}">${S.standardsLine[3]}</a>${S.standardsLine[4]}${site.termsWait ? html` <span class="to-confirm">${S.toConfirm}</span>` : ''}</p>
 </div>
 </article>
 ${a.related.length ? section('related', html`<h2>${S.related}</h2><ul class="grid grid--posts" role="list">${a.related.map((r) => html`<li class="item">${articleCard(r, 'h3')}</li>`)}</ul><p class="section__more"><a href="${topic.path}">${S.allIn} ${topic.name.toLowerCase()}</a></p>`, { cls: 'tint' }) : ''}

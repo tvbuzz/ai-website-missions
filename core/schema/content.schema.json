@@ -412,6 +412,13 @@
         "results": {
           "$ref": "#/$defs/figures"
         },
+        "figures": {
+          "$ref": "#/$defs/figures",
+          "description": "Figures on a service page, the company's page, a landing page or a plain page, shown under the page's opening. Each names a line of the brief's proof (proof: p1) or its own source, as a case study's results do."
+        },
+        "figures_heading": {
+          "$ref": "#/$defs/text"
+        },
         "source": {
           "$ref": "#/$defs/source"
         }

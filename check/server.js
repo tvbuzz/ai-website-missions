@@ -44,7 +44,8 @@ export async function startServer({ dir, port = 0, withLeadStore = true } = {}) 
   // so that a site served here behaves as its own settings say.
   let asked = {};
   try { asked = JSON.parse(fs.readFileSync(path.join(path.resolve(dir), 'wrangler.example.jsonc'), 'utf8').replace(/^\s*\/\/.*$/gm, '')).vars || {}; } catch { /* no sketch, or not one we wrote: nothing is asked for */ }
-  const plainSettings = asked.VISITOR_COOKIE === 'on' ? { VISITOR_COOKIE: 'on' } : {};
+  // And the form's path, where the site names another than the script's own default.
+  const plainSettings = { ...(asked.VISITOR_COOKIE === 'on' ? { VISITOR_COOKIE: 'on' } : {}), ...(typeof asked.LEAD_PATH === 'string' && asked.LEAD_PATH ? { LEAD_PATH: asked.LEAD_PATH } : {}) };
 
   const assets = {
     async fetch(request) {

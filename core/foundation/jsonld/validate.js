@@ -1,6 +1,8 @@
 // Checks one page's schema graph. The build runs it on every page and stops on a
 // fault; the check command runs it again on what the browser actually received.
 // It checks shape and wiring. It does not know schema.org's whole vocabulary.
+import { unmarked } from '../unconfirmed.js';
+
 const PAGE = ['url', 'name', 'isPartOf'];
 const REQUIRED = {
   Organization: ['name', 'url'],
@@ -64,7 +66,7 @@ export function validateGraph(doc, { requireSiteNodes = true } = {}) {
     if (types.includes('FAQPage')) for (const q of [].concat(n.mainEntity || [])) {
       if (q['@type'] !== 'Question' || !q.name || !q.acceptedAnswer?.text) problems.push(`${where}: each question needs a name and an answer with text`);
     }
-    if (types.includes('BlogPosting') && String(n.headline || '').length > 110) problems.push(`${where}: the headline is longer than 110 characters`);
+    if (types.includes('BlogPosting') && unmarked(String(n.headline || '')).length > 110) problems.push(`${where}: the headline is longer than 110 characters`);
   }
   if (requireSiteNodes) for (const t of ['Organization', 'WebSite']) {
     if (![...byId.values()].some((n) => [].concat(n['@type']).includes(t))) problems.push(`The graph has no ${t} node`);
