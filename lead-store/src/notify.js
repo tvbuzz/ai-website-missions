@@ -18,29 +18,56 @@
 
 const day = (isoTime) => isoTime.slice(0, 10);
 
-// A visitor's text as the notice shows it. Two things are done to it, so that no part of it
-// can come to stand at the start of a line of its own without the mark:
-//   - a run of spaces is drawn together to one. Eighty spaces in a name or a tag would push
-//     what follows onto a new line of a narrow screen, where it could read "Asked for: …";
+// A visitor's text as the notice shows it. It is the visitor's, so it stands on lines that
+// carry the mark, and three things are done to it so that as little of it as we can help
+// comes to stand at the start of a line without one:
+//   - a run of blanks is drawn together to one plain space, and every blank is shown as a
+//     plain space: the spaces of other widths, tabs, the letters that show as nothing (the
+//     braille blank, the Hangul fillers), and the unseen marks that stand among them. Eighty
+//     of them in a name or a tag would push what follows onto a new line of the screen, where
+//     it could read "Asked for: …". The list is of the blanks we know, not of all there are;
 //   - the marks that turn the direction of a line around are taken out (the store's own
 //     cleaning takes the others), since a line that begins with one can show its ">" at the
-//     far end.
-// And a long line is folded by us, each part with the mark, before a mail program or a
-// provider folds it without one.
+//     far end;
+//   - a line is folded by us at a space, each part with the mark, before a mail program
+//     folds it without one. A word with no space in it, such as a link, stays whole up to
+//     LONGEST letters, so that it can still be followed.
+// What this cannot do: a screen narrower than WIDTH folds our lines once more, and the part
+// it carries over has no mark. Plain text has no way to stop that, so the last lines of the
+// notice say in words what the marked lines are.
 const TURNING = /[\u200e\u200f\u061c]/g;
-const shown = (v) => String(v).replace(TURNING, '').replace(/[^\S\n]{2,}/g, ' ');
-const WIDTH = 200;
+const BLANKS = /\p{Cf}*(?:(?:[^\S\n]|[\u2800\u3164\u115f\u1160\uffa0])\p{Cf}*)+/gu;
+const shown = (v) => String(v).replace(TURNING, '').replace(BLANKS, ' ');
+const WIDTH = 72;
+const LONGEST = 200;
+function folded(line, first) {
+  const parts = [];
+  let width = Math.max(1, first);
+  while (line.length > width) {
+    let cut = line.lastIndexOf(' ', width);
+    if (cut <= 0) {
+      // No space to fold at: the word stays whole, up to the longest we let stand.
+      const next = line.indexOf(' ', width);
+      cut = Math.min(next === -1 ? line.length : next, LONGEST);
+      // Never between the two halves of one character.
+      if (cut < line.length && /[\ud800-\udbff]/.test(line[cut - 1])) cut -= 1;
+      if (cut >= line.length) break;
+    }
+    parts.push(line.slice(0, cut));
+    line = line.slice(cut).trimStart();
+    width = WIDTH;
+  }
+  parts.push(line);
+  return parts;
+}
+// The lines of a visitor's text, each with the mark. A label of ours may stand before the
+// first of them, inside the mark: the line is the visitor's all the same.
 function marked(text, label = '') {
   const out = [];
-  for (let line of `${label}${shown(text)}`.split('\n')) {
-    while (line.length > WIDTH) {
-      const space = line.lastIndexOf(' ', WIDTH);
-      const cut = space > WIDTH / 2 ? space : WIDTH;
-      out.push(`> ${line.slice(0, cut)}`);
-      line = line.slice(cut).trimStart();
-    }
-    out.push(`> ${line}`);
-  }
+  shown(text).split('\n').forEach((line, i) => {
+    const lead = i === 0 ? label : '';
+    folded(line, WIDTH - lead.length).forEach((part, j) => out.push(`> ${j === 0 ? lead : ''}${part}`));
+  });
   return out;
 }
 
@@ -54,7 +81,8 @@ export function noticeMessage({ site, lead, to, from }) {
   const lines = [
     `A new enquiry came in on ${site.name}.`,
     '',
-    `Name:      ${shown(lead.name)}`,
+    // The name is the visitor's own text among our lines, so it carries the mark too.
+    ...marked(lead.name, 'Name:      '),
     `Email:     ${lead.email}`,
     ...(offers.length ? [`Asked for: ${offers.join('; ')}`] : []),
     ...(lead.returning_visitor ? ['Returning: this browser has sent a form on the site before'] : []),
@@ -71,7 +99,7 @@ export function noticeMessage({ site, lead, to, from }) {
     ...(lead.message ? marked(lead.message) : ['(none)']),
     '',
     '--',
-    'The name, the address and the message were typed into the form by a visitor. Every line marked ">" came from the visitor or the visitor\'s browser and is shown as it came, but for runs of spaces drawn together and long lines folded: we did not write it and have not checked it. Take care with any link in them.',
+    'The name, the address and the message were typed into the form by a visitor. Every line marked ">" came from the visitor or the visitor\'s browser and is shown as it came, but for blanks drawn together and long lines folded: we did not write it and have not checked it. Take care with any link in them. On a narrow screen a long marked line can run on into a line without a mark: that line is the visitor\'s too.',
     'Reply to this mail to answer the visitor.',
     `This enquiry is kept until ${day(lead.expires_at)} and is then deleted. Reference: ${lead.id}`,
   ];

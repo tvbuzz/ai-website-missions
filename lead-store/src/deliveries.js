@@ -58,8 +58,9 @@ export function mailNotReady(env, mailer) {
 // Sends what is due. `only` narrows it to one lead, for the pass right after that lead is kept.
 //
 // The database is asked as few times as the work allows: Cloudflare's free plan gives one
-// run fifty questions to the database, and a batch counts as one. So a pass costs four
-// questions and one more for each thing it sends, however many sites and leads are in it.
+// run fifty questions to the database, and a batch counts as one. So the timer's pass costs
+// four questions and one more for each thing it sends, however many sites and leads are in
+// it; the pass right after a lead is kept has no cut-off sends to look for, and costs three.
 export async function deliver(env, { mailer, crm, clock, log, only = null, limit = 25 }) {
   const db = env.DB;
   const at = now(clock);
@@ -162,13 +163,15 @@ export async function deliver(env, { mailer, crm, clock, log, only = null, limit
       continue;
     }
     // An unknown fault is taken as temporary: better one mail late than one never sent.
+    // Either way only a row that is still this run's own is changed: one that was set aside
+    // meanwhile, because its lead was marked as seen, stays aside and is not tried again.
     const again = fault.temporary !== false && attempt < MAX_ATTEMPTS;
     const reason = safeReason(fault);
     if (again) {
-      await settle(db.prepare(`UPDATE deliveries SET status = 'waiting', next_try_at = ?5, last_error = ?6, claimed_at = NULL WHERE ${ONE}`).bind(...one, at + BACKOFF[attempt - 1], reason), log, `delivery not put back in line: ${tag}`);
+      await settle(db.prepare(`UPDATE deliveries SET status = 'waiting', next_try_at = ?5, last_error = ?6, claimed_at = NULL WHERE ${ONE} AND status = 'sending'`).bind(...one, at + BACKOFF[attempt - 1], reason), log, `delivery not put back in line: ${tag}`);
       done.waiting += 1;
     } else {
-      await settle(db.prepare(`UPDATE deliveries SET status = 'failed', done_at = ?5, last_error = ?6, claimed_at = NULL WHERE ${ONE}`).bind(...one, at, reason), log, `delivery not marked as failed: ${tag}`);
+      await settle(db.prepare(`UPDATE deliveries SET status = 'failed', done_at = ?5, last_error = ?6, claimed_at = NULL WHERE ${ONE} AND status = 'sending'`).bind(...one, at, reason), log, `delivery not marked as failed: ${tag}`);
       done.failed += 1;
       // The line names the site, the lead's id and the reason; nothing of the person.
       log(`delivery failed for good: ${tag}: ${reason}`);

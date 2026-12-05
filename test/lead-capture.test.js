@@ -368,8 +368,8 @@ test('lead capture, end to end in Cloudflare\'s local runtime', { skip, timeout:
     // The timer's run counts it too, on the runtime's own D1.
     assert.equal((await admin('POST', '/maintain')).data.unannounced, 1);
     // The other site cannot mark it; its own site can, and then the list is empty.
-    assert.deepEqual((await store(manage.b, 'POST', '/v1/leads/seen', { ids: [list.leads[0].id] })).data, { ok: true, marked: 0 });
-    assert.deepEqual((await store(manage.a, 'POST', '/v1/leads/seen', { ids: [list.leads[0].id] })).data, { ok: true, marked: 1 });
+    assert.deepEqual((await store(manage.b, 'POST', '/v1/leads/seen', { ids: [list.leads[0].id] })).data, { ok: true, marked: 0, notices_withdrawn: 0 });
+    assert.deepEqual((await store(manage.a, 'POST', '/v1/leads/seen', { ids: [list.leads[0].id] })).data, { ok: true, marked: 1, notices_withdrawn: 1 });
     assert.equal((await store(manage.a, 'GET', '/v1/leads/unannounced')).data.count, 0);
     assert.equal((await admin('GET', '/unannounced')).data.total, 0);
     // Every lead whose notice went out says when.

@@ -137,8 +137,9 @@ export function createLeadStore({ mailer = null, crm = [], clock = Date.now, log
     }
 
     // A site with no address for notices: the lead is kept and no mail will say so. It is on
-    // the list of leads nobody was told of from this moment, and the log says it once.
-    if (!site.notify_to.length) log(`lead kept, and nobody is told: site ${siteId} has no address for notices (lead ${lead.id})`);
+    // the list of leads nobody was told of from this moment, and the log says it once. What
+    // counts is what was written with the lead, not the site as it was read a moment before.
+    if (!kept.notices) log(`lead kept, and nobody is told: site ${siteId} has no address for notices (lead ${lead.id})`);
 
     // The answer does not wait for the mail where the runtime can finish it afterwards.
     const work = deliver(env, { ...deps(env), only: { site: siteId, lead: lead.id } }).catch((e) => log(`delivery pass failed (site ${siteId}, lead ${lead.id}): ${safeReason(e)}`));
@@ -168,7 +169,9 @@ export function createLeadStore({ mailer = null, crm = [], clock = Date.now, log
       const body = await readJson(request, MAX_BODY);
       const ids = Array.isArray(body.value?.ids) ? body.value.ids.map((id) => String(id).toLowerCase()) : null;
       if (!ids || !ids.length || ids.length > 500 || ids.some((id) => !LEAD_ID.test(id))) return refuse(422, 'invalid', 'Name the leads that were read: { "ids": ["..."] }, at most 500.');
-      return json(200, { ok: true, marked: await leads.markSeen(ids, now(clock)) });
+      const { marked, withdrawn } = await leads.markSeen(ids, now(clock));
+      // "notices_withdrawn": the mails that still waited for these leads and will not go now.
+      return json(200, { ok: true, marked, notices_withdrawn: withdrawn });
     }
     if (rest === '/erase' && method === 'POST') {
       const body = await readJson(request, MAX_BODY);

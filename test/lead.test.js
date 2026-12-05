@@ -437,6 +437,15 @@ test('a site asks for the cookie in its settings, and the build writes that down
   const away = await buildSite({ siteDir: elsewhere, outDir: tmp('cookie'), quiet: true });
   assert.ok(away.warnings.some((w) => /forms\.visitor_cookie/.test(w) && /another host/.test(w) && /does nothing/.test(w)));
   assert.ok(!away.warnings.some((w) => /privacy page/.test(w)), 'and no statement is asked for a cookie that cannot exist');
+  assert.ok(!('VISITOR_COOKIE' in sketch(away).vars), 'nor is the setting written where it would do nothing');
+  assert.deepEqual([sketch(away).vars.LEAD_PATH, sketch(away).assets.run_worker_first], ['', []]);
+  // The site's own address written the long way is the site itself, not another host: the
+  // cookie is set there, so the build asks for the statement, and the script answers at that path.
+  const origin = JSON.parse(fs.readFileSync(path.join(sample, 'site.json'), 'utf8')).origin;
+  const longWay = copyOf(sample, (edit) => edit('site.json', (site) => { site.forms.visitor_cookie = true; site.forms.action = `${origin}/api/enquiry`; }));
+  const own = await buildSite({ siteDir: longWay, outDir: tmp('cookie'), quiet: true });
+  assert.ok(own.warnings.some((w) => /forms\.visitor_cookie/.test(w) && /privacy page/.test(w)) && !own.warnings.some((w) => /another host/.test(w)));
+  assert.deepEqual([sketch(own).vars.VISITOR_COOKIE, sketch(own).vars.LEAD_PATH, sketch(own).assets.run_worker_first], ['on', '/api/enquiry', ['/api/enquiry']]);
 
   // What the build wrote is what a served site does: the local server gives the function the
   // setting from the sketch, as a host would. The sample's form sets no cookie, the asking site's does.
@@ -468,11 +477,18 @@ test('an older cookie is taken away with every kind of answer the function build
     'the trap filled in': [at(post(JSON.stringify({ ...good, [TRAP_FIELD]: 'http://spam.example' }))), 200],
     'a form filled in too fast': [at(post(JSON.stringify({ ...good, elapsed_ms: 100 }))), 422],
     'a form with a field at fault': [at(post(JSON.stringify({ ...good, email: 'nobody' }))), 422],
+    'a body that is too large': [at(post(JSON.stringify({ ...good, message: 'm'.repeat(70000) }))), 413],
   };
   for (const [what, [request, status]] of Object.entries(cases)) {
     const res = await handleLead(request, plainEnv, { fetch: s.fetch });
     assert.equal(res.status, status, what);
     assert.equal(res.headers.get('set-cookie'), cleared, what);
+  }
+  // What the store answers is passed on with the cookie taken away too: too many forms, a
+  // form the store refuses, a store that fails.
+  for (const [status, passed] of [[429, 429], [422, 422], [500, 502]]) {
+    const res = await handleLead(at(post(JSON.stringify(good))), plainEnv, { fetch: store({ status }).fetch, log: () => {} });
+    assert.deepEqual([res.status, res.headers.get('set-cookie')], [passed, cleared], `the store says ${status}`);
   }
   // With no store to pass a form on to, and through the site's own script.
   const noStore = await handleLead(at(post(JSON.stringify(good))), {});

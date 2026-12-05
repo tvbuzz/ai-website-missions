@@ -326,7 +326,12 @@ export async function buildSite({ siteDir, outDir, direction, draft = false, reg
   const rules = evaluateRules(brief, { theme, homeSections: homePage.sections, pages });
   for (const r of rules.filter((x) => x.result === 'fail')) problems.push(`The brief's rule "${r.text}" (${r.id}) does not hold: ${r.detail}`);
   warnings.push(...avoidedWords(brief, pages));
-  if (site.forms.visitorCookie && !site.forms.action.startsWith('/')) warnings.push('this site asks for the cookie that recognises a returning visitor (forms.visitor_cookie), but its form is sent to another host (forms.action), where that cookie is never set: the setting does nothing here');
+  // Where the form goes: a path on the site itself, also when it is written as a full address
+  // on the site's own origin, or null when it goes to another host.
+  const formUrl = site.forms.action.startsWith('/') ? null : new URL(site.forms.action);
+  const leadPath = !formUrl ? site.forms.action : (formUrl.origin === origin && formUrl.pathname !== '/' ? formUrl.pathname : null);
+  const formAway = Boolean(formUrl) && formUrl.origin !== origin;
+  if (site.forms.visitorCookie && formAway) warnings.push('this site asks for the cookie that recognises a returning visitor (forms.visitor_cookie), but its form is sent to another host (forms.action), where that cookie is never set: the setting does nothing here');
   else if (site.forms.visitorCookie) warnings.push('this site asks for the cookie that recognises a returning visitor (forms.visitor_cookie): its privacy page has to say so, and where the law wants consent for such a cookie the visitor has to be asked first, which nothing here does. Published with the go-live module the site does not get the cookie yet: that module sends no plain settings to a site\'s script');
   if (homePage.emptySections.length) warnings.push(`Home sections with nothing to show were left out: ${homePage.emptySections.join(', ')}`);
   if (problems.length) throw new BuildError(problems);
@@ -367,14 +372,14 @@ export async function buildSite({ siteDir, outDir, direction, draft = false, reg
   // The one part that is not static, in the Workers-with-static-assets layout. Written, never deployed.
   write('worker/index.js', read('foundation/forms/worker.js'), out);
   write('worker/lead-handler.js', read('foundation/forms/lead-handler.js'), out);
-  const leadPath = site.forms.action.startsWith('/') ? site.forms.action : null;
   write('wrangler.example.jsonc', `// A sketch of the deploy settings for Cloudflare Workers with static assets.\n// Not used by anything in this repository, and never tried against Cloudflare.\n${JSON.stringify({
     name: `site-${brief.brief_id}`.toLowerCase().replace(/[^a-z0-9-]+/g, '-').slice(0, 60),
     main: 'worker/index.js',
     compatibility_date: '2026-11-01',
     assets: { directory: './public', binding: 'ASSETS', html_handling: 'force-trailing-slash', not_found_handling: '404-page', run_worker_first: leadPath ? [leadPath] : [] },
-    // The cookie that recognises a returning visitor is off unless the site's settings ask for it.
-    vars: { LEAD_PATH: leadPath || '', THANKS_PATH: site.forms.thanks, ...(site.forms.visitorCookie ? { VISITOR_COOKIE: 'on' } : {}) },
+    // The cookie that recognises a returning visitor is off unless the site's settings ask for
+    // it, and is not asked for where the form goes to another host, which never sets it.
+    vars: { LEAD_PATH: leadPath || '', THANKS_PATH: site.forms.thanks, ...(site.forms.visitorCookie && !formAway ? { VISITOR_COOKIE: 'on' } : {}) },
   }, null, 2)}\n`, out);
 
   const manifest = {

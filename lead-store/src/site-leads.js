@@ -126,8 +126,10 @@ export class SiteLeads {
         ON CONFLICT (site_id, lead_id, kind, target) DO NOTHING`)
         .bind(this.site, lead.id, d.kind, d.target, d.status, at, d.reason || '')),
     ];
-    const [first] = await this.db.batch(statements);
-    return first.meta.changes === 1;
+    // Says nothing when no lead was written, and otherwise how many notices were put in
+    // line with it: none means that no mail will tell anyone of this lead.
+    const [first, notices] = await this.db.batch(statements);
+    return first.meta.changes === 1 ? { notices: notices.meta.changes } : null;
   }
 
   // The statement that reads one lead, for a caller that reads several in one batch; its
@@ -194,16 +196,25 @@ export class SiteLeads {
   // A notice that still waits for one of them, or was given up, goes in the same step: it
   // would tell the client of an enquiry they have read. So a lead that was marked as seen is
   // not mailed later, not when a provider comes back and not when the site's address changes.
-  // A notice that is being sent in this very moment still goes out.
+  // A notice that is being sent in this very moment may still go out. Its row is set aside
+  // ("skipped"): if the mail goes, the row says so, and if it does not, nothing puts it back
+  // in line, since the run puts back only a row that is still its own (see deliveries.js).
+  //
+  // This holds for every lead that is named, also one that a notice already announced: a
+  // second address of the site that still waited for its mail gets none. So the answer says
+  // both, how many leads were marked and how many notices were taken out of the line.
   async markSeen(ids, at) {
     const named = JSON.stringify(ids);
-    const [, done] = await this.db.batch([
+    const [gone, aside, done] = await this.db.batch([
       this.db.prepare(`DELETE FROM deliveries WHERE site_id = ?1 AND kind = 'notice' AND status IN ('waiting', 'failed') AND lead_id IN (SELECT value FROM json_each(?2))`)
         .bind(this.site, named),
+      this.db.prepare(`UPDATE deliveries SET status = 'skipped', done_at = ?3, claimed_at = NULL, last_error = 'the lead was marked as seen while this notice was being sent'
+        WHERE site_id = ?1 AND kind = 'notice' AND status = 'sending' AND lead_id IN (SELECT value FROM json_each(?2))`)
+        .bind(this.site, named, at),
       this.db.prepare('UPDATE leads SET announced_at = ?2 WHERE site_id = ?1 AND announced_at IS NULL AND id IN (SELECT value FROM json_each(?3))')
         .bind(this.site, at, named),
     ]);
-    return done.meta.changes;
+    return { marked: done.meta.changes, withdrawn: gone.meta.changes + aside.meta.changes };
   }
 
   // The statement that writes down that a notice for this lead went out, for the caller to
