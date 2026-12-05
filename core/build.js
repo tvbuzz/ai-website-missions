@@ -22,7 +22,7 @@ import { gateScript } from './foundation/consent/gate.js';
 import { campaignMode, pageScript, formScript } from './foundation/forms/campaign.js';
 import { evaluateRules, avoidedWords } from './foundation/rules.js';
 import { saidIn, findLeaks, strings, proseOf, markdownLeft } from './foundation/leaks.js';
-import { waitingFacts, watcher, watchList, exitGate, sayFinds, WAYS_OUT } from './foundation/unconfirmed.js';
+import { waitingFacts, watcher, watchList, exitGate, sayFinds, waysOut } from './foundation/unconfirmed.js';
 import { DESCRIPTION } from './foundation/head-rules.js';
 import { S } from './foundation/strings.js';
 import { pagePath, fileFor } from './foundation/urls.js';
@@ -481,8 +481,8 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
   // In a draft every page is marked noindex, so the list of pages is taken from all of them.
   const listed = draft ? pages.filter((p) => p.kind !== 'notfound' && p.kind !== 'thanks' && p.source?.noindex !== true) : indexable;
   const files = {
-    'feed.xml': xmlSafe(rss(site, articles)),
-    'feed.json': jsonFeed(site, articles),
+    'feed.xml': xmlSafe(rss(site, articles, { draft })),
+    'feed.json': jsonFeed(site, articles, { draft }),
     'sitemap.xml': xmlSafe(sitemap(indexable)),
     'robots.txt': robots(site, site.forms.action, { draft }),
     'llms.txt': llmsTxt(site, listed, messages, { draft: draftNotice }),
@@ -497,8 +497,9 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
   const held = [...nowhere, ...sayFinds(gate.stops)];
   // The licence and the editorial standards are the company's to agree: a build to publish does not state them before.
   if (!draft && site.termsWait) held.push('site.json says that the content licence and the editorial standards wait to be confirmed (legal.to_confirm), and every article and the feed name them as the company\'s own. A build to publish states them only once the company has agreed to both pages: then take that line out of site.json');
-  if (held.length) throw new BuildError([...held, ...(gate.stops.length ? [WAYS_OUT] : [])]);
-  for (const line of sayFinds(gate.unmarked)) warnings.push(`${line}. A draft cannot mark it there (words inside a picture or a comment, a field's value, or a name the build itself wrote into the page): read it yourself`);
+  if (held.length) throw new BuildError([...held, ...waysOut(gate.stops)]);
+  for (const line of sayFinds(gate.unmarked.filter((f) => !f.machine))) warnings.push(`${line}. A draft cannot mark it there (words inside a picture or a comment, a field's value, or a name the build itself wrote into the page): read it yourself`);
+  for (const line of sayFinds(gate.unmarked.filter((f) => f.machine))) warnings.push(`${line}. A date takes no mark where a program reads it (schema data, the head, a feed): this draft marks the date where a page shows it to a reader, and a build to publish stops on it`);
 
   for (const page of pages) {
     problems.push(...checkPage(page, page.html, site));
@@ -586,7 +587,8 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
     // What this build looked for in everything it wrote, and where a draft carries it marked.
     unconfirmed: {
       watched: watchList(waiting.facts),
-      ...(draft ? { marked: tally(gate.marked), not_marked: tally(gate.unmarked) } : {}),
+      // not_marked is a person's to read; a date where a program reads it takes no mark, and is listed apart.
+      ...(draft ? { marked: tally(gate.marked), not_marked: tally(gate.unmarked.filter((f) => !f.machine)), dates_not_marked: tally(gate.unmarked.filter((f) => f.machine)) } : {}),
     },
     warnings,
   };

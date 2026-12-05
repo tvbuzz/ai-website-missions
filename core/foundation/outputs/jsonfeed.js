@@ -1,11 +1,13 @@
 // JSON Feed 1.1, the same items as the RSS feed.
 import { absolutize } from '../util.js';
+import { S } from '../strings.js';
 
-export function jsonFeed(site, articles) {
+// A draft says so in the feed's title, like the RSS feed.
+export function jsonFeed(site, articles, { draft = false } = {}) {
   const items = articles.slice(0, site.articles.feedItems);
   return `${JSON.stringify({
     version: 'https://jsonfeed.org/version/1.1',
-    title: `${site.name}: ${site.articles.title}`,
+    title: `${draft ? S.draftTitle : ''}${site.name}: ${site.articles.title}`,
     home_page_url: site.articles.url,
     feed_url: site.urls.jsonFeed,
     description: site.articles.description,
