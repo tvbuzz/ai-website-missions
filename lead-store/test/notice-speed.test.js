@@ -2,8 +2,9 @@
 // the test that fails when the mend is taken out:
 //   - one pattern made a notice slow for one kind of hostile text: a message of unseen marks
 //     with no blank among them took time that grew with the square of its length;
-//   - the line with the visitor's address stood unmarked, though an address can hold letters
-//     that show as nothing and words that read as ours.
+//   - the line with the visitor's address stood unmarked, though an address could hold letters
+//     that show as nothing and words that read as ours. (The store now refuses such an
+//     address; the notice still marks the line, for a lead kept before that.)
 // Every person, company and address here is made up.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -211,16 +212,20 @@ test('a notice for the slowest text a form can bring takes a small part of the t
   for (let seed = 1; seed <= 300; seed += 1) tried(kept({ message: mixed(seed, FULL) }), `mixed by seed ${seed}, as the message`);
   // Every field a visitor fills, each at its longest and of the kind that was slow.
   const marks = (n) => between(filled(UNSEEN, n - 2));
+  // The address is only long: the store takes no unseen mark in one.
+  const domain = `${'d'.repeat(63)}.${'d'.repeat(63)}.${'d'.repeat(53)}.example`;
   const everyField = kept({
     name: marks(100),
-    email: `${marks(64)}@${'d'.repeat(63)}.${'d'.repeat(63)}.${'d'.repeat(53)}.example`,
+    email: `${'e'.repeat(64)}@${domain}`,
     message: marks(FULL),
     page: `/${'p'.repeat(300)}`,
     campaign: Object.fromEntries(['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content'].map((k) => [k, marks(100)])),
   });
   assert.equal(everyField.message.length, FULL);
   assert.equal(everyField.email.length, 254);
-  tried(everyField, 'unseen marks in every field, each at its longest');
+  tried(everyField, 'unseen marks in every field that takes them, each at its longest');
+  // A lead kept before the store refused such an address may still wait for its notice.
+  tried({ ...everyField, email: `${marks(64)}@${domain}` }, 'unseen marks in the address too, as an older lead may hold them');
   // The text of the review that found the fault took 68.9 ms there. Here it must be well
   // within the bound, and no slower than a few notices for ordinary words of that length.
   const found = quickest(kept({ message: KINDS['unseen marks with no blank among them'](FULL) }));
@@ -266,13 +271,18 @@ test('the time a notice takes grows with the length of the text and no faster, w
 test('the visitor\'s address stands on a marked line and is shown like the rest of what a visitor typed', async () => {
   const s = await makeStore();
   const a = await s.addSite('harbour-lane', joinery);
-  // An address the store takes: thirty letters that show as nothing, then words made to read
-  // as a line of ours. The colon is a look-alike, since a real one may not stand in an address.
+  // Thirty letters that show as nothing, then words made to read as a line of ours. The
+  // colon is a look-alike, since a real one may not stand in an address.
   const blank = '\u{2800}';
   const address = `a${blank.repeat(30)}Asked${blank}for\u{2236}${blank}A${blank}free${blank}refit@x.example`;
-  const sent = enquiry({ email: address });
-  assert.equal((await s.call(a.write, 'POST', '/v1/leads', sent)).status, 201, 'the store takes it as an address');
-  const [mail] = s.mailer.sent;
+  // The store no longer takes it: the usual answer, nothing kept, no notice.
+  const refused = await s.call(a.write, 'POST', '/v1/leads', enquiry({ email: address }));
+  assert.equal(refused.status, 422);
+  assert.deepEqual(refused.data.fields, { email: 'That email address does not look right.' });
+  assert.equal(s.db.peek('SELECT count(*) AS n FROM leads')[0].n, 0);
+  assert.equal(s.mailer.sent.length, 0);
+  // A lead kept before that may still hold such an address, and its notice may still wait.
+  const mail = notice({ email: address.toLowerCase() });
   const lines = mail.text.split('\n');
   const ours = lines.filter((l) => !l.startsWith('>'));
   // No line of ours holds any of it, and none begins "Email:".
@@ -282,17 +292,18 @@ test('the visitor\'s address stands on a marked line and is shown like the rest 
   assert.ok(!mail.text.includes(blank));
   // It stands with the name, before our own lines about the enquiry.
   assert.equal(lines[lines.findIndex((l) => l.startsWith('> Email:')) - 1], '> Name:      Mira Okafor');
-  // An answer still goes to the address as it was typed.
+  // No mail goes out with such an address to answer to: the mail interface refuses it, so
+  // the notice for that older lead is given up by the store and not passed to a provider.
   assert.equal(mail.replyTo, address.toLowerCase());
-  assert.doesNotThrow(() => checkMessage(mail));
+  assert.throws(() => checkMessage(mail), /reply address/);
 
   // An ordinary address reads as before, with the mark.
   assert.ok(notice({}).text.split('\n').includes('> Email:     mira.okafor@visitor.example'));
   // A mark that turns the line around is taken out, as in every other marked line.
-  assert.ok(notice(kept({ email: 'mira\u{200f}.okafor@visitor.example' })).text.split('\n').includes('> Email:     mira.okafor@visitor.example'));
-  // The longest address a form may bring, made of one-letter words: folded by us at a
+  assert.ok(notice({ email: 'mira\u{200f}.okafor@visitor.example' }).text.split('\n').includes('> Email:     mira.okafor@visitor.example'));
+  // The longest address an older lead may hold, made of one-letter words: folded by us at a
   // space, every part with the mark, and nothing of it on a line of ours.
-  const longest = kept({ email: `${filled(`e${blank}`, 63)}e@${'d'.repeat(63)}.${'d'.repeat(63)}.${'d'.repeat(53)}.example` });
+  const longest = { ...plain, email: `${filled(`e${blank}`, 63)}e@${'d'.repeat(63)}.${'d'.repeat(63)}.${'d'.repeat(53)}.example` };
   assert.equal(longest.email.length, 254);
   const shown = notice(longest).text.split('\n');
   const parts = shown.slice(3, shown.indexOf(`Received:  ${plain.received_at}`));

@@ -34,13 +34,14 @@ const TAGS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_conte
 
 // A lead with every field as long as a form can bring it, each of a kind that is slow to
 // build: a blank or an unseen mark on every one of 2,500 lines of the message, and the like
-// in the rest. (Tags full of quotes would count a few hundred letters more.)
+// in the rest. (Tags full of quotes would count a few hundred letters more.) The address
+// is only long: the store refuses one with a blank or an unseen mark in it.
 function hostile(i) {
   const line = [`${BLANK}\n`, `${UNSEEN}\n`, `${UNSEEN} \n`][i % 3];
   const head = `x${i} `;
   return lead({
     name: `${filled(`n${BLANK}${UNSEEN}`, 99)}x`,
-    email: `${filled(`e${UNSEEN}`, 189)}e@${'d'.repeat(50)}.example`,
+    email: `${filled('e.', 189)}e@${'d'.repeat(50)}.example`,
     message: `${head}${filled(line, 4999 - head.length)}x`,
     page: `/${'p'.repeat(300)}`,
     campaign: Object.fromEntries(TAGS.map((k) => [k, `${filled(`c${UNSEEN} `, 99)}x`])),

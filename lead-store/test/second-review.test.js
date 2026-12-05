@@ -531,12 +531,12 @@ test('a visitor\'s text stands on marked lines: blanks of every kind drawn toget
 test('the longest notice a form can bring about still fits into one mail', () => {
   // Every field at the longest the store takes, each checked by the store's own rule below:
   // ten offers of the site's with titles of 150 letters, a name and five campaign tags of
-  // fifty two-letter words (each folds into the most lines), an address of 254 letters whose
-  // first part is one-letter words, and a page of 300 letters.
+  // fifty two-letter words (each folds into the most lines), an address of 254 letters (one
+  // word: the store takes no blank in an address), and a page of 300 letters.
   const offers = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`offer-${i}`, { title: `${i}`.repeat(150) }]));
   const site = { id: 'harbour-lane', name: 'N'.repeat(100), origin: `https://${'h'.repeat(60)}.example`, offers };
   const tags = Object.fromEntries(['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content'].map((k) => [k, `${'c '.repeat(49)}cc`]));
-  const email = `${'e\u2800'.repeat(31)}ee@${'d'.repeat(63)}.${'d'.repeat(63)}.${'d'.repeat(53)}.example`;
+  const email = `${'e.'.repeat(31)}ee@${'d'.repeat(63)}.${'d'.repeat(63)}.${'d'.repeat(53)}.example`;
   const fields = { id: '0b61bd43-bfc5-4a5c-a22d-3ce6f75d1004', name: `${'n '.repeat(49)}nn`, email, page: `/${'p'.repeat(299)}`, campaign: tags, site: 'www.harbourlane.example' };
   const dates = { returning_visitor: true, received_at: '2026-03-02T09:00:00.000Z', expires_at: '2027-03-02T09:00:00.000Z' };
   // The offers a lead names: ten of the site's, shown by their long titles; or ten that are

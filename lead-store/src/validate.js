@@ -26,7 +26,9 @@ export function checkLead(input) {
   const name = clean(input.name, 101);
   if (!name) errors.name = 'A name is needed.';
   else if (name.length > 100 || /https?:\/\/|\n/i.test(name)) errors.name = 'That name does not look right.';
-  const email = clean(input.email, 255).toLowerCase();
+  // The address is read as it was typed, with only the blanks around it taken off: a
+  // control character or a turning mark inside it is refused by the rule, never taken out.
+  const email = String(input.email ?? '').trim().slice(0, 255).toLowerCase();
   if (!isEmail(email)) errors.email = 'That email address does not look right.';
   const message = clean(input.message, 5001);
   if (message.length > 5000) errors.message = 'The message is too long.';
