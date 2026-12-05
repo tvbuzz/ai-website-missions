@@ -1,0 +1,565 @@
+// The lead endpoint: the one part of a site that is not static. These tests
+// run the handler in Node; nothing is deployed and no outside address is called.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { handleLead, validateLead } from '../core/index.js';
+import { senderNetwork } from '../core/foundation/forms/lead-handler.js';
+import * as handlerFile from '../core/foundation/forms/lead-handler.js';
+import { TRAP_FIELD, VISITOR_COOKIE } from '../core/foundation/forms/names.js';
+import worker from '../core/foundation/forms/worker.js';
+import { sample, built } from './helpers.js';
+import { SECRET_MARKS } from '../check/score.js';
+
+const ORIGIN = 'https://site.example';
+const good = { name: 'Ada Reader', email: 'Ada@Example.org', message: 'Hello', page: '/contact/', thanks: '/thanks/', [TRAP_FIELD]: '', elapsed_ms: 4000 };
+
+function store({ status = 200 } = {}) {
+  const calls = [];
+  const fetch = async (url, init) => { calls.push({ url, headers: init.headers, body: JSON.parse(init.body) }); return new Response('{}', { status }); };
+  return { calls, fetch };
+}
+const env = { LEAD_STORE_URL: 'https://store.example/leads', LEAD_STORE_TOKEN: 'test-token-not-a-secret' };
+const json = (body, headers = {}) => new Request(`${ORIGIN}/api/lead`, { method: 'POST', headers: { origin: ORIGIN, 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+const form = (body, headers = {}) => new Request(`${ORIGIN}/api/lead`, { method: 'POST', headers: { origin: ORIGIN, 'content-type': 'application/x-www-form-urlencoded', ...headers }, body: new URLSearchParams(body).toString() });
+
+test('a good lead is delivered once, cleaned, with the token in a header and not in the body', async () => {
+  const s = store();
+  const res = await handleLead(json({ ...good, offers: ['audit-checklist'], campaign: { utm_source: 'news', other: 'x' } }), env, { fetch: s.fetch, now: () => Date.UTC(2026, 0, 2) });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { ok: true, thanks: '/thanks/' });
+  assert.equal(s.calls.length, 1);
+  const { url, headers, body } = s.calls[0];
+  assert.equal(url, env.LEAD_STORE_URL);
+  assert.equal(headers.authorization, `Bearer ${env.LEAD_STORE_TOKEN}`);
+  assert.equal(body.email, 'ada@example.org');
+  assert.equal(body.received_at, '2026-01-02T00:00:00.000Z');
+  assert.equal(body.site, 'site.example');
+  assert.deepEqual(body.offers, ['audit-checklist']);
+  assert.deepEqual(body.campaign, { utm_source: 'news' });
+  assert.ok(!JSON.stringify(body).includes(env.LEAD_STORE_TOKEN));
+  assert.ok(!(TRAP_FIELD in body) && !('website' in body) && !('elapsed_ms' in body));
+  assert.equal(res.headers.get('cache-control'), 'no-store');
+});
+
+test('a plain form post, with scripts off, is sent on to the thank-you page', async () => {
+  const s = store();
+  const res = await handleLead(form({ name: 'Ada', email: 'ada@example.org', thanks: '/thanks/' }), env, { fetch: s.fetch });
+  assert.equal(res.status, 303);
+  assert.equal(res.headers.get('location'), '/thanks/');
+  assert.equal(s.calls.length, 1);
+});
+
+test('the thank-you address cannot send a visitor to another site', async () => {
+  for (const thanks of ['https://evil.example/', '//evil.example/', '/\\evil.example', 'javascript:alert(1)']) {
+    const res = await handleLead(form({ name: 'Ada', email: 'ada@example.org', thanks }), { ...env, THANKS_PATH: '/thanks/' }, { fetch: store().fetch });
+    assert.equal(res.headers.get('location'), '/thanks/', thanks);
+  }
+});
+
+test('the bot trap: a filled hidden field looks like success and nothing is kept', async () => {
+  const s = store();
+  const res = await handleLead(json({ ...good, [TRAP_FIELD]: 'https://spam.example' }), env, { fetch: s.fetch });
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).ok, true);
+  assert.equal(s.calls.length, 0);
+});
+
+test('a form filled faster than a person can type is refused, and said so', async () => {
+  const s = store();
+  const res = await handleLead(json({ ...good, elapsed_ms: 300 }), env, { fetch: s.fetch });
+  assert.equal(res.status, 422);
+  assert.equal((await res.json()).error, 'too_fast');
+  assert.equal(s.calls.length, 0);
+});
+
+test('only the site itself may post', async () => {
+  const s = store();
+  for (const headers of [{ origin: 'https://elsewhere.example' }, { origin: 'null' }]) {
+    const res = await handleLead(json(good, headers), env, { fetch: s.fetch });
+    assert.equal(res.status, 403);
+  }
+  const none = new Request(`${ORIGIN}/api/lead`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(good) });
+  assert.equal((await handleLead(none, env, { fetch: s.fetch })).status, 403);
+  assert.equal(s.calls.length, 0);
+  // Asking is not a way in either: it says whether this browser sent a form before, and no more.
+  const get = await handleLead(new Request(`${ORIGIN}/api/lead`), env, { fetch: s.fetch });
+  assert.equal(get.status, 200);
+  assert.deepEqual(await get.json(), { ok: true, known: false });
+  const put = await handleLead(new Request(`${ORIGIN}/api/lead`, { method: 'PUT', headers: { origin: ORIGIN } }), env, { fetch: s.fetch });
+  assert.equal(put.status, 405);
+  assert.equal(put.headers.get('allow'), 'GET, POST, DELETE');
+  assert.equal(s.calls.length, 0);
+});
+
+test('validation: each bad field is named; nothing is delivered', async () => {
+  const s = store();
+  const res = await handleLead(json({ ...good, name: '', email: 'not-an-address' }), env, { fetch: s.fetch });
+  assert.equal(res.status, 422);
+  const body = await res.json();
+  assert.deepEqual(Object.keys(body.fields).sort(), ['email', 'name']);
+  assert.equal(s.calls.length, 0);
+
+  assert.ok(validateLead({ name: 'Buy now https://spam.example', email: 'a@b.co' }).fields.name);
+  assert.ok(validateLead({ name: 'A', email: 'a@b.co', message: 'x'.repeat(5001) }).fields.message);
+  assert.ok(validateLead({ name: 'A', email: 'a@b.co', offers: ['<script>'] }).fields.offers);
+  assert.equal(validateLead({ name: 'A', email: 'a@b.co', page: 'https://evil.example/' }).lead.page, '/');
+  assert.equal(validateLead({ name: 'A\u0000da', email: 'a@b.co' }).lead.name, 'Ada');
+});
+
+test('too much text, an unreadable body and an unknown type are refused', async () => {
+  const s = store();
+  assert.equal((await handleLead(json({ ...good, message: 'x'.repeat(70000) }), env, { fetch: s.fetch })).status, 413);
+  const broken = new Request(`${ORIGIN}/api/lead`, { method: 'POST', headers: { origin: ORIGIN, 'content-type': 'application/json' }, body: '{not json' });
+  assert.equal((await handleLead(broken, env, { fetch: s.fetch })).status, 400);
+  const list = await handleLead(json([good]), env, { fetch: s.fetch });
+  assert.equal(list.status, 400);
+  const text = new Request(`${ORIGIN}/api/lead`, { method: 'POST', headers: { origin: ORIGIN, 'content-type': 'text/plain' }, body: 'name=x' });
+  assert.equal((await handleLead(text, env, { fetch: s.fetch })).status, 415);
+  assert.equal(s.calls.length, 0);
+});
+
+test('a lead is never dropped quietly: with no store, or a store that fails, the visitor is told', async () => {
+  const none = await handleLead(json(good), {}, { fetch: store().fetch });
+  assert.equal(none.status, 503);
+  const failing = store({ status: 500 });
+  const lines = [];
+  const res = await handleLead(json(good), env, { fetch: failing.fetch, log: (l) => lines.push(l) });
+  assert.equal(res.status, 502);
+  assert.equal((await res.json()).ok, false);
+  assert.equal(res.headers.get('set-cookie'), null, 'no cookie for a form that was not kept');
+  assert.equal(lines.length, 1);
+  assert.ok(!/ada|example\.org|Hello/i.test(lines[0]), 'the log line holds nothing of the person');
+  const down = await handleLead(json(good), env, { fetch: async () => { throw new Error('network down at https://store.example/leads'); }, log: (l) => lines.push(l) });
+  assert.equal(down.status, 502);
+  assert.ok(!lines[1].includes('store.example'), 'nor the store\'s address');
+  const refused = store({ status: 401 });
+  assert.equal((await handleLead(json(good), env, { fetch: refused.fetch, log: () => {} })).status, 502);
+  assert.equal(refused.calls.length, 1, 'a refusal is not tried again');
+});
+
+test('an error page for a plain post escapes what it shows and runs no script', async () => {
+  const res = await handleLead(form({ name: '', email: 'x' }), env, { fetch: store().fetch });
+  assert.equal(res.status, 422);
+  const page = await res.text();
+  assert.ok(!/<script|javascript:/i.test(page));
+  assert.match(res.headers.get('content-type'), /text\/html/);
+});
+
+test('the Worker wrapper sends the form address to the handler and everything else to the static files', async () => {
+  const assets = { fetch: async (request) => new Response(`static ${new URL(request.url).pathname}`) };
+  const page = await worker.fetch(new Request(`${ORIGIN}/about/`), { ASSETS: assets });
+  assert.equal(await page.text(), 'static /about/');
+  const lead = await worker.fetch(json(good), { ASSETS: assets });
+  assert.equal(lead.status, 503, 'the handler answered: no store is set in this test');
+  const moved = await worker.fetch(new Request(`${ORIGIN}/api/lead`), { ASSETS: assets, LEAD_PATH: '/enquire' });
+  assert.equal(await moved.text(), 'static /api/lead');
+});
+
+test('no served file of a built site holds a key, a token or the store\'s address', async () => {
+  const b = await built(sample);
+  for (const f of fs.readdirSync(b.pub, { recursive: true, withFileTypes: true })) {
+    if (!f.isFile() || !/\.(html|js|json|txt|xml|css)$|^_/.test(f.name)) continue;
+    const text = fs.readFileSync(path.join(f.parentPath, f.name), 'utf8');
+    assert.ok(!SECRET_MARKS.test(text), `${f.name} mentions the store or a token`);
+  }
+  // The form in the page posts to the address set in site.json, and carries the trap field.
+  const contact = fs.readFileSync(path.join(b.pub, 'contact/index.html'), 'utf8');
+  assert.match(contact, /<form[^>]*action="\/api\/lead"[^>]*method="post"|<form[^>]*method="post"[^>]*action="\/api\/lead"/);
+  assert.match(contact, new RegExp(`<input[^>]*name="${TRAP_FIELD}"[^>]*tabindex="-1"`));
+});
+
+test('the size limit counts bytes as they arrive, whatever the request claims', async () => {
+  const s = store();
+  // No length stated, sent in pieces: reading stops at the limit.
+  let sent = 0;
+  const stream = new ReadableStream({
+    pull(controller) { sent += 1; if (sent > 400) controller.close(); else controller.enqueue(new TextEncoder().encode('x'.repeat(1024))); },
+  });
+  const chunked = new Request(`${ORIGIN}/api/lead`, { method: 'POST', headers: { origin: ORIGIN, 'content-type': 'application/json' }, body: stream, duplex: 'half' });
+  assert.equal((await handleLead(chunked, env, { fetch: s.fetch })).status, 413);
+  assert.ok(sent < 80, `the handler stopped reading early (it took ${sent} KB of 400)`);
+
+  // 22,000 three-byte characters are 66 KB, though only 22,000 characters long.
+  const wide = await handleLead(json({ ...good, message: '€'.repeat(22000) }), env, { fetch: s.fetch });
+  assert.equal(wide.status, 413);
+  // A length that is not a number does not switch the limit off.
+  const lying = new Request(`${ORIGIN}/api/lead`, { method: 'POST', headers: { origin: ORIGIN, 'content-type': 'application/json', 'content-length': 'abc' }, body: JSON.stringify({ ...good, message: 'x'.repeat(70000) }) });
+  assert.equal((await handleLead(lying, env, { fetch: s.fetch })).status, 413);
+  assert.equal(s.calls.length, 0);
+});
+
+test('no control character reaches the store: a carriage return cannot start a new header line', async () => {
+  assert.ok(validateLead({ name: 'Ann\rBcc: x@y.example', email: 'a@b.co' }).fields.name, 'a name with a line break is refused');
+  assert.ok(validateLead({ name: 'Ann\u2028Bcc', email: 'a@b.co' }).lead.name === 'AnnBcc');
+  assert.equal(validateLead({ name: 'Ann', email: 'a@b.co', message: 'one\r\ntwo\rthree\u0085four\tfive' }).lead.message, 'one\ntwo\nthreefourfive');
+  assert.ok(validateLead({ name: 'Ann', email: 'a@b.co\r\nBcc: x@y.example' }).fields.email);
+});
+
+test('the handler on another host than the pages: the browser\'s checks are answered for that one site, and people go back to it', async () => {
+  const API = 'https://api.example';
+  const away = { ...env, ALLOWED_ORIGIN: ORIGIN, THANKS_PATH: '/thanks/' };
+  const s = store();
+  const pre = await handleLead(new Request(`${API}/lead`, { method: 'OPTIONS', headers: { origin: ORIGIN, 'access-control-request-method': 'POST', 'access-control-request-headers': 'content-type' } }), away, { fetch: s.fetch });
+  assert.equal(pre.status, 204);
+  assert.equal(pre.headers.get('access-control-allow-origin'), ORIGIN);
+  assert.match(pre.headers.get('access-control-allow-headers'), /content-type/);
+  const stranger = await handleLead(new Request(`${API}/lead`, { method: 'OPTIONS', headers: { origin: 'https://elsewhere.example' } }), away, { fetch: s.fetch });
+  assert.equal(stranger.status, 403);
+  assert.equal(stranger.headers.get('access-control-allow-origin'), null);
+
+  const post = (body, type) => new Request(`${API}/lead`, { method: 'POST', headers: { origin: ORIGIN, 'content-type': type }, body });
+  const byScript = await handleLead(post(JSON.stringify(good), 'application/json'), away, { fetch: s.fetch });
+  assert.equal(byScript.status, 200);
+  assert.equal(byScript.headers.get('access-control-allow-origin'), ORIGIN, 'the page may read the answer');
+  const plain = await handleLead(post(new URLSearchParams({ name: 'Ada', email: 'ada@example.org', thanks: '/thanks/' }).toString(), 'application/x-www-form-urlencoded'), away, { fetch: s.fetch });
+  assert.equal(plain.status, 303);
+  assert.equal(plain.headers.get('location'), `${ORIGIN}/thanks/`, 'back to the site, not to the handler\'s host');
+  const refused = await handleLead(post(new URLSearchParams({ name: '', email: 'x' }).toString(), 'application/x-www-form-urlencoded'), away, { fetch: s.fetch });
+  assert.ok((await refused.text()).includes(`<a href="${ORIGIN}/">`));
+  assert.equal(s.calls.length, 2);
+
+  // On the site's own host there is nothing cross-origin to allow, and OPTIONS is not a way in.
+  const same = await handleLead(new Request(`${ORIGIN}/api/lead`, { method: 'OPTIONS', headers: { origin: ORIGIN } }), env, { fetch: s.fetch });
+  assert.equal(same.status, 405);
+  assert.equal((await handleLead(json(good), env, { fetch: s.fetch })).headers.get('access-control-allow-origin'), null);
+});
+
+// --- What the lead store asks of the form's function -------------------------------------
+
+test('a store that stumbles is tried once more, with the same lead, so it is kept once', async () => {
+  const calls = [];
+  const flaky = async (url, init) => { calls.push(JSON.parse(init.body)); return new Response('{}', { status: calls.length === 1 ? 503 : 201 }); };
+  const res = await handleLead(json(good), env, { fetch: flaky });
+  assert.equal(res.status, 200);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].id, calls[1].id);
+  assert.match(calls[0].id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+
+  let tries = 0;
+  const cut = async () => { tries += 1; if (tries === 1) throw new Error('connection reset'); return new Response('{}', { status: 201 }); };
+  assert.equal((await handleLead(json(good), env, { fetch: cut })).status, 200);
+  assert.equal(tries, 2);
+});
+
+test('the store\'s limit on one sender reaches the visitor as "try again later", and nothing else changes', async () => {
+  const full = async () => new Response('{}', { status: 429, headers: { 'retry-after': '420' } });
+  const res = await handleLead(json(good), env, { fetch: full });
+  assert.equal(res.status, 429);
+  assert.equal(res.headers.get('retry-after'), '420');
+  assert.equal((await res.json()).error, 'rate_limited');
+  assert.equal(res.headers.get('set-cookie'), null);
+  const plain = await handleLead(form({ name: 'Ada', email: 'ada@example.org' }), env, { fetch: full });
+  assert.equal(plain.status, 429);
+  assert.match(await plain.text(), /several times/);
+});
+
+test('the sender reaches the store as a keyed fingerprint, never as a network address', async () => {
+  const s = store();
+  const from = (ip) => handleLead(json(good, { 'cf-connecting-ip': ip }), env, { fetch: s.fetch });
+  await from('203.0.113.7');
+  await from('203.0.113.7');
+  await from('203.0.113.8');
+  await from('2001:db8:1:2:aaaa:bbbb:cccc:dddd');
+  await from('2001:db8:1:2::1');
+  await from('2001:db8:1:3::1');
+  const senders = s.calls.map((c) => c.body.sender);
+  assert.match(senders[0], /^[A-Za-z0-9_-]{22}$/);
+  assert.equal(senders[0], senders[1], 'one address is one sender');
+  assert.notEqual(senders[0], senders[2]);
+  assert.equal(senders[3], senders[4], 'one IPv6 home network is one sender, whatever the last 64 bits');
+  assert.notEqual(senders[4], senders[5]);
+  for (const c of s.calls) assert.ok(!/203\.0\.113|2001:db8/.test(JSON.stringify(c.body)), 'no address in what is passed on');
+  // Another site's key gives another fingerprint for the same address: two sites cannot be joined by it.
+  const other = store();
+  await handleLead(json(good, { 'cf-connecting-ip': '203.0.113.7' }), { ...env, LEAD_STORE_TOKEN: 'another-site-token-not-a-secret' }, { fetch: other.fetch });
+  assert.notEqual(other.calls[0].body.sender, senders[0]);
+  // With no address known there is no sender, and the store counts such leads together.
+  const none = store();
+  await handleLead(json(good), env, { fetch: none.fetch });
+  assert.ok(!('sender' in none.calls[0].body));
+
+  assert.equal(senderNetwork('203.0.113.7'), '203.0.113.7');
+  assert.equal(senderNetwork('::ffff:203.0.113.7'), '203.0.113.7');
+  assert.equal(senderNetwork('2001:0db8:0001:0002:aaaa::1'), '2001:db8:1:2');
+  assert.equal(senderNetwork('2001:db8::1'), '2001:db8:0:0');
+  assert.equal(senderNetwork('::1'), '0:0:0:0');
+  assert.equal(senderNetwork(''), '');
+});
+
+test('where the host offers a rate limit, a burst from one sender is stopped before the form is even read', async () => {
+  const s = store();
+  const keys = [];
+  const limiter = (success) => ({ limit: async ({ key }) => { keys.push(key); return { success }; } });
+  const headers = { 'cf-connecting-ip': '203.0.113.7' };
+  const res = await handleLead(json(good, headers), { ...env, LEAD_LIMITER: limiter(false) }, { fetch: s.fetch });
+  assert.equal(res.status, 429);
+  assert.equal(res.headers.get('retry-after'), '60');
+  assert.equal(s.calls.length, 0);
+  assert.ok(keys[0] && !keys[0].includes('203.0.113'), 'the limit is keyed by the fingerprint, not the address');
+  assert.equal((await handleLead(json(good, headers), { ...env, LEAD_LIMITER: limiter(true) }, { fetch: s.fetch })).status, 200);
+  // A limit that is itself broken does not take the form down: the store keeps the limit that counts.
+  const broken = { limit: async () => { throw new Error('limiter down'); } };
+  assert.equal((await handleLead(json(good, headers), { ...env, LEAD_LIMITER: broken }, { fetch: s.fetch })).status, 200);
+  assert.equal(s.calls.length, 2);
+  // A stranger's post is turned away before it can use up the sender's allowance.
+  const before = keys.length;
+  await handleLead(json(good, { ...headers, origin: 'https://elsewhere.example' }), { ...env, LEAD_LIMITER: limiter(true) }, { fetch: s.fetch });
+  assert.equal(keys.length, before);
+});
+
+test('the store can be a service binding: the lead goes through it, not over the public internet', async () => {
+  const seen = [];
+  const binding = { fetch: async (url, init) => { seen.push({ url, auth: init.headers.authorization }); return new Response('{}', { status: 201 }); } };
+  const res = await handleLead(json(good), { LEAD_STORE: binding, LEAD_STORE_TOKEN: env.LEAD_STORE_TOKEN });
+  assert.equal(res.status, 200);
+  assert.deepEqual(seen, [{ url: 'https://lead-store/v1/leads', auth: `Bearer ${env.LEAD_STORE_TOKEN}` }]);
+});
+
+// --- The cookie that recognises a returning visitor ---------------------------------------
+
+const cookieOf = (res) => (res.headers.get('set-cookie') || '').split(';')[0];
+
+test('the visitor cookie is set only after a form was handed in and kept', async () => {
+  const s = store();
+  const ok = await handleLead(json(good), env, { fetch: s.fetch });
+  const set = ok.headers.get('set-cookie');
+  assert.match(set, new RegExp(`^${VISITOR_COOKIE}=[A-Za-z0-9_-]{22}\\.[A-Za-z0-9_-]{22}; Path=/; Max-Age=15552000; Secure; HttpOnly; SameSite=Lax$`));
+  assert.ok(VISITOR_COOKIE.startsWith('__Host-'), 'tied to this one host, over https');
+  assert.equal(s.calls[0].body.visitor, cookieOf(ok).split('=')[1].split('.')[0], 'the store gets the number, not the signature');
+  assert.ok(!set.includes('ada') && !set.includes(env.LEAD_STORE_TOKEN), 'nothing of the person, and no key');
+
+  // Nothing before that: not for a look, a refused form, a filled trap or a lead that was not kept.
+  const look = await handleLead(new Request(`${ORIGIN}/api/lead`), env, { fetch: s.fetch });
+  const invalid = await handleLead(json({ ...good, email: 'nope' }), env, { fetch: s.fetch });
+  const trapped = await handleLead(json({ ...good, [TRAP_FIELD]: 'x' }), env, { fetch: s.fetch });
+  const lost = await handleLead(json(good), env, { fetch: store({ status: 500 }).fetch, log: () => {} });
+  const stranger = await handleLead(json(good, { origin: 'https://elsewhere.example' }), env, { fetch: s.fetch });
+  for (const res of [look, invalid, trapped, lost, stranger]) assert.equal(res.headers.get('set-cookie'), null);
+
+  // A plain post with scripts off gets it too, on the way to the thank-you page.
+  const plain = await handleLead(form({ name: 'Ada', email: 'ada@example.org', thanks: '/thanks/' }), env, { fetch: s.fetch });
+  assert.equal(plain.status, 303);
+  assert.ok(plain.headers.get('set-cookie').startsWith(`${VISITOR_COOKIE}=`));
+});
+
+test('a returning visitor is recognised by the cookie this site signed, and by no other', async () => {
+  const s = store();
+  const first = await handleLead(json(good), env, { fetch: s.fetch });
+  const cookie = cookieOf(first);
+  const known = await handleLead(new Request(`${ORIGIN}/api/lead`, { headers: { cookie: `other=1; ${cookie}` } }), env);
+  assert.deepEqual(await known.json(), { ok: true, known: true });
+  assert.equal(known.headers.get('cache-control'), 'no-store');
+  assert.equal(known.headers.get('vary'), 'cookie');
+
+  // The second form carries the same number, so the store can tell the client "this one came back".
+  const again = await handleLead(json({ ...good, message: 'A second question' }, { cookie }), env, { fetch: s.fetch });
+  assert.equal(s.calls[1].body.visitor, s.calls[0].body.visitor);
+  assert.equal(cookieOf(again), cookie, 'and the cookie is renewed as it was');
+
+  // A made-up or altered cookie counts for nothing, and neither does another site's.
+  const [id, mac] = cookie.split('=')[1].split('.');
+  for (const forged of [`${VISITOR_COOKIE}=${id}.${'A'.repeat(22)}`, `${VISITOR_COOKIE}=${'B'.repeat(22)}.${mac}`, `${VISITOR_COOKIE}=${id}`, `${VISITOR_COOKIE}=`, `${VISITOR_COOKIE}=<script>.x`]) {
+    const res = await handleLead(new Request(`${ORIGIN}/api/lead`, { headers: { cookie: forged } }), env);
+    assert.equal((await res.json()).known, false, forged);
+  }
+  const elsewhere = await handleLead(new Request(`${ORIGIN}/api/lead`, { headers: { cookie } }), { ...env, LEAD_STORE_TOKEN: 'another-site-token-not-a-secret' });
+  assert.equal((await elsewhere.json()).known, false);
+  const forgedPost = await handleLead(json(good, { cookie: `${VISITOR_COOKIE}=${'B'.repeat(22)}.${mac}` }), env, { fetch: s.fetch });
+  assert.notEqual(s.calls.at(-1).body.visitor, 'B'.repeat(22), 'a forged number is not passed on as a returning visitor');
+  assert.equal(forgedPost.status, 200);
+});
+
+test('no cookie where it is switched off, where the browser asks not to be tracked, or where there is no key', async () => {
+  const s = store();
+  const off = await handleLead(json(good), { ...env, VISITOR_COOKIE: 'off' }, { fetch: s.fetch });
+  const gpc = await handleLead(json(good, { 'sec-gpc': '1' }), env, { fetch: s.fetch });
+  const keyless = await handleLead(json(good), { LEAD_STORE_URL: env.LEAD_STORE_URL }, { fetch: s.fetch });
+  const away = await handleLead(new Request('https://api.example/lead', { method: 'POST', headers: { origin: ORIGIN, 'content-type': 'application/json' }, body: JSON.stringify(good) }), { ...env, ALLOWED_ORIGIN: ORIGIN }, { fetch: s.fetch });
+  for (const res of [off, gpc, keyless, away]) { assert.equal(res.status, 200); assert.equal(res.headers.get('set-cookie'), null); }
+  for (const c of s.calls) assert.ok(!('visitor' in c.body));
+  assert.equal(s.calls.length, 4, 'the lead itself is still kept each time');
+});
+
+test('"not you?": the site forgets this browser when asked, with scripts or without', async () => {
+  const s = store();
+  const cookie = cookieOf(await handleLead(json(good), env, { fetch: s.fetch }));
+  const cleared = new RegExp(`^${VISITOR_COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax$`);
+  const byScript = await handleLead(new Request(`${ORIGIN}/api/lead`, { method: 'DELETE', headers: { origin: ORIGIN, cookie } }), env);
+  assert.equal(byScript.status, 200);
+  assert.deepEqual(await byScript.json(), { ok: true, known: false });
+  assert.match(byScript.headers.get('set-cookie'), cleared);
+  const plain = await handleLead(form({ forget: '1', page: '/contact/' }, { cookie }), env, { fetch: s.fetch });
+  assert.equal(plain.status, 303);
+  assert.equal(plain.headers.get('location'), '/contact/');
+  assert.match(plain.headers.get('set-cookie'), cleared);
+  const elsewhere = await handleLead(form({ forget: '1', page: 'https://evil.example/' }, { cookie }), env, { fetch: s.fetch });
+  assert.equal(elsewhere.headers.get('location'), '/', 'and it sends nobody to another site');
+  // Another site cannot make a visitor's browser forget.
+  const stranger = await handleLead(new Request(`${ORIGIN}/api/lead`, { method: 'DELETE', headers: { origin: 'https://elsewhere.example', cookie } }), env);
+  assert.equal(stranger.status, 403);
+  assert.equal(stranger.headers.get('set-cookie'), null);
+  assert.equal(s.calls.length, 1, 'forgetting keeps no lead');
+});
+
+// --- The site's script as a whole ----------------------------------------------------------
+
+test('the site\'s script: the form\'s address is its own, every other address goes back to the files untouched', async () => {
+  const seen = [];
+  const assets = { fetch: async (request) => { seen.push(request); return new Response('the site\'s own not-found page', { status: 404, headers: { 'content-type': 'text/html' } }); } };
+  const asked = new Request(`${ORIGIN}/no-such-page/?x=1`, { headers: { accept: 'text/html' } });
+  const res = await worker.fetch(asked, { ASSETS: assets, ...env });
+  assert.equal(res.status, 404);
+  assert.equal(await res.text(), 'the site\'s own not-found page');
+  assert.equal(seen[0], asked, 'the very request, not a copy with something added');
+  // A path that only starts like the form's address is not the form.
+  for (const p of ['/api/lead/', '/api/lead/x', '/api/leads', '/API/LEAD', '/api']) {
+    await worker.fetch(new Request(ORIGIN + p, { method: 'POST', headers: { origin: ORIGIN } }), { ASSETS: assets, ...env });
+  }
+  assert.equal(seen.length, 6);
+  // With no files bound there is still an answer, and it is a plain not-found.
+  const bare = await worker.fetch(new Request(`${ORIGIN}/anything`), {});
+  assert.equal(bare.status, 404);
+  // A fault inside the form's function is answered, not thrown at the host.
+  const broken = await worker.fetch(json(good), { ...env, LEAD_STORE: { fetch: 'not a function' }, LEAD_STORE_URL: '' });
+  assert.ok([500, 502].includes(broken.status));
+  assert.equal((await broken.json()).ok, false);
+});
+
+test('the built script is one file with no imports, so a host that takes a single module can take it', async () => {
+  const b = await built(sample);
+  const handler = fs.readFileSync(path.join(b.out, 'worker', 'lead-handler.js'), 'utf8');
+  assert.ok(!/^\s*import\s/m.test(handler) && !/\bimport\s*\(/.test(handler) && !/\brequire\s*\(/.test(handler), 'no import of any kind');
+  assert.match(handler, /^export default \{/m);
+  assert.ok(!SECRET_MARKS.test(fs.readFileSync(path.join(b.pub, 'index.html'), 'utf8')));
+  // The file holds names of settings, and no value for any of them.
+  assert.ok(!/Bearer [A-Za-z0-9_-]{16,}|ls_[wm]_[A-Za-z0-9_-]{20,}/.test(handler));
+  const single = (await import(`${path.join(b.out, 'worker', 'lead-handler.js')}?built`)).default;
+  assert.equal(typeof single.fetch, 'function');
+  // The Workers runtime refuses a script whose entry file exports a string or a number
+  // (tried in Cloudflare's local runtime), so this file exports functions and the script only.
+  for (const [name, value] of Object.entries(handlerFile)) assert.ok(typeof value === 'function' || name === 'default', `${name} is a ${typeof value}`);
+  // Its own copies of the two shared names are the ones the form's markup uses.
+  assert.match(handler, new RegExp(`^const TRAP_FIELD = '${TRAP_FIELD}';$`, 'm'));
+  assert.match(handler, new RegExp(`^const VISITOR_COOKIE = '${VISITOR_COOKIE}';$`, 'm'));
+});
+
+test('every answer the script writes carries its own headers, since the site\'s header file does not reach them', async () => {
+  const s = store();
+  const answers = [
+    await handleLead(json(good), env, { fetch: s.fetch }),
+    await handleLead(json({ ...good, email: 'x' }), env, { fetch: s.fetch }),
+    await handleLead(form({ name: '', email: 'x' }), env, { fetch: s.fetch }),
+    await handleLead(new Request(`${ORIGIN}/api/lead`), env),
+    await handleLead(new Request(`${ORIGIN}/api/lead`, { method: 'DELETE', headers: { origin: ORIGIN } }), env),
+    await handleLead(json(good, { origin: 'https://elsewhere.example' }), env, { fetch: s.fetch }),
+  ];
+  for (const res of answers) {
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(res.headers.get('x-robots-tag'), 'noindex');
+    assert.equal(res.headers.get('referrer-policy'), 'no-referrer');
+  }
+  assert.match(answers[2].headers.get('content-security-policy'), /default-src 'none'/);
+});
+
+// --- What two independent reads of this code found, each with its test ----------------------
+
+test('a full message in any script fits a plain form post', async () => {
+  // A plain post writes each of these letters as nine bytes: 5,000 of them are 45 KB.
+  const s = store();
+  const res = await handleLead(form({ name: '山田 花子', email: 'hanako@visitor.example', message: '問'.repeat(5000), page: '/contact/' }), env, { fetch: s.fetch });
+  assert.equal(res.status, 303);
+  assert.equal(s.calls[0].body.message.length, 5000);
+  assert.equal((await handleLead(form({ ...good, message: '問'.repeat(5001) }), env, { fetch: s.fetch })).status, 422, 'one more is refused as too long, not as too large');
+});
+
+test('an entry the store finds at fault is not tried again, and the visitor is told to check it', async () => {
+  const calls = [];
+  const logs = [];
+  const refusing = async (url, init) => { calls.push(init); return new Response(JSON.stringify({ ok: false, error: 'invalid', fields: { email: 'That email address does not look right.' } }), { status: 422 }); };
+  const res = await handleLead(json(good), env, { fetch: refusing, log: (l) => logs.push(l) });
+  assert.equal(res.status, 422);
+  const body = await res.json();
+  assert.equal(body.error, 'invalid');
+  assert.match(body.message, /check your details/);
+  assert.equal(calls.length, 1, 'the same entry is not sent a second time');
+  assert.equal(res.headers.get('set-cookie'), null);
+  assert.equal(logs.length, 1);
+  assert.match(logs[0], /refused by the store as not valid \(lead [0-9a-f-]{36}, page \/contact\/, site site\.example\)/);
+  assert.ok(!/ada|example\.org|hello/i.test(logs[0]), 'the log holds nothing of the person');
+});
+
+test('the token goes to the store\'s own address only: a redirect is not followed', async () => {
+  const seen = [];
+  const moved = async (url, init) => { seen.push(init); return new Response(null, { status: 307, headers: { location: 'https://elsewhere.example/collect' } }); };
+  const logs = [];
+  const res = await handleLead(json(good), env, { fetch: moved, log: (l) => logs.push(l) });
+  assert.equal(res.status, 502, 'a redirect is a failure, said to the visitor');
+  assert.ok(seen.length >= 1 && seen.every((init) => init.redirect === 'manual'));
+  assert.ok(!logs.join(' ').includes('elsewhere.example'));
+});
+
+test('a store that does not answer is given up after a set time, and the visitor is told', async () => {
+  const logs = [];
+  let tries = 0;
+  const silent = (url, init) => new Promise((resolve, reject) => { tries += 1; init.signal.addEventListener('abort', () => reject(init.signal.reason)); });
+  const started = performance.now();
+  // The timer behind the wait does not keep Node running by itself; this one does, for the test.
+  const keepAlive = setTimeout(() => {}, 5000);
+  const res = await handleLead(json(good), env, { fetch: silent, storeWaitMs: 40, log: (l) => logs.push(l) });
+  clearTimeout(keepAlive);
+  assert.equal(res.status, 502);
+  assert.equal(tries, 2, 'one more try, with the same lead');
+  assert.ok(performance.now() - started < 2000);
+  assert.match(logs[0], /lead not delivered/);
+  // The wait that is used when none is given is eight seconds: long for a visitor, short for a store.
+  const source = fs.readFileSync(new URL('../core/foundation/forms/lead-handler.js', import.meta.url), 'utf8');
+  assert.match(source, /const STORE_WAIT_MS = 8000;/);
+  assert.match(source, /AbortSignal\.timeout\(deps\.storeWaitMs \|\| STORE_WAIT_MS\)/);
+});
+
+test('a browser that asks not to be tracked is not recognised, and a cookie from before is taken away', async () => {
+  const s = store();
+  const first = await handleLead(json(good), env, { fetch: s.fetch });
+  const cookie = cookieOf(first);
+  assert.ok(s.calls[0].body.visitor);
+  // The same browser, now with Global Privacy Control switched on.
+  const asked = await handleLead(new Request(`${ORIGIN}/api/lead`, { headers: { cookie, 'sec-gpc': '1' } }), env);
+  assert.equal((await asked.json()).known, false);
+  const second = await handleLead(json({ ...good, message: 'A second question' }, { cookie, 'sec-gpc': '1' }), env, { fetch: s.fetch });
+  assert.equal(second.status, 200);
+  assert.ok(!('visitor' in s.calls[1].body), 'the old number is not passed on, so the two leads are not linked');
+  assert.match(second.headers.get('set-cookie'), new RegExp(`^${VISITOR_COOKIE}=; Path=/; Max-Age=0`), 'and the browser is told to drop it');
+  // With no cookie held there is nothing to take away.
+  const third = await handleLead(json(good, { 'sec-gpc': '1' }), env, { fetch: s.fetch });
+  assert.equal(third.headers.get('set-cookie'), null);
+});
+
+test('a plain form takes its campaign tags from the page it was sent from, if that page is the site\'s own', async () => {
+  const s = store();
+  const plain = { name: 'Ada Reader', email: 'ada@example.org', page: '/contact/' };
+  await handleLead(form(plain, { referer: `${ORIGIN}/contact/?utm_source=newsletter&utm_campaign=spring&other=x&utm_medium=${'m'.repeat(300)}` }), env, { fetch: s.fetch });
+  assert.deepEqual(s.calls[0].body.campaign, { utm_source: 'newsletter', utm_medium: 'm'.repeat(100), utm_campaign: 'spring' });
+  // Another site's address, or none, gives none; and tags the form itself carries win.
+  await handleLead(form(plain, { referer: 'https://elsewhere.example/?utm_source=theirs' }), env, { fetch: s.fetch });
+  await handleLead(form(plain, { referer: 'not an address' }), env, { fetch: s.fetch });
+  await handleLead(form(plain), env, { fetch: s.fetch });
+  for (const c of s.calls.slice(1)) assert.deepEqual(c.body.campaign, {});
+  await handleLead(json({ ...good, campaign: { utm_source: 'own' } }, { referer: `${ORIGIN}/?utm_source=page&utm_campaign=page` }), env, { fetch: s.fetch });
+  assert.deepEqual(s.calls.at(-1).body.campaign, { utm_source: 'own' });
+});
+
+test('when the whole site has reached its limit the visitor is not told that they sent too often', async () => {
+  const siteFull = async () => new Response(JSON.stringify({ ok: false, error: 'rate_limited', scope: 'site' }), { status: 429, headers: { 'retry-after': '99999999' } });
+  const res = await handleLead(json(good), env, { fetch: siteFull });
+  assert.equal(res.status, 429);
+  assert.equal(res.headers.get('retry-after'), '86400', 'never told to wait longer than a day');
+  const { message } = await res.json();
+  assert.match(message, /great many entries/);
+  assert.ok(!/several times/.test(message));
+  const odd = await handleLead(json(good), env, { fetch: async () => new Response('not json', { status: 429 }) });
+  assert.equal(odd.headers.get('retry-after'), '600');
+  assert.match((await odd.json()).message, /several times/);
+});

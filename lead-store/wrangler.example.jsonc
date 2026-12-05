@@ -1,0 +1,35 @@
+// A sketch of the lead store's deploy settings. Written from Cloudflare's pages, used by
+// nothing in this repository, and never tried against Cloudflare.
+{
+  "name": "lead-store",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-07-01",
+
+  // No public address: sites reach the store by a service binding, our tooling by a route
+  // behind Cloudflare Access, if it needs one at all.
+  "workers_dev": false,
+  "preview_urls": false,
+
+  // The database. A jurisdiction (such as the EU) can only be chosen when it is created.
+  "d1_databases": [
+    { "binding": "DB", "database_name": "lead-store", "database_id": "<the id that creating it gives>", "migrations_dir": "migrations" }
+  ],
+
+  // The timer: sends what did not go through, and deletes what is old.
+  "triggers": { "crons": ["*/5 * * * *"] },
+
+  // The address notices are sent from. Its domain must be verified with the email provider.
+  "vars": { "MAIL_FROM": "<an address on the sending domain>" }
+
+  // Secrets, set with the secret store and never written here:
+  //   ADMIN_TOKEN_SHA256   the SHA-256 of the admin token, as 64 hex characters
+  //   and the email provider's token, under the name its adapter reads
+}
+
+// What a SITE's settings need beside what the build writes (wrangler.example.jsonc of the
+// built site), also untried:
+//
+//   "services": [ { "binding": "LEAD_STORE", "service": "lead-store" } ],
+//   "ratelimits": [ { "name": "LEAD_LIMITER", "namespace_id": "1001", "simple": { "limit": 10, "period": 60 } } ]
+//
+// and the secret LEAD_STORE_TOKEN: that site's write token, as the store gave it once.
