@@ -36,6 +36,9 @@ CREATE TABLE IF NOT EXISTS leads (
   email TEXT NOT NULL,
   message TEXT NOT NULL DEFAULT '',
   offers TEXT NOT NULL DEFAULT '[]',
+  -- Offer keys that came with the form and are not offers of this site. They are the
+  -- sender's word, kept apart so that they never stand for an offer.
+  offers_unlisted TEXT NOT NULL DEFAULT '[]',
   page TEXT NOT NULL DEFAULT '/',
   campaign TEXT NOT NULL DEFAULT '{}',
   host TEXT NOT NULL DEFAULT '',

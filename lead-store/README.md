@@ -35,7 +35,7 @@ The form function is part of the core, so every built site gets it (`dist/<site>
 - **The site comes from the token alone.** No request names its site in a body or an address that a site's token could change. The store looks the token's hash up and reads the site from its own table. Every statement that a site's token can reach goes through one class (`src/site-leads.js`) that cannot be made without a site and binds it into every query; a test reads that file and fails on a statement that leaves the site out. Only the timer's own work crosses sites (sending what waits, deleting what is old), and no request reaches it with a site of its choosing.
 - **No secret is in a page or in this repository.** A token is made by the store, shown once, and kept only as its SHA-256. The admin token is never given to the store at all: the Worker holds its hash (`ADMIN_TOKEN_SHA256`). A test builds two sites, sends enquiries, then searches every built file, every answer a browser got and every table for the tokens.
 - **The store answers no browser.** No cross-origin headers, every route wants a token, and it should have no public address at all (`workers_dev: false`, no route): a site reaches it by a service binding.
-- **A visitor's entry is hostile text.** It is checked twice (by the form function, and again by the store, since a leaked write token would let anyone post to the store directly), cut to size, stripped of control characters, bound into SQL as a parameter and never joined into it. Mail is plain text only, a visitor's words are never a header (name and address are refused if they hold a line break), and the notice says which lines a visitor typed. A cell of the CSV export that starts with `=`, `+`, `-` or `@` gets a leading apostrophe, so a spreadsheet shows it as text.
+- **A visitor's entry is hostile text.** It is checked twice (by the form function, and again by the store, since a leaked write token would let anyone post to the store directly), cut to size, stripped of control characters, bound into SQL as a parameter and never joined into it. Mail is plain text only, a visitor's words are never a header (name and address are refused if they hold a line break), and the notice says which lines a visitor typed. What the browser sent along is the visitor's too, though nobody typed it: a form can be posted with any page, campaign tag or offer key. In the notice each stands on a marked line under "Sent along by the visitor's browser", never among our own lines, and an offer is named in our words only if the site has it. A cell of the CSV export that starts with `=`, `+`, `-` or `@` gets a leading apostrophe, so a spreadsheet shows it as text.
 - **Leads are people's details.** No log line holds a name, an address or a message: a failure is logged by lead id, page and a cleaned reason. The visitor's network address never reaches the store: the form function turns it into a fingerprint keyed with the site's token. Trying addresses against a fingerprint needs that token, and the store keeps no token, only its hash.
 
 What a leaked token costs: a **write** token lets someone add leads to that one site until it is withdrawn (the limits below still hold, and senders with no fingerprint are counted together as one). A **manage** token exposes that one site's leads. The **admin** token exposes all of them: it belongs in one place, never in a site.
@@ -47,7 +47,7 @@ For each enquiry:
 | Kept | Why |
 |---|---|
 | name, email address, message | what the visitor typed, for the client to answer |
-| offers asked for | which download or callback the form was for |
+| offers asked for | which download or callback the form was for. The store holds each key against the site's own offers: one the site does not have is kept apart (`offers_unlisted`), as the sender's word, and brings no download |
 | the page's path, five campaign tags (`utm_…`), the site's host | where the enquiry came from |
 | time received, time it expires | order, and deletion |
 | a random visitor number | so the client sees "returning visitor: yes" on a second enquiry. It comes from the cookie below and is never shown or exported as a number |
@@ -120,7 +120,7 @@ All under `/v1`, all with `Authorization: Bearer <token>`, all JSON.
 
 | With | Address | Does |
 |---|---|---|
-| write | `POST /v1/leads` | keeps a lead. 201 with its id; 200 `duplicate` for the same id, or the same words from the same address within two minutes; 422 with the fields at fault; 429 with `retry-after` and `scope` (`sender` or `site`) |
+| write | `POST /v1/leads` | keeps a lead. An offer key the site does not have does not turn the lead away: it is set apart from the site's own. 201 with its id; 200 `duplicate` for the same id, or the same words from the same address within two minutes; 422 with the fields at fault; 429 with `retry-after` and `scope` (`sender` or `site`) |
 | manage | `GET /v1/site` | the site's settings, its number of leads, and how many of them nobody has been told of (`unannounced`) |
 | manage | `GET /v1/leads/unannounced?limit=` | the leads nobody has been told of, the longest wait first, each with `why` (`no_address`, `failed` or `late`), and their `count` |
 | manage | `POST /v1/leads/seen` `{ "ids": ["…"] }` | marks up to 500 named leads as read: they leave that list |
@@ -168,6 +168,7 @@ Sending goes through one interface, `mailer.send(message)` in `src/mail.js`, and
 - **A mail goes out at least once, not exactly once.** If the database cannot record a send even at a second try, or a run is cut off between sending and recording, the mail is sent again later. Each message carries a `key` that stays the same across tries, for a provider that can refuse a second copy.
 - The timer sends at most forty things a run. That keeps one run under what the free plan allows it: fifty calls out, and fifty questions to the database (a batch counts as one; a run asks seven, and one more for each thing it sends).
 - The notice's reply-to is the address the visitor typed. A client's automatic reply (an out-of-office note) will go to that address.
+- The notice names an offer in our words ("Asked for:") only if the site has it, by the site's own title. The page, the campaign tags and any other offer key came from the visitor's browser and stand on lines marked ">", like the message.
 - The notice goes to the client's addresses with the visitor's address as reply-to. The download mail goes to the visitor, for an offer whose settings hold a `download_url`, and holds nothing that the sender typed.
 - `MAIL_FROM` is the address mail is sent from. Each provider wants that address's domain verified with DNS records first.
 
@@ -190,7 +191,7 @@ A lead can be kept while nobody is told of it: the site has no address for notic
 Needs Node 22.13 or newer (for `node:sqlite`).
 
 ```
-cd lead-store && npm test         # 70 tests in Node, against test/d1-standin.js
+cd lead-store && npm test         # 73 tests in Node, against test/d1-standin.js
 ```
 
 From the repository's root, `npm test` runs these too, and with them `test/lead-capture.test.js`: a built sample site, a second site and the store in Cloudflare's local runtime with a local D1 database, plus one pass in a real browser. The runtime is not a dependency. Install it for a run:

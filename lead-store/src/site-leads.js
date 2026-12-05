@@ -24,7 +24,10 @@ function shape(row) {
     name: row.name,
     email: row.email,
     message: row.message,
+    // The site's own offers that were asked for, and beside them the keys that came with
+    // the form and are no offer of this site: the sender chose those, not we.
     offers: parse(row.offers, []),
+    offers_unlisted: parse(row.offers_unlisted, []),
     page: row.page,
     campaign: parse(row.campaign, {}),
     host: row.host,
@@ -34,7 +37,7 @@ function shape(row) {
   };
 }
 
-const COLUMNS = `id, received_at, expires_at, name, email, message, offers, page, campaign, host, announced_at,
+const COLUMNS = `id, received_at, expires_at, name, email, message, offers, offers_unlisted, page, campaign, host, announced_at,
   (visitor <> '' AND EXISTS (SELECT 1 FROM leads AS earlier WHERE earlier.site_id = leads.site_id AND earlier.visitor = leads.visitor AND earlier.received_at < leads.received_at)) AS returning_visitor`;
 
 export class SiteLeads {
@@ -104,10 +107,10 @@ export class SiteLeads {
   // or outlive its site: with no site there is no row to read, and nothing is written.
   async add(lead, { at, fingerprint, deliveries }) {
     const statements = [
-      this.db.prepare(`INSERT INTO leads (site_id, id, received_at, expires_at, name, email, message, offers, page, campaign, host, visitor, fingerprint)
-        SELECT ?1, ?2, ?3, ?3 + s.retention_days * 86400, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12 FROM sites AS s WHERE s.id = ?1
+      this.db.prepare(`INSERT INTO leads (site_id, id, received_at, expires_at, name, email, message, offers, page, campaign, host, visitor, fingerprint, offers_unlisted)
+        SELECT ?1, ?2, ?3, ?3 + s.retention_days * 86400, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13 FROM sites AS s WHERE s.id = ?1
         ON CONFLICT (site_id, id) DO NOTHING`)
-        .bind(this.site, lead.id, at, lead.name, lead.email, lead.message, JSON.stringify(lead.offers), lead.page, JSON.stringify(lead.campaign), lead.host, lead.visitor, fingerprint),
+        .bind(this.site, lead.id, at, lead.name, lead.email, lead.message, JSON.stringify(lead.offers), lead.page, JSON.stringify(lead.campaign), lead.host, lead.visitor, fingerprint, JSON.stringify(lead.offers_unlisted || [])),
       ...deliveries.map((d) => this.db.prepare(`INSERT INTO deliveries (site_id, lead_id, kind, target, status, next_try_at, last_error)
         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE EXISTS (SELECT 1 FROM leads WHERE site_id = ?1 AND id = ?2)
         ON CONFLICT (site_id, lead_id, kind, target) DO NOTHING`)

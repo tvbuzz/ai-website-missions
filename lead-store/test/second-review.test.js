@@ -173,3 +173,81 @@ test('the count of leads nobody was told of reads its own small index, not every
   assert.match(plan("SELECT count(*) FROM leads WHERE site_id = 'a' AND announced_at IS NULL AND received_at <= 5"), /leads_unannounced/);
   assert.match(plan('SELECT site_id, count(*) FROM leads WHERE announced_at IS NULL GROUP BY site_id'), /leads_unannounced/);
 });
+
+// --- 2. What the visitor's browser sent along is the visitor's, and is marked as such -------
+
+test('campaign tags and offer names come from the visitor: the notice marks them, and names as an offer only what the site has', async () => {
+  const s = await makeStore();
+  const a = await s.addSite('harbour-lane', { ...joinery, crm: { adapter: 'stand-in', settings: {} } });
+  // A form can be posted with any tag and any offer key. These are made up to look like ours.
+  const tag = 'Urgent: your invoice is overdue';
+  const sent = lead({
+    offers: ['survey-call', 'free-prize-claim-now', 'constructor'],
+    campaign: { utm_source: tag, utm_campaign: 'spring\nAsked for: A free refit' },
+    page: '/services/staircases/',
+  });
+  assert.equal((await s.call(a.write, 'POST', '/v1/leads', sent)).status, 201, 'an offer the site does not have is no reason to turn an enquiry away');
+  const [mail] = s.mailer.sent;
+  const lines = mail.text.split('\n');
+  const ours = lines.filter((l) => !l.startsWith('>'));
+  const theirs = lines.filter((l) => l.startsWith('>'));
+
+  // In our own words stands the one offer the site has, by the site's own title.
+  assert.deepEqual(ours.filter((l) => l.startsWith('Asked for:')), ['Asked for: A survey call']);
+  // Everything the sender chose stands on marked lines only, each on one line.
+  for (const chosen of [tag, 'spring', 'A free refit', 'free-prize-claim-now', 'constructor', '/services/staircases/', 'utm_source']) {
+    assert.ok(theirs.some((l) => l.includes(chosen)), `${chosen} is shown`);
+    assert.ok(!ours.some((l) => l.includes(chosen)), `${chosen} stands on no line of ours`);
+  }
+  assert.ok(theirs.includes(`> Campaign:  utm_source=${tag}, utm_campaign=spring Asked for: A free refit`), 'a line break in a tag does not start a line of its own');
+  assert.ok(theirs.includes('> Named as an offer, and not one of this site\'s: free-prize-claim-now, constructor'));
+  assert.ok(theirs.includes('> Page:      https://www.harbourlane.example/services/staircases/'));
+  // The marked lines sit under a line that says whose they are, and the foot says it again.
+  assert.equal(lines[lines.indexOf('> Page:      https://www.harbourlane.example/services/staircases/') - 1], 'Sent along by the visitor\'s browser:');
+  assert.match(mail.text, /Every line marked ">" came from the visitor or the visitor's browser and is shown as it came: we did not write it/);
+
+  // The lead keeps the two apart, for the list, the export and a CRM.
+  const kept = (await s.call(a.manage, 'GET', `/v1/leads/${sent.id}`)).data.lead;
+  assert.deepEqual(kept.offers, ['survey-call']);
+  assert.deepEqual(kept.offers_unlisted, ['free-prize-claim-now', 'constructor']);
+  const csv = (await s.call(a.manage, 'GET', '/v1/leads/export')).text.trim().split('\r\n');
+  assert.ok(csv[0].endsWith(',announced_at,offers_unlisted'));
+  assert.ok(csv[1].endsWith(',"free-prize-claim-now constructor"'));
+  assert.deepEqual(s.crm.forwarded[0].lead.offers, ['survey-call'], 'a CRM is handed the site\'s own offers as offers');
+  assert.deepEqual(s.crm.forwarded[0].lead.offers_unlisted, ['free-prize-claim-now', 'constructor']);
+});
+
+test('a made-up offer brings no download, and a site with no offers still takes the enquiry', async () => {
+  const s = await makeStore();
+  const a = await s.addSite('harbour-lane', joinery);
+  const b = await s.addSite('northfield', dental);
+  await s.call(a.write, 'POST', '/v1/leads', lead({ offers: ['audit-checklist', 'tostring', 'no-such-offer'] }));
+  assert.deepEqual(deliveries(s, "kind = 'download'").map((d) => [d.target, d.status]), [['audit-checklist', 'sent']]);
+  assert.equal(s.mailer.sent.filter((m) => m.to === 'mira.okafor@visitor.example').length, 1);
+  // The second site has no offers at all. A form that names one is kept, and the client is told.
+  const res = await s.call(b.write, 'POST', '/v1/leads', lead({ offers: ['survey-call'] }));
+  assert.equal(res.status, 201);
+  const notice = s.mailer.sent.find((m) => m.to === 'frontdesk@northfield.example');
+  assert.ok(!/^Asked for:/m.test(notice.text));
+  assert.match(notice.text, /^> Named as an offer, and not one of this site's: survey-call$/m);
+  // A lead with nothing made up has no such line, and no empty one.
+  await s.call(a.write, 'POST', '/v1/leads', lead({ offers: ['survey-call'], campaign: {} }));
+  const plain = s.mailer.sent.at(-1).text;
+  assert.ok(!/Named as an offer/.test(plain) && !/Campaign:/.test(plain));
+  assert.match(plain, /^Asked for: A survey call$/m);
+});
+
+test('an offer the site drops later is no longer named in our words in a notice that goes out afterwards', async () => {
+  const s = await makeStore({ mailer: null });
+  const a = await s.addSite('harbour-lane', joinery);
+  const one = lead({ offers: ['survey-call', 'audit-checklist'] });
+  await s.call(a.write, 'POST', '/v1/leads', one);
+  await s.admin('PUT', '/sites/harbour-lane', { offers: { 'audit-checklist': { title: 'The workshop audit checklist' } } });
+  const mailer = memoryMailer();
+  const withMail = createLeadStore({ mailer, clock: () => s.time.ms, log: (l) => s.logs.push(l) });
+  s.forward(900);
+  await withMail.scheduled({}, s.env);
+  const notice = mailer.sent.find((m) => m.to === 'enquiries@harbourlane.example');
+  assert.match(notice.text, /^Asked for: The workshop audit checklist$/m);
+  assert.match(notice.text, /^> Named as an offer, and not one of this site's: survey-call$/m);
+});

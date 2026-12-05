@@ -166,17 +166,25 @@ test('lead capture, end to end in Cloudflare\'s local runtime', { skip, timeout:
     assert.equal(notice.replyTo, 'mira.okafor@visitor.example');
     assert.equal(notice.subject, `New enquiry from your website: ${a.site.name}`);
     for (const part of ['Mira Okafor', 'Could you look at our office building in March?', `${A}/contact/`, 'utm_source=spring-letter', firstLead.id]) assert.ok(notice.text.includes(part), part);
+    assert.ok(notice.text.split('\n').includes('> Campaign:  utm_source=spring-letter, utm_campaign=retrofit'), 'the tags are marked as the visitor\'s, like the message');
     await until(async () => (await rows("SELECT status FROM deliveries WHERE kind = 'notice'"))[0]?.status === 'sent', 'the notice to be marked as sent');
     assert.equal(mails.length, 1, 'one lead, one mail: the contact form offers no download');
   });
 
   await t.test('the page\'s script sends JSON: an offer with a download also brings the visitor their download', async () => {
-    const res = await postJson(A, { name: 'Tomas Lindqvist', email: 'tomas@visitor.example', message: '', offers: ['audit-checklist'], page: '/audit-checklist/', thanks: '/thanks/', [TRAP_FIELD]: '', elapsed_ms: 5200, campaign: { utm_source: 'partner' } }, from('203.0.113.11'));
+    // With it comes an offer key the site does not have, as anyone can post one.
+    const res = await postJson(A, { name: 'Tomas Lindqvist', email: 'tomas@visitor.example', message: '', offers: ['audit-checklist', 'made-up-offer'], page: '/audit-checklist/', thanks: '/thanks/', [TRAP_FIELD]: '', elapsed_ms: 5200, campaign: { utm_source: 'partner' } }, from('203.0.113.11'));
     assert.equal(res.status, 200, await res.clone().text());
     assert.deepEqual(await res.json(), { ok: true, thanks: '/thanks/' });
     const download = await until(() => mails.find((m) => m.to === 'tomas@visitor.example'), 'the download mail');
     assert.ok(download.text.includes(`${A}/downloads/pre-survey-checklist.pdf`));
     await until(() => mails.filter((m) => m.to === 'office@larkfield.example').length === 2, 'the second notice');
+    const second = mails.filter((m) => m.to === 'office@larkfield.example')[1].text.split('\n');
+    assert.ok(second.includes('Asked for: The pre-survey checklist'), 'the site\'s own offer, by its own title');
+    assert.ok(second.includes('> Named as an offer, and not one of this site\'s: made-up-offer'), 'the other is shown as the sender\'s');
+    const [row] = await rows('SELECT offers, offers_unlisted FROM leads WHERE email = ?1', 'tomas@visitor.example');
+    assert.deepEqual([JSON.parse(row.offers), JSON.parse(row.offers_unlisted)], [['audit-checklist'], ['made-up-offer']]);
+    assert.equal(mails.filter((m) => m.to === 'tomas@visitor.example').length, 1, 'and it brings no mail of its own');
   });
 
   await t.test('a second site cannot read it: not with its manage token, not with its write token, not by naming the site', async () => {

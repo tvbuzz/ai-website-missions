@@ -43,9 +43,10 @@ const csvCell = (v) => {
   if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
   return `"${s.replace(/"/g, '""')}"`;
 };
-// The last column is empty for a lead that nobody has been told of yet.
-const CSV_HEAD = ['id', 'received_at', 'expires_at', 'name', 'email', 'message', 'offers', 'page', ...CAMPAIGN, 'host', 'returning_visitor', 'announced_at'];
-const csvRow = (l) => [l.id, l.received_at, l.expires_at, l.name, l.email, l.message, l.offers.join(' '), l.page, ...CAMPAIGN.map((k) => l.campaign[k] || ''), l.host, l.returning_visitor ? 'yes' : 'no', l.announced_at || ''].map(csvCell).join(',');
+// announced_at is empty for a lead that nobody has been told of yet. offers_unlisted holds
+// offer keys that came with the form and are no offer of the site.
+const CSV_HEAD = ['id', 'received_at', 'expires_at', 'name', 'email', 'message', 'offers', 'page', ...CAMPAIGN, 'host', 'returning_visitor', 'announced_at', 'offers_unlisted'];
+const csvRow = (l) => [l.id, l.received_at, l.expires_at, l.name, l.email, l.message, l.offers.join(' '), l.page, ...CAMPAIGN.map((k) => l.campaign[k] || ''), l.host, l.returning_visitor ? 'yes' : 'no', l.announced_at || '', l.offers_unlisted.join(' ')].map(csvCell).join(',');
 
 // An export is written page by page as it is read, so a site with many leads does not have
 // to fit in memory at once.
@@ -102,6 +103,13 @@ export function createLeadStore({ mailer = null, crm = [], clock = Date.now, log
       const scope = admitted.which === 'site' ? 'site' : 'sender';
       return json(429, { ok: false, error: 'rate_limited', scope, message: scope === 'site' ? 'This site has taken as many forms as it may in an hour.' : 'This sender has sent as many forms as one sender may.' }, { 'retry-after': String(admitted.retryAfter) });
     }
+
+    // An offer's key comes from the visitor's browser, so it is held against the site's own
+    // offers. One the site does not have is no reason to turn the enquiry away: it is kept
+    // beside the lead, apart, as the sender's word, and brings no download.
+    const named = lead.offers;
+    lead.offers = named.filter((key) => Object.hasOwn(site.offers, key));
+    lead.offers_unlisted = named.filter((key) => !Object.hasOwn(site.offers, key));
 
     const limits = { ...DEFAULT_LIMITS, ...site.limits };
     const out = site.notify_to.map((to) => ({ kind: 'notice', target: to, status: 'waiting' }));
