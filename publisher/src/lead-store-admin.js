@@ -234,18 +234,18 @@ export function createLeadStoreAdmin({ baseUrl, env = process.env, fetch: fetche
     // once and keeps only its hash; it is handed to the caller and to nobody
     // else. An answer that does not hold a token of the store's shape, with
     // the id that belongs to it, is an answer that cannot be used: what the
-    // store did is then not known (the status is the answer's own, and no refusal), and nothing of the answer is
-    // repeated.
+    // store did is then not known, and nothing of the answer is repeated.
+    // Such an answer may be from whatever stands in front of the store, so
+    // it carries no status and none of the store's words: the caller does
+    // not take the store's call to be over on it.
     async mintWriteToken(site, label) {
       const step = 'have the lead store make a write token';
-      const { status, data } = await call({ step, method: 'POST', url: `${siteUrl(site)}/tokens`, body: { scope: 'write', label }, quiet: true });
+      const { data } = await call({ step, method: 'POST', url: `${siteUrl(site)}/tokens`, body: { scope: 'write', label }, quiet: true });
       const token = data?.token;
       const id = data?.id;
       const sound = data?.ok === true && data.scope === 'write' && typeof token === 'string' && TOKEN_SHAPE.test(token) && typeof id === 'string' && TOKEN_ID.test(id) && sha256Hex(token).slice(0, 12) === id;
       if (!sound) {
-        // The store answered, so the call is over: the status says so to the
-        // caller, and is no refusal (storeCertainlyRefused).
-        throw new LeadStoreError('The lead store answered the request for a write token, and its answer holds no token of the shape it gives them, with the id that belongs to it', { step, status });
+        throw new LeadStoreError('The lead store answered the request for a write token, and its answer holds no token of the shape it gives them, with the id that belongs to it', { step });
       }
       return { token, id };
     },

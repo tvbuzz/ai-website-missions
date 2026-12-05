@@ -199,6 +199,12 @@ test('the mark of a store\'s address: one for every way of writing the same plac
   const markOf = (baseUrl) => createLeadStoreAdmin({ baseUrl, env: {} }).mark;
   const mark = markOf('https://store.example/admin');
   assert.match(mark, /^[0-9a-f]{12}$/);
+  // A note in a site's record keeps this mark, and is settled only where
+  // the mark is the same: a change to how it is made strands every note
+  // that was written before. Twelve characters of the SHA-256 of the kind
+  // of address, the host in small letters with its port, and the path.
+  assert.equal(mark, 'e89cf31e3692');
+  assert.equal(markOf('http://localhost:8787'), '37eb619cab3e');
   for (const same of ['https://store.example/admin/', 'https://STORE.Example/admin', 'https://store.example:443/admin', 'https://store.example./admin//']) assert.equal(markOf(same), mark, same);
   for (const other of ['https://store.example', 'https://store.example/Admin', 'https://store.example:8443/admin', 'http://store.example/admin', 'https://other.example/admin', 'https://store.example.org/admin']) assert.notEqual(markOf(other), mark, other);
   // The names of this machine are one place here as in adminMayGoTo.
@@ -265,9 +271,10 @@ test('the store\'s client: one header, no following of a redirect, and what each
   answer = () => ({ status: 200, body: { ok: true } });
   await assert.rejects(client.getSite(SITE), /its answer is not a site/);
   await assert.rejects(client.listTokens(SITE), /its answer holds no list/);
-  // The store answered, so the call is over (the status says so), and what
-  // it did is not known: that is no refusal.
-  await assert.rejects(client.mintWriteToken(SITE, 'x'), (error) => error.status === 200 && !storeCertainlyRefused(error));
+  // What the store did is then not known: that is no refusal, and the
+  // answer may be from whatever stands in front of the store, so it carries
+  // no status and no word of the store's.
+  await assert.rejects(client.mintWriteToken(SITE, 'x'), (error) => error.status === null && error.code === null && !storeCertainlyRefused(error));
   answer = () => ({ status: 200, body: { ok: true, tokens: [{ scope: 'write' }] } });
   await assert.rejects(client.listTokens(SITE), /holds an entry with no id/);
   answer = () => ({ status: 200, body: 'not json' });

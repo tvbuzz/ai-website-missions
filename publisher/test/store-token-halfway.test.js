@@ -76,6 +76,23 @@ async function endsWell(ctx, tokenId) {
   assert.deepEqual(ctx.store.refused, []);
   await ctx.searched();
 }
+// The stop for a sent token whose fate cannot be told, in its two forms: a
+// list that cannot be read whole, and a list with versions made since that
+// the record does not know.
+const NOT_WHOLE = "it has an entry that cannot be read, or it does not show, under the tags they went up with, the copy that this site's record sent up last before the token was sent and the copy it sent up last of all, with no version after that one\\. ";
+const unknownVersion = (number) => `it shows a version \\(number ${number}\\) made after the token was sent that this site's record does not know, and it may be that run's with its tag lost\\. `;
+const liveTells = (number) =>
+  `The token was left valid, since Cloudflare may hold it, and nothing was changed\\. "live ${number}" tells: it asks Cloudflare to carry the Worker's token into a copy of its own\\. If the version goes live with it, a token is at Cloudflare, and the next run of this step keeps this one\\. ` +
+  `If "live ${number}" stops and says that there is no token to carry, the Worker's newest version holds none, and no copy of this site can get one from an older version: withdraw the token at the lead store, and the next run of this step clears its note and starts afresh\\. ` +
+  `If "live ${number}" stops for another reason, Cloudflare's answers do not show whether a version holds the token\\. What cannot be settled so ends by hand, as the readme says \\("Not built"\\)\\.$`;
+const cannotBeTold = ({ token, run, why, live = 1 }) =>
+  new RegExp(`^An earlier run of this step for site "sample-site" was cut off after the lead store had made a token \\(${token}\\), and whether Cloudflare took it cannot be told\\. Its list of the Worker's versions shows none under that run's tag \\("store-token-${run}"\\), and the list cannot be taken to show that there is none: ${why}${liveTells(live)}`);
+// A list of versions in which the run's own version has lost its tag.
+const tagLostList = () => cutWhere(isVersionList, withResult((list) => list.map((version) => (String(version.annotations?.['workers/tag']).startsWith(TAG_PREFIX) ? { ...version, annotations: {} } : version))));
+// An answer for a new version that leaves the token out of its bindings, and
+// one that lists no bindings at all.
+const blindAnswer = () => cutWhere(isNewVersion, withResult((version) => ({ ...version, bindings: version.bindings.filter((binding) => binding.name !== 'LEAD_STORE_TOKEN') })));
+const muteAnswer = () => cutWhere(isNewVersion, withResult(({ bindings: _gone, ...version }) => version));
 const patches = (fake, from = 0) => callLines(fake, from).filter((line) => line.startsWith('PATCH '));
 const tagsOf = (ctx) => ctx.versions().map((version) => version.annotations?.['workers/tag']);
 
@@ -135,18 +152,32 @@ test('the request for a token never reached the store: the next run finds none a
   await endsWell(ctx, set.tokenId);
 });
 
-test('a gateway answers in the store\'s place: that says nothing of what the store does, and the next run waits', async (t) => {
+test('an answer that is not the store\'s own says nothing of what the store does: the call is not taken to be over, and the next run waits', async (t) => {
   const ctx = await published(t);
   const { store, run, failing, noted } = ctx;
-  const gateway = cutWhere(isMint, async () => storeSays(504, 'failed', 'Gateway time-out'), { times: 1 });
-  await failing(run({ fetch: gateway.fetch }), /Whether the store made a token is not known\. .* If it finds none, it waits until five minutes have passed since the store was asked, in case that call is still under way\.$/);
-  const note = await noted();
-  assert.equal(note.open.step, 'minting');
-  assert.equal(note.open.over, undefined);
-  await failing(run(), /asked the lead store for a token a short while ago, and no answer was noted\. .* Run this again after /);
-  assert.equal(store.given().length, 0);
-  assert.deepEqual(await noted(), note);
-  const set = await run({ clock: later() });
+  // What a gateway gives in a server's place, with or without the store's
+  // word; a server error with no word of the store's; and a yes that holds
+  // no token: each may be from whatever stands in front of the store.
+  const answers = [
+    () => storeSays(504, 'failed', 'Gateway time-out'),
+    () => storeSays(502, 'failed', 'Bad gateway'),
+    () => storeSays(503, 'not_configured', 'Unavailable'),
+    () => storeSays(408, 'failed', 'Request time-out'),
+    () => storeSays(520, 'failed', 'Unknown error'),
+    () => new Response('<html>Internal error</html>', { status: 500, headers: { 'content-type': 'text/html' } }),
+    () => Response.json({ ok: true }, { status: 200 }),
+  ];
+  for (const [i, answer] of answers.entries()) {
+    const front = cutWhere(isMint, async () => answer(), { times: 1 });
+    await failing(run({ fetch: front.fetch, clock: later(i) }), /Whether the store made a token is not known\. .* If it finds none, it waits until five minutes have passed since the store was asked, in case that call is still under way\.$/);
+    const note = await noted();
+    assert.equal(note.open.step, 'minting');
+    assert.equal(note.open.over, undefined, `answer ${i + 1}`);
+    await failing(run({ clock: later(i) }), /asked the lead store for a token a short while ago, and no answer was noted\. .* Run this again after /);
+    assert.equal(store.given().length, 0);
+    assert.deepEqual(await noted(), note);
+  }
+  const set = await run({ clock: later(answers.length) });
   assert.equal(store.given().length, 1);
   await endsWell(ctx, set.tokenId);
 });
@@ -171,9 +202,13 @@ test('the store answers the request for a token with something that is no token:
     const body = await (await send()).json();
     return Response.json({ ok: false, error: 'failed', message: `could not show ${body.token}`, token: body.token }, { status: 500 });
   }, { times: 1 });
-  const again = await failing(run({ fetch: loud.fetch }), /^The lead store refused "have the lead store make a write token" \(HTTP 500\): failed\. Whether the store made a token is not known\./);
-  // The store itself answered, so that call is over, and the next run does
-  // not wait for it.
+  // The answer that could not be used said nothing of the store's own, so
+  // that call is not taken to be over, and a run that finds no token waits.
+  assert.equal((await noted()).open.over, undefined);
+  await failing(run(), /asked the lead store for a token a short while ago, and no answer was noted\. .* Run this again after /);
+  const again = await failing(run({ fetch: loud.fetch, clock: later() }), /^The lead store refused "have the lead store make a write token" \(HTTP 500\): failed\. Whether the store made a token is not known\. None reached this step, so none was sent to Cloudflare\. Run this again: it first withdraws a token of this run that it finds at the store, then starts afresh\.$/);
+  // The store itself answered, in its own word, so that call is over, and
+  // the next run does not wait for it.
   assert.equal((await noted()).open.over, true);
   assert.equal(holds(errorText(again), store.given()[1]), false);
   assert.equal(store.inUse(SITE).length, 1);
@@ -184,7 +219,8 @@ test('the store answers the request for a token with something that is no token:
     await (await send()).arrayBuffer();
     return Response.json({ ok: false, error: 'a_word_that_is_not_the_stores' }, { status: 500 });
   }, { times: 1 });
-  await failing(run({ fetch: odd.fetch }), /^The lead store refused "have the lead store make a write token" \(HTTP 500\)\. Whether the store made a token is not known\./);
+  await failing(run({ fetch: odd.fetch, clock: later() }), /^The lead store refused "have the lead store make a write token" \(HTTP 500\)\. Whether the store made a token is not known\./);
+  assert.equal((await noted()).open.over, undefined, 'an answer without a word of the store\'s own does not say that the call is over');
   assert.equal(store.inUse(SITE).length, 1);
 
   const set = await run();
@@ -394,7 +430,7 @@ test('a server error from Cloudflare with no version made: the call is not taken
 
 test('the fate of a token cannot be told: the step stops, leaves the token valid and changes nothing', async (t) => {
   const ctx = await published(t);
-  const { fake, store, run, failing, noted, publisher, submit } = ctx;
+  const { fake, store, logs, run, failing, noted, publisher, submit } = ctx;
   const cut = cutWhere(isSetSecret, 'after', { times: 1 });
   await failing(run({ fetch: cut.fetch }), /Whether Cloudflare took the token is not known/);
   const [kept] = store.inUse(SITE);
@@ -410,70 +446,237 @@ test('the fate of a token cannot be told: the step stops, leaves the token valid
   // is there, so "not there" is not read from it: Cloudflare may hold the
   // token, and it is not withdrawn.
   const bare = cutWhere(isVersionList, withResult((list) => list.map(({ annotations: _gone, ...version }) => version)));
-  const cannotBeTold = new RegExp(
-    `^An earlier run of this step for site "sample-site" was cut off after the lead store had made a token \\(${kept}\\), and whether Cloudflare took it cannot be told\\. Its list of the Worker's versions shows none under that run's tag \\("store-token-${note.open.run}"\\), and the list cannot be taken to show that there is none: it has an entry that cannot be read, or its newest version is not the copy that this site's record sent up last, under the tag it went up with\\. ` +
-      `The token was left valid, since Cloudflare may hold it, and nothing was changed\\. Run "live 1": it sends this record's own copy up, which is then the newest, and it stops if that copy carries no token; this step can read the list after it\\. ` +
-      `Or settle it by hand: look at the Worker's versions, and if none of them is of that run, withdraw the token at the lead store; the next run of this step then clears its note and starts afresh\\.$`,
-  );
+  const notWhole = cannotBeTold({ token: kept, run: note.open.run, why: NOT_WHOLE });
   // While the call may still be under way, the step says to wait, whatever the list shows.
   await failing(run({ fetch: bare.fetch }), /sent a token to Cloudflare a short while ago .* Run this again after /);
   assert.deepEqual(store.inUse(SITE), [kept]);
   assert.deepEqual(await noted(), note);
-  await failing(run({ fetch: bare.fetch, clock: later() }), cannotBeTold);
+  await failing(run({ fetch: bare.fetch, clock: later() }), notWhole);
   assert.deepEqual(store.inUse(SITE), [kept]);
   assert.deepEqual(await noted(), note);
 
-  // The run's version is there, and its tag is not: the list ends with a
-  // version that this record does not know. It may be the run's, so "not
-  // under the tag" does not mean "not there".
-  const tagLost = cutWhere(isVersionList, withResult((list) => list.map((version) => (String(version.annotations?.['workers/tag']).startsWith(TAG_PREFIX) ? { ...version, annotations: {} } : version))));
-  await failing(run({ fetch: tagLost.fetch, clock: later() }), cannotBeTold);
+  // The run's version is there, and its tag is not: the list shows a version
+  // made after the token was sent that this record does not know. It may be
+  // the run's, so "not under the tag" does not mean "not there".
+  const tagLost = tagLostList();
+  await failing(run({ fetch: tagLost.fetch, clock: later() }), cannotBeTold({ token: kept, run: note.open.run, why: unknownVersion(2) }));
   assert.deepEqual(store.inUse(SITE), [kept]);
   assert.deepEqual(await noted(), note);
 
   // The list is whole but for one entry whose number cannot be read: which
   // version is the newest cannot be told from it.
   const noNumber = cutWhere(isVersionList, withResult((list) => list.filter((version) => !String(version.annotations?.['workers/tag']).startsWith(TAG_PREFIX)).concat([{ id: '00000000-0000-4000-8000-000000000000', annotations: {} }])));
-  await failing(run({ fetch: noNumber.fetch, clock: later() }), cannotBeTold);
-  assert.deepEqual(store.inUse(SITE), [kept]);
-  assert.deepEqual(await noted(), note);
+  await failing(run({ fetch: noNumber.fetch, clock: later() }), notWhole);
   assert.deepEqual(store.inUse(SITE), [kept]);
   assert.deepEqual(await noted(), note);
 
-  // The list shows this site's copies and not the run's version, and yet a
-  // copy that went up since carries a token. The two do not fit, and the
-  // token that the copy may hold is not withdrawn on a guess.
-  assert.deepEqual((await publisher.makeLive(1)).leadStore, { service: STORE, token: 'carried' });
-  const partial = cutWhere(isVersionList, withResult((list) => list.filter((version) => !String(version.annotations?.['workers/tag']).startsWith(TAG_PREFIX))));
-  await failing(
-    run({ fetch: partial.fetch, clock: later() }),
-    new RegExp(`^An earlier run of this step for site "sample-site" was cut off after the lead store had made a token \\(${kept}\\), and what happened to it cannot be told: Cloudflare's list of the Worker's versions shows none that the run made, and yet a copy that went up since carries a token\\. The token was left valid, since a copy may hold it, and nothing was changed\\.`),
-  );
+  // Two versions under one number: the run's, with its tag lost, has the
+  // number of the record's own copy. Which of them is the newest cannot be
+  // told, so the list does not show that nothing came after that copy.
+  const twins = cutWhere(isVersionList, withResult((list) => list.map((version) => (String(version.annotations?.['workers/tag']).startsWith(TAG_PREFIX) ? { ...version, number: 1, annotations: {} } : version))));
+  await failing(run({ fetch: twins.fetch, clock: later() }), notWhole);
   assert.deepEqual(store.inUse(SITE), [kept]);
   assert.deepEqual(await noted(), note);
-  assert.equal((await submit()).status, 200, 'the live form goes on working');
 
   // The store cannot be asked: nothing is settled either.
   const noStore = cutWhere(isTokenList, 'before');
   await failing(run({ fetch: noStore.fetch }), /^Could not reach the lead store for "list the site's tokens at the lead store"/);
   assert.deepEqual(await noted(), note);
 
-  // With a whole list, the run settles it.
-  assert.equal((await run()).tokenId, kept);
+  // What the stop says to do, followed to its end, with the tag still lost:
+  // "live 1" asks Cloudflare for the token and goes live with it. The next
+  // run finds a copy that carries a token, with this one the only write
+  // token in use at the store, and keeps it.
+  assert.deepEqual((await publisher.makeLive(1)).leadStore, { service: STORE, token: 'carried' });
+  logs.length = 0;
+  const settled = await run({ fetch: tagLost.fetch, clock: later() });
+  assert.equal(settled.token, 'already set');
+  assert.equal(settled.tokenId, kept);
+  assert.equal(logs[0], `An earlier run of this step was cut off after it had sent the token to Cloudflare. Cloudflare's list of the Worker's versions shows no version under that run's tag, and yet a copy that went up since carries a token, and this one is the only write token in use for the site at the lead store: it is taken to be the one that the copy carries. The token is kept (${kept}), and no new one was made.`);
+  assert.deepEqual(await noted(), { set: { run: note.open.run, label: note.open.label, tokenId: kept, at: note.open.at, uploads: 1, cloudflareVersionId: null, shown: null, foundAfterCut: true, store: ctx.storeMark } });
+  assert.equal((await submit()).status, 200, 'the live form goes on working');
+  assert.deepEqual(store.inUse(SITE), [kept]);
   assert.equal(store.given().length, 1);
   assert.equal(fake.inspect(NAME).versions.filter((version) => String(version.annotations?.['workers/tag']).startsWith(TAG_PREFIX)).length, 1);
+  assert.equal((await run()).token, 'already set');
+  await ctx.searched();
+});
+
+test('the run\'s version has lost its tag, and "live" sends a copy whose answer does not show the token: the token is not withdrawn, then or after', async (t) => {
+  // The token is at Cloudflare, in a version that the list shows without its
+  // tag. "live" carries it into a copy of its own, and Cloudflare's answer
+  // for that copy does not show it: "live" stops. The record's own copy is
+  // then the newest version of the list, and carries no token by the record.
+  // The version in between is still one that the record does not know.
+  for (const [name, answerOf, stop] of [
+    ['leaves the token out', blindAnswer, /Version 1 was not made live: its form could keep no enquiry\. Cloudflare made the version and left the token for the lead store "lead-store" out of it, with no refusal/],
+    ['lists no bindings', muteAnswer, /Version 1 was not made live: whether its form could keep an enquiry is not known/],
+  ]) {
+    const ctx = await published(t);
+    const { store, run, failing, noted, connect } = ctx;
+    const cut = cutWhere(isSetSecret, 'after', { times: 1 });
+    await failing(run({ fetch: cut.fetch }), /Whether Cloudflare took the token is not known/);
+    const [kept] = store.inUse(SITE);
+    const note = await noted();
+    const tagLost = tagLostList();
+    const stopped = cannotBeTold({ token: kept, run: note.open.run, why: unknownVersion(2) });
+    await failing(run({ fetch: tagLost.fetch, clock: later() }), stopped);
+    await assert.rejects(connect({ fetch: answerOf().fetch }).makeLive(1), stop, name);
+    assert.equal((await ctx.record()).versions[0].cloudflare.length, 2, 'the copy that "live" sent is in the record');
+    for (let i = 0; i < 2; i += 1) {
+      await failing(run({ fetch: tagLost.fetch, clock: later() }), stopped);
+      assert.deepEqual(store.inUse(SITE), [kept], `${name}: the token that the Worker holds stays valid`);
+      assert.deepEqual(await noted(), note);
+    }
+    assert.equal(store.given().length, 1);
+    // With the tag shown, the run finds its version and keeps the token. It
+    // then says, of a copy whose answer left the token out, that it cannot
+    // tell more than that answer.
+    if (answerOf === blindAnswer) await failing(run(), /and yet Cloudflare's answer for the copy that went up last, of version 1, lists that copy's bindings without it\./);
+    else assert.equal((await run()).tokenId, kept);
+    assert.equal((await noted()).set.tokenId, kept);
+    assert.deepEqual(store.inUse(SITE), [kept]);
+    await endsWell(ctx, kept);
+  }
+});
+
+test('copies that the site sent up since do not stand in the way: with the list whole from the last copy before the token to the last of all, a token that never arrived is withdrawn', async (t) => {
+  const ctx = await published(t);
+  const { store, logs, run, failing, noted, publisher } = ctx;
+  await publisher.publish(await siteCopy(ctx.work, 'second', { 'index.html': 'second\n' }), { message: 'Second' });
+  const cut = cutWhere(isSetSecret, 'before', { times: 1 });
+  await failing(run({ fetch: cut.fetch }), /Whether Cloudflare took the token is not known/);
+  const [first] = store.inUse(SITE);
+  const note = await noted();
+  assert.equal(note.open.uploads, 2);
+  // Two more builds go up since, without a token: there is none to carry.
+  await publisher.publish(await siteCopy(ctx.work, 'third', { 'index.html': 'third\n' }), { message: 'Third' });
+  await publisher.publish(await siteCopy(ctx.work, 'fourth', { 'index.html': 'fourth\n' }), { message: 'Fourth' });
+  assert.deepEqual(tagsOf(ctx), ['build-1', 'build-2', 'build-3', 'build-4']);
+  const notWhole = cannotBeTold({ token: first, run: note.open.run, why: NOT_WHOLE, live: 4 });
+  // A list that shows the newest copy and not the one that went up last
+  // before the token was sent: what was made between the two is not shown.
+  const gap = cutWhere(isVersionList, withResult((list) => list.filter((version) => version.annotations?.['workers/tag'] !== 'build-2')));
+  await failing(run({ fetch: gap.fetch, clock: later() }), notWhole);
+  // A list in which that copy has another tag than it went up with.
+  const retagged = cutWhere(isVersionList, withResult((list) => list.map((version) => (version.annotations?.['workers/tag'] === 'build-2' ? { ...version, annotations: { 'workers/tag': 'build-9' } } : version))));
+  await failing(run({ fetch: retagged.fetch, clock: later() }), notWhole);
+  // A list in which a copy that went up since has lost its tag: it is a
+  // version made after the token was sent that the record cannot know again.
+  const untagged = cutWhere(isVersionList, withResult((list) => list.map((version) => (version.annotations?.['workers/tag'] === 'build-3' ? { ...version, annotations: {} } : version))));
+  await failing(run({ fetch: untagged.fetch, clock: later() }), cannotBeTold({ token: first, run: note.open.run, why: unknownVersion(3), live: 4 }));
+  // A list whose numbers do not follow the order in which the copies went
+  // up: the copy before the token has a higher number than the last of all.
+  const renumbered = cutWhere(isVersionList, withResult((list) => list.map((version) => (version.annotations?.['workers/tag'] === 'build-2' ? { ...version, number: 9 } : version))));
+  await failing(run({ fetch: renumbered.fetch, clock: later() }), notWhole);
+  assert.deepEqual(store.inUse(SITE), [first]);
+  assert.deepEqual(await noted(), note);
+  // The whole list: both copies under their tags, and nothing else since.
+  logs.length = 0;
+  const set = await run({ clock: later() });
+  assert.equal(logs[0], `An earlier run of this step was cut off after the lead store had made a token (${first}). It never reached Cloudflare: no version of that run is among the Worker's versions. It was withdrawn at the store.`);
+  assert.equal(set.token, 'set');
+  assert.deepEqual(store.inUse(SITE), [set.tokenId]);
+  assert.deepEqual((await publisher.makeLive(4)).leadStore, { service: STORE, token: 'carried' });
+  assert.equal((await ctx.submit()).status, 200);
+  await ctx.searched();
+});
+
+test('a version made by hand after a token that never arrived: "live" says that there is no token to carry, the token is withdrawn by hand, and the next run starts afresh', async (t) => {
+  const ctx = await published(t);
+  const { fake, store, logs, run, failing, noted, publisher, settings } = ctx;
+  const cut = cutWhere(isSetSecret, 'before', { times: 1 });
+  await failing(run({ fetch: cut.fetch }), /Whether Cloudflare took the token is not known/);
+  const [first] = store.inUse(SITE);
+  const note = await noted();
+  // Somebody makes a version with Cloudflare's own tool: no tag of ours, and
+  // no token in it.
+  const worker = (await ctx.record()).worker.id;
+  const byHand = await localOnlyFetch(`${fake.apiBase}/accounts/${settings.accountId}/workers/workers/${worker}/versions/latest`, {
+    method: 'PATCH',
+    headers: { authorization: `Bearer ${ctx.key}`, 'content-type': 'application/merge-patch+json' },
+    body: JSON.stringify({ env: { LEAD_STORE_TOKEN: null } }),
+  });
+  assert.equal(byHand.status, 200);
+  assert.equal(fake.inspect(NAME).versions.length, 2);
+  // That version may be the run's with its tag lost, for all the list shows.
+  const stopped = cannotBeTold({ token: first, run: note.open.run, why: unknownVersion(2) });
+  await failing(run({ clock: later() }), stopped);
+  assert.deepEqual(store.inUse(SITE), [first]);
+  // "live 1" tells: Cloudflare has no token to carry, nothing goes up, and
+  // the list is as it was. The step stops as before, as often as it is run.
+  await assert.rejects(publisher.makeLive(1), /Version 1 was not made live: its form could keep no enquiry\. The Worker "site-sample-site" has no token for the lead store "lead-store", so Cloudflare had none to carry into the version\./);
+  assert.equal(fake.inspect(NAME).versions.length, 2);
+  await failing(run({ clock: later() }), stopped);
+  assert.deepEqual(store.inUse(SITE), [first]);
+  assert.deepEqual(await noted(), note);
+  // So the token is withdrawn by hand, as the stop says, and the next run
+  // clears the note and sets a fresh one.
+  store.withdrawByHand(SITE, first);
+  logs.length = 0;
+  const set = await run({ clock: later() });
+  assert.equal(logs[0], `An earlier run of this step was cut off after the lead store had made a token (${first}). That token is no longer in use at the store, so there is nothing of it to settle.`);
+  assert.equal(set.token, 'set');
+  assert.notEqual(set.tokenId, first);
+  await endsWell(ctx, set.tokenId);
+});
+
+test('the list shows no version of the run, and a copy that went up since carries a token: the token is kept if it is the only one in use, and with another in use the step stops', async (t) => {
+  const ctx = await published(t);
+  const { store, logs, run, failing, noted, publisher, submit } = ctx;
+  const cut = cutWhere(isSetSecret, 'after', { times: 1 });
+  await failing(run({ fetch: cut.fetch }), /Whether Cloudflare took the token is not known/);
+  const [kept] = store.inUse(SITE);
+  const note = await noted();
+  assert.deepEqual((await publisher.makeLive(1)).leadStore, { service: STORE, token: 'carried' });
+  // The list shows this site's copies and not the run's version.
+  const partial = cutWhere(isVersionList, withResult((list) => list.filter((version) => !String(version.annotations?.['workers/tag']).startsWith(TAG_PREFIX))));
+  // Somebody made a second write token by hand since: which of the two the
+  // copy carries cannot be told, and neither is withdrawn.
+  const other = store.mintByHand(SITE).id;
+  await failing(
+    run({ fetch: partial.fetch, clock: later() }),
+    new RegExp(`^An earlier run of this step for site "sample-site" was cut off after the lead store had made a token \\(${kept}\\), and what happened to it cannot be told: Cloudflare's list of the Worker's versions shows none under that run's tag, a copy that went up since carries a token, and the lead store has another write token in use for the site \\(${other}\\), so which one the copy carries cannot be told\\. Both were left valid, since a copy may hold either, and nothing was changed\\. Withdraw at the lead store the one that is set nowhere, and run this again\\.$`),
+  );
+  assert.deepEqual(store.inUse(SITE).sort(), [kept, other].sort());
+  assert.deepEqual(await noted(), note);
+  // While the call may still be under way, nothing is settled on a copy either.
+  store.withdrawByHand(SITE, other);
+  await failing(run({ fetch: partial.fetch }), /sent a token to Cloudflare a short while ago .* Run this again after /);
+  assert.deepEqual(await noted(), note);
+  logs.length = 0;
+  const settled = await run({ fetch: partial.fetch, clock: later() });
+  assert.equal(settled.token, 'already set');
+  assert.equal(settled.tokenId, kept);
+  assert.equal(settled.cloudflareVersionId, null);
+  assert.match(logs[0], /this one is the only write token in use for the site at the lead store: it is taken to be the one that the copy carries\. The token is kept/);
+  assert.equal((await noted()).set.foundAfterCut, true);
+  assert.equal((await submit()).status, 200, 'the live form goes on working');
+  assert.deepEqual(store.inUse(SITE), [kept]);
+  assert.equal(store.given().length, 2);
   await ctx.searched();
 });
 
 test('a token that was withdrawn by hand while its fate was open is not settled against Cloudflare: the note is dropped and a fresh one is set', async (t) => {
   const ctx = await published(t);
-  const { store, logs, run, failing } = ctx;
+  const { store, logs, run, failing, noted } = ctx;
   const cut = cutWhere(isSetSecret, 'before', { times: 1 });
   await failing(run({ fetch: cut.fetch }), /Whether Cloudflare took the token is not known/);
   const [first] = store.inUse(SITE);
+  const note = await noted();
   store.withdrawByHand(SITE, first);
+  // The call that carried it may still be under way. If it landed after a
+  // fresh token was set, the Worker's newest version would hold the one that
+  // was withdrawn: so nothing new goes out before that call is over.
+  const until = new Date(Date.parse(note.open.at) + QUIET_MS).toISOString();
+  await failing(
+    run(),
+    new RegExp(`^An earlier run of this step for site "sample-site" sent a token to Cloudflare a short while ago \\(${first}\\), and no answer was noted\\. That token is no longer in use at the lead store, and the call that carried it may still be under way: no new token is sent to Cloudflare while the old one may yet arrive after it\\. Nothing was changed\\. Run this again after ${until.replace(/\./g, '\\.')}\\.$`),
+  );
+  assert.equal(store.given().length, 1);
+  assert.deepEqual(await noted(), note);
   logs.length = 0;
-  const set = await run();
+  const set = await run({ clock: later() });
   assert.equal(logs[0], `An earlier run of this step was cut off after the lead store had made a token (${first}). That token is no longer in use at the store, so there is nothing of it to settle.`);
   await endsWell(ctx, set.tokenId);
 });
@@ -515,7 +718,7 @@ test('a list of versions that is cut short is not taken to show that the run\'s 
   const oldest = cutWhere(isVersionList, withResult((list) => list.filter((version) => version.annotations?.['workers/tag'] === 'build-1')));
   await failing(
     run({ fetch: oldest.fetch, clock: later() }),
-    /whether Cloudflare took it cannot be told\. Its list of the Worker's versions shows none under that run's tag \("store-token-[0-9a-f]{16}"\), and the list cannot be taken to show that there is none: it has an entry that cannot be read, or its newest version is not the copy that this site's record sent up last, under the tag it went up with\. The token was left valid, since Cloudflare may hold it, and nothing was changed\. Run "live 2": /,
+    cannotBeTold({ token: kept, run: note.open.run, why: NOT_WHOLE, live: 2 }),
   );
   assert.deepEqual(store.inUse(SITE), [kept]);
   assert.deepEqual(await noted(), note);
@@ -601,7 +804,7 @@ test('Cloudflare answers yes and lists the new version\'s bindings without the s
 
 test('the secret is taken out at Cloudflare after the step set it: "live" stops, and the step\'s answer says what that means, each time', async (t) => {
   const ctx = await published(t);
-  const { fake, store, logs, run, publisher, noted, settings } = ctx;
+  const { fake, store, logs, run, failing, publisher, noted, settings } = ctx;
   const set = await run();
   const note = await noted();
   // Somebody takes the secret out with Cloudflare's own tool: a new version
@@ -628,6 +831,16 @@ test('the secret is taken out at Cloudflare after the step set it: "live" stops,
   }
   assert.deepEqual(store.inUse(SITE), [set.tokenId]);
   assert.equal(store.given().length, 1);
+  assert.deepEqual(await noted(), note);
+  // A build that is published then goes up without a token, after
+  // Cloudflare refused to carry one. That the record shows, and the step
+  // says which case it met: not "Cloudflare's answers may not list it".
+  await publisher.publish(await siteCopy(ctx.work, 'second', { 'index.html': 'second\n' }), { message: 'Second' });
+  await failing(
+    run(),
+    new RegExp(`^The token that this step set for site "sample-site" is in use at the lead store \\(${set.tokenId}\\), and yet Cloudflare refused to carry a token into the copy that went up last, of version 2: it said that the Worker had none\\. So the secret was not in the Worker's newest version then: it never arrived at Cloudflare, it was taken out there, or a version that this record does not know went up without it\\. Versions that went up before may still hold the token, so it was not withdrawn; and this step sets no second token beside one that is in use, so nothing was changed\\. The readme says what is left to do by hand \\("Not built"\\)\\.$`),
+  );
+  assert.deepEqual(store.inUse(SITE), [set.tokenId]);
   assert.deepEqual(await noted(), note);
   await ctx.searched();
 });
@@ -794,7 +1007,7 @@ test('a note left open, and the Worker gone since: what only the store can settl
     // though it still stops at the Worker.
     store.withdrawByHand(SITE, left);
     logs.length = 0;
-    await failing(run(), /it is not the one this site's record names/);
+    await failing(run({ clock: later() }), /it is not the one this site's record names/);
     assert.deepEqual(logs, [`An earlier run of this step was cut off after the lead store had made a token (${left}). That token is no longer in use at the store, so there is nothing of it to settle.`]);
     assert.equal(await noted(), null);
     await ctx.searched();
