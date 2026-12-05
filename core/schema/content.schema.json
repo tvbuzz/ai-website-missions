@@ -57,6 +57,10 @@
           },
           "source": {
             "$ref": "#/$defs/source"
+          },
+          "note": {
+            "$ref": "#/$defs/text",
+            "description": "A remark on this one figure (how it was counted, what it leaves out). It stands under the figure's label, and belongs to no other."
           }
         }
       }
@@ -125,21 +129,12 @@
           "$ref": "#/$defs/text"
         },
         "image": {
-          "type": "object",
-          "required": [
-            "src"
-          ],
-          "properties": {
-            "src": {
-              "$ref": "#/$defs/text"
-            },
-            "alt": {
-              "type": "string"
-            }
-          }
+          "$ref": "#/$defs/picture",
+          "description": "The first screen's picture; or a picture beside the words of the problem, the method or the about section, while the direction's imagery setting leaves room for it."
         },
         "stats": {
-          "$ref": "#/$defs/figures"
+          "$ref": "#/$defs/figures",
+          "description": "Figures: on the first screen, in the results section, and in the proof bar, where each is drawn as a large numeral with its label, its own note and its source."
         },
         "items": {
           "type": "array",
@@ -170,6 +165,10 @@
               },
               "source": {
                 "$ref": "#/$defs/source"
+              },
+              "offer": {
+                "$ref": "#/$defs/text",
+                "description": "In the offers section: the id of an offer of the brief, to give it another title and line here (a step of a path in place of the offer's name). Listed so, the offers stand in this order."
               }
             }
           }
@@ -219,6 +218,11 @@
             "type": "string",
             "pattern": "^[a-z][a-z0-9_]*$"
           }
+        },
+        "case": {
+          "type": "string",
+          "pattern": "^/([a-z0-9][a-z0-9-]*/)*$",
+          "description": "First screen, where proof leads: the address of the case study that the first screen opens with. Without it, the first case study."
         }
       }
     },
@@ -421,6 +425,89 @@
         },
         "source": {
           "$ref": "#/$defs/source"
+        },
+        "image": {
+          "$ref": "#/$defs/picture",
+          "description": "The page's picture: beside the opening's words in a direction whose inside pages are split, above the body in the others."
+        },
+        "order": {
+          "$ref": "#/$defs/text",
+          "description": "Case study: its place in every list of case studies (1, 2, ...). Without it, the order of the file names."
+        },
+        "quote": {
+          "$ref": "#/$defs/text",
+          "description": "The id of a quotation in the brief's proof, for a direction that shows a customer's words under the opening."
+        },
+        "proof_bar": {
+          "type": "object",
+          "description": "A proof bar under the page's opening, as on the home page: figures as numerals, and names (press, partners, clients) from the brief's proof.",
+          "properties": {
+            "heading": {
+              "$ref": "#/$defs/text"
+            },
+            "show": {
+              "$ref": "#/$defs/ids"
+            },
+            "stats": {
+              "$ref": "#/$defs/figures"
+            }
+          },
+          "additionalProperties": false
+        },
+        "directions": {
+          "type": "object",
+          "description": "Words for one direction only, by the direction's id in the brief: the opening (eyebrow, headline, lead, image), the title tag (full_title), the closing call (cta) and a few headings. The page's title, description, questions and figures are the same in every direction.",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "eyebrow": {
+                "$ref": "#/$defs/text"
+              },
+              "headline": {
+                "$ref": "#/$defs/text"
+              },
+              "lead": {
+                "$ref": "#/$defs/text"
+              },
+              "full_title": {
+                "$ref": "#/$defs/text"
+              },
+              "cta": {
+                "type": "object",
+                "properties": {
+                  "heading": {
+                    "$ref": "#/$defs/text"
+                  },
+                  "text": {
+                    "$ref": "#/$defs/text"
+                  }
+                }
+              },
+              "image": {
+                "$ref": "#/$defs/picture"
+              },
+              "figures_heading": {
+                "$ref": "#/$defs/text"
+              },
+              "people_heading": {
+                "$ref": "#/$defs/text"
+              },
+              "form_heading": {
+                "$ref": "#/$defs/text"
+              },
+              "button": {
+                "$ref": "#/$defs/text"
+              },
+              "leave_out": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_]*$"
+                }
+              }
+            },
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -491,6 +578,21 @@
         "$ref": "#/$defs/text"
       },
       "description": "Ids of the brief: proof lines (p1) or offers (o1)."
+    },
+    "picture": {
+      "type": "object",
+      "required": [
+        "src"
+      ],
+      "description": "A picture from the site's assets folder, and the words that describe it to someone who cannot see it.",
+      "properties": {
+        "src": {
+          "$ref": "#/$defs/text"
+        },
+        "alt": {
+          "type": "string"
+        }
+      }
     }
   }
 }

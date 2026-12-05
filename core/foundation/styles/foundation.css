@@ -20,6 +20,7 @@ main:focus{outline:none}
 label{display:block;font-weight:600;margin-bottom:.3rem}
 input,textarea{width:100%;min-height:2.75rem;padding:.6rem .8rem;background:var(--bg);color:var(--ink);border:max(1px,var(--border-w)) solid var(--muted);border-radius:min(var(--radius),.6rem)}
 button,.btn{min-height:2.75rem;cursor:pointer}
+button:disabled{opacity:.55;cursor:not-allowed}
 .linklike{background:none;border:0;padding:0;min-height:0;color:inherit;text-decoration:underline;cursor:pointer}
 .consent{position:fixed;inset:auto 1rem 1rem 1rem;z-index:50;max-width:34rem;margin-inline:auto;display:flex;flex-wrap:wrap;gap:.75rem;align-items:center;padding:1rem 1.25rem;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:min(var(--radius),1rem);box-shadow:0 8px 30px rgb(0 0 0 / .18)}
 .consent p{flex:1 1 100%}
@@ -27,4 +28,4 @@ button,.btn{min-height:2.75rem;cursor:pointer}
 :root{--motion:0ms}
 *,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
 }
-@media print{.site-header,.site-footer,.consent,.offer,.cta{display:none}}
+@media print{.site-header,.site-footer,.consent,.offer,.cta,.draft-strip__mark{display:none}}

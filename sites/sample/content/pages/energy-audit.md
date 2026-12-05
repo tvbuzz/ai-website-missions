@@ -16,8 +16,27 @@ faq:
     a: Offices, shops, workshops, schools and small industrial units, from a single unit up to a business park.
   - q: What does the report look like?
     a: A short summary for the owner, then one page per finding with a photograph, the cost, the yearly saving and the payback time.
+# A proof bar on an inside page: names from the brief's proof, and a figure with a note of its own.
+proof_bar:
+  heading: Behind every audit
+  show: [p2, p6]
+  stats:
+    - value: "3 weeks"
+      label: From survey to written report
+      note: Longer for a site of more than ten buildings
+      source:
+        label: How we survey
+        href: /how-we-survey/
 cta:
   heading: See whether an audit is worth it for your building
+  # A number in a sentence that the brief's proof holds is given its source; one that waits to be confirmed is marked in a draft.
+  text: One business park cut its heating hours 38% by resetting its time clocks, with no new equipment.
+# An inside page may open in a direction's own words too. Its title, description, questions and figures stay one text.
+directions:
+  d2:
+    headline: We look at *every room* before we write a line
+  d3:
+    eyebrow: The audit, explained
 ---
 ## What we look at
 

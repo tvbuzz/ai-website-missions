@@ -50,6 +50,10 @@ sections:
     heading: How a survey works
     lead: "The same four steps for a corner shop or a business park. Each is set out in [how we survey](/how-we-survey/)."
     quote: p4
+    # A picture beside a section's words (image: src, alt), while the direction's imagery setting leaves room for one.
+    image:
+      src: img/heat-loss.svg
+      alt: "Where a typical older commercial building loses heat: roof, walls, glazing, floor and draughts"
     steps:
       - title: A call
         text: Twenty minutes about the building, the bills and what worries you. No charge.
@@ -103,6 +107,18 @@ directions:
       hero:
         headline: "We walk the building *before* we say a word about it"
         lead: A day on site with a thermal camera, a year of meter data, and a ranked list of what to fix. We sell no equipment.
+      # The same three offers, in this direction as steps of one path: an order and words of their own.
+      offers:
+        items:
+          - offer: energy-audit
+            title: First, an audit
+            text: A day on site and a year of meter data, turned into a ranked list of what to fix.
+          - offer: retrofit-plan
+            title: Then, if you want one, a plan
+            text: The list as phases a contractor can price, spread over the years you choose.
+          - offer: certificates
+            title: And the certificates, when someone asks
+            text: Energy performance certificates and the reports a landlord or lender asks for, with the reasoning shown.
   d3:
     sections:
       hero:

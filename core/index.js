@@ -1,5 +1,6 @@
 // The shared core's public face.
 export { buildSite, core, coreDigest, MARKER } from './build.js';
+export { handOver, pageForDisk } from './handover.js';
 export { defaultRegistry } from './foundation/jsonld/nodes/index.js';
 export { createRegistry, ids, ref } from './foundation/jsonld/registry.js';
 export { validateGraph, extractJsonLd } from './foundation/jsonld/validate.js';

@@ -19,6 +19,19 @@ export function copyFor(source, direction) {
   return out;
 }
 
+// The same for an inside page: the few words of its opening and its closing call that one
+// direction says its own way. What a search engine or an AI assistant reads of the page (its
+// title, its description, its questions, its figures) is one text in every direction.
+export const PAGE_WORDS = ['eyebrow', 'headline', 'lead', 'full_title', 'cta', 'image', 'figures_heading', 'people_heading', 'form_heading', 'button'];
+export function wordsFor(source, direction) {
+  const own = direction ? source.directions?.[direction.id] : null;
+  if (!own) return source;
+  const { leave_out: without = [], ...fields } = own;
+  const out = { ...source, ...fields };
+  for (const field of without) if (!(field in fields) && PAGE_WORDS.includes(field)) delete out[field];
+  return out;
+}
+
 export function home(ctx) {
   const { theme, page, brief } = ctx;
   const copy = copyFor(page.source, theme.direction);
