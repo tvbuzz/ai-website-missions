@@ -67,6 +67,7 @@ import { dirname, resolve, sep } from 'node:path';
 import { readBuild, buildDigest } from './build.js';
 import { openRecord, sha256Hex } from './record.js';
 import { sendBuild, shapeOf } from './upload.js';
+import { formGate } from './form-options.js';
 import { LEAD_STORE_TOKEN_BINDING, TOKEN_CARRIED, TOKEN_NOT_CONFIRMED, TOKEN_NOT_SET, distrustOldCarried } from './lead-store-link.js';
 import { MAX_FILES, SPECIAL_FILES } from './cloudflare-rules.js';
 import { CloudflareError } from './cloudflare-client.js';
@@ -558,9 +559,10 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
   // is not said out of habit.
   async function publish(buildDir, { message = '', draftForPreview = false } = {}) {
     const limit = MAX_FILES[settings.plan];
-    const { files, special, draftPages, pageCount } = await readBuild(buildDir, {
+    const { files, special, draftPages, pageCount, posts, origins } = await readBuild(buildDir, {
       maxFiles: limit,
       tooMany: `a ${settings.plan} Cloudflare plan takes ${limit} files a version`,
+      htmlHandling: settings.htmlHandling,
     });
     const word = await draftWordOf({ buildDir, draftPages, pageCount });
     const draft = draftGate(word, {
@@ -569,6 +571,9 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
       happened: 'nothing was saved and nothing was sent',
       leadStore: settings.leadStore?.service ?? null,
     });
+    // A form that the published site would not answer stops here too, before
+    // anything is saved or sent (form-options.js).
+    formGate({ site: settings.site, posts, origins, files, special, settings, happened: 'nothing was saved and nothing was sent' });
     const shape = shapeOf(settings);
     const digest = buildDigest({ files, special, workerSource: settings.worker.source, shape, draft });
 

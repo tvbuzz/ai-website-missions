@@ -5,6 +5,7 @@
 
 import { cut } from './cloudflare-client.js';
 import { leadStoreBindings, noTokenToCarry, tokenShownIn, TOKEN_NOT_SET } from './lead-store-link.js';
+import { formBindings } from './form-options.js';
 
 export const WORKER_MODULE_NAME = 'worker.js';
 export const ASSETS_BINDING = 'ASSETS';
@@ -32,6 +33,9 @@ export function shapeOf(settings) {
     handlerPaths: settings.worker.paths ? [...settings.worker.paths] : null,
   };
   if (settings.leadStore) shape.leadStore = { service: settings.leadStore.service };
+  // The form's options, the same way: only for a site that names any
+  // (form-options.js).
+  if (settings.form) shape.form = structuredClone(settings.form);
   return shape;
 }
 
@@ -70,7 +74,9 @@ export function versionBody({ shape, special, workerSource, completionToken, mes
     modules,
     // "Optionally, an assets binding can be provided if you wish to fetch and
     // serve assets from within your Worker code."
-    bindings: [{ type: 'assets', name: ASSETS_BINDING }, ...leadStoreBindings(shape.leadStore, { carryToken, link: draft !== true })],
+    // Then the form's plain options, for a site that names any: a draft gets
+    // them too, since they hold nothing that reaches the store.
+    bindings: [{ type: 'assets', name: ASSETS_BINDING }, ...leadStoreBindings(shape.leadStore, { carryToken, link: draft !== true }), ...formBindings(shape.form)],
     assets: { jwt: completionToken, config: assetConfig(shape) },
     // "Truncated to 1000 bytes if longer." / "Maximum 100 bytes."
     annotations: { 'workers/message': cut(message, 1000), 'workers/tag': cut(tag, 100) },

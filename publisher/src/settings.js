@@ -21,6 +21,10 @@
 //                      that link, and carries the site's token for the store over
 //                      from the version before (lead-store-link.js). Leave it out
 //                      for a site with no form to keep
+//   form               the form's plain options, which the form function reads:
+//                      { "path", "thanks", "allowedOrigin", "visitorCookie",
+//                      "rateLimit" }. Every version sends them (form-options.js).
+//                      Needs a handler that reads them
 //   htmlHandling       how addresses of HTML pages are written (Cloudflare's names)
 //   notFoundHandling   what an unknown address gets (Cloudflare's names)
 //   plan               "free" or "paid": which file-count limit applies
@@ -30,6 +34,7 @@ import { dirname, resolve, sep } from 'node:path';
 import { assertNoKeys } from './redact.js';
 import { PASS_THROUGH_SCRIPT } from './upload.js';
 import { checkLeadStore } from './lead-store-link.js';
+import { checkForm } from './form-options.js';
 import {
   HTML_HANDLING,
   NOT_FOUND_HANDLING,
@@ -53,6 +58,7 @@ const KNOWN = new Set([
   'handler',
   'handlerPaths',
   'leadStore',
+  'form',
   'htmlHandling',
   'notFoundHandling',
   'plan',
@@ -153,6 +159,7 @@ export async function checkSettings(raw, { baseDir = process.cwd(), env = proces
   }
 
   const leadStore = checkLeadStore(raw.leadStore, { workerName, hasHandler: !worker.builtIn });
+  const form = checkForm(raw.form, { handlerSource: worker.builtIn ? null : worker.source });
 
   return {
     site,
@@ -167,6 +174,7 @@ export async function checkSettings(raw, { baseDir = process.cwd(), env = proces
     plan,
     worker,
     leadStore,
+    form,
   };
 }
 

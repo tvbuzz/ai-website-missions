@@ -22,13 +22,14 @@ import { scrub, TOKEN_VARIABLE } from './redact.js';
 import { MAX_FILES, runsWorkerFirst } from './cloudflare-rules.js';
 import { assertSameWorker, firstWorker, sameWorkerAgain } from './worker.js';
 import { BUILD_JSON, draftGate, draftWordOf, noStripWords } from './draft.js';
+import { formGate } from './form-options.js';
 
 const UPLOAD_TOKEN = '<upload token>';
 const COMPLETION_TOKEN = '<completion token>';
 const VERSION_ID = '<id of the new version>';
 
 export async function planPublish({ buildDir, settings, stateDir = null, apiBase = REAL_API_BASE, message = '', draftForPreview = false }) {
-  const { files, special, draftPages, pageCount } = await readBuild(buildDir);
+  const { files, special, draftPages, pageCount, posts, origins } = await readBuild(buildDir, { htmlHandling: settings.htmlHandling });
   // The same stop as a real publish, before anything else is planned.
   const word = await draftWordOf({ buildDir, draftPages, pageCount });
   const draft = draftGate(word, {
@@ -37,6 +38,8 @@ export async function planPublish({ buildDir, settings, stateDir = null, apiBase
     happened: 'nothing is planned, and a real publish would save and send nothing',
     leadStore: settings.leadStore?.service ?? null,
   });
+  // And the same stop for a form that the published site would not answer.
+  formGate({ site: settings.site, posts, origins, files, special, settings, happened: 'nothing is planned, and a real publish would save and send nothing' });
   // What was read about a draft, as the plan's last note.
   const draftNote = draft
     ? `This build is a draft (${word.reasons.join('; ')}), and it was asked for as a preview. It would go up as a version to look at; the record would say that it is a draft, and "live" and "back" refuse it. So the plan ends at the version and holds no call that makes it live. ` +

@@ -12,6 +12,7 @@ import { contentTypeOf } from './mime.js';
 import { assetHash, MAX_FILE_BYTES, MAX_RULE_FILE_BYTES, SPECIAL_FILES } from './cloudflare-rules.js';
 import { sha256Hex } from './record.js';
 import { carriesDraftStrip, isPage } from './draft.js';
+import { formDigestLine, postTargetsOf } from './form-options.js';
 
 // A path segment the publisher accepts. Cloudflare's page on the upload calls
 // does not say how other characters must be written in the file list, so the
@@ -77,13 +78,21 @@ async function readRegularFile(path, diskPath, limit, limitWords) {
 // strip (draft.js), found in the same bytes that are hashed here. The copy
 // that is kept and every upload are held to that hash, so what was looked at
 // for the strip is what is saved and sent.
-export async function readBuild(dir, { maxFiles = Infinity, tooMany = 'that is more than a version takes' } = {}) {
+//
+// And, from the same bytes, where the build's forms post to on the site's own
+// host (form-options.js): posts maps each such address to the pages that hold
+// a form for it, and origins each such page to the origin its canonical
+// address names, or null. htmlHandling: the site's, which says each page's own address,
+// that a form's relative address is read against.
+export async function readBuild(dir, { maxFiles = Infinity, tooMany = 'that is more than a version takes', htmlHandling = 'auto-trailing-slash' } = {}) {
   const top = await lstat(dir).catch(() => null);
   if (!top || !top.isDirectory()) throw new Error(`"${dir}" is not a folder`);
 
   const files = [];
   const special = {};
   const draftPages = [];
+  const posts = new Map();
+  const origins = new Map();
   let pageCount = 0;
 
   async function walk(relative) {
@@ -126,6 +135,12 @@ export async function readBuild(dir, { maxFiles = Infinity, tooMany = 'that is m
       if (isPage(path)) {
         pageCount += 1;
         if (carriesDraftStrip(bytes)) draftPages.push(path);
+        const found = postTargetsOf(bytes, path, htmlHandling);
+        for (const target of found.paths) {
+          if (!posts.has(target)) posts.set(target, []);
+          posts.get(target).push(path);
+        }
+        if (found.paths.length > 0) origins.set(path, found.canonical);
       }
       files.push({
         path,
@@ -142,7 +157,8 @@ export async function readBuild(dir, { maxFiles = Infinity, tooMany = 'that is m
   if (files.length === 0) throw new Error(`"${dir}" holds no files`);
   files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   draftPages.sort();
-  return { files, special, draftPages, pageCount };
+  for (const pages of posts.values()) pages.sort();
+  return { files, special, draftPages, pageCount, posts, origins };
 }
 
 // One hash for a whole build: the same files, script and settings give the
@@ -160,6 +176,9 @@ export function buildDigest({ files, special = {}, workerSource, shape, draft = 
   // existed still holds. The store's token is no part of any digest: the
   // publisher never has it.
   if (shape.leadStore) hash.update(`lead-store\0${shape.leadStore.service}\n`);
+  // The form's options too, for a site that names any: a change of option is
+  // a new version. Without them the digest is what it was.
+  if (shape.form) hash.update(`form\0${formDigestLine(shape.form)}\n`);
   // Whether a version went up as a draft, for a look only, is part of what it
   // is too: the same files sent once as a draft and once as a build to publish
   // are two versions. The line is there only for a draft, so every other

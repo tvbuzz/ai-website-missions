@@ -67,6 +67,7 @@ export async function startFakeCloudflare({
   const workers = new Map(); // name -> worker
   const domains = new Map(); // host -> worker name
   const calls = []; // every request received, for the tests to count
+  const rateCalls = []; // every call of a rate limit binding, for the tests to see
   const moduleDir = await mkdtemp(join(tmpdir(), 'fake-cloudflare-'));
   // What the fake does with an "inherit" binding that has nothing to carry:
   // 'refuse' (error 10057, as Cloudflare's pages say) or 'leave out'.
@@ -366,6 +367,18 @@ export async function startFakeCloudflare({
   //            "latest" to inherit from the most recently uploaded version,
   //            which may not be the deployed version. Defaults to "latest"."
   //
+  //   plain_text  { name, text, type: "plain_text" }, "text: The text value to
+  //            use" (the SDK's types; Cloudflare's own tool sends its "vars" so).
+  //            The script reads the text as a string. UNDOCUMENTED: how a
+  //            version's settings list it back; the fake gives it as sent
+  //   ratelimit   { name, namespace_id, simple: { limit, period,
+  //            mitigation_timeout? }, type: "ratelimit" } (the SDK's types;
+  //            the tool holds period to 10 or 60; the SDK types the
+  //            numbers as numbers). The script gets an object
+  //            whose limit({ key }) answers { success }. UNDOCUMENTED here:
+  //            how Cloudflare counts. The fake counts each key's calls in a
+  //            window of the period and says no past the limit
+  //
   // The fake knows no other kind. A secret (secret_text) is a kind the real
   // call takes; the fake refuses it, since the publisher must never send one.
   function checkBindings(target, bindings, useUpToken) {
@@ -425,10 +438,29 @@ export async function startFakeCloudflare({
           throw new Refusal(400, 10057, `inherit binding '${binding.name}' is invalid`);
         }
         kept.push({ ...found, name: binding.name });
+      } else if (binding.type === 'plain_text') {
+        if (!has(binding, ['name', 'type', 'text'])) throw new Refusal(400, 10021, 'a plain text binding is { "type": "plain_text", "name": "<VARIABLE_NAME>", "text": "<value>" }');
+        kept.push({ type: 'plain_text', name: binding.name, text: binding.text });
+      } else if (binding.type === 'ratelimit') {
+        const simple = binding.simple;
+        const fields = Object.keys(binding).sort().join(',');
+        if (
+          fields !== 'name,namespace_id,simple,type' ||
+          typeof binding.namespace_id !== 'string' ||
+          !simple ||
+          typeof simple !== 'object' ||
+          !Object.keys(simple).every((name) => ['limit', 'period', 'mitigation_timeout'].includes(name)) ||
+          typeof simple.limit !== 'number' ||
+          ![10, 60].includes(simple.period) ||
+          ('mitigation_timeout' in simple && typeof simple.mitigation_timeout !== 'number')
+        ) {
+          throw new Refusal(400, 10021, 'a rate limit binding is { "type": "ratelimit", "name": "<VARIABLE_NAME>", "namespace_id": "<id>", "simple": { "limit": <n>, "period": 10 or 60 } }');
+        }
+        kept.push({ type: 'ratelimit', name: binding.name, namespace_id: binding.namespace_id, simple: { ...simple } });
       } else if (binding.type === 'secret_text') {
         throw new Refusal(400, 10021, 'the fake takes no secret through this call: the publisher never sends one');
       } else {
-        throw new Refusal(400, 10021, `the fake knows the assets, service and inherit bindings; not ${JSON.stringify(binding.type)}`);
+        throw new Refusal(400, 10021, `the fake knows the assets, service, inherit, plain_text and ratelimit bindings; not ${JSON.stringify(binding.type)}`);
       }
     }
     return kept;
@@ -885,11 +917,30 @@ export async function startFakeCloudflare({
         // A link to another Worker of the account: its fetch reaches that
         // Worker, whatever host the address names.
         env[binding.name] = { fetch: async (input, init) => serviceFetch(binding.service, new Request(input, init)) };
-      } else if (binding.type === 'secret_text') {
+      } else if (binding.type === 'secret_text' || binding.type === 'plain_text') {
         env[binding.name] = binding.text;
+      } else if (binding.type === 'ratelimit') {
+        env[binding.name] = { limit: async ({ key }) => ({ success: countRate(binding, key) }) };
       }
     }
     return version.module.fetch(request, env, { waitUntil() {}, passThroughOnException() {} });
+  }
+
+  // A rate limit's count: one window of the period for each namespace and
+  // key, kept for the whole run of the fake. Answers whether this call is
+  // within the limit.
+  const rateWindows = new Map();
+  function countRate(binding, key) {
+    const id = `${binding.namespace_id}\0${key}`;
+    const now = clock();
+    let window = rateWindows.get(id);
+    if (!window || now - window.start >= binding.simple.period * 1000) {
+      window = { start: now, count: 0 };
+      rateWindows.set(id, window);
+    }
+    window.count += 1;
+    rateCalls.push({ namespace: binding.namespace_id, key });
+    return window.count <= binding.simple.limit;
   }
 
   // What a linked Worker answers: its own handler, if a test gave it one, or
@@ -965,6 +1016,7 @@ export async function startFakeCloudflare({
     subdomain,
     calls,
     siteFetch,
+    rateCalls,
     // What a person would have set up in Cloudflare beforehand, or what time
     // does to an account. None of this is a call the publisher makes.
     // A Worker that was there before the publisher came.

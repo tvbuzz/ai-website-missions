@@ -74,7 +74,7 @@ Three places hold a lead beyond this store, and deleting here does not reach the
 
 ### The cookie
 
-**It is off unless the site asks for it.** A cookie that recognises a visitor needs their consent in several countries, and a site as it comes should need no consent banner. A site asks with `forms.visitor_cookie: true` in its `site.json`; the build then writes `VISITOR_COOKIE: "on"` into the sketch of the deploy settings, and says that the privacy page has to state the cookie and that nothing here asks a visitor for consent. Only the word `on` switches it on. The go-live module sends no plain settings to a site's script yet, so a site published with it cannot have the cookie on until it does.
+**It is off unless the site asks for it.** A cookie that recognises a visitor needs their consent in several countries, and a site as it comes should need no consent banner. A site asks with `forms.visitor_cookie: true` in its `site.json`; the build then writes `VISITOR_COOKIE: "on"` into the sketch of the deploy settings, and says that the privacy page has to state the cookie and that nothing here asks a visitor for consent. Only the word `on` switches it on. A site published with the go-live module has the cookie on where that module's own settings say so (`form.visitorCookie`), whatever the site's own settings say: the module sends the form's options it is given, and reads none from the build's sketch.
 
 Where it is on: after a form is handed in and kept, and never before, the form function sets one cookie, `__Host-lv`: a random number and its signature, for 180 days, readable by the site's server only (`HttpOnly`, `Secure`, `SameSite=Lax`). It lets the site tell a returning visitor (`GET /api/lead` answers `{ "known": true }`) and marks a second enquiry as one. It holds nothing of the person. Where it is off, a lead that comes in carries no visitor number and is never shown as a returning visitor's. Leads kept while it was on keep their numbers: switching it off deletes none.
 
@@ -117,9 +117,9 @@ What a site's Worker needs, none of it in a page or in the repository:
 | `LEAD_STORE` | service binding | the lead store. Or `LEAD_STORE_URL`, an address, where no binding can be had |
 | `LEAD_STORE_TOKEN` | secret | this site's write token. It also keys the cookie and the sender's fingerprint, so replacing it forgets returning visitors and starts the sender counts anew |
 | `LEAD_LIMITER` | rate-limit binding, optional | a first fence against bursts. If it fails, the form goes on: the store's limit is the one that counts |
-| `LEAD_PATH`, `THANKS_PATH` | plain settings | written by the build |
+| `LEAD_PATH`, `THANKS_PATH` | plain settings | written by the build into its sketch of the deploy settings. A site published with the go-live module gets them, and the others below, from that module's own settings (`form`) |
 | `ALLOWED_ORIGIN` | plain setting, optional | see the file's head |
-| `VISITOR_COOKIE` | plain setting, optional | `on` for the cookie that recognises a returning visitor. Off without it. The build writes it for a site whose settings ask for the cookie |
+| `VISITOR_COOKIE` | plain setting, optional | `on` for the cookie that recognises a returning visitor. Off without it. The build writes it into its sketch for a site whose settings ask for the cookie |
 
 Without a store or a token the form answers "we could not take your details just now, please write to us directly" (503) and logs why.
 

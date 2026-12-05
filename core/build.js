@@ -399,7 +399,7 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
   const leadPath = !formUrl ? site.forms.action : (formUrl.origin === origin && formUrl.pathname !== '/' ? formUrl.pathname : null);
   const formAway = Boolean(formUrl) && formUrl.origin !== origin;
   if (site.forms.visitorCookie && formAway) warnings.push('this site asks for the cookie that recognises a returning visitor (forms.visitor_cookie), but its form is sent to another host (forms.action), where that cookie is never set: the setting does nothing here');
-  else if (site.forms.visitorCookie) warnings.push('this site asks for the cookie that recognises a returning visitor (forms.visitor_cookie): its privacy page has to say so, and where the law wants consent for such a cookie the visitor has to be asked first, which nothing here does. Published with the go-live module the site does not get the cookie yet: that module sends no plain settings to a site\'s script');
+  else if (site.forms.visitorCookie) warnings.push('this site asks for the cookie that recognises a returning visitor (forms.visitor_cookie): its privacy page has to say so, and where the law wants consent for such a cookie the visitor has to be asked first, which nothing here does. Published with the go-live module the site gets the cookie only where that module\'s own settings ask for it (form.visitorCookie): it does not read this one');
   if (homePage.emptySections.length) warnings.push(`Home sections with nothing to show were left out: ${homePage.emptySections.join(', ')}`);
   if (problems.length) throw new BuildError(problems);
 

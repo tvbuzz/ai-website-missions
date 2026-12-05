@@ -11,6 +11,7 @@ export { createCloudflareClient, createFetchTransport, CloudflareError, REAL_API
 export { loadSettings, checkSettings } from './settings.js';
 export { planPublish, formatPlan } from './dry-run.js';
 export { readBuild, buildDigest } from './build.js';
+export { FormRefused, postTargetsOf, formBindings } from './form-options.js';
 export { TOKEN_VARIABLE } from './redact.js';
 export { DraftRefused, DRAFT_PREVIEW_FLAG, carriesDraftStrip, readBuildJson, draftWordOf } from './draft.js';
 export { createStoreTokenStep, checkStoreSite } from './store-token.js';
