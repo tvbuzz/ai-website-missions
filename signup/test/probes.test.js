@@ -72,16 +72,25 @@ test('the browser cannot change a sum, a plan or a price', async () => {
   assert.equal(asked.some(([, value]) => value === 'FREE'), false);
 });
 
-test('"the site went live" told five times at the same moment starts one fee', async () => {
+test('"the site went live" told five times at the same moment: every call to Stripe carries the one key of this site\'s first try, one fee is started, and no note is left', async () => {
   const { browser: b } = await signUpAndPay(world);
   await b.post('/sign-in/link', { t: (await linkMailedTo(world, MIRA)).secret });
   const answers = await Promise.all([1, 2, 3, 4, 5].map(() => b.post('/dev/site-live')));
   for (const r of answers) assert.equal(r.status, 303);
   const sub = (await world.one('SELECT stripe_subscription_id AS s FROM accounts')).s;
+  const site = await world.one('SELECT id, fee_attempt FROM sites');
   const invoices = [...standIn.invoices.values()].filter((i) => i.subscription === sub);
   assert.equal(invoices.length, 2, 'the setup fee and one monthly fee');
+  // The key is what makes Stripe run the call once. Without it this test fails: the
+  // stand-in, like Stripe by its pages, runs a call with a key once, answers a second
+  // one that comes while the first still runs with "still running" (409), and refuses a
+  // call with no key outright once the fee has started.
   const calls = standIn.state.requests.filter((r) => r.method === 'POST' && r.path === `/v1/subscriptions/${sub}`);
-  assert.ok(new Set(calls.map((c) => c.idempotencyKey)).size === 1, `every call carries the same key: ${calls.map((c) => c.idempotencyKey)}`);
+  assert.ok(calls.length >= 1 && calls.length <= 5, `calls: ${calls.length}`);
+  assert.deepEqual([...new Set(calls.map((c) => c.idempotencyKey))], [`site-live:${site.id}:0`], 'the key names the site and its first try, and nothing else');
+  assert.equal(site.fee_attempt, 0, 'no call was taken for refused, so no new key was begun');
+  assert.equal((await world.counts()).attention, 0, 'and nobody is asked to look at a fee that did start');
+  assert.equal((await world.one('SELECT subscription_status AS s FROM accounts')).s, 'active');
 });
 
 test('a true event replayed with a fresh signature, and with its old one, does nothing more', async () => {

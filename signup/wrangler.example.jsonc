@@ -7,7 +7,7 @@
   "compatibility_date": "2026-07-01",
 
   // The database. `wrangler d1 create` gives the id; `wrangler d1 migrations apply`
-  // runs migrations/0001_init.sql.
+  // runs the files of migrations/, in the order of their names, each one once.
   "d1_databases": [
     { "binding": "DB", "database_name": "ai-website-signup", "database_id": "<the id Cloudflare gives>", "migrations_dir": "migrations" }
   ],

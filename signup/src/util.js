@@ -55,6 +55,11 @@ export function cleanEmail(value) {
   }
   // No part of a domain is longer than 63 characters: mail to such a name goes nowhere.
   if (domain.split('.').some((part) => part.length > 63)) return null;
+  // A name whose last part is a number is no name but a network address, and the
+  // converter above writes every number-like host as one: "1" comes back as 0.0.0.1,
+  // "2130706433" and "0x7f" as 127.0.0.1. No mail goes to such an address, and an
+  // address that was not typed is never kept: refused, typed or converted.
+  if (/^\d+$/.test(domain.slice(domain.lastIndexOf('.') + 1))) return null;
   const email = `${local}@${domain}`;
   return email.length > 254 ? null : email;
 }
@@ -70,6 +75,45 @@ export function maskEmail(email) {
   const at = email.lastIndexOf('@');
   if (at < 1) return '•••';
   return `${email[0]}•••${email.slice(at)}`;
+}
+
+// ---- network addresses -----------------------------------------------------------------
+
+// The eight numbers of an IPv6 address, or null if the text is not one.
+function ipv6Groups(text) {
+  let address = text.split('%')[0];
+  // The last two numbers may be written as an IPv4 address (::ffff:203.0.113.9).
+  const tail4 = /^(.*:)(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(address);
+  if (tail4) {
+    const n = tail4.slice(2).map(Number);
+    if (n.some((byte) => byte > 255)) return null;
+    address = `${tail4[1]}${((n[0] << 8) | n[1]).toString(16)}:${((n[2] << 8) | n[3]).toString(16)}`;
+  }
+  const halves = address.split('::');
+  if (halves.length > 2) return null;
+  const parts = (half) => (half === '' ? [] : half.split(':'));
+  const head = parts(halves[0]);
+  const tail = halves.length === 2 ? parts(halves[1]) : [];
+  if ([...head, ...tail].some((group) => !/^[0-9a-f]{1,4}$/.test(group))) return null;
+  const gap = 8 - head.length - tail.length;
+  if (halves.length === 2 ? gap < 1 : gap !== 0) return null;
+  return [...head, ...Array(halves.length === 2 ? gap : 0).fill('0'), ...tail].map((group) => parseInt(group, 16));
+}
+
+// Whom a network address stands for when forms are counted. An IPv4 address is one
+// visitor. An IPv6 address is not: one line is handed a whole block of them, as a rule
+// the 2^64 that share their first half, and a sender who took a new one for every form
+// would never be counted twice. So an IPv6 address counts as its first half. Anything
+// that is not an address is counted as it was written.
+export function visitorOf(address) {
+  const text = String(address || '').trim().toLowerCase();
+  if (!text) return 'no-address';
+  if (!text.includes(':')) return text;
+  const groups = ipv6Groups(text);
+  if (!groups) return text;
+  // An IPv4 address in IPv6 dress is that IPv4 address.
+  if (groups.slice(0, 5).every((group) => group === 0) && groups[5] === 0xffff) return `${groups[6] >> 8}.${groups[6] & 255}.${groups[7] >> 8}.${groups[7] & 255}`;
+  return `${groups.slice(0, 4).map((group) => group.toString(16)).join(':')}::/64`;
 }
 
 // ---- randomness and hashes ----------------------------------------------------------

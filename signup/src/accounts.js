@@ -26,6 +26,9 @@ const idOf = (value) => (typeof value === 'string' ? value : value && typeof val
 // has failed; both are treated the same way here.
 const ENDED = new Set(['canceled', 'unpaid', 'incomplete_expired', 'paused']);
 
+// The statuses in which the recurring fee has started: paid, or billed and overdue.
+const FEE_RUNS = new Set(['active', 'past_due']);
+
 // How long a completed page may wait for its money before a person is told.
 const NEVER_ARRIVED_SECONDS = 14 * 86400;
 
@@ -42,15 +45,26 @@ export const NOTE_KINDS = Object.freeze({
   paid_less_than_quoted: 'A client paid less than the sign-up form showed. The account was made.',
   wrong_mode: 'A payment page from the other side of Stripe (test or real money) was read here. Nothing was done with it.',
   live_without_subscription: 'A site went live for a client whose subscription has ended.',
-  fee_not_started: 'A site is live, and Stripe refused to start its recurring fee. The timer keeps trying; the reason Stripe gave will not pass by itself.',
+  fee_not_started: 'A site is live, and Stripe refused to start its recurring fee. The timer keeps trying; the reason Stripe gave will not pass by itself. Closed before that reason is gone, this note is written again at the next try.',
   money_refunded: 'Money of a client with an account was refunded, in part or in full. The account and its site are unchanged.',
   payment_disputed: 'A client\'s bank disputes a payment. Stripe expects an answer by its own deadline. The account and its site are unchanged.',
   dispute_closed: 'A dispute over a client\'s payment was closed. If it was lost, the money has gone back. The account and its site are unchanged.',
   money_went_back_unread: 'Stripe told of a refund or a dispute, and this service could not read it from Stripe (the key may lack the permission). Look in Stripe.',
 });
 
-async function attention(ctx, kind, ref, detail) {
-  await ctx.db.prepare('INSERT INTO attention (kind, ref, detail, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (kind, ref) DO NOTHING')
+// Writes a note for a person, once for each thing it is about: the same notice again
+// adds nothing, and does not bring back a note that a person has closed.
+//
+// `again` is for the one kind of note that is not about something that happened but
+// about something that goes on: a refusal that Stripe gives anew at every try. If a
+// person closed such a note and the refusal is given once more, the note is opened
+// again, with what Stripe said this time, and is mailed again like a new one. While it
+// is open, a further refusal changes nothing.
+async function attention(ctx, kind, ref, detail, { again = false } = {}) {
+  const onRepeat = again
+    ? 'DO UPDATE SET detail = excluded.detail, created_at = excluded.created_at, told_at = NULL, closed_at = NULL WHERE attention.closed_at IS NOT NULL'
+    : 'DO NOTHING';
+  await ctx.db.prepare(`INSERT INTO attention (kind, ref, detail, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (kind, ref) ${onRepeat}`)
     .bind(kind, ref, JSON.stringify(detail), ctx.now()).run();
   ctx.log({ needs_a_person: kind, ref });
 }
@@ -266,6 +280,16 @@ export async function readSubscription(ctx, subscriptionId) {
     notice = JSON.stringify({ invoice: invoiceId, amount_due_cents: null, next_try_at: null, tries: null });
   }
 
+  // The fee runs. If a person was asked to look at "the fee could not be started" for
+  // this client's site, the reason is gone, whichever way the fee started: by a later
+  // try, by a call that Stripe ran and never answered, or by itself when the plan's days
+  // for changes were over. This is the one place that closes such a note, and every
+  // reading passes it: the notice Stripe sends, go-live itself, and the timer's daily look.
+  if (FEE_RUNS.has(status)) {
+    await ctx.db.prepare("UPDATE attention SET closed_at = ? WHERE kind = 'fee_not_started' AND closed_at IS NULL AND ref IN (SELECT id FROM sites WHERE account_id = ?)")
+      .bind(askedAt, account.id).run();
+  }
+
   const ended = ENDED.has(status);
   const endedAt = ended ? (Number.isInteger(sub.ended_at) ? sub.ended_at : askedAt) : null;
   const reason = ended ? cleanLine(String(sub.cancellation_details?.reason || status), 60) : null;
@@ -287,8 +311,18 @@ export async function readSubscription(ctx, subscriptionId) {
 // Stripe again, like every other. What follows is a note for a person and nothing else:
 // whether an account stays open after its setup fee went back is the owner's rule, and
 // none is set. Charges of other products on the same Stripe account have no account here
-// and are passed over.
+// and make no note.
 const MONEY_BACK_EVENTS = new Set(['charge.refunded', 'charge.dispute.created', 'charge.dispute.closed']);
+
+// Where a dispute stands, by what Stripe says of it now. The kind of the notice does not
+// decide: notices come in any order, and "a dispute was opened" may arrive after the
+// dispute is over. Only for a status that is on neither list does the notice's kind stand.
+const DISPUTE_OVER = new Set(['won', 'lost', 'warning_closed']);
+const DISPUTE_OPEN = new Set(['needs_response', 'under_review', 'warning_needs_response', 'warning_under_review']);
+
+// How long a notice of money that went back is kept for a customer who has no account
+// here: the three days over which Stripe itself would send a notice again.
+const MONEY_BACK_WAITS_SECONDS = 3 * 86400;
 
 async function moneyWentBack(ctx, type, object) {
   const id = idOf(object);
@@ -313,8 +347,17 @@ async function moneyWentBack(ctx, type, object) {
   if (!charge) return 'money back: no charge on it';
   if ((charge.livemode === true) !== ctx.live) return 'money back: the other mode';
   const customer = idOf(charge.customer);
-  const account = customer ? await ctx.db.prepare('SELECT id FROM accounts WHERE stripe_customer_id = ?').bind(customer).first() : null;
-  if (!account) return 'money back: no account of ours';
+  if (!customer) return 'money back: no customer on it';
+  const account = await ctx.db.prepare('SELECT id FROM accounts WHERE stripe_customer_id = ?').bind(customer).first();
+  if (!account) {
+    // Another product's customer, or ours a moment before the account is made: the
+    // notice of a payment can come after the notice of its refund. Which of the two it
+    // is cannot be known yet, so the two numbers are kept for three days, and the timer
+    // reads Stripe again once an account for this customer exists.
+    await ctx.db.prepare('INSERT INTO money_back_waiting (object_id, type, customer, noted_at) VALUES (?, ?, ?, ?) ON CONFLICT (object_id, type) DO NOTHING')
+      .bind(id, type, customer, ctx.now()).run();
+    return 'money back: no account of ours, kept in case one is made';
+  }
 
   if (!dispute) {
     const refunded = Number.isInteger(charge.amount_refunded) ? charge.amount_refunded : 0;
@@ -324,7 +367,8 @@ async function moneyWentBack(ctx, type, object) {
     return 'money back: refund noted';
   }
   const detail = { account: account.id, charge: charge.id, amount_cents: Number.isInteger(dispute.amount) ? dispute.amount : null, status: cleanLine(String(dispute.status || ''), 40), reason: cleanLine(String(dispute.reason || ''), 60) };
-  await attention(ctx, type === 'charge.dispute.closed' ? 'dispute_closed' : 'payment_disputed', dispute.id, detail);
+  const over = DISPUTE_OVER.has(detail.status) || (!DISPUTE_OPEN.has(detail.status) && type === 'charge.dispute.closed');
+  await attention(ctx, over ? 'dispute_closed' : 'payment_disputed', dispute.id, detail);
   return 'money back: dispute noted';
 }
 
@@ -398,7 +442,7 @@ export async function siteWentLive(ctx, siteId) {
       await attention(ctx, 'live_without_subscription', site.id, { account: account.id, status: sub.status });
       return { result: 'subscription_ended', status: sub.status };
     }
-    return { result: sub.status === 'active' || sub.status === 'past_due' ? 'fee_already_running' : 'not_in_a_trial', status: sub.status };
+    return { result: FEE_RUNS.has(sub.status) ? 'fee_already_running' : 'not_in_a_trial', status: sub.status };
   }
   try {
     // The key makes a repeat of this call, after a timeout say, start the fee once.
@@ -412,13 +456,23 @@ export async function siteWentLive(ctx, siteId) {
     const status = error?.status ?? 0;
     const refused = status >= 400 && status < 500 && status !== 409 && status !== 429;
     if (status >= 500 || refused) await ctx.db.prepare('UPDATE sites SET fee_attempt = fee_attempt + 1 WHERE id = ? AND fee_attempt = ?').bind(site.id, site.fee_attempt).run();
-    // A refusal is not an outage: it will be given again tomorrow. A person has to look.
-    if (refused) await attention(ctx, 'fee_not_started', site.id, { account: account.id, status, code: error?.code ?? null });
+    if (refused) {
+      // A refusal is not an outage: it will be given again tomorrow. A person has to
+      // look, and is asked again if they closed the note and Stripe still refuses.
+      await attention(ctx, 'fee_not_started', site.id, { account: account.id, status, code: error?.code ?? null }, { again: true });
+      // But a refusal can also be Stripe's answer to a call that came too late: the fee
+      // started a moment ago, by another call or because the days for changes ran out
+      // between our question and this call. So Stripe is asked once more, after the note
+      // is written and not before: if the fee runs, the reading closes the note, and no
+      // moment is left in which it could stay open for a fee that did start.
+      let reading = null;
+      try { reading = await readSubscription(ctx, account.stripe_subscription_id); } catch { /* Stripe cannot be asked: the note stands */ }
+      if (reading && FEE_RUNS.has(reading.status)) return { result: 'fee_already_running', status: reading.status };
+    }
     throw error;
   }
+  // The reading closes the note of an earlier refusal, if there is one: see readSubscription.
   await readSubscription(ctx, account.stripe_subscription_id);
-  // If a person was asked to look at this site's fee, the reason is gone.
-  await ctx.db.prepare("UPDATE attention SET closed_at = ? WHERE kind = 'fee_not_started' AND ref = ? AND closed_at IS NULL").bind(ctx.now(), site.id).run();
   return { result: 'fee_started' };
 }
 
@@ -427,7 +481,7 @@ export async function siteWentLive(ctx, siteId) {
 // not started, and a subscription we have not heard about for a day.
 export async function reconcile(ctx, { pageAfterSeconds = 300, subscriptionAfterSeconds = 86400, limit = 25 } = {}) {
   const now = ctx.now();
-  const counts = { pages: 0, mails: 0, fees: 0, subscriptions: 0, closed: 0, waiting_for_a_person: 0, told: 0, failed: 0 };
+  const counts = { pages: 0, mails: 0, fees: 0, subscriptions: 0, closed: 0, money_back: 0, waiting_for_a_person: 0, told: 0, failed: 0 };
   const failed = (what, error) => { counts.failed += 1; ctx.log({ reconcile: what, failed: error?.name || 'error', status: error?.status ?? null }); };
 
   // The page looked at longest ago comes first, so one that stays open (a bank debit on
@@ -481,9 +535,25 @@ export async function reconcile(ctx, { pageAfterSeconds = 300, subscriptionAfter
     try { await readSubscription(ctx, row.stripe_subscription_id); counts.subscriptions += 1; } catch (error) { failed('subscription', error); }
   }
 
+  // Money that went back before its account was made: the notice was kept, the account
+  // exists now, and the charge or dispute is read from Stripe again and noted like any
+  // other. Whatever that reading finds, the kept row has done its work.
+  const late = await ctx.db.prepare(`SELECT w.object_id, w.type FROM money_back_waiting w JOIN accounts ON accounts.stripe_customer_id = w.customer
+      ORDER BY w.noted_at LIMIT ?`).bind(limit).all();
+  for (const row of late.results) {
+    try {
+      await moneyWentBack(ctx, row.type, { id: row.object_id });
+      await ctx.db.prepare('DELETE FROM money_back_waiting WHERE object_id = ? AND type = ?').bind(row.object_id, row.type).run();
+      counts.money_back += 1;
+    } catch (error) { failed('money back', error); }
+  }
+
   // Tidy what has no use left. A used or expired link is worthless; an event's id is
   // kept 90 days, far longer than the three days over which Stripe retries a delivery.
+  // A notice of money that went back for a customer with no account here is dropped
+  // after those three days: it was another product's.
   await ctx.db.batch([
+    ctx.db.prepare('DELETE FROM money_back_waiting WHERE noted_at < ?').bind(now - MONEY_BACK_WAITS_SECONDS),
     ctx.db.prepare('DELETE FROM signin_links WHERE expires_at < ?').bind(now - 86400),
     ctx.db.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(now),
     ctx.db.prepare("DELETE FROM stripe_events WHERE state = 'done' AND finished_at < ?").bind(now - 90 * 86400),

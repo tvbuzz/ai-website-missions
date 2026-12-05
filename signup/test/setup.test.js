@@ -117,6 +117,7 @@ test('the tools for one\'s own machine are not there unless switched on', async 
   try {
     const b = world.browser();
     assert.equal((await b.get('/dev/outbox')).status, 404);
+    assert.equal((await b.get('/dev/attention')).status, 404);
     assert.equal((await b.post('/dev/site-live')).status, 404);
     // Everything else works without them.
     assert.equal((await b.signUp({ email: MIRA })).status, 303);

@@ -200,12 +200,15 @@ test('no answer at all at go-live, though Stripe did the work: nothing is asked 
 
 test('Stripe refuses to start the fee at go-live: a person is told once, each new try takes a new key, and the note closes when the fee starts', async () => {
   const { b, sub } = await client();
-  door.rule({ name: 'refused', method: 'POST', path: new RegExp(`^/v1/subscriptions/${sub}$`), fail: 402, type: 'card_error', code: 'card_declined', always: true });
+  // A refusal that will not pass by itself: a key that lacks the permission, say. (A
+  // declined card is none: by Stripe's pages the call then goes through and the fee is
+  // overdue. See "a card that fails when the fee starts" in second-look.test.js.)
+  door.rule({ name: 'refused', method: 'POST', path: new RegExp(`^/v1/subscriptions/${sub}$`), fail: 403, type: 'invalid_request_error', code: 'permission_denied', always: true });
   await b.post('/dev/site-live');
   const site = await world.one('SELECT id, state, fee_attempt FROM sites');
   assert.deepEqual([site.state, site.fee_attempt], ['live', 1]);
   const a = await account();
-  assert.deepEqual((await notes()).map((n) => [n.kind, n.ref, JSON.parse(n.detail), n.closed_at]), [['fee_not_started', site.id, { account: a.id, status: 402, code: 'card_declined' }, null]]);
+  assert.deepEqual((await notes()).map((n) => [n.kind, n.ref, JSON.parse(n.detail), n.closed_at]), [['fee_not_started', site.id, { account: a.id, status: 403, code: 'permission_denied' }, null]]);
   await world.tick();
   await world.tick();
   assert.deepEqual(keyTurns(sub), ['0', '1', '2'], 'a refusal is kept by Stripe under its key, so each try takes a new one');
@@ -515,12 +518,19 @@ test('a key that may not read charges: the notice is still taken, and a person i
 test('what waits for a person is counted in the log on every round of the timer, listed with plain words, and stays until someone closes it', async () => {
   const { sessionId } = await client();
   await standIn.refund(sessionId, { amount: 5000 });
+  // Only the lines of this test's own rounds are read: the log is one for the whole
+  // file, and earlier tests wrote such lines too. A line names the time of the oldest
+  // open note, and this test's note is the only one in the database.
+  const from = world.logs.length;
+  const mine = `"oldest_at":${(await world.one('SELECT created_at AS at FROM attention')).at}`;
+  const counted = () => world.logs.slice(from).filter((line) => line.includes('"needs_a_person":"open notes"') && line.includes(mine));
   await world.tick();
+  for (let i = 0; i < 100 && counted().length < 1; i += 1) await sleep(20);
+  assert.equal(counted().length, 1, 'said in the first round');
   await world.tick();
-  await sleep(200);
-  const counted = world.logs.filter((line) => line.includes('"needs_a_person":"open notes"'));
-  assert.ok(counted.length >= 2, 'said on every round, not once');
-  assert.match(counted.at(-1), /"count":1/);
+  for (let i = 0; i < 100 && counted().length < 2; i += 1) await sleep(20);
+  assert.equal(counted().length, 2, 'and again in the second: on every round, not once');
+  for (const line of counted()) assert.match(line, /"count":1/);
 
   const list = await needsAPerson(envHere());
   assert.equal(list.length, 1);

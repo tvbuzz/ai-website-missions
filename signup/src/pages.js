@@ -198,17 +198,21 @@ ${action ? html`<p><a class="button" href="${action.href}">${action.label}</a></
 
 // The page behind "Back, without paying" on Stripe's payment page. `known` says what we
 // could find out: 'open' (Stripe says the page is open and unpaid), 'closed' (it ran out
-// or was replaced, unpaid), or 'unknown' (no such sign-up here, or Stripe could not be
-// asked). "Nothing was charged" is said only where we know it.
+// or was replaced, unpaid, and nothing was paid for its address elsewhere), 'bank' (the
+// page was completed with a bank payment that bounced or has not arrived in two weeks),
+// or 'unknown' (no such sign-up here, or Stripe could not be asked). "Nothing was
+// charged" is said only where we know it.
 export function backPage(ctx, { signup, canResume, known = 'unknown' }) {
   const again = `/sign-up?tier=${encodeURIComponent(signup?.tier || ctx.settings.usual_tier)}&billing=${encodeURIComponent(signup?.billing || 'monthly')}&yomli_experts=${encodeURIComponent(signup?.yomli_experts ?? '')}`;
   const sure = known === 'open' || known === 'closed';
-  const title = sure ? 'Nothing was charged' : 'You left the payment page';
+  const title = sure ? 'Nothing was charged' : known === 'bank' ? 'This payment has not arrived' : 'You left the payment page';
   return layout(ctx, { title, narrow: true }, html`
 <h1>${title}</h1>
 ${sure
     ? html`<p>You left the payment page before paying. No account was made, and no money has moved.</p>`
-    : html`<p>We could not look this payment up just now. If you left the payment page before paying, nothing was charged. If you did pay, your sign-in link arrives by mail, and you do not need to pay again.</p>`}
+    : known === 'bank'
+      ? html`<p>This payment page was completed with a bank payment, and the money has not reached us: your bank turned it down, or it is still on its way after two weeks. No account was made.</p><p>If the money does arrive, your account opens then, and your sign-in link is sent to the address that paid.</p>`
+      : html`<p>We could not look this payment up just now. If you left the payment page before paying, nothing was charged. If you did pay, your sign-in link arrives by mail, and you do not need to pay again.</p>`}
 ${canResume ? html`<form method="post" action="/sign-up/resume">
   <input type="hidden" name="signup" value="${signup.id}">
   <p><button type="submit">Back to the payment page</button></p>

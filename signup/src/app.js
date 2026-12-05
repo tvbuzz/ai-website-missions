@@ -7,7 +7,7 @@ import { closeNote, closePage, handleEvent, openNotes, reconcile, settleSession,
 import { mailerFor } from './mail.js';
 import { canWriteLinks, linkIsOpen, redeemLink, requestLink, sessionCookie, signedInAccount, signOut } from './signin.js';
 import * as pages from './pages.js';
-import { cleanEmail, cleanLine, fromOurOwnPage, newId, nowSeconds, page, plain, readForm, readText, redirect, sha256Hex } from './util.js';
+import { cleanEmail, cleanLine, fromOurOwnPage, newId, nowSeconds, page, plain, readForm, readText, redirect, sha256Hex, visitorOf } from './util.js';
 
 const STRIPE_PAGE_ORIGINS = ['https://checkout.stripe.com', 'https://billing.stripe.com'];
 const LIVE_KEY = /^(sk|rk)_live_/;
@@ -192,7 +192,21 @@ async function startPayment(ctx, request) {
       // opens, so that two pages can never both be paid.
       try { await ctx.stripe.expireCheckoutSession(signup.stripe_session_id); } catch (error) {
         ctx.log({ stripe: 'could not close the old payment page', status: error?.status ?? null });
-        return stripeDown(ctx);
+        // Stripe closes only a page that is open, and answers a second closing, or the
+        // closing of a page that was paid a moment ago, with a refusal. A refusal is
+        // therefore no outage: the page is read once more, and its state decides.
+        const refused = error?.status >= 400 && error?.status < 500 && error?.status !== 429;
+        let after = null;
+        if (refused) { try { after = await settleSession(ctx, signup.stripe_session_id); } catch { /* Stripe cannot be read either */ } }
+        // Still open, or not to be known: no new page, since two could then both be paid.
+        if (!after || after.result === 'open') return stripeDown(ctx);
+        // Paid, or a bank payment on its way, since we looked: the page that says so.
+        // "Nothing was charged" would be false here.
+        if (after.result !== 'expired') return redirect(`/sign-up/done?session=${encodeURIComponent(signup.stripe_session_id)}`);
+        // Closed: another tab of the same client changed the plan at the same moment
+        // and closed the page first. This request goes on like one that found the page
+        // run out. The lines below let one of the two open the new page, and tell the
+        // other "one moment".
       }
     }
     await ctx.db.prepare("UPDATE signups SET state = 'expired', updated_at = ? WHERE id = ? AND state = 'open'").bind(ctx.now(), signup.id).run();
@@ -280,15 +294,33 @@ async function done(ctx, url) {
 // The page behind "Back, without paying". It says "Nothing was charged" only when that
 // is known: Stripe is asked about the page first. A sign-up that has been paid since, in
 // another tab say, is told so and not invited to pay again.
+//
+// The address of this page names one sign-up, and a client can have had several: each
+// change of plan closes one and begins another. "No money has moved" is a sentence about
+// the client, not about one of their sign-ups, so a sign-up that is closed is answered
+// by what stands for its address now: an account, or a payment on another sign-up, says
+// "paid"; a newer sign-up with a page of its own is asked about in its place.
 async function back(ctx, url) {
   const id = url.searchParams.get('signup') || '';
-  const signup = /^su_[A-Za-z0-9_-]{10,40}$/.test(id) ? await ctx.db.prepare('SELECT id, tier, billing, yomli_experts, state, stripe_session_id, session_expires_at FROM signups WHERE id = ?').bind(id).first() : null;
+  const columns = 'id, email, tier, billing, yomli_experts, state, stripe_session_id, session_expires_at';
+  let signup = /^su_[A-Za-z0-9_-]{10,40}$/.test(id) ? await ctx.db.prepare(`SELECT ${columns} FROM signups WHERE id = ?`).bind(id).first() : null;
   if (signup?.state === 'paid') {
     return show(ctx, pages.messagePage(ctx, { title: 'This sign-up is paid', lines: ['A payment for this sign-up has arrived. You do not need to pay again.', 'Your sign-in link goes to the address that paid.'], action: { href: '/sign-in', label: 'Sign in' } }));
   }
+  if (signup && signup.state !== 'open') {
+    const paid = await ctx.db.prepare("SELECT 1 AS yes FROM accounts WHERE email = ? UNION ALL SELECT 1 FROM signups WHERE email = ? AND state = 'paid' LIMIT 1").bind(signup.email, signup.email).first();
+    if (paid) {
+      return show(ctx, pages.messagePage(ctx, { title: 'A payment for this address has arrived', lines: ['The payment page you came from was closed without a payment. A payment for the same address arrived on another one.', 'You do not need to pay again. Your sign-in link goes to the address that paid.'], action: { href: '/sign-in', label: 'Sign in' } }));
+    }
+    const newer = await ctx.db.prepare(`SELECT ${columns} FROM signups WHERE email = ? AND state = 'open' AND id != ?`).bind(signup.email, signup.id).first();
+    if (newer) signup = newer;
+  }
   let known = 'unknown';
   let canResume = false;
-  if (signup && signup.state !== 'open') known = 'closed';
+  // Closed with a page that was completed: a bank payment that bounced, or one given up
+  // after two weeks, which may still arrive. Neither left the page "before paying".
+  if (signup && signup.state === 'failed' && signup.stripe_session_id) known = 'bank';
+  else if (signup && signup.state !== 'open') known = 'closed';
   else if (signup?.stripe_session_id && setupProblems(ctx.env, ctx.settings).length === 0) {
     try {
       const settled = await settleSession(ctx, signup.stripe_session_id);
@@ -427,7 +459,14 @@ async function billing(ctx, request) {
 
 // ---- tools for one's own machine --------------------------------------------------------------
 
-const devTools = (ctx) => ctx.mode === 'stand-in' && ctx.env.DEV_TOOLS === 'on' && ctx.env.MAILER === 'stand-in';
+// The tools need no sign-in, and cannot have one: the mailbox is where a sign-in link is
+// read, and the notes are the owner's, for whom this module has no sign-in at all (a
+// client's would be the wrong key: no client may read what is noted about another). So
+// "one's own machine" is held to its word. The pages open only with the stand-in, the
+// stand-in mailer, the tools switched on, and our own address set to an address of this
+// machine: a set-up that others can reach under its address has no tools, switched on or not.
+const THIS_MACHINE = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/;
+const devTools = (ctx) => ctx.mode === 'stand-in' && ctx.env.DEV_TOOLS === 'on' && ctx.env.MAILER === 'stand-in' && THIS_MACHINE.test(ctx.origin);
 
 async function attentionList(ctx) {
   return show(ctx, pages.attentionPage(ctx, await openNotes(ctx)));
@@ -440,14 +479,25 @@ async function attentionList(ctx) {
 // and a client cannot set it. Only a hash of the address is kept, for the stretch of
 // time that is counted. One address can be many people (an office), and one person can
 // have many addresses, so this slows a flood from one place and is no more than that.
+//
+// An IPv6 address is counted as its first half, the block that one line is handed: see
+// visitorOf.
 async function formsToWaitFor(ctx, request) {
   const { sends_at_most: most, within_seconds: seconds } = ctx.settings.forms;
-  const who = (await sha256Hex(`form:${request.headers.get('cf-connecting-ip') || 'no-address'}`)).slice(0, 32);
+  const who = (await sha256Hex(`form:${visitorOf(request.headers.get('cf-connecting-ip'))}`)).slice(0, 32);
   const now = ctx.now();
   const period = Math.floor(now / seconds);
   const row = await ctx.db.prepare('INSERT INTO form_sends (who, period, n) VALUES (?, ?, 1) ON CONFLICT (who, period) DO UPDATE SET n = n + 1 RETURNING n').bind(who, period).first();
   return row.n > most ? (period + 1) * seconds - now : 0;
 }
+
+// The two forms that are neither counted nor held back. The limit is there for what a
+// stranger's form can set off: a payment page at Stripe, a mail. Using a sign-in link and
+// signing out set off neither. Each is one look in our own database, the same look that
+// opening the link's page costs, which no limit stands before; and a link's secret is far
+// too long to guess. Held back with the others, a client behind a busy shared address
+// could not use a link they had already been mailed until it had run out.
+const NOT_COUNTED = new Set(['POST /sign-in/link', 'POST /sign-out']);
 
 async function outbox(ctx) {
   const mails = await ctx.db.prepare('SELECT to_address, subject, body FROM outbox ORDER BY id DESC LIMIT 20').all();
@@ -493,7 +543,7 @@ export async function handle(request, env, options = {}) {
 
   if (request.method === 'POST') {
     if (!fromOurOwnPage(request)) return plain('This form must be sent from our own page.', 403);
-    if (env.DB) {
+    if (env.DB && !NOT_COUNTED.has(route)) {
       const wait = await formsToWaitFor(ctx, request);
       if (wait > 0) {
         ctx.log({ forms: 'too many from one address' });

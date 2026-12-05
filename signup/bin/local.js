@@ -51,8 +51,12 @@ export async function startLocal({ port = 8787, standInPort = 8788, quiet = fals
   const origin = String(await mf.ready).replace(/\/+$/, '');
   standIn.setReceiver(`${origin}/stripe/webhook`);
   const db = await mf.getD1Database('DB');
-  const sql = fs.readFileSync(path.join(root, 'migrations', '0001_init.sql'), 'utf8');
-  for (const statement of sql.replace(/--[^\n]*/g, '').split(';').map((s) => s.trim()).filter(Boolean)) await db.prepare(statement).run();
+  // Every file of the folder, in the order of their names, as a deployment applies them.
+  const folder = path.join(root, 'migrations');
+  for (const name of fs.readdirSync(folder).filter((file) => file.endsWith('.sql')).sort()) {
+    const sql = fs.readFileSync(path.join(folder, name), 'utf8');
+    for (const statement of sql.replace(/--[^\n]*/g, '').split(';').map((s) => s.trim()).filter(Boolean)) await db.prepare(statement).run();
+  }
   return { origin, stripeOrigin, standIn, mf, db, async stop() { await mf.dispose(); await standIn.stop(); } };
 }
 

@@ -10,7 +10,12 @@
 //     (subscription under `parent.subscription_details`) and an Event
 //   - `status` and `payment_status` of a session; the statuses of a subscription
 //   - idempotency keys: the same key and body give the first answer back, the same key
-//     with another body is an error
+//     with another body is an error, and a call that arrives while another with its key
+//     is still running is answered 409 and not kept ("the request conflicts with another
+//     request that's executing concurrently")
+//   - a card that fails when a trial is ended early: the call goes through and the
+//     subscription is `past_due` (`payment_behavior`: `allow_incomplete` "is the default
+//     behavior"; only `error_if_incomplete` would "return an HTTP 402 status code")
 //   - the checks a session is refused for: no recurring line, mixed intervals, a trial
 //     under one day, a lifetime outside 30 minutes to 24 hours (to the second), an
 //     unknown field
@@ -74,6 +79,7 @@ export function createStandIn({ webhookUrl = null, webhookSecret, clock = () => 
   const disputes = new Map();
   const portals = new Map();
   const idempotency = new Map();
+  const running = new Set();   // the idempotency keys of calls that are being run right now
   const state = {
     requests: [],        // every API call made to us
     events: [],          // every event made, in order
@@ -486,14 +492,23 @@ ${portal.return_url ? `<p><a href="${esc(portal.return_url)}">Back</a></p>` : ''
           if (req.method === 'POST' && key) idempotency.set(key, { body: text, status: broke, answer });
           return json(broke, answer);
         }
+        // A second call under a key whose first call has not finished: Stripe runs
+        // neither twice nor answers from memory. "If ... the request conflicts with
+        // another request that's executing concurrently, we don't save the idempotent
+        // result". The status is the one Stripe's list of errors gives for a conflict.
+        const keyed = req.method === 'POST' && key;
+        if (keyed && running.has(key)) return json(409, { error: { type: 'idempotency_error', code: 'idempotency_key_in_use', message: 'Another request with this idempotency key is still running.' } });
+        if (keyed) running.add(key);
         let status = 200;
         let answer;
-        try { answer = await api(req.method, url.pathname, req.method === 'POST' ? parseForm(text) : {}); } catch (error) {
-          if (!(error instanceof Refused)) throw error;
-          status = error.status; answer = error.body;
-        }
-        // A request refused for its form is not kept: "we don't save the idempotent result".
-        if (req.method === 'POST' && key && status !== 400) idempotency.set(key, { body: text, status, answer });
+        try {
+          try { answer = await api(req.method, url.pathname, req.method === 'POST' ? parseForm(text) : {}); } catch (error) {
+            if (!(error instanceof Refused)) throw error;
+            status = error.status; answer = error.body;
+          }
+          // A request refused for its form is not kept: "we don't save the idempotent result".
+          if (keyed && status !== 400) idempotency.set(key, { body: text, status, answer });
+        } finally { if (keyed) running.delete(key); }
         return json(status, answer);
       }
       if ((m = /^\/c\/pay\/([A-Za-z0-9_]+)$/.exec(url.pathname))) {
@@ -537,7 +552,7 @@ ${portal.return_url ? `<p><a href="${esc(portal.return_url)}">Back</a></p>` : ''
     setReceiver(address) { state.webhookUrl = address; },
     // Forgets everything, as a new Stripe account would.
     reset() {
-      for (const map of [sessions, subscriptions, invoices, customers, charges, disputes, portals, idempotency]) map.clear();
+      for (const map of [sessions, subscriptions, invoices, customers, charges, disputes, portals, idempotency, running]) map.clear();
       state.hold = false; state.failApi = null; state.failSaved = null;
       state.requests.length = 0; state.events.length = 0; state.deliveries.length = 0;
     },

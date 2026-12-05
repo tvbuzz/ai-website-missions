@@ -15,11 +15,16 @@ export const root = path.join(here, '..');
 export const MIRA = 'mira.okafor@northgate-advisory.example';
 export const JONAS = 'jonas.weber@harbourlane.example';
 
-// The statements of the migration, one by one.
-export function migrationStatements() {
-  const sql = fs.readFileSync(path.join(root, 'migrations', '0001_init.sql'), 'utf8');
-  return sql.split('\n').filter((line) => !line.trim().startsWith('--')).join('\n')
-    .replace(/--[^\n]*/g, '').split(';').map((s) => s.trim()).filter(Boolean);
+// The files that make the database, in the order they are applied: by name.
+export function migrationFiles() {
+  const folder = path.join(root, 'migrations');
+  return fs.readdirSync(folder).filter((name) => name.endsWith('.sql')).sort().map((name) => path.join(folder, name));
+}
+
+// The statements of the migrations, one by one: of every file, or of the ones named.
+export function migrationStatements(files = migrationFiles()) {
+  return files.flatMap((file) => fs.readFileSync(file, 'utf8').split('\n').filter((line) => !line.trim().startsWith('--')).join('\n')
+    .replace(/--[^\n]*/g, '').split(';').map((s) => s.trim()).filter(Boolean));
 }
 
 // The Worker in Cloudflare's local runtime (workerd, through miniflare), with a local D1
@@ -75,7 +80,7 @@ export async function startWorld({ env = {}, withStandIn = true } = {}) {
     }),
     // Empties every table and the stand-in's memory of what was sent, between tests.
     async reset() {
-      for (const table of ['sessions', 'signin_links', 'sites', 'signups', 'accounts', 'stripe_events', 'outbox', 'attention', 'pages_to_close', 'form_sends']) await db.prepare(`DELETE FROM ${table}`).run();
+      for (const table of ['sessions', 'signin_links', 'sites', 'signups', 'accounts', 'stripe_events', 'outbox', 'attention', 'pages_to_close', 'form_sends', 'money_back_waiting']) await db.prepare(`DELETE FROM ${table}`).run();
       standIn.reset();
     },
     browser: (options) => browser(world, options),

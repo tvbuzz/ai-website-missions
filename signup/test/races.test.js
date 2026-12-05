@@ -87,8 +87,11 @@ test('the stalled request comes back first, between the take-over and the taker\
 // moment". Now and then a taker arrives when another has already finished, and then the
 // module does what it does for any change of plan: it closes that page and opens a new
 // one, so two are sent on (or all three). When two tabs come that late together, both
-// set out to close the same page, Stripe lets one of them, and the other is told that
-// payment cannot be opened just now (503): it has opened nothing, and nothing is charged.
+// set out to close the same page and Stripe lets one of them. The other reads the page,
+// finds it closed, and goes on like a tab that found its page run out: one of the two
+// opens the new page and the other is told "one moment". No tab is told that payment
+// cannot be opened: Stripe is not down. (That meeting is held still, and not left to
+// chance, in second-look.test.js: "two tabs change the plan at the same moment".)
 //
 // What must hold, however they fall: one page that can be paid, the one of the taker that
 // was sent on last; one sign-up, which holds that page; every other page closed at
@@ -106,10 +109,9 @@ async function threeTakers() {
 
   const takers = await Promise.all(plans.map((plan, i) => tabs[i].signUp(plan)));
   const seen = `takers ${takers.map((r) => r.status)}`;
-  for (const r of takers) assert.ok([303, 409, 503].includes(r.status), seen);
+  for (const r of takers) assert.ok([303, 409].includes(r.status), `sent on, or "one moment"; never "cannot be opened": ${seen}`);
   const sentOn = takers.map((r, i) => ({ r, i })).filter(({ r }) => r.status === 303).map(({ r, i }) => ({ page: sessionIdFrom(r.location), pay: r.location, plan: plans[i], tab: tabs[i] }));
   assert.ok(sentOn.length >= 1, `at least one taker is sent on to pay: ${seen}`);
-  if (takers.some((r) => r.status === 503)) assert.ok(sentOn.length >= 2, `"not just now" is only for a tab whose change of plan another tab's change overtook: ${seen}`);
   const given = new Set(sentOn.map((t) => t.page));
   assert.equal(given.has(pageA), false, 'nobody is sent to the page of the request that hangs');
 
