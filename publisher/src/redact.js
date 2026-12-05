@@ -63,25 +63,67 @@ export function secretsOf(env) {
   return typeof raw === 'string' && raw.trim() !== '' ? [raw, raw.trim()] : [];
 }
 
-const literal = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const blank = (text, piece) => text.replace(new RegExp(literal(piece), 'gi'), HIDDEN);
+// Letters A to Z only, so that a text keeps its length and its places.
+const lowered = (text) => text.replace(/[A-Z]+/g, (letters) => letters.toLowerCase());
+
+// Every place where the piece stands in the text, in either letter case. By
+// plain search: a pattern built from a long token is refused as too large.
+function blank(text, piece) {
+  const low = lowered(text);
+  const lowPiece = lowered(piece);
+  let at = low.indexOf(lowPiece);
+  if (at === -1) return text;
+  let out = '';
+  let kept = 0;
+  for (; at !== -1; at = low.indexOf(lowPiece, kept)) {
+    out += text.slice(kept, at) + HIDDEN;
+    kept = at + lowPiece.length;
+  }
+  return out + text.slice(kept);
+}
 
 // A key that comes back cut short: any run of PIECE or more of its
 // characters, in a row, is blanked too.
+//
+// One pass over the text. Every run of PIECE characters of the key is
+// indexed by where it starts in the key; at each place of the text where such
+// a run begins, the longest stretch that the text and the key share from
+// there is blanked, and the pass goes on behind it. What is left of a longer
+// shared stretch is a piece of the key itself, so it is found in its turn if
+// it is PIECE long. The time grows with the length of the text, not with the
+// cube of the key's: a token of some thousand characters, half repeated in a
+// refusal, is blanked at once.
 const PIECE = 16;
 function blankPieces(text, key) {
-  if (key.length <= PIECE) return text;
-  const lower = text.toLowerCase();
-  let seen = false;
-  for (let start = 0; start + PIECE <= key.length && !seen; start += 1) {
-    seen = lower.includes(key.slice(start, start + PIECE).toLowerCase());
+  if (key.length <= PIECE || text.length < PIECE) return text;
+  const lowKey = lowered(key);
+  const startsOf = new Map();
+  for (let start = 0; start + PIECE <= lowKey.length; start += 1) {
+    const run = lowKey.slice(start, start + PIECE);
+    if (startsOf.has(run)) startsOf.get(run).push(start);
+    else startsOf.set(run, [start]);
   }
-  if (!seen) return text;
-  let out = text;
-  for (let length = key.length - 1; length >= PIECE; length -= 1) {
-    for (let start = 0; start + length <= key.length; start += 1) out = blank(out, key.slice(start, start + length));
+  const low = lowered(text);
+  let out = '';
+  let kept = 0;
+  let at = 0;
+  while (at + PIECE <= low.length) {
+    const starts = startsOf.get(low.slice(at, at + PIECE));
+    if (!starts) {
+      at += 1;
+      continue;
+    }
+    let longest = PIECE;
+    for (const start of starts) {
+      let length = PIECE;
+      while (at + length < low.length && start + length < lowKey.length && low[at + length] === lowKey[start + length]) length += 1;
+      if (length > longest) longest = length;
+    }
+    out += text.slice(kept, at) + HIDDEN;
+    at += longest;
+    kept = at;
   }
-  return out;
+  return out + text.slice(kept);
 }
 
 // Upper and lower case count as the same: an echo in capitals, or with

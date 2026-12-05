@@ -271,14 +271,14 @@ test('a Worker that was deleted and made again under the same name is another Wo
   assert.equal(fake.inspect(settings.workerName).deployments.length, 0);
 });
 
-test('a Worker swapped while a switch is under way gets no copy of the site and nothing live', async (t) => {
+test('a Worker swapped while a switch is under way gets nothing live, and no copy of the site unless that copy was on its way', async (t) => {
   // The Worker is looked at when a run begins. These are the moments after
   // that: somebody deletes the site's Worker and makes another of the same
   // name while "back" is at work.
-  const swapAt = (fake, name, path) => {
+  const swapAt = (fake, name, method, path) => {
     let done = false;
     return async (input, init) => {
-      if (!done && init.method === 'POST' && String(input).includes(path)) {
+      if (!done && init.method === method && String(input).includes(path)) {
         done = true;
         fake.removeWorker(name);
         fake.addWorker(name, { previewsEnabled: false });
@@ -296,13 +296,17 @@ test('a Worker swapped while a switch is under way gets no copy of the site and 
     return { ...made, one };
   };
   const NOT_OURS = /it is not the one this site's record names: its id differs, so it was made anew since\. The publisher left it alone, and nothing was changed\./;
+  const untouched = (made, why) => {
+    const stranger = made.fake.inspect(made.settings.workerName);
+    assert.deepEqual([stranger.versions.length, stranger.deployments.length, stranger.previewsEnabled], [0, 0, false], why);
+  };
 
   // Swapped just before the switch arrives. The stranger's Worker does not
   // know the version and refuses, which the publisher takes for "send our
   // copy again". Before it does, it looks at the Worker once more.
   const first = await twoLive();
   const mark = first.fake.calls.length;
-  await assert.rejects(first.connect({ fetch: swapAt(first.fake, first.settings.workerName, '/deployments') }).takeBack(), NOT_OURS);
+  await assert.rejects(first.connect({ fetch: swapAt(first.fake, first.settings.workerName, 'POST', '/deployments') }).takeBack(), NOT_OURS);
   assert.deepEqual(callLines(first.fake, mark), [
     `GET /workers/${first.settings.workerName} 200`,
     `GET /scripts/${first.settings.workerName}/deployments 200`,
@@ -310,19 +314,71 @@ test('a Worker swapped while a switch is under way gets no copy of the site and 
     `POST /scripts/${first.settings.workerName}/deployments 404`,
     `GET /workers/${first.settings.workerName} 200`,
   ]);
-  const stranger = first.fake.inspect(first.settings.workerName);
-  assert.deepEqual([stranger.versions.length, stranger.deployments.length, stranger.previewsEnabled], [0, 0, false], 'no copy of the site, nothing live, no address switched');
+  untouched(first, 'refused switch: no copy of the site, nothing live, no address switched');
+
+  // Swapped just before the look at the version. The stranger's Worker has
+  // no such version, which is also what Cloudflare says of a version it has
+  // deleted, and which the publisher takes for "send our copy again". The
+  // same look at the Worker comes first, for each of the three commands.
+  for (const [name, run] of [
+    ['back', (publisher) => publisher.takeBack()],
+    ['back --to 1', (publisher) => publisher.takeBack({ to: 1 })],
+    ['live 1', (publisher) => publisher.makeLive(1)],
+  ]) {
+    const made = await twoLive();
+    const from = made.fake.calls.length;
+    await assert.rejects(run(made.connect({ fetch: swapAt(made.fake, made.settings.workerName, 'GET', '/versions/') })), NOT_OURS, name);
+    assert.deepEqual(callLines(made.fake, from).slice(-2), [
+      `GET /workers/${made.settings.workerName}/versions/${made.one.cloudflareVersionId} 404`,
+      `GET /workers/${made.settings.workerName} 200`,
+    ], name);
+    untouched(made, `${name}, version not there: no copy of the site, nothing live, no address switched`);
+    const saved = JSON.parse(await readFile(join(made.stateDir, made.settings.site, 'record.json'), 'utf8'));
+    assert.deepEqual([saved.live.number, saved.versions[0].cloudflare.length, saved.pending ?? null], [2, 1, null], `${name}: the record is as it was`);
+  }
 
   // Swapped while our copy is being sent again, because Cloudflare had
-  // deleted the old version. The copy lands on the stranger's Worker as a
-  // version that is not live, since that call goes by name. Before the
-  // switch, the publisher looks once more, and makes nothing live there.
+  // deleted the old version: after the look at the Worker, before the copy's
+  // first call. That call goes by name, so the copy lands on the stranger's
+  // Worker, as a version that is not live. The look after the copy sees it:
+  // nothing is made live, the record does not count the copy as this site's,
+  // and the error says what happened, not that nothing was changed.
   const second = await twoLive();
   second.fake.forgetVersion(second.settings.workerName, second.one.cloudflareVersionId);
-  await assert.rejects(second.connect({ fetch: swapAt(second.fake, second.settings.workerName, '/assets-upload-session') }).takeBack(), NOT_OURS);
+  const astray = await second.connect({ fetch: swapAt(second.fake, second.settings.workerName, 'POST', '/assets-upload-session') }).takeBack().then(() => null, (error) => error);
+  assert.equal(
+    astray.message,
+    `A Worker named "${second.settings.workerName}" is on the Cloudflare account, but it is not the one this site's record names: its id differs, so it was made anew since. ` +
+      "It was this site's own Worker a moment before, and in between a copy of version 1 was sent to it: that copy is stored on the other Worker as a version that is not live. " +
+      'Nothing was made live, and this record does not count the copy.',
+  );
   const other = second.fake.inspect(second.settings.workerName);
   assert.deepEqual([other.versions.length, other.deployments.length], [1, 0], 'one version that is not live, and nothing live');
   assert.equal((await second.fake.siteFetch(`${DOMAIN}/`)).status, 404, 'the stranger\'s Worker serves nothing of this site');
+  const kept = await readFile(join(second.stateDir, second.settings.site, 'record.json'), 'utf8');
+  assert.equal(kept.includes(other.versions[0].id), false, 'the stranger\'s version is not in the record');
+  assert.deepEqual(JSON.parse(kept).versions[0].cloudflare.map((upload) => upload.versionId), [second.one.cloudflareVersionId]);
+  assert.equal(await second.publisher.previewUrl(1), second.one.previewUrl, 'the preview address is still the site\'s own, not the stranger\'s');
+
+  // Deleted, and not made again, just after our copy went: the copy went
+  // with it, and the record does not count that one either.
+  const third = await twoLive();
+  third.fake.forgetVersion(third.settings.workerName, third.one.cloudflareVersionId);
+  let versions = 0;
+  const deleting = async (input, init) => {
+    const answer = await localOnlyFetch(input, init);
+    if (init.method === 'POST' && String(input).includes('/versions') && (versions += 1) === 1) third.fake.removeWorker(third.settings.workerName);
+    return answer;
+  };
+  const gone = await third.connect({ fetch: deleting }).takeBack().then(() => null, (error) => error);
+  assert.equal(
+    gone.message,
+    `The Worker "${third.settings.workerName}" that this site's record names is no longer on the Cloudflare account. ` +
+      "It was this site's own Worker a moment before, and in between a copy of version 1 was sent to it: that copy went with the Worker. " +
+      'Nothing was made live, and this record does not count the copy.',
+  );
+  assert.equal(third.fake.hasWorker(third.settings.workerName), false);
+  assert.deepEqual(JSON.parse(await readFile(join(third.stateDir, third.settings.site, 'record.json'), 'utf8')).versions[0].cloudflare.map((upload) => upload.versionId), [third.one.cloudflareVersionId]);
 });
 
 test('a Worker is told by its id: with no id in the answer or in the record, nothing is taken for a yes', async (t) => {

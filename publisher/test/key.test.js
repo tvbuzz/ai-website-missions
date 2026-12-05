@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { copyFile, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { randomBytes } from 'node:crypto';
 import { setUp, siteCopy, filesUnder, madeUpKey, localOnlyFetch, sampleSettings, SAMPLE_SITE, SAMPLE_SETTINGS, SAMPLE_DIR, ROOT, DOMAIN } from './helpers.js';
 import { connectPublisher, createCloudflareClient, checkSettings, planPublish, formatPlan, keyMayGoTo, REAL_API_BASE, TOKEN_VARIABLE } from '../src/index.js';
 import { scrub, scrubDeep, readKey, assertNoKeys } from '../src/redact.js';
@@ -83,7 +84,7 @@ test('after a whole run the key is in no file of the record, no log line and no 
     assert.equal(bytes.includes(Buffer.from(fake.issuedTokens()[0].split('.')[0])), false, path);
     assert.equal(/bearer/i.test(bytes.toString('latin1')), false, path);
   }
-  assert.ok(fake.issuedTokens().length >= 4, 'tokens were handed out: for two builds, and for the copy sent again');
+  assert.equal(fake.issuedTokens().length, 5, 'tokens were handed out: two for the first build, two for the second, where one file went up, and one for the copy sent again, where no file did');
   for (const token of fake.issuedTokens()) assert.equal(JSON.stringify([logs, returned]).includes(token), false);
   assert.ok(logs.length >= 6);
   assert.equal(logs.join('\n').includes(key), false);
@@ -204,8 +205,8 @@ test('a key echoed back by an answer goes no further: not in an error\'s code, a
     assert.equal(third.message.includes(form), false, form);
   }
 
-  // In an answer that succeeds, in places that no later call needs: the name
-  // of a field, the Worker's own address. They are blanked, and the run goes on.
+  // In an answer that succeeds, in a place that nothing later needs: the name
+  // of a field. It is blanked, and the run goes on.
   const ok = (result, status = 200) => new Response(JSON.stringify({ success: true, errors: [], messages: [], result }), { status });
   const none = () => new Response(JSON.stringify({ success: false, errors: [{ code: 10007, message: 'none' }] }), { status: 404 });
   const echoing = (answers) =>
@@ -222,24 +223,26 @@ test('a key echoed back by an answer goes no further: not in an error\'s code, a
     assert.equal(JSON.stringify(values).includes(key), false);
   };
   const generous = await echoing({
-    worker: { id: 'worker-id-of-the-stub', [`field-${key}`]: 1, subdomain: { enabled: true, previews_enabled: true, url: `https://${key}.example.workers.dev` } },
+    worker: { id: 'worker-id-of-the-stub', [`field-${key}`]: 1, subdomain: { enabled: true, previews_enabled: true, url: 'https://w.example.workers.dev' } },
   });
   const state = join(work, 'generous');
   const publisher = generous.connect(state);
   const one = await publisher.publish(SAMPLE_SITE);
   assert.equal(one.status, 'uploaded');
-  assert.equal(JSON.parse(await readFile(join(state, 'sample-site', 'record.json'), 'utf8')).worker.workersDevUrl, 'https://[hidden].example.workers.dev');
+  assert.equal(JSON.parse(await readFile(join(state, 'sample-site', 'record.json'), 'utf8')).worker.workersDevUrl, 'https://w.example.workers.dev');
   await clean(state, [one, await publisher.listVersions(), generous.logs]);
   assert.deepEqual(scrubDeep({ [`a-${key}`]: [key, { b: `x${key}y` }], n: 1, t: true, z: null }, [key]), { 'a-[hidden]': ['[hidden]', { b: 'x[hidden]y' }], n: 1, t: true, z: null });
 
-  // In a value that a later call must send on, or that the record tells
-  // things apart by. Blanked, it would be a damaged id or token, and the
-  // fault would show somewhere else, as a refusal that explains nothing. So
+  // In a value that a later call must send on, that the record tells things
+  // apart by, or that is printed for a person to open. Blanked, it would be
+  // a damaged id, token or address, and the fault would show somewhere else,
+  // as a refusal that explains nothing, or as an address that leads nowhere. So
   // the run stops at that answer and says what was cut. Even a piece of the
   // key does it: 16 of its characters in a row.
   const piece = key.slice(4, 24);
   for (const [name, answers, step, what] of [
     ['worker-id', { worker: { id: `w-${key}`, subdomain: { enabled: false, previews_enabled: true } } }, 'create the Worker', "the Worker's id"],
+    ['worker-address', { worker: { id: 'worker-id-of-the-stub', subdomain: { enabled: true, previews_enabled: true, url: `https://w-${piece}.example.workers.dev` } } }, 'create the Worker', "the Worker's own address"],
     ['upload-token', { session: { jwt: `eyJ.${piece}.sig`, buckets: [] } }, 'register the file list', 'the upload token'],
     ['file-hash', { session: { jwt: 'token-of-the-stub', buckets: [[piece]] } }, 'register the file list', 'the hash of a file to send'],
     ['version-id', { version: { id: `v-${piece}`, number: 1, urls: [] } }, 'create a version', "the version's id"],
@@ -271,13 +274,25 @@ test('an id that the publisher tells things apart by is not used with a piece bl
     blanked({ deployments: [{ id: 'd', versions: [{ percentage: 100, version_id: '[hidden]-1' }] }] }).currentDeployment('w'),
     /Cloudflare's answer to "read what is live" has the key, or 16 or more characters of it in a row, inside a live version's id\./,
   );
+  // The completion token, which the last upload hands back for the next call.
+  const part = [{ hash: 'h', path: '/x.txt', contentType: 'text/plain', base64: 'eA==' }];
+  await assert.rejects(
+    blanked({ jwt: 'eyJhbGciOiJIUzI1NiJ9.[hidden].signature' }).uploadFiles('an-upload-token', part),
+    /Cloudflare's answer to "upload files" has the key, or 16 or more characters of it in a row, inside the completion token\./,
+  );
+  assert.deepEqual(await blanked({ jwt: 'eyJhbGciOiJIUzI1NiJ9.payload.signature' }).uploadFiles('an-upload-token', part), { jwt: 'eyJhbGciOiJIUzI1NiJ9.payload.signature' });
+  // The Worker's own address, which "live" prints for a person to open.
+  await assert.rejects(
+    blanked({ id: 'worker-id', subdomain: { enabled: true, previews_enabled: true, url: 'https://[hidden]-site.team.workers.dev' } }).getWorker('w'),
+    /Cloudflare's answer to "look up the Worker" has the key, or 16 or more characters of it in a row, inside the Worker's own address\./,
+  );
   // Whole values pass as they are.
   assert.equal((await blanked({ id: 'worker-id' }).getWorker('w')).id, 'worker-id');
   assert.equal((await blanked({ deployments: [{ id: 'd', versions: [{ percentage: 100, version_id: 'v-1' }] }] }).currentDeployment('w')).versions[0].version_id, 'v-1');
 });
 
 test('the tokens of an upload are blanked from a refusal that repeats them, and from nothing else', async (t) => {
-  const { fake, settings, stateDir, key } = await setUp(t);
+  const { fake, settings, stateDir, work, key } = await setUp(t);
   const env = { CLOUDFLARE_API_TOKEN: key };
   // A connection that lets the real answers through, bar one: the nth call
   // to a path is answered with a refusal that repeats what the test says.
@@ -291,17 +306,49 @@ test('the tokens of an upload are blanked from a refusal that repeats them, and 
   };
   const bearer = (init) => init.headers.authorization.replace(/^Bearer /, '');
 
-  // The second upload call is refused, and the refusal repeats the upload
-  // token: whole, then cut short.
-  for (const [name, repeat] of [
-    ['whole', (init) => bearer(init)],
-    ['cut short', (init) => bearer(init).slice(0, -5)],
-  ]) {
-    const state = join(stateDir, `upload-${name.replace(' ', '-')}`);
-    const publisher = connectPublisher({ settings: await sampleSettings({ site: `upload-${name.replace(' ', '-')}`, workerName: `w-upload-${name.replace(' ', '-')}` }), stateDir: state, apiBase: fake.apiBase, env, fetch: refusing('/assets/upload', 2, repeat) });
-    const caught = await publisher.publish(SAMPLE_SITE).then(() => null, (error) => error);
-    assert.match(caught.message, /^Cloudflare refused "upload files" \(HTTP 400\): 10021: not accepted: \[hidden\]/, name);
-    for (const token of fake.issuedTokens()) assert.equal(everythingOf(caught).includes(token.slice(0, 40)), false, `${name}: no start of a token is in the error`);
+  // No run of 16 characters of a token is left anywhere in what an error holds.
+  const noRunOf = (token, caught, name) => {
+    const all = everythingOf(caught);
+    for (let start = 0; start + 16 <= token.length; start += 1) {
+      assert.equal(all.includes(token.slice(start, start + 16)), false, `${name}: characters ${start} to ${start + 16} of the token are in the error`);
+    }
+  };
+
+  // The upload call fails, and the failure repeats the upload token that the
+  // call carried: whole, cut short at either end, only its opening
+  // (which every token of the kind shares), or its middle; as a refusal in
+  // JSON, as a page that is not JSON, and as the text of a broken connection.
+  const repeats = [
+    ['whole', (token) => token, 'not accepted: [hidden]'],
+    ['cut short', (token) => token.slice(0, -5), 'not accepted: [hidden]'],
+    ['without its start', (token) => token.slice(7), 'not accepted: [hidden]'],
+    ['its opening only', (token) => `${token.slice(0, 40)}...`, 'not accepted: [hidden]...'],
+    ['its middle', (token) => `<${token.slice(60, 110)}>`, 'not accepted: <[hidden]>'],
+  ];
+  const kinds = [
+    ['a refusal', (said) => new Response(JSON.stringify({ result: null, success: false, errors: [{ code: 10021, message: said }], messages: [] }), { status: 400 }), (text) => `Cloudflare refused "upload files" (HTTP 400): 10021: ${text}`],
+    ['a page', (said) => new Response(said, { status: 500, headers: { 'content-type': 'text/html' } }), (text) => `Cloudflare refused "upload files" (HTTP 500): ?: ${text}`],
+    ['a broken connection', (said) => { throw new TypeError('fetch failed', { cause: new Error(said) }); }, (text) => `Could not reach Cloudflare for "upload files": ${text}`],
+  ];
+  const folders = [];
+  for (const [kind, fail, expected] of kinds) {
+    for (const [name, repeat, text] of repeats) {
+      const site = `upload-${folders.length}`;
+      folders.push(join(stateDir, site));
+      const carried = [];
+      // The upload fails each time, also when it is tried again. Each site
+      // has a page of its own, so that there is a file to send.
+      const failing = async (input, init) => {
+        if (!String(input).includes('/assets/upload')) return localOnlyFetch(input, init);
+        carried.push(bearer(init));
+        return fail(`not accepted: ${repeat(carried.at(-1))}`);
+      };
+      const publisher = connectPublisher({ settings: await sampleSettings({ site, workerName: `w-${site}` }), stateDir: folders.at(-1), apiBase: fake.apiBase, env, fetch: failing, sleep: async () => {} });
+      const caught = await publisher.publish(await siteCopy(work, site, { 'index.html': `${site}\n` })).then(() => null, (error) => error);
+      assert.equal(caught?.message, expected(text), `${kind}, ${name}`);
+      assert.ok(fake.issuedTokens().includes(carried[0]), 'the call carried a token that Cloudflare had handed out');
+      noRunOf(carried[0], caught, `${kind}, ${name}`);
+    }
   }
 
   // "Create a version" is refused, and the refusal repeats the completion
@@ -320,15 +367,76 @@ test('the tokens of an upload are blanked from a refusal that repeats them, and 
   });
   const caught = await publisher.publish(SAMPLE_SITE).then(() => null, (error) => error);
   assert.equal(caught.message, 'Cloudflare refused "create a version" (HTTP 400): 10021: not accepted: [hidden]');
+  noRunOf(sent[0], caught, 'create a version');
   // The token the call carried was the one Cloudflare had handed out, whole:
   // blanking is for the text of a refusal, never for what is sent on.
   assert.ok(fake.issuedTokens().includes(sent[0]));
-  for (const folder of [state, join(stateDir, 'upload-whole'), join(stateDir, 'upload-cut-short')]) {
+  for (const folder of [state, ...folders]) {
     for (const path of await filesUnder(folder)) {
       const bytes = await readFile(join(folder, path));
       for (const token of fake.issuedTokens()) assert.equal(bytes.includes(Buffer.from(token.slice(0, 40))), false, path);
     }
   }
+});
+
+test('a long token is blanked from a failure at once, whichever pieces of it come back', () => {
+  // A token as long as a signed one is: some 1,600 characters. Its opening
+  // is what every token of the kind shares.
+  const token = `eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.${randomBytes(900).toString('base64url')}.${randomBytes(256).toString('base64url')}`;
+  const none = (text) => {
+    for (let start = 0; start + 16 <= token.length; start += 1) assert.equal(text.includes(token.slice(start, start + 16)), false, `characters ${start} to ${start + 16}`);
+    return text;
+  };
+  const began = performance.now();
+  // Its opening only, as in a refusal that names the kind of token it got.
+  assert.equal(none(scrub(`not a completion token: ${token.slice(0, 36)} (cut)`, [token])), 'not a completion token: [hidden] (cut)');
+  // Half of it; all but its first character; all but its last.
+  assert.equal(none(scrub(`seen <${token.slice(0, 800)}>`, [token])), 'seen <[hidden]>');
+  assert.equal(none(scrub(`seen <${token.slice(1)}>`, [token])), 'seen <[hidden]>');
+  assert.equal(none(scrub(`seen <${token.slice(0, -1)}>`, [token])), 'seen <[hidden]>');
+  // Two pieces with other text between them, and two pieces end to end
+  // that are far apart in the token.
+  assert.equal(none(scrub(`a ${token.slice(100, 140)} b ${token.slice(900, 1000)} c`, [token])), 'a [hidden] b [hidden] c');
+  assert.equal(none(scrub(`${token.slice(1200, 1230)}${token.slice(300, 330)}`, [token])), '[hidden][hidden]');
+  // In other letter case.
+  assert.equal(scrub(`seen ${token.slice(200, 260).toUpperCase()}.`, [token]), 'seen [hidden].');
+  // Sixteen characters are a piece; fifteen cannot be told from other text.
+  assert.equal(scrub(`x ${token.slice(400, 416)} y`, [token]), 'x [hidden] y');
+  assert.equal(scrub(`x ${token.slice(400, 415)} y`, [token]), `x ${token.slice(400, 415)} y`);
+  // The whole of a long page with one piece in it.
+  const page = `${'<p>nothing here</p>'.repeat(5000)}${token.slice(700, 760)}${'<p>nor here</p>'.repeat(5000)}`;
+  assert.equal(none(scrub(page, [token])).length, page.length - 60 + '[hidden]'.length);
+  // A token of twenty thousand characters, whole and in its usual encodings:
+  // nothing here grows with the token's length but the search itself.
+  const huge = randomBytes(15000).toString('base64url');
+  assert.equal(scrub(`a ${huge} b ${Buffer.from(huge).toString('hex')} c ${huge.slice(5000, 9000)} d`, [huge]), 'a [hidden] b [hidden] c [hidden] d');
+  // By pieces of every length this took minutes for a token of this size.
+  assert.ok(performance.now() - began < 5000, `blanking took ${Math.round(performance.now() - began)} ms`);
+});
+
+test('a value in the variable that is a piece of the Worker\'s name or of the account\'s id is refused before the first call', async (t) => {
+  // Where a proxy adds the real key, the variable holds a placeholder. The
+  // publisher blanks whatever stands there, so a placeholder that is part of
+  // the Worker's name would be cut out of every address Cloudflare answers
+  // with. That is said before anything is sent.
+  const { fake, stateDir } = await setUp(t);
+  const placeholder = 'supplied-by-the-proxy';
+  const before = fake.calls.length;
+  for (const [name, settings, value] of [
+    ['the name', await sampleSettings({ site: 'placeholder', workerName: `${placeholder}-site` }), placeholder],
+    ['the account', await sampleSettings(), (await sampleSettings()).accountId],
+  ]) {
+    const publisher = connectPublisher({ settings, stateDir: join(stateDir, 'placeholder'), apiBase: fake.apiBase, env: { CLOUDFLARE_API_TOKEN: value }, fetch: localOnlyFetch });
+    const caught = await publisher.publish(SAMPLE_SITE).then(() => null, (error) => error);
+    assert.equal(
+      caught?.message,
+      'The value of CLOUDFLARE_API_TOKEN shares 16 or more characters in a row with the address of "look up the Worker", which holds the account\'s id and the Worker\'s name. ' +
+        'The publisher blanks that value wherever it turns up, so it would cut the name or the id out of what Cloudflare answers. Nothing was sent: use another value, or another name.',
+      name,
+    );
+  }
+  assert.equal(fake.calls.length, before, 'no call reached Cloudflare');
+  assert.equal(fake.hasWorker(`${placeholder}-site`), false);
 });
 
 test('a key that comes back cut short or in capitals is still blanked, and a key typed where it does not belong is not repeated', async (t) => {

@@ -380,3 +380,29 @@ for (const [between, act] of [
     assert.equal((await publisher.status()).inStep, true);
   });
 }
+
+// The same, when the command run again names its version. That answer is
+// the one "done", too: a plain "back" after it is refused, not answered
+// "done" a second time.
+for (const [first, requests, start] of [
+  ['"back"', 4, (publisher) => publisher.takeBack()],
+  ['"back --to 1"', 3, (publisher) => publisher.takeBack({ to: 1 })],
+]) {
+  for (const [again, repeat] of [
+    ['"back --to 1"', (publisher) => publisher.takeBack({ to: 1 })],
+    ['"live 1"', (publisher) => publisher.makeLive(1)],
+  ]) {
+    test(`${first} made and its answer lost, then ${again}: "done" is answered once, and a plain "back" after it is refused`, async (t) => {
+      const made = await twoLive(t);
+      const { publisher, fake, settings, one } = made;
+      await assert.rejects(start(made.connect({ fetch: cutAt(requests, 'after').fetch })), /Could not reach Cloudflare for "make a version live"/);
+      const deployments = fake.inspect(settings.workerName).deployments.length;
+      const done = await repeat(publisher);
+      assert.deepEqual([done.version, done.from, done.live, done.alreadyDone], [1, 2, true, true]);
+      await assert.rejects(publisher.takeBack(), /the same command run again has been answered: version 1 is live, and nothing was changed now\. A plain "back" goes no further from here\./);
+      assert.equal(fake.inspect(settings.workerName).deployments.length, deployments, 'nothing was switched');
+      assert.equal(fake.inspect(settings.workerName).liveVersionId, one.cloudflareVersionId);
+      assert.equal((await publisher.status()).inStep, true);
+    });
+  }
+}

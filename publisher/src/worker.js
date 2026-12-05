@@ -87,6 +87,18 @@ export async function firstWorker({ client, settings, earlier = null, beforeCrea
   return { created: true, adopted: false, id: made.id, previews: now.previews ?? asked.previews, workersDev, workersDevUrl: workersDev ? now.url : null };
 }
 
+// What sameWorkerAgain() throws when the Worker of the record's name is gone,
+// or is another one. "seen" is what the look found, without what the
+// publisher did about it: a caller that had already sent something says so
+// itself. "gone" tells the two apart.
+export class NotThisSitesWorker extends Error {
+  constructor(seen, done, { gone = false } = {}) {
+    super(`${seen} ${done}`);
+    this.seen = seen;
+    this.gone = gone;
+  }
+}
+
 // Every later run that calls Cloudflare. A name is not enough to know a
 // Worker by: one that was deleted and made again under the same name is
 // another Worker, and may be somebody else's. So the site's own Worker is
@@ -97,10 +109,11 @@ export async function sameWorkerAgain({ client, settings, recorded, addresses = 
   const name = settings.workerName;
   const existing = await client.getWorker(name);
   if (!existing) {
-    throw new Error(
-      `The Worker "${name}" that this site's record names is no longer on the Cloudflare account. ` +
-        'The publisher creates a Worker only for a site with no record of one, so nothing was sent. ' +
+    throw new NotThisSitesWorker(
+      `The Worker "${name}" that this site's record names is no longer on the Cloudflare account.`,
+      'The publisher creates a Worker only for a site with no record of one, so nothing was sent. ' +
         'To start again under that name, give the site a new "site" id; its versions are still in this record, and "export" writes one back to a folder.',
+      { gone: true },
     );
   }
   // With no id on either side the question cannot be answered, and the
@@ -112,9 +125,9 @@ export async function sameWorkerAgain({ client, settings, recorded, addresses = 
   }
   if (!hasId(existing)) throw new CloudflareError(noIdMessage(name), { step: 'look up the Worker' });
   if (recorded.id !== existing.id) {
-    throw new Error(
-      `A Worker named "${name}" is on the Cloudflare account, but it is not the one this site's record names: its id differs, so it was made anew since. ` +
-        'The publisher left it alone, and nothing was changed.',
+    throw new NotThisSitesWorker(
+      `A Worker named "${name}" is on the Cloudflare account, but it is not the one this site's record names: its id differs, so it was made anew since.`,
+      'The publisher left it alone, and nothing was changed.',
     );
   }
   return addresses ? client.switchOnAddresses(name, existing, askedOf(settings)) : null;

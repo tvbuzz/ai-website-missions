@@ -54,6 +54,9 @@ test('Cloudflare deleted the old version: our copy goes up again and the site is
     `GET /workers/${settings.workerName} 200`,
     `GET /scripts/${settings.workerName}/deployments 200`,
     `GET /workers/${settings.workerName}/versions/${one.cloudflareVersionId} 404`,
+    // "No such version" is also what another Worker of this name would say:
+    // the Worker is looked at again before our copy goes to it.
+    `GET /workers/${settings.workerName} 200`,
     `POST /scripts/${settings.workerName}/assets-upload-session 200`,
     `POST /workers/${settings.workerName}/versions 200`,
     // Sending the copy took time: the Worker is looked at again before the switch.
@@ -149,5 +152,6 @@ test('a changed file list is noticed too', async (t) => {
     `GET /workers/${settings.workerName} 200`,
     `GET /scripts/${settings.workerName}/deployments 200`,
     `GET /workers/${settings.workerName}/versions/${one.cloudflareVersionId} 404`,
+    `GET /workers/${settings.workerName} 200`,
   ]);
 });

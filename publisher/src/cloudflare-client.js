@@ -103,6 +103,8 @@ export function createCloudflareClient({ accountId, apiBase = REAL_API_BASE, tra
       });
       if (status === 404) return null;
       if (result) whole(result.id, "the Worker's id", 'look up the Worker');
+      // Printed for a person to open, once the site is live.
+      if (result) whole(result.subdomain?.url, "the Worker's own address", 'look up the Worker');
       return result;
     },
 
@@ -123,6 +125,7 @@ export function createCloudflareClient({ accountId, apiBase = REAL_API_BASE, tra
         retry: false,
       });
       if (result) whole(result.id, "the Worker's id", 'create the Worker');
+      if (result) whole(result.subdomain?.url, "the Worker's own address", 'create the Worker');
       return result ?? {};
     },
 
@@ -365,6 +368,19 @@ export function createFetchTransport({ env = process.env, fetch: fetcher = globa
     // came back, and the next call would be refused.
     const keyOnly = [apiKey, env[TOKEN_VARIABLE]];
     const secrets = [...keyOnly, description.tokenValue, ...(description.hide ?? [])];
+    // The address of a call holds the account's id and the Worker's name, and
+    // Cloudflare's answers repeat both. A value in the variable that shares 16
+    // characters with either (a placeholder set where a proxy adds the real
+    // key, say) would be blanked out of every such answer. That is said here,
+    // before the first call is sent, and not after a Worker was made and
+    // files went up.
+    if (cutByBlanking(scrub(description.url, keyOnly))) {
+      throw new CloudflareError(
+        `The value of ${TOKEN_VARIABLE} shares 16 or more characters in a row with the address of "${description.step}", which holds the account's id and the Worker's name. ` +
+          'The publisher blanks that value wherever it turns up, so it would cut the name or the id out of what Cloudflare answers. Nothing was sent: use another value, or another name.',
+        { step: description.step },
+      );
+    }
     const headers = { authorization: `Bearer ${key}` };
     if (description.contentType) headers['content-type'] = description.contentType;
 
