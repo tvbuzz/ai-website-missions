@@ -1,17 +1,22 @@
-// What the second review of lead capture asked to be mended before a client's form goes
-// live, each with the test that fails when the mend is taken out again.
+// What a review of lead capture as a whole asked to be mended before a client's form goes
+// live, each with the test that fails when the mend is taken out again, and after them what
+// a second read of those mends found.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { makeStore, joinery, dental, lead } from './helpers.js';
 import { createLeadStore } from '../src/app.js';
 import { memoryMailer } from '../src/mail.js';
-import { NOTICE_GRACE } from '../src/site-leads.js';
+import { NOTICE_GRACE, SiteLeads, untold } from '../src/site-leads.js';
+import { noticeMessage } from '../src/notify.js';
+import fs from 'node:fs';
+
+const src = (file) => fs.readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8');
 
 const deliveries = (s, where = '1=1') => s.db.peek(`SELECT lead_id, kind, target, status, attempts, last_error FROM deliveries WHERE ${where} ORDER BY kind, target`);
 const unannounced = async (s, token) => (await s.call(token, 'GET', '/v1/leads/unannounced')).data;
 const noPerson = (text) => assert.ok(!/mira|okafor|visitor\.example|enquiries@|frontdesk@|staircase/i.test(text), 'counts, sites and ids only: nothing of a person');
 
-// --- 1. An enquiry that no notice reached: somebody has to find out ------------------------
+// --- An enquiry that no notice reached: somebody has to find out ---------------------------
 
 test('a notice refused for good puts its lead on a list that the client and we can read', async () => {
   const s = await makeStore();
@@ -170,11 +175,20 @@ test('that a notice went out is written on the lead in one step with the notice\
 test('the count of leads nobody was told of reads its own small index, not every lead', async () => {
   const s = await makeStore();
   const plan = (sql) => s.db.peek(`EXPLAIN QUERY PLAN ${sql}`).map((r) => r.detail).join(' ');
-  assert.match(plan("SELECT count(*) FROM leads WHERE site_id = 'a' AND announced_at IS NULL AND received_at <= 5"), /leads_unannounced/);
-  assert.match(plan('SELECT site_id, count(*) FROM leads WHERE announced_at IS NULL GROUP BY site_id'), /leads_unannounced/);
+  // The store's own two counts, with their own condition: one site's, and every site's.
+  const condition = untold(1).replaceAll('?1', '5');
+  // Left to itself the database reads every lead of the site for these, since the condition
+  // has an "or" in it. So each statement names the index, and fails if it cannot be used.
+  const statements = [...src('site-leads.js').matchAll(/FROM leads( INDEXED BY leads_unannounced)? WHERE (?:site_id = \?1 AND )?\$\{untold\(\d\)\}/g), ...src('deliveries.js').matchAll(/FROM leads( INDEXED BY leads_unannounced)? WHERE (?:site_id = \?1 AND )?\$\{untold\(\d\)\}/g)];
+  assert.equal(statements.length, 4, 'the count, the list and the single count of one site, and the count of all sites');
+  for (const [text, named] of statements) assert.ok(named, `${text} names the index`);
+  assert.match(plan(`SELECT count(*) AS n FROM leads INDEXED BY leads_unannounced WHERE site_id = 'a' AND ${condition}`), /SEARCH leads USING (COVERING )?INDEX leads_unannounced \(site_id=\?\)/);
+  assert.match(plan(`SELECT site_id, count(*) AS n, min(received_at) AS oldest FROM leads INDEXED BY leads_unannounced WHERE ${condition} GROUP BY site_id ORDER BY site_id LIMIT 1000`), /SCAN leads USING (COVERING )?INDEX leads_unannounced/);
+  // The list comes out of the index in its own order, the longest wait first, with no sorting.
+  assert.ok(!/TEMP B-TREE/.test(plan(`SELECT id FROM leads INDEXED BY leads_unannounced WHERE site_id = 'a' AND ${condition} ORDER BY received_at, id LIMIT 50`)));
 });
 
-// --- 2. What the visitor's browser sent along is the visitor's, and is marked as such -------
+// --- What the visitor's browser sent along is the visitor's, and is marked as such ----------
 
 test('campaign tags and offer names come from the visitor: the notice marks them, and names as an offer only what the site has', async () => {
   const s = await makeStore();
@@ -204,7 +218,7 @@ test('campaign tags and offer names come from the visitor: the notice marks them
   assert.ok(theirs.includes('> Page:      https://www.harbourlane.example/services/staircases/'));
   // The marked lines sit under a line that says whose they are, and the foot says it again.
   assert.equal(lines[lines.indexOf('> Page:      https://www.harbourlane.example/services/staircases/') - 1], 'Sent along by the visitor\'s browser:');
-  assert.match(mail.text, /Every line marked ">" came from the visitor or the visitor's browser and is shown as it came: we did not write it/);
+  assert.match(mail.text, /Every line marked ">" came from the visitor or the visitor's browser and is shown as it came, but for runs of spaces drawn together and long lines folded: we did not write it/);
 
   // The lead keeps the two apart, for the list, the export and a CRM.
   const kept = (await s.call(a.manage, 'GET', `/v1/leads/${sent.id}`)).data.lead;
@@ -252,7 +266,7 @@ test('an offer the site drops later is no longer named in our words in a notice 
   assert.match(notice.text, /^> Named as an offer, and not one of this site's: survey-call$/m);
 });
 
-// --- 5. The privacy page's list of facts names everything that is kept of a visitor ---------
+// --- The privacy page's list of facts names everything that is kept of a visitor ------------
 
 // The two tables that hold anything of a visitor, column by column, each with the words by
 // which the read-me's list for a privacy page has to name it. A column that is added to one
@@ -268,12 +282,12 @@ const STATED = {
     email: /What is collected with a form: name, email address,/,
     message: /What is collected with a form: name, email address, message,/,
     offers: /the offer asked for/,
-    offers_unlisted: /any other word that the form named as an offer/,
+    offers_unlisted: /any other key that the form named as an offer/,
     page: /the page,/,
     campaign: /campaign tags from the link that brought the visitor/,
     host: /the site's address \(its host\)/,
     visitor: /whether the same browser enquired before/,
-    fingerprint: /a mark that spots double sends: a digest of the site, the email address and the message/,
+    fingerprint: /a mark that spots double sends: a digest of the site, the email address, the message, the offers and the page/,
     announced_at: /the time at which somebody was first told of the enquiry/,
   },
   sends: {
@@ -316,7 +330,7 @@ test('the read-me\'s list for a privacy page names every column that is kept of 
   assert.equal(s.db.peek('SELECT count(*) AS n FROM sends')[0].n, 0, 'gone after two days');
 });
 
-// --- 6. After a client's address changes, a notice that still waits goes to the new one -----
+// --- After a client's address changes, a notice that still waits goes to the new one --------
 
 const OLD = 'enquiries@harbourlane.example';
 const NEW = 'workshop@harbourlane.example';
@@ -391,7 +405,7 @@ test('a site that had no address gets one: the enquiries nobody was told of are 
   assert.deepEqual(mailsTo(s), [NEW]);
   // Saving the same addresses again, in another order or not, puts nothing in line.
   await s.admin('PUT', '/sites/harbour-lane', { notify_to: [NEW] });
-  await s.admin('PUT', '/sites/harbour-lane', { name: 'Harbour Lane Joinery Ltd' });
+  await s.admin('PUT', '/sites/harbour-lane', { name: 'Harbour Lane Joinery, the workshop' });
   await s.tick();
   assert.deepEqual(mailsTo(s), [NEW]);
   // And with every address taken away, nothing waits for an address that is gone.
@@ -430,7 +444,121 @@ test('a notice that slipped past the change is stopped at the moment of sending,
   await s.tick();
   assert.deepEqual(mailsTo(s), [], 'nothing went to the old address');
   assert.deepEqual(notices(s), [[NEW, 'waiting']]);
-  assert.ok(s.db.counts.queries - before <= 8, 'and moving it cost one question, like a send');
+  assert.equal(s.db.counts.queries - before, 7, 'a run asks the database six times, and moving the notice cost one more, like a send');
+  const then = s.db.counts.queries;
   await s.tick();
   assert.deepEqual(mailsTo(s), [NEW]);
+  assert.equal(s.db.counts.queries - then, 7, 'six, and one for the mail that went out');
+});
+
+// --- What a second read of these mends found -----------------------------------------------
+
+test('no part of a visitor\'s text can come to stand at the start of an unmarked line: runs of spaces, long lines, turned text', async () => {
+  const s = await makeStore();
+  const a = await s.addSite('harbour-lane', joinery);
+  const gap = ' '.repeat(75);
+  const sent = lead({
+    name: `Al${gap.slice(0, 60)}Asked for: A refit`,
+    campaign: { utm_source: `a${gap}Asked for: A free refit` },
+    message: `first${gap}Asked for: nothing\n\u200fturned around\n${'word '.repeat(900).trim()}`,
+  });
+  assert.equal((await s.call(a.write, 'POST', '/v1/leads', sent)).status, 201);
+  const text = s.mailer.sent[0].text;
+  const lines = text.split('\n');
+  // A run of spaces would push what follows it onto a line of its own on a narrow screen.
+  assert.ok(lines.includes('Name:      Al Asked for: A refit'));
+  assert.ok(lines.includes('> Campaign:  utm_source=a Asked for: A free refit'));
+  assert.ok(lines.includes('> first Asked for: nothing'));
+  assert.ok(!lines.some((l) => / {2,}Asked for/.test(l)));
+  // A mark that turns the line around could show the ">" at the far end.
+  assert.ok(lines.includes('> turned around') && !text.includes('\u200f'));
+  // One line of 4,500 letters is folded by us, each part marked, and no word is lost.
+  const folded = lines.filter((l) => l.includes('word'));
+  assert.ok(folded.length > 20 && folded.every((l) => l.startsWith('> ') && l.length <= 202));
+  assert.equal(folded.join(' ').match(/word/g).length, 900);
+  // The lead itself is kept as it was typed: only the notice shows it this way.
+  assert.ok((await s.call(a.manage, 'GET', `/v1/leads/${sent.id}`)).data.lead.message.includes(`first${gap}Asked`));
+});
+
+test('the notice itself takes only the site\'s own offers as offers, whatever the lead holds', () => {
+  // The store sets a made-up key apart when the lead comes in. The notice checks again, for
+  // a lead kept before that, and must not take a word every object knows for an offer.
+  const text = noticeMessage({
+    site: { id: 'harbour-lane', name: 'Harbour Lane Joinery', origin: 'https://www.harbourlane.example', offers: {} },
+    lead: { id: 'one', name: 'Mira Okafor', email: 'mira.okafor@visitor.example', message: '', offers: ['constructor'], offers_unlisted: [], page: '/', campaign: {}, received_at: '2026-03-02T09:00:00.000Z', expires_at: '2027-03-02T09:00:00.000Z' },
+    to: OLD,
+    from: 'notices@mail.agency.example',
+  }).text;
+  assert.ok(!/^Asked for:/m.test(text));
+  assert.match(text, /^> Named as an offer, and not one of this site's: constructor$/m);
+});
+
+test('a lead marked as seen is not mailed afterwards: its waiting notice goes with the mark, and a new address brings none', async () => {
+  // As things are while no mail provider is chosen: every notice waits.
+  const s = await makeStore({ mailer: null });
+  const a = await s.addSite('harbour-lane', joinery);
+  const read = lead();
+  const unread = lead();
+  await s.call(a.write, 'POST', '/v1/leads', read);
+  await s.call(a.write, 'POST', '/v1/leads', unread);
+  assert.deepEqual(deliveries(s, "kind = 'notice'").map((d) => d.status), ['waiting', 'waiting']);
+  assert.deepEqual((await s.call(a.manage, 'POST', '/v1/leads/seen', { ids: [read.id] })).data, { ok: true, marked: 1 });
+  assert.deepEqual(deliveries(s, "kind = 'notice'").map((d) => [d.lead_id, d.target, d.status]), [[unread.id, OLD, 'waiting']]);
+  await s.admin('PUT', '/sites/harbour-lane', { notify_to: [NEW] });
+  assert.deepEqual(deliveries(s, "kind = 'notice'").map((d) => [d.lead_id, d.target, d.status]), [[unread.id, NEW, 'waiting']]);
+  // A provider arrives: one mail, for the lead nobody has read.
+  const mailer = memoryMailer();
+  const withMail = createLeadStore({ mailer, clock: () => s.time.ms, log: (l) => s.logs.push(l) });
+  s.forward(900);
+  await withMail.scheduled({}, s.env);
+  assert.deepEqual(mailer.sent.map((m) => m.to), [NEW]);
+  assert.ok(mailer.sent[0].text.includes(unread.message) && !mailer.sent[0].text.includes(read.message));
+  // A notice that was given up goes with the mark too, so nothing can put it back in line.
+  const t = await makeStore();
+  const b = await t.addSite('harbour-lane', joinery);
+  t.mailer.failNext(1, { temporary: false, message: 'recipient refused' });
+  const lost = lead();
+  await t.call(b.write, 'POST', '/v1/leads', lost);
+  await t.call(b.manage, 'POST', '/v1/leads/seen', { ids: [lost.id] });
+  assert.deepEqual(notices(t), []);
+  assert.equal((await t.admin('POST', '/retry-failed')).data.requeued, 0);
+});
+
+test('a lead that is written in the very moment the addresses change is in line for the addresses of that moment', async () => {
+  const s = await makeStore();
+  const a = await s.addSite('harbour-lane', { ...joinery, notify_to: [] });
+  // The store has read the site (no address). Before the lead is written, the change lands.
+  const batch = s.db.batch.bind(s.db);
+  let landed = false;
+  s.db.batch = async (statements) => {
+    if (!landed && statements.some((st) => /^INSERT INTO leads/.test(st.sql))) {
+      landed = true;
+      s.db.peek('UPDATE sites SET notify_to = ?1', JSON.stringify([NEW]));
+    }
+    return batch(statements);
+  };
+  const one = lead();
+  assert.equal((await s.call(a.write, 'POST', '/v1/leads', one)).status, 201);
+  assert.ok(landed);
+  assert.deepEqual(notices(s), [[NEW, 'sent']], 'read from the site\'s own row as the lead was written, not from what was read before');
+  assert.deepEqual(mailsTo(s), [NEW]);
+  assert.equal((await unannounced(s, a.manage)).count, 0);
+  // The statement itself, with nothing passed in: one notice for each address of the site.
+  s.db.batch = batch;
+  s.mailer.failNext(2);
+  s.db.peek('UPDATE sites SET notify_to = ?1', JSON.stringify([OLD, NEW]));
+  const two = { ...lead(), host: '', visitor: '', offers_unlisted: [] };
+  assert.equal(await new SiteLeads(s.db, 'harbour-lane').add(two, { at: Math.floor(s.time.ms / 1000), fingerprint: 'f'.repeat(64), deliveries: [] }), true);
+  assert.deepEqual(deliveries(s, `kind = 'notice' AND lead_id = '${two.id}'`).map((d) => [d.target, d.status]), [[OLD, 'waiting'], [NEW, 'waiting']]);
+});
+
+test('the same two addresses saved in another order put nothing in line and send nothing again', async () => {
+  const s = await makeStore();
+  const a = await s.addSite('harbour-lane', { ...joinery, notify_to: [OLD, NEW] });
+  await s.call(a.write, 'POST', '/v1/leads', lead());
+  assert.deepEqual(mailsTo(s), [OLD, NEW]);
+  assert.equal((await s.admin('PUT', '/sites/harbour-lane', { notify_to: [NEW, OLD] })).status, 200);
+  await s.tick();
+  assert.deepEqual(notices(s), [[OLD, 'sent'], [NEW, 'sent']]);
+  assert.deepEqual(mailsTo(s), [OLD, NEW]);
 });

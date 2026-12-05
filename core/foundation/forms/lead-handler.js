@@ -198,8 +198,11 @@ export async function handleLead(request, env = {}, deps = {}) {
   // setting, an empty one, or any other word leaves it off.
   const askedFor = String(env.VISITOR_COOKIE || '').trim().toLowerCase() === 'on';
   // Off on a site that had it on before: a browser may still hold a cookie, for up to 180
-  // days. Nothing reads it any more. Every answer to a request that carries one, whatever
-  // was asked, tells the browser to drop it.
+  // days. Nothing reads it any more. Every answer that is built below for a request that
+  // carries one, whatever was asked, tells the browser to drop it; so also on another host
+  // than the pages, where this function never set one. Two answers are not built from the
+  // request and say nothing of cookies: the answer to a browser's cross-origin check, which
+  // carries no cookie, and the script's last word when this function itself fails (a 500).
   const leftOver = !askedFor && cookieValue(request, VISITOR_COOKIE) ? { 'set-cookie': clearVisitor } : {};
   const answer = (status, body, extra = {}, asJson = wantsJson) => respond(asJson, status, body, { ...cors, ...leftOver, ...extra }, home);
   const fail = (status, error, message, extra) => answer(status, { ok: false, error, message }, extra);

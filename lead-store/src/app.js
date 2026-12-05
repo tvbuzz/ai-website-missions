@@ -112,7 +112,9 @@ export function createLeadStore({ mailer = null, crm = [], clock = Date.now, log
     lead.offers_unlisted = named.filter((key) => !Object.hasOwn(site.offers, key));
 
     const limits = { ...DEFAULT_LIMITS, ...site.limits };
-    const out = site.notify_to.map((to) => ({ kind: 'notice', target: to, status: 'waiting' }));
+    // What has to go out besides the notices. The notices themselves are put in line by the
+    // statement that writes the lead, from the addresses the site has at that moment.
+    const out = [];
     const downloads = lead.offers.filter((key) => site.offers[key]?.download_url);
     if (downloads.length) {
       // One address gets only so many download mails a day, whoever typed it in.

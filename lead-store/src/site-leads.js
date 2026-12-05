@@ -111,6 +111,16 @@ export class SiteLeads {
         SELECT ?1, ?2, ?3, ?3 + s.retention_days * 86400, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13 FROM sites AS s WHERE s.id = ?1
         ON CONFLICT (site_id, id) DO NOTHING`)
         .bind(this.site, lead.id, at, lead.name, lead.email, lead.message, JSON.stringify(lead.offers), lead.page, JSON.stringify(lead.campaign), lead.host, lead.visitor, fingerprint, JSON.stringify(lead.offers_unlisted || [])),
+      // The notices: one for each address the site has at the moment the lead is written, read
+      // from the site's own row in this same step and not from what the caller read a moment
+      // before. So a lead that arrives while the addresses are being changed is in line for
+      // the old ones (and the change, which comes after it, moves them) or for the new ones,
+      // and never for none or for only some.
+      this.db.prepare(`INSERT INTO deliveries (site_id, lead_id, kind, target, status, next_try_at)
+        SELECT ?1, ?2, 'notice', a.value, 'waiting', ?3 FROM sites AS s, json_each(s.notify_to) AS a
+        WHERE s.id = ?1 AND EXISTS (SELECT 1 FROM leads WHERE site_id = ?1 AND id = ?2)
+        ON CONFLICT (site_id, lead_id, kind, target) DO NOTHING`)
+        .bind(this.site, lead.id, at),
       ...deliveries.map((d) => this.db.prepare(`INSERT INTO deliveries (site_id, lead_id, kind, target, status, next_try_at, last_error)
         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE EXISTS (SELECT 1 FROM leads WHERE site_id = ?1 AND id = ?2)
         ON CONFLICT (site_id, lead_id, kind, target) DO NOTHING`)
@@ -166,23 +176,33 @@ export class SiteLeads {
   async unannounced({ at, limit = 50 }) {
     const size = Math.min(PAGE, Math.max(1, Math.trunc(Number(limit)) || 50));
     const [count, rows] = await this.db.batch([
-      this.db.prepare(`SELECT count(*) AS n FROM leads WHERE site_id = ?1 AND ${untold(2)}`).bind(this.site, at - NOTICE_GRACE),
+      this.db.prepare(`SELECT count(*) AS n FROM leads INDEXED BY leads_unannounced WHERE site_id = ?1 AND ${untold(2)}`).bind(this.site, at - NOTICE_GRACE),
       this.db.prepare(`SELECT ${COLUMNS}, (${NOTICES}) AS notices, (${NOTICES} AND d.status IN ('waiting', 'sending')) AS notices_open
-        FROM leads WHERE site_id = ?1 AND ${untold(2)} ORDER BY received_at, id LIMIT ?3`).bind(this.site, at - NOTICE_GRACE, size),
+        FROM leads INDEXED BY leads_unannounced WHERE site_id = ?1 AND ${untold(2)} ORDER BY received_at, id LIMIT ?3`).bind(this.site, at - NOTICE_GRACE, size),
     ]);
     const why = (row) => (row.notices === 0 ? 'no_address' : (row.notices_open ? 'late' : 'failed'));
     return { count: count.results[0].n, leads: rows.results.map((row) => ({ ...shape(row), why: why(row) })) };
   }
 
   async countUnannounced(at) {
-    return this.db.prepare(`SELECT count(*) AS n FROM leads WHERE site_id = ?1 AND ${untold(2)}`).bind(this.site, at - NOTICE_GRACE).first('n');
+    return this.db.prepare(`SELECT count(*) AS n FROM leads INDEXED BY leads_unannounced WHERE site_id = ?1 AND ${untold(2)}`).bind(this.site, at - NOTICE_GRACE).first('n');
   }
 
   // Someone has read these leads: they leave the list of those nobody was told of. Only the
   // leads that are named, so that one that came in a moment ago is never marked unread.
+  //
+  // A notice that still waits for one of them, or was given up, goes in the same step: it
+  // would tell the client of an enquiry they have read. So a lead that was marked as seen is
+  // not mailed later, not when a provider comes back and not when the site's address changes.
+  // A notice that is being sent in this very moment still goes out.
   async markSeen(ids, at) {
-    const done = await this.db.prepare('UPDATE leads SET announced_at = ?2 WHERE site_id = ?1 AND announced_at IS NULL AND id IN (SELECT value FROM json_each(?3))')
-      .bind(this.site, at, JSON.stringify(ids)).run();
+    const named = JSON.stringify(ids);
+    const [, done] = await this.db.batch([
+      this.db.prepare(`DELETE FROM deliveries WHERE site_id = ?1 AND kind = 'notice' AND status IN ('waiting', 'failed') AND lead_id IN (SELECT value FROM json_each(?2))`)
+        .bind(this.site, named),
+      this.db.prepare('UPDATE leads SET announced_at = ?2 WHERE site_id = ?1 AND announced_at IS NULL AND id IN (SELECT value FROM json_each(?3))')
+        .bind(this.site, at, named),
+    ]);
     return done.meta.changes;
   }
 

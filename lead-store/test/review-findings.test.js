@@ -46,7 +46,7 @@ test('every statement that touches a lead names the site and binds it first', ()
     const others = [...src(file).matchAll(/prepare\(\s*(`[^`]*`|'[^']*'|"[^"]*")/g)].map((m) => m[1]).filter((sql) => /\b(FROM|INTO|UPDATE|JOIN)\s+leads\b/i.test(sql));
     // The three that remain are housekeeping over all sites: the count for the health answer, the
     // expiry, and the count, for each site, of the leads nobody was told of. None reads a lead's words.
-    for (const sql of others) assert.match(sql, /count\(\*\) AS n FROM leads'|expires_at <= \?1|^`SELECT site_id, count\(\*\) AS n, min\(received_at\) AS oldest FROM leads WHERE \$\{untold\(1\)\} GROUP BY site_id/, `${file}: ${sql}`);
+    for (const sql of others) assert.match(sql, /count\(\*\) AS n FROM leads'|expires_at <= \?1|^`SELECT site_id, count\(\*\) AS n, min\(received_at\) AS oldest FROM leads INDEXED BY leads_unannounced WHERE \$\{untold\(1\)\} GROUP BY site_id/, `${file}: ${sql}`);
   }
 });
 

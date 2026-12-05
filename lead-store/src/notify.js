@@ -18,6 +18,32 @@
 
 const day = (isoTime) => isoTime.slice(0, 10);
 
+// A visitor's text as the notice shows it. Two things are done to it, so that no part of it
+// can come to stand at the start of a line of its own without the mark:
+//   - a run of spaces is drawn together to one. Eighty spaces in a name or a tag would push
+//     what follows onto a new line of a narrow screen, where it could read "Asked for: …";
+//   - the marks that turn the direction of a line around are taken out (the store's own
+//     cleaning takes the others), since a line that begins with one can show its ">" at the
+//     far end.
+// And a long line is folded by us, each part with the mark, before a mail program or a
+// provider folds it without one.
+const TURNING = /[\u200e\u200f\u061c]/g;
+const shown = (v) => String(v).replace(TURNING, '').replace(/[^\S\n]{2,}/g, ' ');
+const WIDTH = 200;
+function marked(text, label = '') {
+  const out = [];
+  for (let line of `${label}${shown(text)}`.split('\n')) {
+    while (line.length > WIDTH) {
+      const space = line.lastIndexOf(' ', WIDTH);
+      const cut = space > WIDTH / 2 ? space : WIDTH;
+      out.push(`> ${line.slice(0, cut)}`);
+      line = line.slice(cut).trimStart();
+    }
+    out.push(`> ${line}`);
+  }
+  return out;
+}
+
 export function noticeMessage({ site, lead, to, from }) {
   const own = (key) => Object.hasOwn(site.offers, key);
   const offers = lead.offers.filter(own).map((key) => site.offers[key]?.title || key);
@@ -28,7 +54,7 @@ export function noticeMessage({ site, lead, to, from }) {
   const lines = [
     `A new enquiry came in on ${site.name}.`,
     '',
-    `Name:      ${lead.name}`,
+    `Name:      ${shown(lead.name)}`,
     `Email:     ${lead.email}`,
     ...(offers.length ? [`Asked for: ${offers.join('; ')}`] : []),
     ...(lead.returning_visitor ? ['Returning: this browser has sent a form on the site before'] : []),
@@ -36,16 +62,16 @@ export function noticeMessage({ site, lead, to, from }) {
     '',
     'Sent along by the visitor\'s browser:',
     // Each of these is marked like the message: a form can be posted with any of them made up.
-    `> Page:      ${site.origin}${lead.page}`,
-    ...(campaign ? [`> Campaign:  ${campaign}`] : []),
-    ...(unlisted.length ? [`> Named as an offer, and not one of this site's: ${unlisted.join(', ')}`] : []),
+    ...marked(`${site.origin}${lead.page}`, 'Page:      '),
+    ...(campaign ? marked(campaign, 'Campaign:  ') : []),
+    ...(unlisted.length ? marked(unlisted.join(', '), 'Named as an offer, and not one of this site\'s: ') : []),
     '',
     'Message:',
     // Each line of the visitor's words is marked, so that none of them can pass for a line of ours.
-    ...(lead.message ? lead.message.split('\n').map((line) => `> ${line}`) : ['(none)']),
+    ...(lead.message ? marked(lead.message) : ['(none)']),
     '',
     '--',
-    'The name, the address and the message were typed into the form by a visitor. Every line marked ">" came from the visitor or the visitor\'s browser and is shown as it came: we did not write it and have not checked it. Take care with any link in them.',
+    'The name, the address and the message were typed into the form by a visitor. Every line marked ">" came from the visitor or the visitor\'s browser and is shown as it came, but for runs of spaces drawn together and long lines folded: we did not write it and have not checked it. Take care with any link in them.',
     'Reply to this mail to answer the visitor.',
     `This enquiry is kept until ${day(lead.expires_at)} and is then deleted. Reference: ${lead.id}`,
   ];

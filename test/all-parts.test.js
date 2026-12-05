@@ -1,5 +1,5 @@
 // The command that runs every part's tests, and what keeps a published site's record out of
-// this repository. Both were found by the review of the joined branch.
+// this repository.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url';
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (...parts) => fs.readFileSync(path.join(root, ...parts), 'utf8');
 const testFiles = (...parts) => fs.readdirSync(path.join(root, ...parts)).filter((f) => f.endsWith('.test.js')).sort();
+// Test files anywhere under a folder, by their path from it.
+const testFilesBelow = (...parts) => fs.readdirSync(path.join(root, ...parts), { recursive: true }).map(String).filter((f) => f.endsWith('.test.js') && !f.includes('node_modules')).map((f) => f.split(path.sep).join('/')).sort();
 
 test('npm run test:all runs every part\'s tests, and each test once', () => {
   const scripts = JSON.parse(read('package.json')).scripts;
@@ -26,6 +28,10 @@ test('npm run test:all runs every part\'s tests, and each test once', () => {
   // none left out. So the command must not run the lead store's own command as well.
   const brought = [...read('test', 'lead-store.test.js').matchAll(/^import '\.\.\/lead-store\/test\/([^']+)';$/gm)].map((m) => m[1]).sort();
   assert.deepEqual(brought, testFiles('lead-store', 'test'), 'test/lead-store.test.js imports every test file of the lead store, once');
+  // Those are all the test files the lead store has, and the very ones its own command runs:
+  // none lies in a folder below, where neither run would find it.
+  assert.deepEqual(testFilesBelow('lead-store').map((f) => f.replace(/^test\//, '')), brought, 'the lead store has no test file outside lead-store/test');
+  assert.match(JSON.parse(read('lead-store', 'package.json')).scripts.test, /^node --test (--\S+ )*"test\/\*\.test\.js"$/, 'the lead store\'s own command runs the same files');
   const here = new Set(['lead-store']);
   for (const part of parts) {
     const runs = steps.filter((s) => s === `npm --prefix ${part} test`).length;

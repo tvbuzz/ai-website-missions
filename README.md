@@ -13,11 +13,11 @@ npm install          # four small libraries, see "Dependencies"
 npm run build        # sites/sample  ->  dist/sample
 npm run serve        # http://127.0.0.1:8080, with the lead form working against a store kept in memory
 npm run check        # build, serve, score in Chromium, print tables, exit 1 on any miss. Asks no host but this machine
-npm test             # 249 tests: the core, the lead form's function, the lead store, a published site's form, and the check itself.
+npm test             # 255 tests: the core, the lead form's function, the lead store, a published site's form, and the check itself.
                      # The end-to-end ones need Cloudflare's local runtime first: see "The lead form"
 ```
 
-The go-live module, which puts a built site on Cloudflare and takes it back, is in `publisher/`, with [a read-me](publisher/README.md) and tests of its own. One command runs every part's tests in turn, and stops at the first part that fails: this folder's, which bring the lead store's with them, then the publisher's. Each test runs once: the lead store's own `npm test` runs the same files as this folder's does, so the command leaves it out, and a test holds it to that.
+The go-live module, which puts a built site on Cloudflare and takes it back, is in `publisher/`, with [a read-me](publisher/README.md) and tests of its own. One command runs every part's tests in turn, and stops at the first part that fails: this folder's, which bring the lead store's with them, then the publisher's. Each test runs once: this folder's run brings in every test file of the lead store, the same files that the lead store's own `npm test` runs, so the command leaves that one out, and a test holds it to that. (Here they run together in one process, there each file in its own.)
 
 ```
 npm run test:all
@@ -124,7 +124,7 @@ A form posts to the address in `site.json` (`forms.action`). With scripts on, th
 
 The form's function is `core/foundation/forms/lead-handler.js`: one file with no imports, which is also the whole of a site's Worker script in the **Cloudflare Workers with static assets** layout (not the Pages functions layout). It takes the form's address and hands every other request back to the static files, so an address that matches no file still gets the site's own not-found page. `worker.js` beside it only re-exports it.
 
-For a form it checks that the post comes from the site itself, stops reading at 64 KB, validates each field and strips control characters, has a trap field that bots fill and people never see, refuses a form filled faster than a person can type, and passes the lead on, with the page it came from and the campaign tags, to the **lead store**. It sets no cookie, unless the site's settings ask for the one that recognises a returning visitor (`forms.visitor_cookie`); that one is set after a form was handed in and kept, and never before. It never drops a lead quietly. The page holds no key: the store and the site's token come from the host's own secret store at run time.
+For a form it checks that the post comes from the site itself, stops reading at 64 KB, validates each field and strips control characters, has a trap field that bots fill and people never see, refuses a form filled faster than a person can type, and passes the lead on, with the page it came from and the campaign tags, to the **lead store**. It sets no cookie, unless the site's settings ask for the one that recognises a returning visitor (`forms.visitor_cookie`); that one is set after a form was handed in and kept, and never before. `npm run serve` and `npm run check` give the function that setting as the build wrote it. A site published with the go-live module does not get the cookie yet, whatever its settings say: that module sends no plain settings to a site's script. It never drops a lead quietly. The page holds no key: the store and the site's token come from the host's own secret store at run time.
 
 The lead store is a service of its own for all sites, in `lead-store/`: it keeps each lead under its site, so that one site can never read another's, has export and delete for the client, lets old leads expire, limits how often one sender can send, and sends a notice to the client's address through one small mail interface. [Its read-me](lead-store/README.md) says what is kept and for how long, what a privacy page would have to state, and what only a real trial on Cloudflare settles.
 

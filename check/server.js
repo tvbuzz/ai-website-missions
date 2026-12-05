@@ -38,6 +38,13 @@ export async function startServer({ dir, port = 0, withLeadStore = true } = {}) 
   const compressed = new Map();
   const leads = [];
   const storeToken = crypto.randomUUID(); // stands in for the secret a real host would hold; made fresh each run
+  // The one plain setting that changes what a visitor's browser is given: the cookie that
+  // recognises a returning visitor, which is off unless the site asked for it. It is read
+  // from the sketch of the deploy settings that the build wrote, as a host would be given it,
+  // so that a site served here behaves as its own settings say.
+  let asked = {};
+  try { asked = JSON.parse(fs.readFileSync(path.join(path.resolve(dir), 'wrangler.example.jsonc'), 'utf8').replace(/^\s*\/\/.*$/gm, '')).vars || {}; } catch { /* no sketch, or not one we wrote: nothing is asked for */ }
+  const plainSettings = asked.VISITOR_COOKIE === 'on' ? { VISITOR_COOKIE: 'on' } : {};
 
   const assets = {
     async fetch(request) {
@@ -76,7 +83,7 @@ export async function startServer({ dir, port = 0, withLeadStore = true } = {}) 
         return;
       }
       const request = new Request(origin + req.url, { method: req.method, headers: req.headers, body: ['GET', 'HEAD'].includes(req.method) ? undefined : body });
-      const env = { ASSETS: assets, ...(withLeadStore ? { LEAD_STORE_URL: `${origin}/__lead-store`, LEAD_STORE_TOKEN: storeToken } : {}) };
+      const env = { ASSETS: assets, ...plainSettings, ...(withLeadStore ? { LEAD_STORE_URL: `${origin}/__lead-store`, LEAD_STORE_TOKEN: storeToken } : {}) };
       const response = await worker.fetch(request, env);
       let out = Buffer.from(await response.arrayBuffer());
       const headers = Object.fromEntries(response.headers);

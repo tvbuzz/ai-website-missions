@@ -11,13 +11,17 @@ The cookie that recognises a returning visitor is off unless a site asks for it.
 - The form function sets and reads the cookie only with `VISITOR_COOKIE=on`. With no setting, an empty one or any other word it is off: none is set, none is read, a form carries no visitor number, and `GET` on the form's address answers `known: false`.
 - A site asks for it in its settings: `forms.visitor_cookie: true` in `site.json`. The build then writes `VISITOR_COOKIE: "on"` into the sketch of the deploy settings, and notes that the privacy page has to state the cookie and that nothing here asks a visitor for consent.
 - A site that was built with an earlier core had the cookie on. Built again with this one it is off, and a cookie that a browser still holds is taken away as 0.3.2 describes.
-- Not yet: the go-live module sends no plain settings to a site's script, so a published site cannot have the cookie on until it does.
+- The local server behind `npm run serve` and `npm run check` gives the function the setting as the build wrote it, so a site served there behaves as its settings say.
+- A site that asks for the cookie while its form is sent to another host is told by the build that the setting does nothing there: the cookie is never set on another host than the pages.
+- Not yet: the go-live module sends no plain settings to a site's script, so a published site cannot have the cookie on until it does. The build's note says so.
+
+A minor version, though nothing is added: every site's form behaves differently after its next build, and no site's folder has to change to build again.
 
 ## 0.3.2
 
 A fix to the form's function for a site whose visitor cookie is switched off after it was on. No page changes.
 
-- With `VISITOR_COOKIE=off`, a browser could keep an older `__Host-lv` cookie for up to 180 days: unread, but still there. Now every answer from the form's address to a request that carries one tells the browser to drop it: a form that is kept, a form that is refused, a look (`GET`) and a "forget me" alike. A browser that holds none gets no cookie header at all.
+- With `VISITOR_COOKIE=off`, a browser could keep an older `__Host-lv` cookie for up to 180 days: unread, but still there. Now every answer that the function builds for a request that carries one tells the browser to drop it: a form that is kept, a form that is refused, a look (`GET`) and a "forget me" alike. (Not the script's last word when the function itself fails, a 500, which is not built from the request.) A browser that holds none gets no cookie header at all.
 - The browser has to reach the form's address for that. The pages are static files and cannot take a cookie away, so a visitor who never sends a form again keeps the unread cookie until it runs out.
 
 ## 0.3.1

@@ -58,7 +58,7 @@ export function mailNotReady(env, mailer) {
 // Sends what is due. `only` narrows it to one lead, for the pass right after that lead is kept.
 //
 // The database is asked as few times as the work allows: Cloudflare's free plan gives one
-// run fifty questions to the database, and a batch counts as one. So a pass costs five
+// run fifty questions to the database, and a batch counts as one. So a pass costs four
 // questions and one more for each thing it sends, however many sites and leads are in it.
 export async function deliver(env, { mailer, crm, clock, log, only = null, limit = 25 }) {
   const db = env.DB;
@@ -118,10 +118,12 @@ export async function deliver(env, { mailer, crm, clock, log, only = null, limit
     }
     if (d.kind === 'notice' && !site.notify_to.includes(d.target)) {
       // The site's addresses changed after this notice was put in line, and the change did
-      // not catch it. The address is read here, at the moment of sending, and a notice never
-      // goes to one that is no longer the site's: it is put in line for the addresses of now.
-      await settle(together(db, new SiteLeads(db, d.site_id).noticeMoved(d.lead_id, d.target, site.notify_to, at)), log, `notice not moved to the site's addresses of now: ${tag}`);
-      done.moved += 1;
+      // not catch it. It is not sent to an address that the site, as this pass read it, no
+      // longer has: it is put in line for the addresses the site has now. The site is read
+      // once, when the pass begins (a read for each mail would not fit the fifty questions a
+      // run may ask), so a change that lands while a pass is at work does not reach the mails
+      // that pass has already claimed: at most the forty of one run.
+      if (await settle(together(db, new SiteLeads(db, d.site_id).noticeMoved(d.lead_id, d.target, site.notify_to, at)), log, `notice not moved to the site's addresses of now: ${tag}`)) done.moved += 1;
       continue;
     }
 
@@ -205,7 +207,7 @@ export async function expire(env, { clock }) {
 // The leads nobody has been told of, counted for each site that has any: for our own
 // backend's overview and the timer's log line. Counts and times only, nothing of a person.
 export async function unannouncedBySite(env, { clock }) {
-  const rows = await env.DB.prepare(`SELECT site_id, count(*) AS n, min(received_at) AS oldest FROM leads WHERE ${untold(1)} GROUP BY site_id ORDER BY site_id LIMIT 1000`)
+  const rows = await env.DB.prepare(`SELECT site_id, count(*) AS n, min(received_at) AS oldest FROM leads INDEXED BY leads_unannounced WHERE ${untold(1)} GROUP BY site_id ORDER BY site_id LIMIT 1000`)
     .bind(now(clock) - NOTICE_GRACE).all();
   const sites = rows.results.map((r) => ({ id: r.site_id, count: r.n, oldest: new Date(r.oldest * 1000).toISOString() }));
   return { total: sites.reduce((sum, s) => sum + s.count, 0), sites };
@@ -214,7 +216,7 @@ export async function unannouncedBySite(env, { clock }) {
 export async function maintain(env, deps) {
   const expired = await expire(env, deps);
   // Forty a run: on the free plan a run may call out fifty times and ask the database fifty
-  // times. Forty mails are forty calls out, and forty-seven questions with the seven around them.
+  // times. Forty mails are forty calls out, and forty-six questions with the six around them.
   const delivered = await deliver(env, { ...deps, limit: 40 });
   // With no mail that reaches the client, the log is where we hear of it: one line for each
   // run while any lead has reached nobody. It names sites and counts, and no person.

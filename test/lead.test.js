@@ -10,6 +10,7 @@ import * as handlerFile from '../core/foundation/forms/lead-handler.js';
 import { TRAP_FIELD, VISITOR_COOKIE } from '../core/foundation/forms/names.js';
 import worker from '../core/foundation/forms/worker.js';
 import { sample, built, copyOf, tmp } from './helpers.js';
+import { startServer } from '../check/server.js';
 import { SECRET_MARKS } from '../check/score.js';
 
 const ORIGIN = 'https://site.example';
@@ -431,6 +432,63 @@ test('a site asks for the cookie in its settings, and the build writes that down
   // Only yes or no: a word is refused, by the field's name.
   const worded = copyOf(sample, (edit) => edit('site.json', (site) => { site.forms.visitor_cookie = 'on'; }));
   await assert.rejects(buildSite({ siteDir: worded, outDir: tmp('cookie'), quiet: true }), /site\.json\/forms\/visitor_cookie: must be boolean/);
+  // A form on another host never gets the cookie: asking for it there is said to do nothing.
+  const elsewhere = copyOf(sample, (edit) => edit('site.json', (site) => { site.forms.visitor_cookie = true; site.forms.action = 'https://forms.example/lead'; }));
+  const away = await buildSite({ siteDir: elsewhere, outDir: tmp('cookie'), quiet: true });
+  assert.ok(away.warnings.some((w) => /forms\.visitor_cookie/.test(w) && /another host/.test(w) && /does nothing/.test(w)));
+  assert.ok(!away.warnings.some((w) => /privacy page/.test(w)), 'and no statement is asked for a cookie that cannot exist');
+
+  // What the build wrote is what a served site does: the local server gives the function the
+  // setting from the sketch, as a host would. The sample's form sets no cookie, the asking site's does.
+  const send = async (b) => {
+    const server = await startServer({ dir: b.out });
+    try {
+      const res = await fetch(`${server.url}/api/lead`, { method: 'POST', headers: { origin: server.url, 'content-type': 'application/json' }, body: JSON.stringify(good) });
+      assert.equal(res.status, 200, await res.clone().text());
+      return res.headers.get('set-cookie');
+    } finally { await server.close(); }
+  };
+  assert.equal(await send(asIs), null);
+  assert.match(await send(withCookie), new RegExp(`^${VISITOR_COOKIE}=[A-Za-z0-9_-]+\\.`));
+});
+
+test('an older cookie is taken away with every kind of answer the function builds, also on another host than the pages', async () => {
+  const s = store();
+  const cookie = cookieOf(await handleLead(json(good), env, { fetch: s.fetch }));
+  const cleared = `${VISITOR_COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`;
+  const at = (init) => new Request(`${ORIGIN}/api/lead`, init);
+  const post = (body, headers = {}) => ({ method: 'POST', headers: { origin: ORIGIN, 'content-type': 'application/json', cookie, ...headers }, body });
+  const cases = {
+    'a method it does not take': [at({ method: 'PUT', headers: { cookie } }), 405],
+    'a look with HEAD': [at({ method: 'HEAD', headers: { cookie } }), 200],
+    'a form from a stranger\'s site': [at(post(JSON.stringify(good), { origin: 'https://elsewhere.example' })), 403],
+    'forgetting asked from a stranger\'s site': [at({ method: 'DELETE', headers: { cookie, origin: 'https://elsewhere.example' } }), 403],
+    'a body of a kind it does not read': [at(post('hello', { 'content-type': 'text/plain' })), 415],
+    'a body that is not JSON': [at(post('{')), 400],
+    'the trap filled in': [at(post(JSON.stringify({ ...good, [TRAP_FIELD]: 'http://spam.example' }))), 200],
+    'a form filled in too fast': [at(post(JSON.stringify({ ...good, elapsed_ms: 100 }))), 422],
+    'a form with a field at fault': [at(post(JSON.stringify({ ...good, email: 'nobody' }))), 422],
+  };
+  for (const [what, [request, status]] of Object.entries(cases)) {
+    const res = await handleLead(request, plainEnv, { fetch: s.fetch });
+    assert.equal(res.status, status, what);
+    assert.equal(res.headers.get('set-cookie'), cleared, what);
+  }
+  // With no store to pass a form on to, and through the site's own script.
+  const noStore = await handleLead(at(post(JSON.stringify(good))), {});
+  assert.deepEqual([noStore.status, noStore.headers.get('set-cookie')], [503, cleared]);
+  const throughScript = await worker.fetch(new Request(`${ORIGIN}/api/lead`, { headers: { cookie } }), plainEnv);
+  assert.equal(throughScript.headers.get('set-cookie'), cleared);
+  // On another host than the pages the function never set this cookie. It takes one away all the same.
+  const awayEnv = { ...plainEnv, ALLOWED_ORIGIN: 'https://www.site.example' };
+  const fromPages = await handleLead(at({ method: 'POST', headers: { origin: 'https://www.site.example', 'content-type': 'application/json', cookie }, body: JSON.stringify(good) }), awayEnv, { fetch: s.fetch });
+  assert.deepEqual([fromPages.status, fromPages.headers.get('set-cookie')], [200, cleared]);
+  // The browser's cross-origin check carries no cookie, and its answer says nothing of one.
+  const check = await handleLead(at({ method: 'OPTIONS', headers: { origin: 'https://www.site.example' } }), awayEnv);
+  assert.deepEqual([check.status, check.headers.get('set-cookie')], [204, null]);
+  // And a request without the cookie is told nothing about cookies, in every one of these cases.
+  const bare = await handleLead(at({ method: 'PUT' }), plainEnv);
+  assert.equal(bare.headers.get('set-cookie'), null);
 });
 
 test('switched off after it was on: an older cookie is not read, not passed on, and taken away with the next answer', async () => {
