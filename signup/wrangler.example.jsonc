@@ -1,0 +1,44 @@
+// A SKETCH. Never tried: this module has never been deployed, and nothing was made on
+// Cloudflare for it. It shows what a deployment would have to name. Copy it to
+// wrangler.jsonc and fill it in only when the owner decides to deploy.
+{
+  "name": "ai-website-signup",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-07-01",
+
+  // The database. `wrangler d1 create` gives the id; `wrangler d1 migrations apply`
+  // runs migrations/0001_init.sql.
+  "d1_databases": [
+    { "binding": "DB", "database_name": "ai-website-signup", "database_id": "<the id Cloudflare gives>", "migrations_dir": "migrations" }
+  ],
+
+  // The timer: every five minutes it settles a payment whose event never came, sends a
+  // welcome mail that could not be sent, starts the fee of a live site whose go-live
+  // call failed, closes a payment page that could not be closed in time, and says in the
+  // log how many things wait for a person. Once a day it reads each subscription again.
+  "triggers": { "crons": ["*/5 * * * *"] },
+
+  "vars": {
+    // "sandbox" for a trial in Stripe's test area, "live" for real money. "live" is
+    // refused until the settings file holds the terms and privacy pages and a real mailer
+    // is built. "stand-in" is for one's own machine only.
+    "STRIPE_MODE": "sandbox",
+    // The public address of this service, with no slash at the end. Needed in every
+    // mode: sign-in links and the addresses Stripe sends a client back to are made from
+    // it alone. Without it the module takes no sign-up and writes no sign-in link.
+    "PUBLIC_ORIGIN": "https://<where this is served>"
+    // MAILER: only "stand-in" exists, which sends nothing and keeps the mail in the
+    // database. A trial can run on it if a person reads the link out of the `outbox` table.
+    // ATTENTION_MAIL_TO: optional. The address of whoever looks after the money. Each new
+    // thing that waits for a person (a second payment, a refund, a dispute, a fee that
+    // could not be started) is mailed there once. Of use only with a real mailer.
+  }
+
+  // Secrets are set with `wrangler secret put`, never written in a file:
+  //   STRIPE_SECRET_KEY          a restricted key of the same mode as STRIPE_MODE
+  //   STRIPE_WEBHOOK_SECRET      the signing secret of the webhook endpoint
+  //   STRIPE_WEBHOOK_SECRET_OLD  only while the signing secret is being replaced
+  //
+  // Never set outside one's own machine: DEV_TOOLS, STRIPE_API_BASE, STRIPE_PAGES_ORIGIN.
+  // The module refuses to take a payment if any of them is set in sandbox or live mode.
+}

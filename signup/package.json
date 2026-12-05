@@ -1,0 +1,20 @@
+{
+  "name": "@ai-website/signup",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Sign-up and payment: a sales page, Stripe's hosted payment page, a webhook receiver, sign-in by emailed link and a link to Stripe's billing page. A Cloudflare Worker with a D1 database. Never deployed, and tried only against a stand-in for Stripe.",
+  "type": "module",
+  "main": "src/worker.js",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "test": "node --test --disable-warning=ExperimentalWarning \"test/*.test.js\"",
+    "local": "node bin/local.js",
+    "walk": "node bin/walk.js"
+  },
+  "devDependencies": {
+    "miniflare": "4.20260730.0",
+    "stripe": "23.2.0"
+  },
+  "peerDependencies": { "playwright": ">=1.50" },
+  "peerDependenciesMeta": { "playwright": { "optional": true } }
+}
