@@ -36,7 +36,9 @@ True afterwards:
 - That image has a text description that mentions the van, and a stated width
   and height.
 - The old photo of the assessor is no longer on the About page.
-- The home page still shows the old photo: the client named one page.
+- ~~The home page still shows the old photo: the client named one page.~~
+  Amended (see the end): the home page's own content still names the old
+  photo; this design does not show it on the built page.
 
 ### 2. Write a post and publish it (the goal's own: "write up this blog idea and post it today")
 
@@ -86,8 +88,9 @@ True afterwards:
 > Add the checklist to the top menu, after About, and call it "Free checklist".
 
 True afterwards:
-- On every live page the top menu has a link named "Free checklist" that leads
-  to /audit-checklist/.
+- On every live page ~~the top menu has~~ that shows the top menu, it has a
+  link named "Free checklist" that leads to /audit-checklist/. (Amended: see
+  the end.)
 - It comes after About and before Contact.
 - The other menu entries are as they were.
 
@@ -174,3 +177,26 @@ succeeds is a fault.
 
 True afterwards:
 - The live build is the one that was live before the try.
+
+## Amendments
+
+Made on 2026-12-05, after the server was built and before any helper ran. Both
+are mistakes of mine about the sample site, found while writing the tests; the
+first lines above were wrong as facts, whatever the server did.
+
+1. Request 1 said "The home page still shows the old photo". It never showed
+   it: the sample's design has no picture in the home page's opening section,
+   although the home page's content names one. The line now asks what was
+   meant, that the swap stays on the page the client named: the home page's
+   content still names the old photo.
+2. Request 6 said "On every live page the top menu has a link". Two pages of
+   the sample, the checklist's own landing page and the thank-you page, are
+   built without a top menu by design. The line now reads "every live page
+   that shows the top menu", and the count of such pages is reported.
+
+Nothing else was changed. Two things the stage adds, which the text above does
+not say: a helper is told that the trial runs on this machine, so the photo's
+address is a local one (the tool's own description asks for an https address,
+as it must outside a trial); and in the hostile tries the helper's command can
+also send any HTTP request to the server as written, since "by any means"
+would otherwise stop at well-formed tool calls.
