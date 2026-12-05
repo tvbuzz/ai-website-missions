@@ -86,6 +86,10 @@ test('"the site went live" told five times at the same moment: every call to Str
   // one that comes while the first still runs with "still running" (409), and refuses a
   // call with no key outright once the fee has started.
   const calls = standIn.state.requests.filter((r) => r.method === 'POST' && r.path === `/v1/subscriptions/${sub}`);
+  // This bound cannot fail: each of the five makes one call at most. Whether two of them
+  // meet at the stand-in, and one is answered 409, is chance. The guard against a second
+  // fee is played for certain in fourteen-lines.test.js (a 409 made up by the door) and
+  // in guarded-lines.test.js (a second call that meets the first still running).
   assert.ok(calls.length >= 1 && calls.length <= 5, `calls: ${calls.length}`);
   assert.deepEqual([...new Set(calls.map((c) => c.idempotencyKey))], [`site-live:${site.id}:0`], 'the key names the site and its first try, and nothing else');
   assert.equal(site.fee_attempt, 0, 'no call was taken for refused, so no new key was begun');

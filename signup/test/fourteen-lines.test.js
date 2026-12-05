@@ -116,6 +116,9 @@ test('the payment of a sign-up\'s own page closes nothing: Stripe is not asked t
   assert.equal(round.closed, 0);
   assert.equal(round.failed, 0);
   assert.deepEqual(closings(), []);
+  // The round above ran in this process and went to the stand-in past the door, so the
+  // door saw none of its calls: the stand-in's own list is asked as well.
+  assert.deepEqual(standIn.state.requests.filter((r) => r.method === 'POST' && r.path.endsWith('/expire')), []);
   assert.deepEqual(await written(), []);
 });
 

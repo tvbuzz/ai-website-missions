@@ -299,7 +299,9 @@ async function done(ctx, url) {
 // change of plan closes one and begins another. "No money has moved" is a sentence about
 // the client, not about one of their sign-ups, so a sign-up that is closed is answered
 // by what stands for its address now: an account, or a payment on another sign-up, says
-// "paid"; a newer sign-up with a page of its own is asked about in its place.
+// "paid"; a newer sign-up with a page of its own is asked about in its place; and a bank
+// payment for the address that may still arrive outweighs every answer that would
+// offer a new payment.
 async function back(ctx, url) {
   const id = url.searchParams.get('signup') || '';
   const columns = 'id, email, tier, billing, yomli_experts, state, stripe_session_id, session_expires_at';
@@ -318,7 +320,9 @@ async function back(ctx, url) {
   let known = 'unknown';
   let canResume = false;
   // Closed with a page that was completed: a bank payment that bounced, or one given up
-  // after two weeks, which may still arrive. Neither left the page "before paying".
+  // after two weeks, which may still arrive. Neither left the page "before paying". Only
+  // after the bank's own "no" is a new payment safe to offer: the money of one given up
+  // may still come, and a client who paid again would have paid twice.
   if (signup && signup.state === 'failed' && signup.stripe_session_id) known = 'bank';
   else if (signup && signup.state !== 'open') known = 'closed';
   else if (signup?.stripe_session_id && setupProblems(ctx.env, ctx.settings).length === 0) {
@@ -331,6 +335,17 @@ async function back(ctx, url) {
     } catch (error) {
       ctx.log({ stripe: 'could not read a payment page', status: error?.status ?? null });
     }
+  }
+  if (known === 'bank' && await ctx.db.prepare("SELECT 1 AS yes FROM attention WHERE kind = 'bank_payment_failed' AND ref = ?").bind(signup.stripe_session_id).first()) known = 'bounced';
+  // A bank payment for this address that was given up after two weeks may still arrive.
+  // Whichever page the client came back from, and whatever stands there, no new payment
+  // is offered beside it (not even a page already open), and "no money has moved" is not
+  // said: that is a sentence about the client.
+  if (signup && known !== 'bank') {
+    const mayArrive = await ctx.db.prepare(`SELECT ${columns} FROM signups WHERE email = ? AND state = 'failed' AND stripe_session_id IS NOT NULL AND id != ?
+        AND stripe_session_id NOT IN (SELECT ref FROM attention WHERE kind = 'bank_payment_failed') ORDER BY created_at DESC LIMIT 1`)
+      .bind(signup.email, signup.id).first();
+    if (mayArrive) { signup = mayArrive; known = 'bank'; canResume = false; }
   }
   return show(ctx, pages.backPage(ctx, { signup, canResume, known }));
 }

@@ -81,6 +81,13 @@ export async function closeNote(ctx, id) {
   return done.meta.changes === 1;
 }
 
+// A "fee could not be started" note is written before Stripe is read once more, and
+// that reading closes it if the fee runs after all (see siteWentLive). A round of the
+// timer that fell between the two would mail a note that is about to close. So such a
+// note is mailed only once it is older than that reading can take: two calls to Stripe,
+// each cut off after 15 seconds. Every other kind is mailed at the next round.
+export const FEE_NOTE_HELD_SECONDS = 60;
+
 // Mails the notes that nobody was told of yet to the address in ATTENTION_MAIL_TO, in
 // one mail. Without that address, or without a mailer, the notes wait in the database
 // and in the log line the timer writes each round.
@@ -89,8 +96,8 @@ async function tellAPerson(ctx) {
   if (!to || !ctx.mailer) return 0;
   const now = ctx.now();
   // The UPDATE is the claim: of two rounds at the same moment, one gets the rows.
-  const claimed = await ctx.db.prepare('UPDATE attention SET told_at = ? WHERE told_at IS NULL AND closed_at IS NULL AND id IN (SELECT id FROM attention WHERE told_at IS NULL AND closed_at IS NULL ORDER BY id LIMIT 20) RETURNING id, kind, ref, created_at')
-    .bind(now).all();
+  const claimed = await ctx.db.prepare("UPDATE attention SET told_at = ? WHERE told_at IS NULL AND closed_at IS NULL AND id IN (SELECT id FROM attention WHERE told_at IS NULL AND closed_at IS NULL ORDER BY id LIMIT 20) AND NOT (kind = 'fee_not_started' AND created_at > ?) RETURNING id, kind, ref, created_at")
+    .bind(now, now - FEE_NOTE_HELD_SECONDS).all();
   const notes = claimed.results;
   if (notes.length === 0) return 0;
   try {
@@ -324,6 +331,23 @@ const DISPUTE_OPEN = new Set(['needs_response', 'under_review', 'warning_needs_r
 // here: the three days over which Stripe itself would send a notice again.
 const MONEY_BACK_WAITS_SECONDS = 3 * 86400;
 
+// Every customer at Stripe that is a client of ours by a record we hold: an account's
+// own, or the one that paid a second time, which got no account of its own and is named
+// only by the note about that payment. A note's detail is read only if it is JSON at
+// all: one row spoiled by hand must not stop the timer's every round.
+const NOTED_CUSTOMER = "CASE WHEN json_valid(detail) THEN json_extract(detail, '$.customer') END";
+const OUR_CUSTOMERS = `SELECT stripe_customer_id FROM accounts WHERE stripe_customer_id IS NOT NULL
+  UNION SELECT ${NOTED_CUSTOMER} FROM attention WHERE kind = 'second_payment' AND ${NOTED_CUSTOMER} IS NOT NULL`;
+
+// The account that a customer at Stripe belongs to, as OUR_CUSTOMERS reads it.
+async function accountOfCustomer(ctx, customer) {
+  const own = await ctx.db.prepare('SELECT id FROM accounts WHERE stripe_customer_id = ?').bind(customer).first();
+  if (own) return { id: own.id, paidAgain: false };
+  const again = await ctx.db.prepare(`SELECT CASE WHEN json_valid(detail) THEN json_extract(detail, '$.account') END AS id FROM attention WHERE kind = 'second_payment' AND ${NOTED_CUSTOMER} = ? ORDER BY id LIMIT 1`)
+    .bind(customer).first();
+  return typeof again?.id === 'string' ? { id: again.id, paidAgain: true } : null;
+}
+
 async function moneyWentBack(ctx, type, object) {
   const id = idOf(object);
   if (!id) return 'no id';
@@ -348,12 +372,12 @@ async function moneyWentBack(ctx, type, object) {
   if ((charge.livemode === true) !== ctx.live) return 'money back: the other mode';
   const customer = idOf(charge.customer);
   if (!customer) return 'money back: no customer on it';
-  const account = await ctx.db.prepare('SELECT id FROM accounts WHERE stripe_customer_id = ?').bind(customer).first();
+  const account = await accountOfCustomer(ctx, customer);
   if (!account) {
-    // Another product's customer, or ours a moment before the account is made: the
-    // notice of a payment can come after the notice of its refund. Which of the two it
-    // is cannot be known yet, so the two numbers are kept for three days, and the timer
-    // reads Stripe again once an account for this customer exists.
+    // Another product's customer, or ours a moment before the account (or the note of a
+    // second payment) is made: the notice of a payment can come after the notice of its
+    // refund. Which of the two it is cannot be known yet, so the two numbers are kept for
+    // three days, and the timer reads Stripe again once this customer is ours by a record.
     await ctx.db.prepare('INSERT INTO money_back_waiting (object_id, type, customer, noted_at) VALUES (?, ?, ?, ?) ON CONFLICT (object_id, type) DO NOTHING')
       .bind(id, type, customer, ctx.now()).run();
     return 'money back: no account of ours, kept in case one is made';
@@ -363,10 +387,10 @@ async function moneyWentBack(ctx, type, object) {
     const refunded = Number.isInteger(charge.amount_refunded) ? charge.amount_refunded : 0;
     if (refunded <= 0) return 'money back: nothing refunded';
     // One note for each new total, so that a second part-refund is not lost in the first.
-    await attention(ctx, 'money_refunded', `${charge.id}:${refunded}`, { account: account.id, charge: charge.id, refunded_cents: refunded, of_cents: Number.isInteger(charge.amount) ? charge.amount : null, in_full: charge.refunded === true });
+    await attention(ctx, 'money_refunded', `${charge.id}:${refunded}`, { account: account.id, charge: charge.id, refunded_cents: refunded, of_cents: Number.isInteger(charge.amount) ? charge.amount : null, in_full: charge.refunded === true, ...(account.paidAgain ? { second_payment: true } : {}) });
     return 'money back: refund noted';
   }
-  const detail = { account: account.id, charge: charge.id, amount_cents: Number.isInteger(dispute.amount) ? dispute.amount : null, status: cleanLine(String(dispute.status || ''), 40), reason: cleanLine(String(dispute.reason || ''), 60) };
+  const detail = { account: account.id, charge: charge.id, amount_cents: Number.isInteger(dispute.amount) ? dispute.amount : null, status: cleanLine(String(dispute.status || ''), 40), reason: cleanLine(String(dispute.reason || ''), 60), ...(account.paidAgain ? { second_payment: true } : {}) };
   const over = DISPUTE_OVER.has(detail.status) || (!DISPUTE_OPEN.has(detail.status) && type === 'charge.dispute.closed');
   await attention(ctx, over ? 'dispute_closed' : 'payment_disputed', dispute.id, detail);
   return 'money back: dispute noted';
@@ -538,8 +562,8 @@ export async function reconcile(ctx, { pageAfterSeconds = 300, subscriptionAfter
   // Money that went back before its account was made: the notice was kept, the account
   // exists now, and the charge or dispute is read from Stripe again and noted like any
   // other. Whatever that reading finds, the kept row has done its work.
-  const late = await ctx.db.prepare(`SELECT w.object_id, w.type FROM money_back_waiting w JOIN accounts ON accounts.stripe_customer_id = w.customer
-      ORDER BY w.noted_at LIMIT ?`).bind(limit).all();
+  const late = await ctx.db.prepare(`SELECT object_id, type FROM money_back_waiting WHERE customer IN (${OUR_CUSTOMERS})
+      ORDER BY noted_at LIMIT ?`).bind(limit).all();
   for (const row of late.results) {
     try {
       await moneyWentBack(ctx, row.type, { id: row.object_id });
@@ -548,17 +572,32 @@ export async function reconcile(ctx, { pageAfterSeconds = 300, subscriptionAfter
     } catch (error) { failed('money back', error); }
   }
 
+  // A kept notice of a client of ours that Stripe has not let us read in three days (an
+  // outage, say, that the round above met each time): it is not let go unsaid. A person
+  // is told, and looks in Stripe; then the row has done its work.
+  const unread = await ctx.db.prepare(`SELECT object_id, type FROM money_back_waiting WHERE noted_at < ? AND customer IN (${OUR_CUSTOMERS})
+      ORDER BY noted_at LIMIT ?`).bind(now - MONEY_BACK_WAITS_SECONDS, limit).all();
+  for (const row of unread.results) {
+    try {
+      await attention(ctx, 'money_went_back_unread', row.object_id, { event: row.type, status: null, kept_days: MONEY_BACK_WAITS_SECONDS / 86400 });
+      await ctx.db.prepare('DELETE FROM money_back_waiting WHERE object_id = ? AND type = ?').bind(row.object_id, row.type).run();
+    } catch (error) { failed('money back', error); }
+  }
+
   // Tidy what has no use left. A used or expired link is worthless; an event's id is
   // kept 90 days, far longer than the three days over which Stripe retries a delivery.
-  // A notice of money that went back for a customer with no account here is dropped
-  // after those three days: it was another product's.
-  await ctx.db.batch([
-    ctx.db.prepare('DELETE FROM money_back_waiting WHERE noted_at < ?').bind(now - MONEY_BACK_WAITS_SECONDS),
+  // A notice of money that went back is dropped after those three days only for a
+  // customer who is no client of ours by any record we hold: another product's, as far
+  // as this service can know. The log says how many.
+  const tidied = await ctx.db.batch([
+    ctx.db.prepare(`DELETE FROM money_back_waiting WHERE noted_at < ? AND customer NOT IN (${OUR_CUSTOMERS})`).bind(now - MONEY_BACK_WAITS_SECONDS),
     ctx.db.prepare('DELETE FROM signin_links WHERE expires_at < ?').bind(now - 86400),
     ctx.db.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(now),
     ctx.db.prepare("DELETE FROM stripe_events WHERE state = 'done' AND finished_at < ?").bind(now - 90 * 86400),
     ctx.db.prepare('DELETE FROM form_sends WHERE period < ?').bind(Math.floor(now / ctx.settings.forms.within_seconds) - 1),
   ]);
+  const dropped = tidied?.[0]?.meta?.changes ?? 0;
+  if (dropped > 0) ctx.log({ reconcile: 'kept notices of money back let go after three days: no client of ours by any record', count: dropped });
 
   // What waits for a person. Said in the log on every round for as long as it waits, so
   // that it cannot be missed by whoever reads the log, and mailed once where an address

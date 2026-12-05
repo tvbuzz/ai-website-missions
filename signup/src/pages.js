@@ -198,20 +198,30 @@ ${action ? html`<p><a class="button" href="${action.href}">${action.label}</a></
 
 // The page behind "Back, without paying" on Stripe's payment page. `known` says what we
 // could find out: 'open' (Stripe says the page is open and unpaid), 'closed' (it ran out
-// or was replaced, unpaid, and nothing was paid for its address elsewhere), 'bank' (the
-// page was completed with a bank payment that bounced or has not arrived in two weeks),
-// or 'unknown' (no such sign-up here, or Stripe could not be asked). "Nothing was
-// charged" is said only where we know it.
+// or was replaced, unpaid, and nothing was paid for its address elsewhere), 'bounced'
+// (the page was completed with a bank payment that the bank turned down), 'bank' (a bank
+// payment for the address was given up after two weeks, and may still arrive), or
+// 'unknown' (no such sign-up here, or Stripe could not be asked). "Nothing was charged"
+// is said only where we know it, and a new payment is offered only where it cannot be
+// the second one.
 export function backPage(ctx, { signup, canResume, known = 'unknown' }) {
   const again = `/sign-up?tier=${encodeURIComponent(signup?.tier || ctx.settings.usual_tier)}&billing=${encodeURIComponent(signup?.billing || 'monthly')}&yomli_experts=${encodeURIComponent(signup?.yomli_experts ?? '')}`;
   const sure = known === 'open' || known === 'closed';
-  const title = sure ? 'Nothing was charged' : known === 'bank' ? 'This payment has not arrived' : 'You left the payment page';
+  const title = sure ? 'Nothing was charged' : known === 'bank' || known === 'bounced' ? 'This payment has not arrived' : 'You left the payment page';
+  // A bank payment that may still arrive is offered no new payment: both could arrive.
+  if (known === 'bank') {
+    return layout(ctx, { title, narrow: true }, html`
+<h1>${title}</h1>
+<p>A payment page for this address was completed with a bank payment, and two weeks later the money has not reached us. No account was made.</p>
+<p>It may still be on its way. If the money does arrive, your account opens then, and your sign-in link is sent to the address that paid.</p>
+<p>Please do not pay a second time while it may still arrive: if both payments came through, you would have paid twice. Your bank can tell you whether the payment left your account.</p>`);
+  }
   return layout(ctx, { title, narrow: true }, html`
 <h1>${title}</h1>
 ${sure
     ? html`<p>You left the payment page before paying. No account was made, and no money has moved.</p>`
-    : known === 'bank'
-      ? html`<p>This payment page was completed with a bank payment, and the money has not reached us: your bank turned it down, or it is still on its way after two weeks. No account was made.</p><p>If the money does arrive, your account opens then, and your sign-in link is sent to the address that paid.</p>`
+    : known === 'bounced'
+      ? html`<p>This payment page was completed with a bank payment, and your bank turned it down. The money did not reach us, and no account was made.</p>`
       : html`<p>We could not look this payment up just now. If you left the payment page before paying, nothing was charged. If you did pay, your sign-in link arrives by mail, and you do not need to pay again.</p>`}
 ${canResume ? html`<form method="post" action="/sign-up/resume">
   <input type="hidden" name="signup" value="${signup.id}">
