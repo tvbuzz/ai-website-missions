@@ -229,7 +229,7 @@ The intake design decided that directions differ in structure, not one layout in
 
 | A direction's setting | What it decides |
 |---|---|
-| First screen (`/taste/layout/hero`) | The family: statement, showcase, figures, journal or evidence. With it the first screen, the layout of every inside page, and whether the header is a masthead |
+| First screen (`/taste/layout/hero`) | The family: statement, showcase, figures, journal or evidence. With it the first screen, the layout of every inside page, whether the header is a masthead, and how a heading's stressed words are set (upright in the main colour in a statement site, in italics in the second colour elsewhere) |
 | Grid (`/taste/layout/grid`) | How lists are shaped: cards, ruled columns with numbers, rows, or the first entry large |
 | Density, alignment, menu | Which of a family's first screens; the method as a timeline; the smallest header |
 | Amount of imagery | How many pictures a page may carry beside its words |

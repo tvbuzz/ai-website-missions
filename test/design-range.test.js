@@ -803,6 +803,61 @@ test('what a keyboard and a screen reader meet: headings in order, every list of
 });
 
 // ---------------------------------------------------------------------------
+// Stressed words in a heading: by the direction's family, and always seen.
+// ---------------------------------------------------------------------------
+
+// A copy of the sample in which one direction is a statement site (two directions never share a first-screen setting).
+const asStatement = (id) => withSettings(id, { '/taste/layout/hero': 'statement' });
+
+test('a statement site carries its family on every page, and the stylesheet sets its stressed words upright in the main colour', async () => {
+  const b = await build(asStatement('d2'), { direction: 'd2' });
+  for (const file of ['index.html', 'energy-audit/index.html', 'insights/index.html']) assert.match(read(b, file), /<body class="[^"]* struct-statement"/);
+  const style = read(b, 'index.html').match(/<style>([\s\S]*?)<\/style>/)[1];
+  assert.match(style, /\.struct-statement h1 em,\.struct-statement h2 em\{font-style:normal;font-weight:inherit;color:var\(--link\);opacity:1\}/);
+  assert.match(style, /\.struct-statement \.band h1 em,\.struct-statement \.band h2 em\{font-style:italic\}/);
+  for (const other of await three()) assert.doesNotMatch(read(other, 'index.html'), /<body class="[^"]*struct-statement/);
+});
+
+test('in a browser: a heading\'s stressed words differ from the words beside them in every family, on a band too', { skip, timeout: 120000 }, async () => {
+  need();
+  const browser = await chromium.launch();
+  // What a reader sees of each stressed run: its slant, its colour, the heading's colour, and how it reads on what is behind it.
+  const seen = async (b) => {
+    const page = await browser.newPage({ viewport: { width: 1366, height: 900 } });
+    await page.setContent(read(b, 'index.html'));
+    const out = await page.evaluate(() => {
+      const lum = (c) => { const [r, g, bl] = c.match(/[\d.]+/g).map(Number).map((v) => { const x = v / 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * bl; };
+      const behind = (el) => { for (let at = el; at; at = at.parentElement) { const c = getComputedStyle(at).backgroundColor; if (c && !/rgba\(0, 0, 0, 0\)|transparent/.test(c)) return c; } return 'rgb(255, 255, 255)'; };
+      const probe = (v) => { const p = document.createElement('span'); p.style.color = `var(${v})`; document.body.append(p); const c = getComputedStyle(p).color; p.remove(); return c; };
+      return [...document.querySelectorAll('h1 em, h2 em')].map((em) => {
+        const s = getComputedStyle(em); const a = lum(s.color); const c = lum(behind(em));
+        return { words: em.textContent, slant: s.fontStyle, colour: s.color, heading: getComputedStyle(em.parentElement).color, reads: (Math.max(a, c) + 0.05) / (Math.min(a, c) + 0.05), band: Boolean(em.closest('.band')), main: probe('--link'), second: probe('--accent') };
+      });
+    });
+    await page.close();
+    return out;
+  };
+  try {
+    // A statement site on a light page: upright, in the main colour.
+    const plain = await seen(await build(asStatement('d2'), { direction: 'd2' }));
+    assert.ok(plain.length >= 1);
+    for (const e of plain.filter((x) => !x.band)) { assert.equal(e.slant, 'normal', e.words); assert.equal(e.colour, e.main, e.words); assert.notEqual(e.colour, e.heading, e.words); }
+    // A statement site whose first screen is a band: there the stressed words keep their slant.
+    const banded = await seen(await build(asStatement('d1'), { direction: 'd1' }));
+    assert.ok(banded.some((e) => e.band), 'the first direction of the sample opens on a band');
+    for (const e of banded.filter((x) => x.band)) assert.equal(e.slant, 'italic', e.words);
+    // The other families: in italics; in the second colour where they stand on the page's own background.
+    for (const b of await three()) {
+      const all = await seen(b);
+      assert.ok(all.length >= 1);
+      for (const e of all) { assert.equal(e.slant, 'italic', e.words); if (!e.band) assert.equal(e.colour, e.second, e.words); }
+    }
+    // Whatever the family, a stressed run differs from its heading by slant or by colour, and reads.
+    for (const e of [...plain, ...banded]) { assert.ok(e.slant === 'italic' || e.colour !== e.heading, `${e.words}: no stress left`); assert.ok(e.reads >= 3, `${e.words}: reads at ${e.reads.toFixed(2)}`); }
+  } finally { await browser.close(); }
+});
+
+// ---------------------------------------------------------------------------
 // In a browser: nothing scrolls sideways, the draft's line covers nothing, the order holds.
 // ---------------------------------------------------------------------------
 

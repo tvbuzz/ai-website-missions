@@ -12,8 +12,10 @@ h2{font-size:clamp(var(--step-2),3.4vw,var(--step-3))}
 h3,.h3{font-size:var(--step-1);line-height:1.25}
 h1 em,h2 em{font-style:italic;font-weight:calc(var(--head-weight) - 100);color:var(--accent)}
 .band h1 em,.band h2 em{color:inherit;opacity:.85}
-/* Where one sentence carries the first screen, its stressed words take the main colour, upright. */
+/* Where one sentence carries the first screen, its stressed words take the main colour, upright.
+   On a band that colour may be the text's own, so there they stay in italics: a stress is always seen. */
 .struct-statement h1 em,.struct-statement h2 em{font-style:normal;font-weight:inherit;color:var(--link);opacity:1}
+.struct-statement .band h1 em,.struct-statement .band h2 em{font-style:italic}
 p,li,dd{text-wrap:pretty}
 .wrap{width:min(100% - 2*var(--gutter),var(--width));margin-inline:auto}
 .wrap--narrow,.section--narrow>.wrap{width:min(100% - 2*var(--gutter),46rem)}
