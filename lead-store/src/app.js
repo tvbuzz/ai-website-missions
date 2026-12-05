@@ -243,7 +243,11 @@ export function createLeadStore({ mailer = null, crm = [], clock = Date.now, log
         // A new keeping time and the new dates of the leads already kept go in one step: either
         // both are written or neither, so a promise of a shorter time is never half kept.
         const changed = before && before.retention_days !== s.retention_days;
-        await db.batch(changed ? [save, new SiteLeads(db, siteId).retentionChange(s.retention_days)] : [save]);
+        // New addresses for notices, and the notices that still wait, likewise: a notice
+        // that has not gone out yet goes to the addresses of now, never to one that was replaced.
+        const moved = before && (before.notify_to.some((a) => !s.notify_to.includes(a)) || s.notify_to.some((a) => !before.notify_to.includes(a)));
+        const leads = new SiteLeads(db, siteId);
+        await db.batch([save, ...(changed ? [leads.retentionChange(s.retention_days)] : []), ...(moved ? leads.noticesFollow(s.notify_to, at) : [])]);
         return json(before ? 200 : 201, { ok: true, site: { id: siteId, ...s } });
       }
       if (method === 'DELETE') {

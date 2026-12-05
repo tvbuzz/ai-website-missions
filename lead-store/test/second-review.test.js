@@ -315,3 +315,122 @@ test('the read-me\'s list for a privacy page names every column that is kept of 
   await s.tick();
   assert.equal(s.db.peek('SELECT count(*) AS n FROM sends')[0].n, 0, 'gone after two days');
 });
+
+// --- 6. After a client's address changes, a notice that still waits goes to the new one -----
+
+const OLD = 'enquiries@harbourlane.example';
+const NEW = 'workshop@harbourlane.example';
+const mailsTo = (s) => s.mailer.sent.filter((m) => /harbourlane\.example$/.test(m.to)).map((m) => m.to);
+const notices = (s) => deliveries(s, "kind = 'notice'").map((d) => [d.target, d.status]);
+
+test('a notice that still waits when the client\'s address changes goes to the new address, and none to the old', async () => {
+  const s = await makeStore();
+  const a = await s.addSite('harbour-lane', joinery);
+  // The provider is down for the first try: the notice waits for its second.
+  s.mailer.failNext(1);
+  const one = lead();
+  await s.call(a.write, 'POST', '/v1/leads', one);
+  assert.deepEqual(notices(s), [[OLD, 'waiting']]);
+  assert.equal((await s.admin('PUT', '/sites/harbour-lane', { notify_to: [NEW] })).status, 200);
+  assert.deepEqual(notices(s), [[NEW, 'waiting']], 'in one step with the change');
+  s.forward(120);
+  await s.tick();
+  assert.deepEqual(mailsTo(s), [NEW]);
+  assert.deepEqual(notices(s), [[NEW, 'sent']]);
+  assert.equal((await unannounced(s, a.manage)).count, 0, 'and the lead counts as told');
+  // The lead is not sent again, to anyone, when the address changes once more.
+  await s.admin('PUT', '/sites/harbour-lane', { notify_to: [OLD] });
+  s.forward(120);
+  await s.tick();
+  assert.deepEqual(mailsTo(s), [NEW], 'a notice that went out is not repeated to a later address');
+});
+
+test('a notice given up at the old address is sent to the new one, and putting failed ones back in line reaches no old address', async () => {
+  const s = await makeStore();
+  const a = await s.addSite('harbour-lane', joinery);
+  s.mailer.failNext(1, { temporary: false, message: 'recipient refused' });
+  const lost = lead();
+  await s.call(a.write, 'POST', '/v1/leads', lost);
+  assert.deepEqual(notices(s), [[OLD, 'failed']]);
+  await s.admin('PUT', '/sites/harbour-lane', { notify_to: [NEW] });
+  assert.deepEqual(notices(s), [[NEW, 'waiting']], 'nobody was told of it yet, so the new address is');
+  assert.equal((await s.admin('POST', '/retry-failed')).data.requeued, 0, 'nothing is left that could go to the old address');
+  await s.tick();
+  assert.deepEqual(mailsTo(s), [NEW]);
+  assert.equal((await s.call(a.manage, 'GET', `/v1/leads/${lost.id}`)).data.lead.announced_at, '2026-03-02T09:00:00.000Z');
+});
+
+test('with two addresses, the one that is replaced hands its waiting notice to its successor, and the one that stays is not written to twice', async () => {
+  const s = await makeStore();
+  const a = await s.addSite('harbour-lane', { ...joinery, notify_to: [OLD, 'second@harbourlane.example'] });
+  // Notices go out in the order of their addresses: the first is sent, the second finds the provider down.
+  const one = lead();
+  const realSend = s.mailer.send.bind(s.mailer);
+  s.mailer.send = async (m) => { if (m.to === 'second@harbourlane.example') throw Object.assign(new Error('down'), { temporary: true }); return realSend(m); };
+  await s.call(a.write, 'POST', '/v1/leads', one);
+  assert.deepEqual(notices(s), [[OLD, 'sent'], ['second@harbourlane.example', 'waiting']]);
+  await s.admin('PUT', '/sites/harbour-lane', { notify_to: [OLD, NEW] });
+  assert.deepEqual(notices(s), [[OLD, 'sent'], [NEW, 'waiting']]);
+  s.forward(120);
+  await s.tick();
+  assert.deepEqual(mailsTo(s), [OLD, NEW]);
+});
+
+test('a site that had no address gets one: the enquiries nobody was told of are sent there, and those already seen are not', async () => {
+  const s = await makeStore();
+  const a = await s.addSite('harbour-lane', { ...joinery, notify_to: [] });
+  const seen = lead();
+  const unseen = lead();
+  await s.call(a.write, 'POST', '/v1/leads', seen);
+  await s.call(a.write, 'POST', '/v1/leads', unseen);
+  assert.deepEqual(notices(s), []);
+  await s.call(a.manage, 'POST', '/v1/leads/seen', { ids: [seen.id] });
+  await s.admin('PUT', '/sites/harbour-lane', { notify_to: [NEW] });
+  assert.deepEqual(deliveries(s, "kind = 'notice'").map((d) => [d.lead_id, d.target, d.status]), [[unseen.id, NEW, 'waiting']]);
+  await s.tick();
+  assert.deepEqual(mailsTo(s), [NEW]);
+  // Saving the same addresses again, in another order or not, puts nothing in line.
+  await s.admin('PUT', '/sites/harbour-lane', { notify_to: [NEW] });
+  await s.admin('PUT', '/sites/harbour-lane', { name: 'Harbour Lane Joinery Ltd' });
+  await s.tick();
+  assert.deepEqual(mailsTo(s), [NEW]);
+  // And with every address taken away, nothing waits for an address that is gone.
+  s.mailer.failNext(1);
+  await s.call(a.write, 'POST', '/v1/leads', lead());
+  await s.admin('PUT', '/sites/harbour-lane', { notify_to: [] });
+  assert.deepEqual(notices(s), [[NEW, 'sent']]);
+  assert.deepEqual((await unannounced(s, a.manage)).leads.map((l) => l.why), ['no_address'], 'it is on the list, for the right reason');
+});
+
+test('the new address and the notices that follow it are saved together or not at all', async () => {
+  const s = await makeStore();
+  const a = await s.addSite('harbour-lane', joinery);
+  s.mailer.failNext(1);
+  await s.call(a.write, 'POST', '/v1/leads', lead());
+  // The second of the two statements that make the notices follow stumbles.
+  s.db.failNext(/DELETE FROM deliveries WHERE site_id = \?1 AND kind = 'notice'/);
+  assert.equal((await s.admin('PUT', '/sites/harbour-lane', { notify_to: [NEW] })).status, 500);
+  assert.deepEqual((await s.admin('GET', '/sites/harbour-lane')).data.site.notify_to, [OLD], 'the address did not change either');
+  assert.deepEqual(notices(s), [[OLD, 'waiting']]);
+  assert.equal((await s.admin('PUT', '/sites/harbour-lane', { notify_to: [NEW] })).status, 200);
+  assert.deepEqual(notices(s), [[NEW, 'waiting']]);
+});
+
+test('a notice that slipped past the change is stopped at the moment of sending, and waits for the address of now', async () => {
+  const s = await makeStore();
+  const a = await s.addSite('harbour-lane', joinery);
+  s.mailer.failNext(1);
+  await s.call(a.write, 'POST', '/v1/leads', lead());
+  // The address changes past the store's own door, as it would for a lead that arrives in
+  // the very moment of the change: its notice is in line for the old address.
+  s.db.peek('UPDATE sites SET notify_to = ?1', JSON.stringify([NEW]));
+  assert.deepEqual(notices(s), [[OLD, 'waiting']]);
+  s.forward(120);
+  const before = s.db.counts.queries;
+  await s.tick();
+  assert.deepEqual(mailsTo(s), [], 'nothing went to the old address');
+  assert.deepEqual(notices(s), [[NEW, 'waiting']]);
+  assert.ok(s.db.counts.queries - before <= 8, 'and moving it cost one question, like a send');
+  await s.tick();
+  assert.deepEqual(mailsTo(s), [NEW]);
+});

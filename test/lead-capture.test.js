@@ -377,6 +377,28 @@ test('lead capture, end to end in Cloudflare\'s local runtime', { skip, timeout:
     assert.equal(told[0].n, 0);
   });
 
+  await t.test('the client\'s address changes while a notice waits: the notice goes to the new address and none to the old', async () => {
+    mailDown = true;
+    const res = await postJson(A, { name: 'Pia Lindqvist', email: 'pia@visitor.example', message: 'Sent just before the office changed its address', page: '/contact/', [TRAP_FIELD]: '', elapsed_ms: 4000 }, from('203.0.113.50'));
+    assert.equal(res.status, 200);
+    await until(async () => (await rows("SELECT * FROM deliveries WHERE status = 'waiting' AND target = 'office@larkfield.example'"))[0], 'the notice to be set aside');
+    mailDown = false;
+    const changed = await admin('PUT', '/sites/larkfield', { notify_to: ['frontdesk@larkfield.example'] });
+    assert.equal(changed.status, 200, changed.text);
+    // In one step with the change, on the runtime's own D1: the waiting notice is in line for the
+    // new address, and the one that was given up earlier, for a lead since marked as seen, is gone.
+    const open = await rows("SELECT target, status FROM deliveries WHERE site_id = 'larkfield' AND kind = 'notice' AND status <> 'sent'");
+    assert.deepEqual(open, [{ target: 'frontdesk@larkfield.example', status: 'waiting' }]);
+    await (await mf.getWorker('lead-store')).scheduled({ cron: '*/5 * * * *' });
+    const late = await until(() => mails.find((m) => m.text.includes('Pia Lindqvist')), 'the notice at the new address');
+    assert.equal(late.to, 'frontdesk@larkfield.example');
+    assert.ok(!mails.some((m) => m.to === 'office@larkfield.example' && m.text.includes('Pia Lindqvist')));
+    // Nothing that was already sent to the old address is sent again to the new one.
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(mails.filter((m) => m.to === 'frontdesk@larkfield.example').length, 1);
+    await until(async () => (await rows("SELECT count(*) AS n FROM deliveries WHERE site_id = 'larkfield' AND status NOT IN ('sent', 'skipped')"))[0].n === 0, 'every delivery of the site to be settled');
+  });
+
   await t.test('the client exports and deletes through the runtime, and old leads expire on the timer', async () => {
     const csv = await store(manage.a, 'GET', '/v1/leads/export');
     assert.equal(csv.status, 200);

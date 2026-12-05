@@ -192,6 +192,42 @@ export class SiteLeads {
     return this.db.prepare('UPDATE leads SET announced_at = ?3 WHERE site_id = ?1 AND id = ?2 AND announced_at IS NULL').bind(this.site, id, at);
   }
 
+  // The site's addresses for notices have changed. These two statements make the notices
+  // follow, for the caller to run in one step with the change of the site's settings, so
+  // that a new address is never saved while a notice still waits for the old one:
+  //   - every lead nobody has been told of, and every lead with a notice still waiting for an
+  //     address that is no longer the site's, gets a waiting notice to each address of now
+  //     (one it already has, sent or not, stays as it is);
+  //   - a notice that waits for an address that is no longer the site's, or was given up
+  //     there, goes. One that went out stays, as the record that it did.
+  noticesFollow(addresses, at) {
+    const now = JSON.stringify(addresses);
+    return [
+      this.db.prepare(`INSERT INTO deliveries (site_id, lead_id, kind, target, status, next_try_at)
+        SELECT ?1, l.id, 'notice', a.value, 'waiting', ?3 FROM leads AS l, json_each(?2) AS a
+        WHERE l.site_id = ?1 AND (l.announced_at IS NULL OR EXISTS (SELECT 1 FROM deliveries AS d
+          WHERE d.site_id = l.site_id AND d.lead_id = l.id AND d.kind = 'notice' AND d.status = 'waiting' AND d.target NOT IN (SELECT value FROM json_each(?2))))
+        ON CONFLICT (site_id, lead_id, kind, target) DO NOTHING`)
+        .bind(this.site, now, at),
+      this.db.prepare(`DELETE FROM deliveries WHERE site_id = ?1 AND kind = 'notice' AND status IN ('waiting', 'failed') AND target NOT IN (SELECT value FROM json_each(?2))`)
+        .bind(this.site, now),
+    ];
+  }
+
+  // One notice was about to go to an address that is no longer the site's: a row that the
+  // change above could not see (it was being sent just then, or its lead arrived in the
+  // same moment). It is not sent. It goes, and the lead waits for the addresses of now.
+  noticeMoved(id, oldAddress, addresses, at) {
+    return [
+      this.db.prepare(`INSERT INTO deliveries (site_id, lead_id, kind, target, status, next_try_at)
+        SELECT ?1, l.id, 'notice', a.value, 'waiting', ?4 FROM leads AS l, json_each(?3) AS a WHERE l.site_id = ?1 AND l.id = ?2
+        ON CONFLICT (site_id, lead_id, kind, target) DO NOTHING`)
+        .bind(this.site, id, JSON.stringify(addresses), at),
+      this.db.prepare(`DELETE FROM deliveries WHERE site_id = ?1 AND lead_id = ?2 AND kind = 'notice' AND target = ?3`)
+        .bind(this.site, id, oldAddress),
+    ];
+  }
+
   async remove(id) {
     const [, gone] = await this.db.batch([
       this.db.prepare('DELETE FROM deliveries WHERE site_id = ?1 AND lead_id = ?2').bind(this.site, id),

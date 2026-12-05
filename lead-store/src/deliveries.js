@@ -64,7 +64,7 @@ export async function deliver(env, { mailer, crm, clock, log, only = null, limit
   const db = env.DB;
   const at = now(clock);
   const { from, why } = mailNotReady(env, mailer);
-  const done = { sent: 0, waiting: 0, failed: 0, dropped: 0 };
+  const done = { sent: 0, waiting: 0, failed: 0, dropped: 0, moved: 0 };
 
   if (!only) {
     // Sends that a cut-off run left claimed. One that was cut off at its last try is given up.
@@ -114,6 +114,14 @@ export async function deliver(env, { mailer, crm, clock, log, only = null, limit
       // Deleted in the meantime: there is nothing left to send, and nothing is sent.
       await settle(db.prepare(`DELETE FROM deliveries WHERE ${ONE}`).bind(...one), log, `delivery not cleared: ${tag}`);
       done.dropped += 1;
+      continue;
+    }
+    if (d.kind === 'notice' && !site.notify_to.includes(d.target)) {
+      // The site's addresses changed after this notice was put in line, and the change did
+      // not catch it. The address is read here, at the moment of sending, and a notice never
+      // goes to one that is no longer the site's: it is put in line for the addresses of now.
+      await settle(together(db, new SiteLeads(db, d.site_id).noticeMoved(d.lead_id, d.target, site.notify_to, at)), log, `notice not moved to the site's addresses of now: ${tag}`);
+      done.moved += 1;
       continue;
     }
 

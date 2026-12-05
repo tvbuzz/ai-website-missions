@@ -137,7 +137,7 @@ All under `/v1`, all with `Authorization: Bearer <token>`, all JSON.
 | manage | `GET /v1/leads/export?format=csv\|json` | every lead of the site, written out page by page |
 | manage | `GET /v1/leads/{id}`, `DELETE /v1/leads/{id}` | one lead |
 | manage | `POST /v1/leads/erase` `{ "email": "…" }` | deletes every lead of that address |
-| admin | `PUT`, `GET`, `DELETE /v1/admin/sites/{id}` | a site's settings: `name`, `origin`, `notify_to` (up to five addresses), `offers` (a title and, where the offer has one, a `download_url`), `retention_days`, `limits`, `crm` |
+| admin | `PUT`, `GET`, `DELETE /v1/admin/sites/{id}` | a site's settings: `name`, `origin`, `notify_to` (up to five addresses; notices that still wait follow a change, see "Email"), `offers` (a title and, where the offer has one, a `download_url`), `retention_days`, `limits`, `crm` |
 | admin | `GET`, `POST /v1/admin/sites/{id}/tokens`, `DELETE …/tokens/{id}` | list, make (`{ "scope": "write" \| "manage" }`, shown once) and withdraw tokens |
 | admin | `…/sites/{id}/leads…` | the same as the manage addresses, for our tooling |
 | admin | `GET /v1/admin/health`, `POST /v1/admin/maintain`, `GET /v1/admin/sites` | counts and what is waiting; run the timer's work now |
@@ -178,6 +178,10 @@ Sending goes through one interface, `mailer.send(message)` in `src/mail.js`, and
 - The timer sends at most forty things a run. That keeps one run under what the free plan allows it: fifty calls out, and fifty questions to the database (a batch counts as one; a run asks seven, and one more for each thing it sends).
 - The notice's reply-to is the address the visitor typed. A client's automatic reply (an out-of-office note) will go to that address.
 - The notice names an offer in our words ("Asked for:") only if the site has it, by the site's own title. The page, the campaign tags and any other offer key came from the visitor's browser and stand on lines marked ">", like the message.
+- **A notice goes to the addresses the site has at the moment it is sent.** When a site's `notify_to` changes, the notices that have not gone out follow, in one step with the change: every lead nobody has been told of, and every lead with a notice still waiting for an address that is no longer the site's, is put in line for each address of now; what waited for a replaced address, or was given up there, is taken out. So after the change nothing can go to the old address, `retry-failed` included. A notice that slipped past the change (it was being sent in that moment, or its lead came in at the same instant) is stopped when its turn comes, and waits for the addresses of now. What follows from this:
+  - a notice that already went out is not sent again to the new address. The mail stays in the old mailbox, which the store cannot reach;
+  - a site that gets its first address, or a new one after its notices failed, is sent every enquiry of its own that nobody was told of, however old, forty a run. Leads that were marked as seen are left out;
+  - a mail that was already handed to the provider when the address changed still goes where it was addressed.
 - The notice goes to the client's addresses with the visitor's address as reply-to. The download mail goes to the visitor, for an offer whose settings hold a `download_url`, and holds nothing that the sender typed.
 - `MAIL_FROM` is the address mail is sent from. Each provider wants that address's domain verified with DNS records first.
 
@@ -189,7 +193,7 @@ A lead can be kept while nobody is told of it: the site has no address for notic
 - **The client's side** (manage token): `GET /v1/site` carries the count, `GET /v1/leads/unannounced` the leads themselves with the reason for each, and `POST /v1/leads/seen` takes the named leads off the list once someone has read them. A site's control should show the count whenever the client opens their site.
 - **Our side** (admin token): `GET /v1/admin/unannounced` names the sites with their counts, `GET /v1/admin/health` has the total, and the timer writes one log line at each run while the total is not zero ("3 enquiries have reached nobody yet: …"). A lead that comes in for a site with no address is logged at once. None of these holds a name, an address or a message.
 - **It is a list to look at, not a message that arrives.** Until a provider is chosen, somebody or something has to look: the client through their site's control, and we by a daily read of the overview or an alert on the log line. With no provider, every lead is on the list an hour after it came in.
-- A lead leaves the list when its notice goes out after all (`retry-failed`, a mended address, a provider that is back), when it is marked as seen, or when it is deleted.
+- A lead leaves the list when its notice goes out after all (`retry-failed`, a new address for the site, a provider that is back), when it is marked as seen, or when it is deleted.
 
 ## CRM
 
@@ -200,7 +204,7 @@ A lead can be kept while nobody is told of it: the site has no address for notic
 Needs Node 22.13 or newer (for `node:sqlite`).
 
 ```
-cd lead-store && npm test         # 73 tests in Node, against test/d1-standin.js
+cd lead-store && npm test         # 80 tests in Node, against test/d1-standin.js
 ```
 
 From the repository's root, `npm test` runs these too, and with them `test/lead-capture.test.js`: a built sample site, a second site and the store in Cloudflare's local runtime with a local D1 database, plus one pass in a real browser. The runtime is not a dependency. Install it for a run:
