@@ -22,6 +22,6 @@ export default {
     },
     areaServed: site.areaServed,
     sameAs: site.sameAs,
-    contactPoint: site.urls.contact && { '@type': 'ContactPoint', contactType: 'sales', url: site.urls.contact, email: site.email, telephone: site.telephone },
+    contactPoint: site.urls.contact && { '@type': 'ContactPoint', contactType: site.contactType, url: site.urls.contact, email: site.email, telephone: site.telephone },
   }),
 };

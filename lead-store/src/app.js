@@ -17,10 +17,10 @@
 //
 // The store is called by servers only. It answers no browser: there are no cross-origin
 // headers, and every route wants a token.
-import { json, refuse, ownHeaders, now, sha256hex, sameText, randomToken, readJson, isEmail, safeReason, iso } from './util.js';
+import { json, refuse, ownHeaders, now, sha256hex, sameText, randomToken, readJson, isEmail, tidyEmail, safeReason, iso } from './util.js';
 import { checkLead, checkSite, SITE_ID, LEAD_ID, DEFAULT_LIMITS } from './validate.js';
 import { SiteLeads } from './site-leads.js';
-import { deliver, maintain, retryFailed, mailNotReady, siteFromRow, unannouncedBySite } from './deliveries.js';
+import { deliver, maintain, retryFailed, mailNotReady, siteFromRow, unannouncedBySite, OLDEST } from './deliveries.js';
 import { crmRegistry } from './crm.js';
 
 const MAX_BODY = 32 * 1024;
@@ -171,11 +171,12 @@ export function createLeadStore({ mailer = null, crm = [], clock = Date.now, log
       if (!ids || !ids.length || ids.length > 500 || ids.some((id) => !LEAD_ID.test(id))) return refuse(422, 'invalid', 'Name the leads that were read: { "ids": ["..."] }, at most 500.');
       const { marked, withdrawn } = await leads.markSeen(ids, now(clock));
       // "notices_withdrawn": the mails that still waited for these leads and will not go now.
+      // One that was being sent in this very moment is not counted: it may still go.
       return json(200, { ok: true, marked, notices_withdrawn: withdrawn });
     }
     if (rest === '/erase' && method === 'POST') {
       const body = await readJson(request, MAX_BODY);
-      const email = String(body.value?.email ?? '').trim().toLowerCase();
+      const email = tidyEmail(body.value?.email);
       if (!isEmail(email)) return refuse(422, 'invalid', 'Name the address whose leads are to be deleted: { "email": "..." }.');
       return json(200, { ok: true, deleted: await leads.erase(email) });
     }
@@ -199,7 +200,10 @@ export function createLeadStore({ mailer = null, crm = [], clock = Date.now, log
     const at = now(clock);
     if (path === '/health' && method === 'GET') {
       const counts = await db.prepare('SELECT status, count(*) AS n FROM deliveries GROUP BY status').all();
-      const oldest = await db.prepare("SELECT min(next_try_at) AS t FROM deliveries WHERE status = 'waiting'").first('t');
+      // The line is kept for each site as two, the ordinary rows and the long notices
+      // (deliveries.js): the head of each is one look into the index, two for each site,
+      // where a question over all rows would read every waiting row.
+      const oldest = await db.prepare(OLDEST).first('t');
       return json(200, {
         ok: true,
         sites: await db.prepare('SELECT count(*) AS n FROM sites').first('n'),

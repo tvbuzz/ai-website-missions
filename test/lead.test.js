@@ -98,6 +98,54 @@ test('only the site itself may post', async () => {
   assert.equal(s.calls.length, 0);
 });
 
+// One address for each kind of letter that shows as nothing, by its number in Unicode: blanks,
+// the braille blank and the fillers, zero-width and turning marks, the soft hyphen, selectors
+// and tags, control characters, half a pair, and a letter of private use.
+const SHOWS_AS_NOTHING = [0x20, 0x09, 0x0a, 0xa0, 0x2003, 0x3000, 0x2800, 0x3164, 0x115f, 0x1160, 0xffa0, 0x200b, 0x200c, 0x200d, 0x2060, 0xfeff, 0xad, 0x34f, 0x180e,
+  0x200e, 0x200f, 0x61c, 0x202a, 0x202e, 0x2066, 0x2069, 0xfe0f, 0xe0061, 0xe0100, 0x1d173, 0x00, 0x1b, 0x7f, 0x85, 0x2028, 0xd83d, 0xe000];
+const withUnseen = SHOWS_AS_NOTHING.map((code) => [`U+${code.toString(16).toUpperCase().padStart(4, '0')}`, `mira${String.fromCodePoint(code)}okafor@visitor.example`]);
+// Ordinary addresses, also in other scripts, with a mark above a letter and with a face.
+const ORDINARY = ['mira.okafor@visitor.example', "o'brien@visitor.example", 'first+tag@visitor.example', 'josé@visitor.example', 'jose\u0301@visitor.example',
+  'мира@visitor.example', '美良@visitor.example', 'مريم@visitor.example', 'मीरा@visitor.example', 'ミラ@visitor.example', 'μίρα@visitor.example', 'mira\u{1f600}@visitor.example'];
+
+test('an address with a blank, a letter that shows as nothing or an unseen mark is refused; nothing is delivered', async () => {
+  const s = store();
+  for (const [code, address] of withUnseen) {
+    assert.equal(validateLead({ name: 'Ada', email: address }).fields.email, 'That email address does not look right.', code);
+    // As JSON from the form's script, and as a plain form post. (Half a pair cannot come by
+    // a plain post: a browser sends the sign for "no such letter" in its place, which shows.)
+    const posts = code === 'U+D83D' ? [json({ ...good, email: address })] : [json({ ...good, email: address }), form({ ...good, email: address })];
+    for (const request of posts) {
+      const res = await handleLead(request, env, { fetch: s.fetch });
+      assert.equal(res.status, 422, code);
+    }
+  }
+  // The answer is the usual one for a field that does not look right, and names the field.
+  const res = await handleLead(json({ ...good, email: 'ada\u2800reader@visitor.example' }), env, { fetch: s.fetch });
+  assert.deepEqual((await res.json()).fields, { email: 'That email address does not look right.' });
+  // The smallest cases of the report.
+  const blank = '\u2800';
+  for (const address of [`a${blank.repeat(30)}asked${blank}for${blank}a${blank}refit@x.example`, 'a\u200bb@x.example', 'a\u200fb@x.example']) {
+    assert.ok(validateLead({ name: 'Ada', email: address }).fields.email, JSON.stringify(address));
+  }
+  // It is refused, not mended: a control character is taken out of a name, never out of an address.
+  assert.ok(validateLead({ name: 'Ada', email: 'a\u0000da@visitor.example' }).fields.email);
+  assert.ok(validateLead({ name: 'Ada', email: 'a\u202eda@visitor.example' }).fields.email);
+  assert.equal(s.calls.length, 0, 'the store was never called');
+
+  // Ordinary addresses pass as before, also with letters of other scripts, and go on as typed.
+  for (const address of ORDINARY) {
+    const checked = validateLead({ name: 'Ada', email: address });
+    assert.equal(checked.fields.email, undefined, address);
+    assert.equal(checked.lead.email, address);
+    const ok = await handleLead(json({ ...good, email: address }), env, { fetch: s.fetch });
+    assert.equal(ok.status, 200, address);
+  }
+  assert.deepEqual(s.calls.map((c) => c.body.email), ORDINARY);
+  // Blanks around an address are no part of it; in small letters, as before.
+  assert.equal(validateLead({ name: 'Ada', email: ' Ada@Visitor.example\r\n' }).lead.email, 'ada@visitor.example');
+});
+
 test('validation: each bad field is named; nothing is delivered', async () => {
   const s = store();
   const res = await handleLead(json({ ...good, name: '', email: 'not-an-address' }), env, { fetch: s.fetch });
@@ -474,6 +522,7 @@ test('an older cookie is taken away with every kind of answer the function build
     'forgetting asked from a stranger\'s site': [at({ method: 'DELETE', headers: { cookie, origin: 'https://elsewhere.example' } }), 403],
     'a body of a kind it does not read': [at(post('hello', { 'content-type': 'text/plain' })), 415],
     'a body that is not JSON': [at(post('{')), 400],
+    'a body that is JSON and no form': [at(post('[]')), 400],
     'the trap filled in': [at(post(JSON.stringify({ ...good, [TRAP_FIELD]: 'http://spam.example' }))), 200],
     'a form filled in too fast': [at(post(JSON.stringify({ ...good, elapsed_ms: 100 }))), 422],
     'a form with a field at fault': [at(post(JSON.stringify({ ...good, email: 'nobody' }))), 422],
@@ -493,6 +542,13 @@ test('an older cookie is taken away with every kind of answer the function build
   // With no store to pass a form on to, and through the site's own script.
   const noStore = await handleLead(at(post(JSON.stringify(good))), {});
   assert.deepEqual([noStore.status, noStore.headers.get('set-cookie')], [503, cleared]);
+  // With the store bound and this site's token for it not set: the store is not asked.
+  const bound = { fetch: async () => { throw new Error('the store was asked'); } };
+  const noToken = await handleLead(at(post(JSON.stringify(good))), { LEAD_STORE: bound });
+  assert.deepEqual([noToken.status, (await noToken.json()).error, noToken.headers.get('set-cookie')], [503, 'not_configured', cleared]);
+  // Too many forms in a short while, said by the host's own fence before the form is read.
+  const fenced = await handleLead(at(post(JSON.stringify(good), { 'cf-connecting-ip': '203.0.113.9' })), { ...plainEnv, LEAD_LIMITER: { limit: async () => ({ success: false }) } }, { fetch: s.fetch });
+  assert.deepEqual([fenced.status, (await fenced.json()).error, fenced.headers.get('set-cookie')], [429, 'rate_limited', cleared]);
   const throughScript = await worker.fetch(new Request(`${ORIGIN}/api/lead`, { headers: { cookie } }), plainEnv);
   assert.equal(throughScript.headers.get('set-cookie'), cleared);
   // On another host than the pages the function never set this cookie. It takes one away all the same.
@@ -703,18 +759,38 @@ test('a browser that asks not to be tracked is not recognised, and a cookie from
   assert.equal(third.headers.get('set-cookie'), null);
 });
 
-test('a plain form takes its campaign tags from the page it was sent from, if that page is the site\'s own', async () => {
+test('a plain form takes its campaign tags from the page it was sent from, if that page is the site\'s own, and only on a site that asked for it', async () => {
   const s = store();
   const plain = { name: 'Ada Reader', email: 'ada@example.org', page: '/contact/' };
-  await handleLead(form(plain, { referer: `${ORIGIN}/contact/?utm_source=newsletter&utm_campaign=spring&other=x&utm_medium=${'m'.repeat(300)}` }), env, { fetch: s.fetch });
-  assert.deepEqual(s.calls[0].body.campaign, { utm_source: 'newsletter', utm_medium: 'm'.repeat(100), utm_campaign: 'spring' });
-  // Another site's address, or none, gives none; and tags the form itself carries win.
-  await handleLead(form(plain, { referer: 'https://elsewhere.example/?utm_source=theirs' }), env, { fetch: s.fetch });
-  await handleLead(form(plain, { referer: 'not an address' }), env, { fetch: s.fetch });
-  await handleLead(form(plain), env, { fetch: s.fetch });
-  for (const c of s.calls.slice(1)) assert.deepEqual(c.body.campaign, {});
-  await handleLead(json({ ...good, campaign: { utm_source: 'own' } }, { referer: `${ORIGIN}/?utm_source=page&utm_campaign=page` }), env, { fetch: s.fetch });
+  const tagged = `${ORIGIN}/contact/?utm_source=newsletter&utm_campaign=spring&other=x&utm_medium=${'m'.repeat(300)}`;
+  // A site as it comes: the function cannot know whether the visitor accepted anything, so it
+  // leaves the address unread, for a plain form and for the page's script alike.
+  await handleLead(form(plain, { referer: tagged }), env, { fetch: s.fetch });
+  await handleLead(json(good, { referer: tagged }), env, { fetch: s.fetch });
+  await handleLead(json({ ...good, campaign: {} }, { referer: tagged }), env, { fetch: s.fetch });
+  // Only the word "on" switches it on.
+  for (const word of ['', 'off', 'yes', 'true', '1', 'after_yes']) await handleLead(form(plain, { referer: tagged }), { ...env, CAMPAIGN_FROM_ADDRESS: word }, { fetch: s.fetch });
+  for (const c of s.calls) assert.deepEqual(c.body.campaign, {});
+  assert.equal(s.calls.length, 9);
+  // What the page's own script sends is taken on every site: it sends none before a yes.
+  await handleLead(json({ ...good, campaign: { utm_source: 'own' } }, { referer: tagged }), env, { fetch: s.fetch });
   assert.deepEqual(s.calls.at(-1).body.campaign, { utm_source: 'own' });
+
+  // A site whose settings say that it serves only places with no consent rule.
+  const asked = { ...env, CAMPAIGN_FROM_ADDRESS: 'on' };
+  const t = store();
+  await handleLead(form(plain, { referer: tagged }), asked, { fetch: t.fetch });
+  assert.deepEqual(t.calls[0].body.campaign, { utm_source: 'newsletter', utm_medium: 'm'.repeat(100), utm_campaign: 'spring' });
+  await handleLead(form(plain, { referer: tagged }), { ...env, CAMPAIGN_FROM_ADDRESS: ' On ' }, { fetch: t.fetch });
+  assert.deepEqual(t.calls[1].body.campaign, t.calls[0].body.campaign);
+  // Another site's address, or none, gives none; and tags the form itself carries win.
+  await handleLead(form(plain, { referer: 'https://elsewhere.example/?utm_source=theirs' }), asked, { fetch: t.fetch });
+  await handleLead(form(plain, { referer: 'not an address' }), asked, { fetch: t.fetch });
+  await handleLead(form(plain), asked, { fetch: t.fetch });
+  assert.equal(t.calls.length, 5, 'each of the three was kept');
+  for (const c of t.calls.slice(2)) assert.deepEqual(c.body.campaign, {});
+  await handleLead(json({ ...good, campaign: { utm_source: 'own' } }, { referer: `${ORIGIN}/?utm_source=page&utm_campaign=page` }), asked, { fetch: t.fetch });
+  assert.deepEqual(t.calls.at(-1).body.campaign, { utm_source: 'own' });
 });
 
 test('when the whole site has reached its limit the visitor is not told that they sent too often', async () => {

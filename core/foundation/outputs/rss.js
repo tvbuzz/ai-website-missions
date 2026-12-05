@@ -1,5 +1,6 @@
 // RSS 2.0, newest first, with the full text of every item.
 import { esc, rfc822, absolutize } from '../util.js';
+import { MARK } from '../unconfirmed.js';
 
 const cdata = (s) => `<![CDATA[${String(s).replace(/]]>/g, ']]]]><![CDATA[>')}]]>`;
 
@@ -13,7 +14,7 @@ export function rss(site, articles) {
 <link>${esc(site.articles.url)}</link>
 <description>${esc(site.articles.description)}</description>
 <language>${esc(site.language)}</language>
-<copyright>${esc(`Copyright ${site.name}. Terms of reuse: ${site.urls.licence}`)}</copyright>
+<copyright>${esc(`Copyright ${site.name}. Terms of reuse: ${site.urls.licence}${site.termsWait ? MARK : ''}`)}</copyright>
 <lastBuildDate>${rfc822(newest)}</lastBuildDate>
 <atom:link href="${esc(site.urls.rss)}" rel="self" type="application/rss+xml"/>
 <atom:link href="${esc(site.urls.licence)}" rel="license"/>

@@ -8,6 +8,7 @@ import { createLeadStore } from '../src/app.js';
 import { memoryMailer, checkMessage } from '../src/mail.js';
 import { NOTICE_GRACE, SiteLeads, untold } from '../src/site-leads.js';
 import { noticeMessage } from '../src/notify.js';
+import { checkLead } from '../src/validate.js';
 import fs from 'node:fs';
 
 const src = (file) => fs.readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8');
@@ -229,9 +230,10 @@ test('campaign tags and offer names come from the visitor: the notice marks them
     assert.ok(theirs.some((l) => l.includes(chosen)), `${chosen} is shown`);
     assert.ok(!ours.some((l) => l.includes(chosen)), `${chosen} stands on no line of ours`);
   }
-  // A line break in a tag starts no line of its own; the long line is folded by us, each part marked.
-  assert.equal(theirs.filter((l) => /Campaign|refit/.test(l)).map((l) => l.slice(2)).join(' '), `Campaign:  utm_source=${tag}, utm_campaign=spring Asked for: A free refit`);
-  assert.equal(theirs.filter((l) => /Named as an offer|constructor/.test(l)).map((l) => l.slice(2)).join(' '), 'Named as an offer, and not one of this site\'s: free-prize-claim-now, constructor');
+  // A line break in a tag starts no line of its own; the long line is folded by us, each part
+  // marked, and each part after the first standing in under the label.
+  assert.equal(theirs.filter((l) => /Campaign|refit/.test(l)).map((l, i) => (i ? l.replace(/^> {12}(?! )/, '') : l.slice(2))).join(' '), `Campaign:  utm_source=${tag}, utm_campaign=spring Asked for: A free refit`);
+  assert.equal(theirs.filter((l) => /Named as an offer|constructor/.test(l)).map((l, i) => (i ? l.replace(/^> {12}(?! )/, '') : l.slice(2))).join(' '), 'Named as an offer, and not one of this site\'s: free-prize-claim-now, constructor');
   assert.ok(theirs.includes('> Page:      https://www.harbourlane.example/services/staircases/'));
   // The marked lines sit under a line that says whose they are, and the foot says it again.
   assert.equal(lines[lines.indexOf('> Page:      https://www.harbourlane.example/services/staircases/') - 1], 'Sent along by the visitor\'s browser:');
@@ -285,10 +287,13 @@ test('an offer the site drops later is no longer named in our words in a notice 
 
 // --- The privacy page's list of facts names everything that is kept of a visitor ------------
 
-// The two tables that hold anything of a visitor, column by column, each with the words by
-// which the read-me's list for a privacy page has to name it. A column that is added to one
-// of these tables and not to this list fails the test, and so does a line taken out of the
-// read-me: whoever writes a privacy page from that list is told of everything that is kept.
+// The tables that hold anything of a visitor or of what was done with an enquiry, column by
+// column, each with the words by which the read-me's list for a privacy page has to name it.
+// A column that is added to one of these tables and not to this list fails the test, and so
+// does a line taken out of the read-me: whoever writes a privacy page from that list is told
+// of everything that is kept. Every migration file is read, and a table that is in neither
+// list below fails the test too, so a new table cannot hold something of a visitor unseen.
+const NOTHING_OF_A_VISITOR = ['sites', 'tokens']; // the client's own settings, and digests of our tokens
 const STATED = {
   leads: {
     site_id: /the business whose site it is/,
@@ -312,6 +317,33 @@ const STATED = {
     sender: /a scrambled mark of the sender's network, kept for two days/,
     at: /a scrambled mark of the sender's network, kept for two days and then deleted\. It counts how many forms/,
   },
+  // What still has to go out for an enquiry, and what went: a row names the enquiry by our
+  // own number and holds nothing that the visitor typed. Every column but the two sizes below
+  // points at the list's own line for this record, "a record of each send", and most at the
+  // words in it that name that column, so a line taken out fails the test.
+  deliveries: {
+    site_id: /the business whose site it is/,
+    lead_id: /a record of each send made for the enquiry: [^\n]*It names the enquiry by our own number and holds nothing that the visitor typed/,
+    kind: /a record of each send made for the enquiry: each notice to the client, each download mail and each hand-over to the client's CRM/,
+    // the client's own address, an offer's key or a CRM's name: never the visitor's address
+    target: /a record of each send made for the enquiry: [^\n]*where it goes \(one of the client's own addresses, the offer whose download was asked for, or the CRM's name\)[^\n]*A download mail goes to the address typed into the form, which the record does not hold/,
+    status: /a record of each send made for the enquiry: [^\n]*where it stands \(waiting, being sent, sent, given up or set aside\)/,
+    attempts: /a record of each send made for the enquiry: [^\n]*how often it was tried/,
+    next_try_at: /a record of each send made for the enquiry: [^\n]*when it is next due/,
+    claimed_at: /a record of each send made for the enquiry: [^\n]*when a sending run took it up/,
+    done_at: /a record of each send made for the enquiry: [^\n]*when it went out or was given up/,
+    reference: /a record of each send made for the enquiry: [^\n]*the mail service's or the CRM's own number for what it sent/,
+    last_error: /a record of each send made for the enquiry: [^\n]*where it failed or was left out, our own words for why/,
+    // How many letters of the visitor's text a notice is built from: the lengths of the lead's
+    // message, name, address, page, campaign tags and offer keys, added up, and 0 on a row that
+    // builds no notice. No word that the visitor typed, but worked out from what they typed.
+    letters: /a count of the letters of its message, name, email address, page, campaign tags and offer keys, added up/,
+    // Whether that count is above 600. The database works it out from the count, and nothing
+    // writes it. The index deliveries_due_by_site orders the rows by it, and so holds a copy of
+    // this mark beside the row's status, site and next time, and nothing else. The list names
+    // that index too.
+    long: /From it the database works out a mark for a count above 600/,
+  },
 };
 
 test('the read-me\'s list for a privacy page names every column that is kept of a visitor', async () => {
@@ -322,11 +354,18 @@ test('the read-me\'s list for a privacy page names every column that is kept of 
   assert.ok(start > 0, 'the read-me has the list');
   const list = readme.slice(start, readme.indexOf('\n## ', start));
   assert.ok(list.length > 500 && list.length < 6000, 'the list alone, not the read-me after it');
-  const sql = await readFile(new URL('migrations/0001_init.sql', root), 'utf8');
+  const { readdir } = await import('node:fs/promises');
+  const files = (await readdir(new URL('migrations/', root))).filter((f) => f.endsWith('.sql')).sort();
+  assert.ok(files.includes('0001_init.sql'), 'the migration files were found');
+  const sql = (await Promise.all(files.map((f) => readFile(new URL(`migrations/${f}`, root), 'utf8')))).join('\n');
+  const tables = [...sql.matchAll(/^CREATE TABLE (?:IF NOT EXISTS )?(\w+)/gm)].map((m) => m[1]);
+  assert.deepEqual([...new Set(tables)].sort(), [...Object.keys(STATED), ...NOTHING_OF_A_VISITOR].sort(), 'every table of every migration file is in this test: with its columns, or named as holding nothing of a visitor');
+  // A column that a later migration adds to a table counts as that table's too.
+  const added = (table) => [...sql.matchAll(new RegExp(`^ALTER TABLE ${table} ADD (?:COLUMN )?(\\w+)`, 'gm'))].map((m) => m[1]);
   for (const [table, stated] of Object.entries(STATED)) {
     const body = sql.match(new RegExp(`CREATE TABLE IF NOT EXISTS ${table} \\(([\\s\\S]*?)\\n\\) STRICT`));
     assert.ok(body, `the table ${table} is in the migration`);
-    const columns = body[1].split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('--') && !/^(PRIMARY KEY|FOREIGN KEY|UNIQUE|CHECK)\b/.test(l)).map((l) => l.split(/\s+/)[0]);
+    const columns = body[1].split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('--') && !/^(PRIMARY KEY|FOREIGN KEY|UNIQUE|CHECK)\b/.test(l)).map((l) => l.split(/\s+/)[0]).concat(added(table));
     assert.ok(columns.length >= 3, `the columns of ${table} were read`);
     for (const column of columns) {
       assert.ok(column in stated, `${table}.${column} is kept, and this test does not say how the privacy list names it: add it to the read-me's list and to this one`);
@@ -345,6 +384,29 @@ test('the read-me\'s list for a privacy page names every column that is kept of 
   s.forward(120);
   await s.tick();
   assert.equal(s.db.peek('SELECT count(*) AS n FROM sends')[0].n, 0, 'gone after two days');
+});
+
+test('the record of sends is kept as long as the enquiry, as the privacy list says, and goes with it', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const readme = await readFile(new URL('../README.md', import.meta.url), 'utf8');
+  const start = readme.indexOf('### What a privacy page would have to state');
+  const list = readme.slice(start, readme.indexOf('\n## ', start));
+  assert.match(list, /a record of each send made for the enquiry: [^\n]*The record of sends is kept for as long as the enquiry and deleted with it: when the site's retention ends, when the enquiry is deleted or erased, or when the site leaves/);
+  assert.match(list, /How long: the site's retention \(a year unless changed\), then up to 30 further days in the database's history/);
+  const s = await makeStore();
+  const a = await s.addSite('harbour-lane', { ...joinery, retention_days: 30 });
+  await s.call(a.write, 'POST', '/v1/leads', lead({ offers: ['audit-checklist'] }));
+  await s.tick();
+  const sent = s.db.peek("SELECT kind, status, done_at, reference FROM deliveries ORDER BY kind");
+  assert.deepEqual(sent.map((d) => [d.kind, d.status]), [['download', 'sent'], ['notice', 'sent']], 'a download and a notice went out');
+  for (const d of sent) assert.ok(d.done_at > 0 && d.reference, 'each with when it went and the mail service\'s own number');
+  s.forward(30 * 86400 - 60);
+  await s.tick();
+  assert.equal(s.db.peek('SELECT count(*) AS n FROM deliveries')[0].n, 2, 'still there just short of the site\'s retention');
+  s.forward(120);
+  await s.tick();
+  assert.equal(s.db.peek('SELECT count(*) AS n FROM leads')[0].n, 0, 'the enquiry is gone');
+  assert.equal(s.db.peek('SELECT count(*) AS n FROM deliveries')[0].n, 0, 'and the record of its sends with it');
 });
 
 // --- After a client's address changes, a notice that still waits goes to the new one --------
@@ -528,20 +590,35 @@ test('a visitor\'s text stands on marked lines: blanks of every kind drawn toget
 });
 
 test('the longest notice a form can bring about still fits into one mail', () => {
+  // Every field at the longest the store takes, each checked by the store's own rule below:
+  // ten offers of the site's with titles of 150 letters, a name and five campaign tags of
+  // fifty two-letter words (each folds into the most lines), an address of 254 letters (one
+  // word: the store takes no blank in an address), and a page of 300 letters.
   const offers = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`offer-${i}`, { title: `${i}`.repeat(150) }]));
-  const base = {
-    id: '0'.repeat(36), name: 'n '.repeat(50), email: `${'e'.repeat(60)}@${'d'.repeat(60)}.example`, offers: Object.keys(offers), offers_unlisted: [],
-    page: `/${'p'.repeat(199)}`, campaign: Object.fromEntries(['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content'].map((k) => [k, 'c '.repeat(50)])),
-    returning_visitor: true, received_at: '2026-03-02T09:00:00.000Z', expires_at: '2027-03-02T09:00:00.000Z',
-  };
   const site = { id: 'harbour-lane', name: 'N'.repeat(100), origin: `https://${'h'.repeat(60)}.example`, offers };
+  const tags = Object.fromEntries(['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content'].map((k) => [k, `${'c '.repeat(49)}cc`]));
+  const email = `${'e.'.repeat(31)}ee@${'d'.repeat(63)}.${'d'.repeat(63)}.${'d'.repeat(53)}.example`;
+  const fields = { id: '0b61bd43-bfc5-4a5c-a22d-3ce6f75d1004', name: `${'n '.repeat(49)}nn`, email, page: `/${'p'.repeat(299)}`, campaign: tags, site: 'www.harbourlane.example' };
+  const dates = { returning_visitor: true, received_at: '2026-03-02T09:00:00.000Z', expires_at: '2027-03-02T09:00:00.000Z' };
+  // The offers a lead names: ten of the site's, shown by their long titles; or ten that are
+  // not the site's, shown as the sender's own keys of 60 letters, marked and folded.
+  const named = [Object.keys(offers), Array.from({ length: 10 }, (_, i) => `${i}`.repeat(60))];
   // Five thousand characters as the form allows them: nothing but line breaks, each of which
-  // costs a mark; and nothing but two-letter words, which fold into the most lines.
-  for (const message of [`a${'\n'.repeat(4998)}b`, 'm '.repeat(2500), `${'w'.repeat(71)} `.repeat(69)]) {
-    const mail = noticeMessage({ site, lead: { ...base, message }, to: OLD, from: 'notices@mail.agency.example' });
+  // costs a mark, alone or with a letter or a blank between; and nothing but two-letter
+  // words, which fold into the most lines.
+  const messages = [`a${'\n'.repeat(4998)}b`, `${'a\n'.repeat(2499)}ab`, `a${'\u2800\n'.repeat(2499)}b`, `${'m '.repeat(2499)}mm`, `${'w'.repeat(71)} `.repeat(69)];
+  let longest = 0;
+  for (const offered of named) for (const message of messages) {
+    const checked = checkLead({ ...fields, offers: offered, message });
+    assert.ok(checked.ok, JSON.stringify(checked.errors));
+    assert.deepEqual([checked.lead.name.length, checked.lead.email.length, checked.lead.page.length, Object.values(checked.lead.campaign).join('').length], [100, 254, 300, 500], 'nothing was cut: each is as long as the store takes it');
+    const mail = noticeMessage({ site, lead: { ...checked.lead, ...dates, offers_unlisted: [] }, to: OLD, from: 'notices@mail.agency.example' });
     assert.doesNotThrow(() => checkMessage(mail));
     assert.ok(mail.text.length < 20000, `${mail.text.length} characters`);
+    longest = Math.max(longest, mail.text.length);
   }
+  // And the fields were long enough to matter: the longest notice is most of what a mail may hold.
+  assert.ok(longest > 17000, `${longest} characters`);
 });
 
 test('the notice itself takes only the site\'s own offers as offers, whatever the lead holds', () => {
@@ -653,7 +730,8 @@ test('a lead marked as seen while its notice is being sent is not mailed later, 
     };
     assert.equal((await s.call(a.write, 'POST', '/v1/leads', one)).status, 201);
     s.mailer.send = send;
-    assert.deepEqual(answer, { ok: true, marked: 1, notices_withdrawn: 1 });
+    // The answer does not call that mail withdrawn: it may still go.
+    assert.deepEqual(answer, { ok: true, marked: 1, notices_withdrawn: 0 });
     // If the mail went, its row says so. If it did not, the row stays aside, with the reason.
     assert.deepEqual(notices(s), [[OLD, goes ? 'sent' : 'skipped']]);
     if (!goes) assert.match(deliveries(s)[0].last_error, /marked as seen/);
@@ -731,7 +809,7 @@ test('a notice stopped on its way to an old address counts as moved only when th
   // The database stumbles twice as the move is written: nothing moved, the run says so and
   // logs it, and nothing went to the old address. A later run finds the row cut off and moves it.
   const t = await waiting();
-  t.db.failNext(/SELECT \?1, l\.id, 'notice', a\.value, 'waiting', \?4 FROM leads AS l/, 2);
+  t.db.failNext(/SELECT \?1, l\.id, 'notice', a\.value, 'waiting', \?4, .* FROM leads AS l, json_each\(\?3\)/, 2);
   assert.equal((await t.admin('POST', '/maintain')).data.delivered.moved, 0);
   assert.ok(t.logs.some((l) => /notice not moved to the site's addresses of now/.test(l)));
   assert.deepEqual([notices(t), mailsTo(t)], [[[OLD, 'sending']], []]);

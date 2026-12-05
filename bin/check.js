@@ -22,6 +22,7 @@ import { HEAD_PARTS, headMissing } from '../core/foundation/head-rules.js';
 import { findLeaks } from '../core/foundation/leaks.js';
 import { TRAP_FIELD } from '../core/foundation/forms/names.js';
 import { S } from '../core/foundation/strings.js';
+import { readAgain, sayFinds } from '../core/foundation/unconfirmed.js';
 
 const require = createRequire(import.meta.url);
 const USAGE = 'Usage: node bin/check.js <site folder> [--direction <id>] [--out <folder>] [--draft] [--lighthouse] [--reference <url of a live page to load once and score beside it>]';
@@ -212,6 +213,16 @@ try {
   }, allSaid);
   ok('Feeds, sitemap and AI-crawler file hold no word that only a program writes ("[object Object]", "undefined", "null", "NaN")', fileLeaks.length === 0, fileLeaks.slice(0, 3).join('; '));
 
+  // What nobody has confirmed, read again in what the server hands out: the build stops on it,
+  // and a file changed after the build would not have been seen by the build.
+  const served = {};
+  for (const p of manifest.pages) served[p.file] = (await get(p.kind === 'notfound' ? '/no-such-page/' : p.path)).text;
+  for (const name of ['feed.xml', 'feed.json', 'llms.txt']) served[name] = (await get(`/${name}`)).text;
+  // What a draft could not mark is in the build's notes already, and is a person's to read.
+  const known = new Set((manifest.unconfirmed.not_marked || []).map((f) => `${f.file}\n${f.fact}`));
+  const unconfirmed = readAgain(served, build.waiting).filter((f) => !known.has(`${f.file}\n${f.fact.id}`));
+  ok(draft ? 'Draft: every unconfirmed fact a served page or file states carries its mark' : 'No served page or file states a fact that is not confirmed', unconfirmed.length === 0, unconfirmed.length ? sayFinds(unconfirmed, { limit: 3 }).join('; ') : `${Object.keys(served).length} pages and files read for ${build.waiting.length} waiting fact${build.waiting.length === 1 ? '' : 's'}`);
+
   const robotsTxt = (await get('/robots.txt')).text;
   if (draft) {
     // A draft is for the client's eyes: every page says so, and no search engine is let in.
@@ -248,36 +259,190 @@ try {
   // 6. The lead form, through the built Worker file and a stand-in lead store on this machine.
   const formPage = manifest.pages.find((p) => p.kind === 'contact' && p.forms) || manifest.pages.find((p) => p.forms);
   ok('Lead form: at least one page carries it', Boolean(formPage), formPage ? `${manifest.pages.filter((p) => p.forms).length} pages have a form` : 'no page of this site has a lead form');
-  if (formPage) {
-    const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 }, timezoneId: 'Europe/London' });
-    const fp = await ctx.newPage();
-    await fp.goto(`${server.url}${formPage.path}?utm_source=check&utm_campaign=local`);
-    const form = fp.locator('form[data-lead-form]').first();
-    await form.locator('input[name="name"]').fill('Check Runner');
-    await form.locator('input[name="email"]').fill('check.runner@example.org');
-    if (await form.locator('textarea[name="message"]').count()) await form.locator('textarea[name="message"]').fill('A test message from the check command.');
-    await fp.waitForTimeout(1600);
-    await form.locator('button[type="submit"]').click();
-    const status = form.locator('[data-form-status]');
-    await status.waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});
-    const shown = (await status.textContent().catch(() => '')) || '';
-    const lead = server.leads.at(-1);
-    ok('Lead form: a visitor sends it and sees the thank-you; the lead arrives with page, offers and campaign tags',
-      server.leads.length === 1 && lead?.email === 'check.runner@example.org' && lead.page === formPage.path && lead.campaign?.utm_source === 'check' && Array.isArray(lead.offers) && shown.length > 10 && findLeaks(shown).length === 0,
-      `on ${formPage.path}; status line: "${shown.slice(0, 60)}"`);
-    await ctx.close();
+  // A full form address is a real host's, not this machine's. The browser would send the test
+  // form there, so it is not sent: on the site's own host the plain posts below still go to
+  // this check's server, at the address's path; on another host nothing of the form is tried.
+  const formUrl = site.forms.action.startsWith('/') ? null : new URL(site.forms.action);
+  const formAway = Boolean(formUrl) && formUrl.origin !== site.origin;
+  if (formPage && formUrl) ok(`Lead form: ${formAway ? 'not tried, since it is sent to another host' : 'the send from a browser is not tried, since the form\'s address is a full one'}; this check asks no host but its own server`, true, site.forms.action);
+  // What the site does with campaign tags is a setting of the site, read here from its
+  // settings file and not from the build, so that a build that got it wrong is named:
+  // "unasked" where the settings say that it serves only places with no consent rule,
+  // "after_yes" on a site with a consent gate, and "none" otherwise.
+  const own = JSON.parse(fs.readFileSync(path.join(siteDir, 'site.json'), 'utf8'));
+  const way = own.serves?.only_places_without_consent_rule === true ? 'unasked' : (own.analytics?.tags || []).length ? 'after_yes' : 'none';
+  // This row holds only the build's own record. What the pages do is held by the rows below,
+  // which need a form sent from a browser: with a full form address they are not tried, and a
+  // row says so.
+  if (formPage && formUrl) ok('Campaign tags: what the pages keep in a browser, read from it and send with a form is not tried, since the form\'s address is a full one', true, formAway ? 'only the build\'s record is held' : 'the build\'s record and the plain post with scripts off are still held');
+  if (formPage) ok(`Campaign tags: the build's record names the way that the site's settings ask for ("${way}")`, manifest.campaign_tags === way, `the build recorded "${manifest.campaign_tags}"`);
+  const none = (lead) => Boolean(lead) && Object.keys(lead.campaign || {}).length === 0;
+  if (formPage && !formUrl) {
+    // A visitor's browser, watched: every time a page's script reaches for the tab's storage,
+    // the browser's lasting storage, the tab's list of addresses or the page that led here, it
+    // is written down, with the name it asked for. No tracking tag is let through. The time
+    // zone is European, so a consent gate asks.
+    const WATCH = (noList) => {
+      const seen = [];
+      let quiet = false;
+      const say = (what) => { if (!quiet) seen.push(what); };
+      const watched = (store, name) => new Proxy(store, {
+        get(target, prop) {
+          const value = Reflect.get(target, prop);
+          if (typeof value !== 'function') { say(`${name}.${String(prop)}`); return value; }
+          return (...args) => { say(`${name}.${String(prop)}(${args[0] ?? ''})`); return value.apply(target, args); };
+        },
+        set(target, prop, value) { say(`${name}.${String(prop)} set`); return Reflect.set(target, prop, value); },
+        has(target, prop) { say(`${name} asked for ${String(prop)}`); return Reflect.has(target, prop); },
+        ownKeys(target) { say(`${name} listed`); return Reflect.ownKeys(target); },
+        deleteProperty(target, prop) { say(`${name}.${String(prop)} deleted`); return Reflect.deleteProperty(target, prop); },
+      });
+      const real = { session: window.sessionStorage, local: window.localStorage, list: window.navigation, referrer: Object.getOwnPropertyDescriptor(Document.prototype, 'referrer').get };
+      Object.defineProperty(window, 'sessionStorage', { configurable: true, get() { return watched(real.session, 'storage'); } });
+      Object.defineProperty(window, 'localStorage', { configurable: true, get() { return watched(real.local, 'local'); } });
+      Object.defineProperty(window, 'navigation', { configurable: true, get() { say('list'); return noList ? undefined : real.list; } });
+      Object.defineProperty(Document.prototype, 'referrer', { configurable: true, get() { say('referrer'); return real.referrer.call(this); } });
+      // What the browser holds for this site: the tab's storage, and the lasting storage bar the gate's own note of the choice.
+      window.__watch = { seen, kept: () => { quiet = true; try { const { consent, ...rest } = { ...real.local }; return { ...real.session, ...rest }; } finally { quiet = false; } } };
+    };
+    // The gate keeps the visitor's choice under "consent": that reach is its own business.
+    const GATE_OWN = /^local\.(getItem|setItem)\(consent\)$/;
+    // A cookie that names a campaign tag, or holds one of the values this check comes with. Any
+    // other cookie, like the one that recognises a returning visitor, is not this row's matter.
+    const tagCookies = (cookies) => cookies.filter((c) => /utm_|check|local|landing|second/.test(decodeURIComponent(`${c.name}=${c.value}`)));
+    const visitor = async ({ noList = false } = {}) => {
+      const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 }, timezoneId: 'Europe/London' });
+      await ctx.addInitScript(WATCH, noList);
+      await ctx.route((u) => u.origin !== server.url, (r) => r.abort());
+      const page = await ctx.newPage();
+      const touched = [];
+      const note = async () => { touched.push(...(await page.evaluate(() => window.__watch.seen.splice(0))).filter((t) => !GATE_OWN.test(t))); };
+      return {
+        ctx, page, touched, note,
+        go: async (to) => { if (page.url() !== 'about:blank') await note(); await page.goto(server.url + to); },
+        kept: () => page.evaluate(() => window.__watch.kept()),
+        answer: async (word) => { await page.locator(`.consent [data-consent="${word}"]`).click(); await page.waitForTimeout(100); },
+        // Fills the form of this page and sends it. Gives back the lead as the store received it.
+        send: async (email, message) => {
+          const form = page.locator('form[data-lead-form]').first();
+          await form.locator('input[name="name"]').fill('Check Runner');
+          await form.locator('input[name="email"]').fill(email);
+          if (message && await form.locator('textarea[name="message"]').count()) await form.locator('textarea[name="message"]').fill(message);
+          await page.waitForTimeout(1600);
+          await form.locator('button[type="submit"]').click();
+          const status = form.locator('[data-form-status]');
+          await status.waitFor({ state: 'visible', timeout: 8000 }).catch(() => {});
+          await note();
+          return { lead: server.leads.find((l) => l.email === email), shown: (await status.textContent().catch(() => '')) || '' };
+        },
+      };
+    };
 
-    const action = site.forms.action;
+    const first = await visitor();
+    await first.go(`${formPage.path}?utm_source=check&utm_campaign=local`);
+    const { lead, shown } = await first.send('check.runner@example.org', 'A test message from the check command.');
+    const sent = server.leads.length === 1 && lead?.page === formPage.path && Array.isArray(lead.offers) && shown.length > 10 && findLeaks(shown).length === 0;
+    if (way === 'unasked') ok('Lead form: a visitor sends it and sees the thank-you; the lead arrives with page, offers and campaign tags', sent && lead.campaign?.utm_source === 'check', `on ${formPage.path}; status line: "${shown.slice(0, 60)}"`);
+    else ok('Lead form: a visitor sends it and sees the thank-you; the lead arrives with page and offers', sent, `on ${formPage.path}; status line: "${shown.slice(0, 60)}"`);
+    const firstKept = await first.kept();
+    const firstCookies = await first.ctx.cookies();
+    await first.ctx.close();
+
+    // A campaign can point at a page with no form: a case study, the about page.
+    const landing = ['case_study', 'about', 'page'].map((kind) => manifest.pages.find((p) => p.kind === kind && !p.forms)).find(Boolean)
+      || manifest.pages.find((p) => !p.forms && !['notfound', 'thanks'].includes(p.kind));
+    const tagged = '?utm_source=check&utm_campaign=landing';
+    const arrived = (l) => l?.page === formPage.path && l.campaign?.utm_source === 'check' && l.campaign?.utm_campaign === 'landing';
+    const told = (l, at) => `landed on ${at}, sent from ${formPage.path}${l ? `; tags ${JSON.stringify(l.campaign)}` : '; no lead arrived'}`;
+
+    if (way === 'unasked') {
+      // Its tags must reach the form the visitor sends later from another page. Tried as an
+      // older Safari or Firefox would do it, which gives a page no list of the tab's earlier
+      // addresses: there, only the small script on the page they landed on can have kept them.
+      if (landing) {
+        const old = await visitor({ noList: true });
+        await old.go(landing.path + tagged);
+        await old.go(formPage.path);
+        const later = await old.send('check.landing@example.org');
+        ok('Lead form: the campaign tags of a page with no form reach the form sent later from another page', arrived(later.lead), told(later.lead, landing.path));
+        await old.ctx.close();
+      } else ok('Lead form: the campaign tags of a page with no form reach the form sent later from another page', true, 'not tried: this site has no page without a form for a campaign to point at');
+    } else {
+      // A site as it comes. A visitor who accepted nothing: lands on a page with tags, goes on to
+      // the form by a link with tags of its own, and sends it. Nothing may be kept in the
+      // browser, nothing read from it, and no tag may go with the form, by any way: the tab's
+      // storage, the tab's list of addresses, the page that led to the form, the form page's own
+      // address, or the function reading the address of the page the form was sent from.
+      const quiet = await visitor();
+      const at = landing?.path || formPage.path;
+      await quiet.go(at + tagged);
+      await quiet.go(`${formPage.path}?utm_content=second`);
+      const unasked = await quiet.send('check.unasked@example.org');
+      const keptThen = { ...firstKept, ...await quiet.kept() };
+      const cookies = tagCookies([...firstCookies, ...await quiet.ctx.cookies()]);
+      const reached = [...new Set([...first.touched, ...quiet.touched])];
+      ok('Campaign tags: before a visitor accepts, none is kept in the browser, read from it or sent with a form',
+        none(lead) && none(unasked.lead) && Object.keys(keptThen).length === 0 && cookies.length === 0 && reached.length === 0,
+        `${told(unasked.lead, at)}; kept in the browser ${JSON.stringify(keptThen)}; cookies with a tag ${cookies.length}; a script reached for: ${reached.join(', ') || 'nothing'}`);
+      await quiet.ctx.close();
+
+      if (way === 'after_yes') {
+        // The visitor says yes in the gate on the page they landed on: the tags of that page's
+        // own address are kept from that moment, and go with the form sent later. Tried with no
+        // list of the tab's addresses, so on a page with no form only the small script can have
+        // kept them. A site whose every page has a form is tried on the form page itself.
+        const yes = await visitor({ noList: true });
+        await yes.go(at + tagged);
+        const beforeYes = await yes.kept();
+        await yes.answer('yes');
+        const afterYes = await yes.kept();
+        if (landing) await yes.go(formPage.path);
+        const later = await yes.send('check.accepted@example.org');
+        ok('Campaign tags: after a yes in the consent gate, the tags of the page the visitor landed on go with the form sent later',
+          arrived(later.lead) && Object.keys(beforeYes).length === 0 && Object.keys(afterYes).join() === 'lead-campaign',
+          `${told(later.lead, at)}; kept before the yes ${JSON.stringify(beforeYes)}, after it ${JSON.stringify(Object.keys(afterYes))}`);
+        await yes.ctx.close();
+        // Another visitor says yes, and then no on the form page. What was kept is taken away,
+        // and the form carries none, though this browser's list of the tab's addresses still
+        // names the tags: a form's script that did not go by the no would find them there.
+        const no = await visitor();
+        await no.go(at + tagged);
+        await no.answer('yes');
+        if (landing) await no.go(formPage.path);
+        const keptYes = await no.kept();
+        const again = no.page.locator('[data-privacy-choices]').first();
+        if (await again.count()) {
+          await again.click();
+          await no.answer('no');
+          const afterNo = await no.kept();
+          const last = await no.send('check.declined@example.org');
+          ok('Campaign tags: after a no, what was kept is taken away and a form carries none',
+            none(last.lead) && Object.keys(keptYes).join() === 'lead-campaign' && Object.keys(afterNo).length === 0,
+            `tags ${JSON.stringify(last.lead?.campaign)}; kept while the yes stood ${JSON.stringify(Object.keys(keptYes))}, after the no ${JSON.stringify(afterNo)}`);
+        } else ok('Campaign tags: after a no, what was kept is taken away and a form carries none', false, 'the page has no privacy-choices control to say no with');
+        await no.ctx.close();
+      }
+    }
+  }
+  if (formPage && !formAway) {
+    const action = formUrl ? formUrl.pathname : site.forms.action;
     const post = (body, headers = {}) => fetch(server.url + action, { method: 'POST', redirect: 'manual', headers: { origin: server.url, 'content-type': 'application/x-www-form-urlencoded', ...headers }, body: new URLSearchParams(body).toString() });
     const before = server.leads.length;
-    const plain = await post({ name: 'No Script', email: 'no.script@example.org', page: formPage.path, thanks: site.forms.thanks, [TRAP_FIELD]: '' });
+    // The browser names the page a form was sent from. Here that page's address carries tags:
+    // only a site set as serving no place with a consent rule may take them from there.
+    const plain = await post({ name: 'No Script', email: 'no.script@example.org', page: formPage.path, thanks: site.forms.thanks, [TRAP_FIELD]: '' }, { referer: `${server.url}${formPage.path}?utm_source=check&utm_campaign=plain` });
+    const plainLead = server.leads.find((l) => l.email === 'no.script@example.org');
     ok('Lead form: works with scripts off (plain post, then the thank-you page)', plain.status === 303 && plain.headers.get('location') === site.forms.thanks && server.leads.length === before + 1, `status ${plain.status}`);
+    if (way === 'unasked') ok('Campaign tags: with scripts off they are read from the address of the page the form was sent from', plainLead?.campaign?.utm_campaign === 'plain', `tags ${JSON.stringify(plainLead?.campaign)}`);
+    else ok('Campaign tags: with scripts off none is read from the address of the page the form was sent from', none(plainLead), `tags ${JSON.stringify(plainLead?.campaign)}`);
     const trap = await post({ name: 'Bot', email: 'bot@example.org', [TRAP_FIELD]: 'http://spam.example' }, { accept: 'application/json' });
     ok('Lead form: a filled trap field is answered politely and nothing is kept', trap.status === 200 && server.leads.length === before + 1);
     const foreign = await post({ name: 'X', email: 'x@example.org' }, { origin: 'https://elsewhere.example', accept: 'application/json' });
     ok('Lead form: a post from another site is refused', foreign.status === 403 && server.leads.length === before + 1, `status ${foreign.status}`);
     const bad = await post({ name: 'X', email: 'not-an-address' }, { accept: 'application/json' });
     ok('Lead form: a bad email address is refused with a reason', bad.status === 422 && Boolean((await bad.json()).fields?.email));
+  }
+  if (formPage) {
     const pub = path.join(outDir, 'public');
     const leak = fs.readdirSync(pub, { recursive: true }).filter((f) => /\.(html|js|json|txt|xml)$/.test(f)).filter((f) => SECRET_MARKS.test(fs.readFileSync(path.join(pub, f), 'utf8')));
     ok('Lead form: no key, token or store address in any served file', leak.length === 0, leak.join(', '));

@@ -29,6 +29,12 @@
 //                     consent banner as it comes. While it is off, a cookie that a browser
 //                     still holds from before is never read, and is taken away with the
 //                     next answer that browser gets from here
+//   CAMPAIGN_FROM_ADDRESS  "on" to read campaign tags from the address of the page a form
+//                     was sent from, when the form itself carries none (a plain post, with
+//                     scripts off). Off unless a site's settings say that it serves only
+//                     places with no consent rule: the function cannot know whether a
+//                     visitor accepted in the site's consent gate, so on a site as it comes
+//                     it takes only the tags that the page's own script sent
 //
 // The form's address answers three methods:
 //   POST    takes a form (JSON from the page's script, or a plain form post)
@@ -44,7 +50,12 @@ const STORE_WAIT_MS = 8000;
 const MIN_FILL_MS = 1500;
 // The same rule as the lead store's (lead-store/src/util.js), kept the same by a test: a form
 // that passes here and is refused there could never be sent, however often it was tried.
-const EMAIL = /^[^\s@<>",;:\\()[\]]+@[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
+// The first part may hold letters of any script, but no blank, no control or unseen mark and
+// nothing else that shows as nothing: the address would not be what it looks like.
+const EMAIL = /^[^\s@<>",;:\\()[\]\p{C}\p{Default_Ignorable_Code_Point}\u2800]+@[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/u;
+// What is taken off either end of a pasted address, as a blank is: the same as the lead
+// store's, kept the same by a test. Inside an address such a mark is refused.
+const EMAIL_EDGES = /^[\s\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}⠀]+|[\s\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}⠀]+$/gu;
 // Every control character but the line feed; carriage returns become line feeds first.
 // With them go the characters that turn the direction of the text around, which can make
 // a line read as something it is not.
@@ -105,7 +116,10 @@ function respond(wantsJson, status, body, extra = {}, home = '') {
 export function validateLead(input) {
   const fields = {};
   const name = text(input.name, 101);
-  const email = text(input.email, 255).toLowerCase();
+  // The address is read as it was typed, with only what shows as nothing taken off its ends
+  // (a blank, or an unseen mark that a paste brought along): such a mark inside it is refused
+  // by the rule, never taken out.
+  const email = String(input.email ?? '').replace(EMAIL_EDGES, '').slice(0, 255).toLowerCase();
   const message = text(input.message, 5001);
   if (!name) fields.name = 'Please give your name.';
   else if (name.length > 100 || /https?:\/\/|\n/i.test(name)) fields.name = 'That name does not look right.';
@@ -277,7 +291,9 @@ export async function handleLead(request, env = {}, deps = {}) {
 
   // A plain form carries no campaign tags of its own. If the page it was sent from still has
   // them in its address, they are read from there: the browser names that page to its own site.
-  if (!Object.keys(checked.lead.campaign).length) {
+  // Only on a site that asked for it. Only the word "on" switches it on, as for the cookie.
+  const fromAddress = String(env.CAMPAIGN_FROM_ADDRESS || '').trim().toLowerCase() === 'on';
+  if (fromAddress && !Object.keys(checked.lead.campaign).length) {
     try {
       const from = new URL(request.headers.get('referer') || '');
       if (from.origin === siteOrigin) for (const k of CAMPAIGN) { const v = text(from.searchParams.get(k), 100); if (v) checked.lead.campaign[k] = v; }

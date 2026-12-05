@@ -1,20 +1,7 @@
 // Runs in the visitor's browser, only on pages that have a lead form. Without
 // it the form still posts and the visitor lands on the thank-you page.
 (() => {
-  const KEY = 'lead-campaign';
-  let campaign = {};
-  try {
-    const kept = sessionStorage.getItem(KEY);
-    if (kept) campaign = JSON.parse(kept);
-    else {
-      const q = new URLSearchParams(location.search);
-      for (const k of ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content']) {
-        if (q.get(k)) campaign[k] = q.get(k).slice(0, 100);
-      }
-      sessionStorage.setItem(KEY, JSON.stringify(campaign));
-    }
-  } catch { /* storage is off: send without campaign tags */ }
-
+  //:campaign-reader (the build writes the site's lines about campaign tags in here, or takes this line out: campaign.js)
   for (const form of document.querySelectorAll('form[data-lead-form]')) {
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
@@ -22,7 +9,7 @@
       const button = form.querySelector('button[type="submit"]');
       const data = Object.fromEntries(new FormData(form));
       data.offers = data.offers ? data.offers.split(',') : [];
-      data.campaign = campaign;
+      //:campaign-send (and here)
       data.elapsed_ms = Math.round(performance.now());
       button.disabled = true;
       let response;

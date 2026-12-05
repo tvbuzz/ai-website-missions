@@ -19,14 +19,17 @@ import { robots } from './foundation/outputs/robots.js';
 import { llmsTxt } from './foundation/outputs/llms.js';
 import { headersFile, redirectsFile } from './foundation/outputs/headers.js';
 import { gateScript } from './foundation/consent/gate.js';
+import { campaignMode, pageScript, formScript } from './foundation/forms/campaign.js';
 import { evaluateRules, avoidedWords } from './foundation/rules.js';
 import { saidIn, findLeaks, strings, proseOf, markdownLeft } from './foundation/leaks.js';
+import { waitingFacts, watcher, watchList, exitGate, sayFinds, WAYS_OUT } from './foundation/unconfirmed.js';
+import { DESCRIPTION } from './foundation/head-rules.js';
 import { S } from './foundation/strings.js';
 import { pagePath, fileFor } from './foundation/urls.js';
 import { BuildError, esc, raw, hash, sha256b64, isoFull, longDate, wordCount, readingMinutes, toDate, xmlSafe } from './foundation/util.js';
 import { resolveTheme, themeCss, directionsDistinct } from './theme/resolve.js';
 import { header, footer } from './blocks/frame.js';
-import { home } from './blocks/pages/home.js';
+import { home, copyFor, wordsFor } from './blocks/pages/home.js';
 import * as simple from './blocks/pages/simple.js';
 import * as articlePages from './blocks/pages/articles.js';
 
@@ -49,7 +52,7 @@ export const coreDigest = digestOf(here);
 // that is new, empty, or was written by a build (it leaves a marker there), and never
 // one that holds the site, the generator, the folder the command runs in or a home folder.
 export const MARKER = '.ai-website-build';
-function claimOutput(outDir, siteDir) {
+export function claimOutput(outDir, siteDir) {
   const out = path.resolve(outDir);
   const lstat = (p) => { try { return fs.lstatSync(p); } catch { return null; } };
   const real = (p) => { // the true place of a path whose last parts may not exist yet
@@ -75,6 +78,14 @@ function claimOutput(outDir, siteDir) {
   return out;
 }
 const TEMPLATES = { home, ...simple, ...articlePages };
+// The gate's finds for the build's record: one entry for each file and fact.
+const tally = (finds) => [...finds.reduce((m, f) => {
+  const key = `${f.file}\n${f.fact.id}`;
+  const g = m.get(key) || { file: f.file, fact: f.fact.id, places: 0, words: [] };
+  g.places += 1;
+  if (!g.words.includes(f.words) && g.words.length < 3) g.words.push(f.words);
+  return m.set(key, g);
+}, new Map()).values()];
 const minify = (css) => css.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\s*\n\s*/g, '').replace(/\s*([{};,])\s*/g, '$1').replace(/;}/g, '}').trim();
 const newest = (list, floor) => list.reduce((m, p) => (p.modified > m ? p.modified : m), floor);
 
@@ -95,17 +106,33 @@ export const markLinks = (markup, marks) => raw(String(markup).replace(/<a\b[^>]
   return mark && !/\sdata-link=/.test(tag) ? `${tag.slice(0, -1)} data-link="${esc(mark)}">` : tag;
 }));
 
-// A number in a sentence, as a reader would say it: "2,400", "35", "1990", "7.5".
-const numbersIn = (t) => (String(t).match(/\d[\d.,]*\d|\d/g) || []).filter((n) => n.replace(/\D/g, '').length >= 2);
-
-function siteModel({ brief, settings: s }, assets, pages, notes) {
+// `look` reads a text for what still waits to be confirmed (foundation/unconfirmed.js).
+function siteModel({ brief, settings: s }, assets, pages, notes, { look, draft }) {
   const c = brief.company;
   const org = s.organization;
   const legalName = org.legal_name ?? (plainName(c.legal_name) ? c.legal_name : undefined);
   if (!org.legal_name && c.legal_name && !legalName) notes.push('the brief\'s legal name reads as a remark, not a name, so it is shown nowhere: the footer and the schema data use the company\'s name. Put the confirmed legal name in site.json (organization.legal_name)');
-  const since = org.founding_date ?? (plainDate(c.since) ? c.since : undefined);
-  if (!org.founding_date && c.since && !since) notes.push('the brief\'s "since" line is a sentence, not a year, so no founding date is written into the schema data. Put the confirmed year in site.json (organization.founding_date)');
+  // The brief's "since" line is what the interviewer heard. While a line of the brief's proof
+  // holds the same year and waits, the year is no founding date yet: schema data takes no mark.
+  const heard = plainDate(c.since) ? c.since : undefined;
+  const waits = !org.founding_date && heard ? look(heard) : [];
+  const since = org.founding_date ?? (waits.length ? undefined : heard);
+  if (!org.founding_date && c.since && !heard) notes.push('the brief\'s "since" line is a sentence, not a year, so no founding date is written into the schema data. Put the confirmed year in site.json (organization.founding_date)');
+  if (waits.length) notes.push(`the brief's "since" line (${heard}) is what ${waits[0].fact.what} holds, which ${waits[0].fact.state === 'no' ? 'may not be shown' : 'waits to be confirmed'}: no founding date is written into the schema data until it is confirmed`);
+  // A person the settings mark to_confirm is shown in a draft, marked, and is in no build to publish.
+  const everyone = s.people || [];
+  const waiting = everyone.filter((p) => p.to_confirm === true);
+  if (!draft && waiting.length) notes.push(`${waiting.length === 1 ? 'a person is' : `${waiting.length} people are`} left out of this build: site.json marks ${waiting.map((p) => `"${p.id}"`).join(', ')} to_confirm (a draft build shows them, marked). An article they signed is signed by the team`);
   const origin = s.origin;
+  // A full form address has to be one that a browser can read: the settings' pattern lets a
+  // port of five digits through, and no port lies above 65535. On the site's own host it also
+  // has to name a path, or nothing would stand at the form's address to take a form.
+  if (!s.forms.action.startsWith('/')) {
+    let at = null;
+    try { at = new URL(s.forms.action); } catch { /* said in the next line */ }
+    if (!at) throw new BuildError([`site.json: forms.action is not an address a browser can read: ${s.forms.action}. Where it names a port, the port is a number up to 65535`]);
+    if (at.origin === origin && at.pathname === '/') throw new BuildError([`site.json: forms.action is the site's own address with no path after it: ${s.forms.action}. Name the path that takes the form, such as /api/lead`]);
+  }
   const file = (rel) => { const f = assets.file(rel); return { ...f, abs: origin + f.url }; };
   const image = (rel) => { const f = file(rel); return { url: f.abs, width: f.width, height: f.height }; };
   const articlesPath = pagePath(s.articles.path);
@@ -117,8 +144,9 @@ function siteModel({ brief, settings: s }, assets, pages, notes) {
     origin,
     name: s.site_name || c.name,
     legalName,
-    oneLiner: c.one_liner,
-    description: c.description,
+    // The settings can give the company's line other words: for a brief whose own line states what still waits.
+    oneLiner: org.one_liner || c.one_liner,
+    description: org.description || c.description,
     since,
     language: s.language,
     notice: s.notice,
@@ -129,7 +157,10 @@ function siteModel({ brief, settings: s }, assets, pages, notes) {
     address: s.organization.address,
     areaServed: s.organization.area_served,
     sameAs: s.organization.same_as,
-    people: (s.people || []).map((p) => ({ id: p.id, name: p.name, jobTitle: p.job_title, bio: p.bio, sameAs: p.same_as, imageFile: p.image, image: p.image && image(p.image) })),
+    contactType: org.contact_type,
+    people: everyone.filter((p) => draft || p.to_confirm !== true).map((p) => ({ id: p.id, name: p.name, jobTitle: p.job_title, bio: p.bio, sameAs: p.same_as, imageFile: p.image, image: p.image && image(p.image) })),
+    // The licence and the editorial standards are placeholders until the settings say otherwise.
+    termsWait: s.legal.to_confirm === true,
     team: s.editorial_team || null,
     navigation: s.navigation,
     footerColumns: s.footer?.columns || s.navigation.filter((n) => n.children?.length).map((n) => ({ title: n.label, links: n.children })),
@@ -138,6 +169,9 @@ function siteModel({ brief, settings: s }, assets, pages, notes) {
     leadOffers: s.lead_offers || [],
     forms: { action: s.forms.action, thanks: s.forms.thanks, privacyNote: s.forms.privacy_note, visitorCookie: s.forms.visitor_cookie === true },
     tags: s.analytics?.tags || [],
+    // What the site does with a visitor's campaign tags: nothing, after a yes in the consent
+    // gate, or unasked where its settings say that it serves only places with no consent rule.
+    campaignTags: campaignMode({ unasked: s.serves?.only_places_without_consent_rule === true, gate: (s.analytics?.tags || []).length > 0 }),
     consentMode: s.analytics?.consent || 'ask_in_europe',
     socialImage: { ...image(s.social_image.src), alt: s.social_image.alt },
     icons: Object.fromEntries(Object.entries(s.icons).map(([k, rel]) => [k, file(rel)])),
@@ -163,11 +197,20 @@ function siteModel({ brief, settings: s }, assets, pages, notes) {
 
 export async function buildSite({ siteDir, outDir, direction, draft: asked = false, registry = defaultRegistry(), quiet = false } = {}) {
   const input = loadSite(siteDir, { allowDraft: asked });
-  const { brief, settings } = input;
+  const { settings } = input;
   // One setting marks a build as a draft: the --draft switch, or "draft": true in site.json.
   const draft = asked === true || settings.draft === true;
   const warnings = [...input.notes];
   const out = claimOutput(outDir, input.dir); // before any work: a folder that may not be emptied is said at once
+  // What still waits to be confirmed, and what gives each such fact away in a text.
+  const waiting = waitingFacts(input.brief, settings);
+  // An offer's line can be given other words in the settings, like the company's own line.
+  const offerWords = settings.offers || {};
+  for (const id of Object.keys(offerWords)) if (!input.brief.offers.some((o) => o.id === id)) waiting.problems.push(`site.json: offers names "${id}", and the brief has no offer of that name (it has: ${input.brief.offers.map((o) => o.id).join(', ') || 'none'})`);
+  if (waiting.problems.length) throw new BuildError(waiting.problems);
+  warnings.push(...waiting.notes);
+  const look = watcher(waiting.facts);
+  const brief = { ...input.brief, offers: input.brief.offers.map((o) => (offerWords[o.id]?.one_liner ? { ...o, one_liner: offerWords[o.id].one_liner } : o)) };
   // An error that names no page gets the page it happened on.
   const placed = (where, fn) => {
     try { return fn(); } catch (e) {
@@ -189,7 +232,7 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
   if (themeProblems.length) throw new BuildError(themeProblems);
 
   const assets = createAssets(input.dir);
-  const { site, actions } = siteModel(input, assets, input.pages, warnings);
+  const { site, actions } = siteModel(input, assets, input.pages, warnings, { look, draft });
   if (theme.scheme === 'dark' && input.settings.organization.logo_on_dark) site.logoFile = input.settings.organization.logo_on_dark;
   const origin = site.origin;
 
@@ -210,6 +253,8 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
     p.img = createImageHelper(assets, p);
     p.held = new Set(); // proof lines the copy names and the brief does not let this build show
     p.unsourced = []; // figures shown with no source
+    p.pictures = 0; // pictures shown beside words, held to the imagery setting's limit
+    p.picturesLeftOut = []; // pictures the copy names that the limit left out
     return p;
   };
   const crumb = (name, p) => ({ name, path: p, url: origin + p });
@@ -224,22 +269,31 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
   pages.push(homePage);
 
   const pageProblems = [];
-  for (const src of input.pages) {
+  const leftOut = new Map(); // the address of a page this build leaves out -> why
+  for (const typed of input.pages) {
+    // A page may say some of its words another way in one direction (directions: d2: headline, ...).
+    const src = wordsFor(typed, theme.direction);
     const p = make(src.template, src.path, src);
     if (src.template === 'case_study') {
       // A case study that stands on a line of the brief's proof is shown only when that line may be.
       const item = src.proof == null ? null : brief.proof.find((x) => x.id === src.proof);
       if (src.proof != null && !item) { pageProblems.push(`${src.source}: the brief has no proof item "${src.proof}"`); continue; }
       if (item && !proof.includes(item)) {
-        warnings.push(`${src.source} is left out of this build: it stands on the brief's proof line ${item.id}, which ${item.may_show === 'no' ? 'may not be shown' : 'waits to be confirmed (a draft build shows it, marked)'}. A link to ${src.path} would lead nowhere`);
+        const why = `it stands on the brief's proof line ${item.id}, which ${item.may_show === 'no' ? 'may not be shown' : 'waits to be confirmed (a draft build shows it, marked)'}`;
+        warnings.push(`${src.source} is left out of this build: ${why}. A link to ${src.path} would lead nowhere`);
+        leftOut.set(src.path, `${src.source}: ${why}`);
         continue;
       }
       const first = (src.results || []).find((r) => r.proof == null || proof.some((x) => x.id === r.proof));
-      p.caseStudy = { item, headline: first ? `${first.value} ${first.label}` : null };
+      // The figure a list shows for this page is marked by its own line of the proof, where it names one.
+      const own = first?.proof == null ? null : brief.proof.find((x) => x.id === first.proof);
+      p.caseStudy = { item, headline: first ? `${first.value} ${first.label}` : null, headlineItem: own || item, headlineSource: first?.source || null };
     }
     if (src.template === 'case_studies') p.items = [];
     p.noindex = src.template === 'thanks' || src.noindex === true;
-    p.bodyHtml = placed(src.source, () => renderMarkdown(src.body, { img: p.img }).html);
+    const text = placed(src.source, () => renderMarkdown(src.body, { img: p.img }));
+    p.bodyHtml = text.html;
+    p.headings = text.headings; // the body's own sections, for a layout that lists them
     if (src.template === 'service') {
       const offer = brief.offers.find((o) => o.id === src.offer);
       p.service = { name: offer?.name || src.title, type: src.service_type, description: offer?.one_liner };
@@ -253,7 +307,9 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
     p.breadcrumbs = [homeCrumb, ...trail.map((t) => crumb(t.source.nav_title || t.title, t.path)), crumb(p.source.nav_title || p.title, p.path)];
   }
   if (pageProblems.length) throw new BuildError(pageProblems);
-  const caseStudies = pages.filter((p) => p.kind === 'case_study');
+  // Case studies stand in the order their pages give (order: 1, 2, ...), then as their files are named.
+  const place = (p) => { const n = Number(p.source.order); return Number.isFinite(n) && String(p.source.order ?? '').trim() !== '' ? n : Infinity; };
+  const caseStudies = pages.filter((p) => p.kind === 'case_study').map((p, i) => [p, i]).sort((x, y) => (place(x[0]) - place(y[0])) || (x[1] - y[1])).map(([p]) => p);
   const caseStudiesIndex = pages.find((p) => p.kind === 'case_studies') || null;
   if (caseStudiesIndex) caseStudiesIndex.items = caseStudies;
   const servicePages = new Map(input.pages.filter((p) => p.template === 'service' && p.offer).map((p) => [p.offer, p.path]));
@@ -332,10 +388,18 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
   const asFile = wanted === 'file' || (wanted === 'auto' && pages.length > 40);
   const inlineCss = asFile ? tokens : tokens + css;
   const cssHref = asFile ? assets.generated('site.css', css) : null;
-  const formsScript = assets.generated('forms.js', read('foundation/forms/client.js'));
+  // Campaign tags are a setting of the site (foundation/forms/campaign.js). A site as it comes
+  // keeps none before the visitor's yes: with no consent gate its form's script holds no line
+  // about them, and a page with no form loads no script at all. Otherwise a page with no form
+  // gets the few lines that keep them for the form the visitor may send from another page.
+  const formsScript = assets.generated('forms.js', formScript(read('foundation/forms/client.js'), site.campaignTags));
+  const campaignScript = site.campaignTags === 'none' ? null : assets.generated('campaign.js', pageScript(site.campaignTags));
+  // The gate comes first in every page: the other two ask it for the visitor's choice.
   const consentScript = site.tags.length ? assets.generated('consent.js', gateScript()) : null;
+  const alsoAsks = site.campaignTags === 'after_yes' ? ` ${S.consentCampaign}` : '';
   const consentData = site.tags.length ? {
-    'consent-config': { mode: site.consentMode, tags: site.tags, privacy: site.urls.privacyPath, words: { title: S.privacyChoices, text: S.consentText, textOn: S.consentTextOn, more: 'Privacy', accept: S.accept, decline: S.decline } },
+    // Where a yes is also the yes for campaign tags, both texts of the panel say so.
+    'consent-config': { mode: site.consentMode, tags: site.tags, privacy: site.urls.privacyPath, words: { title: S.privacyChoices, text: S.consentText + alsoAsks, textOn: S.consentTextOn + alsoAsks, more: 'Privacy', accept: S.accept, decline: S.decline } },
   } : {};
 
   // One page at each address: a page, an article, a listing and a topic can all claim one.
@@ -363,57 +427,57 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
   }
   if (clashes.length) throw new BuildError(clashes);
   const draftNotice = draft ? settings.draft_notice || S.draftNotice : '';
+  // Which draft this is: a client who has three open sees on every screen which one they are in.
+  const all = brief.directions || [];
+  const nth = theme.direction ? all.findIndex((d) => d.id === theme.direction.id) + 1 : 0;
+  const draftMark = !draft ? '' : nth && all.length > 1 ? `${S.draftMark} · ${S.direction} ${nth} ${S.of} ${all.length}: ${theme.direction.name}` : S.draftMark;
+  // The words the home page uses in this direction: an inside page falls back on some of them.
+  const homeCopy = copyFor(input.home, theme.direction);
 
   // Render.
   const problems = [];
   for (const page of pages) {
     if (draft) page.noindex = true; // a draft is shown to the client, never to a search engine
-    const ctx = { site, brief, theme, page, img: page.img, actions, proof, articles, servicePages, caseStudies, caseStudiesIndex, draft, shown: new Set() };
+    const ctx = { site, brief, theme, page, img: page.img, actions, proof, articles, servicePages, caseStudies, caseStudiesIndex, draft, home: homeCopy, shown: new Set() };
     placed(page.source?.source || page.path, () => {
       const main = TEMPLATES[page.kind](ctx);
       const minimal = page.source.chrome === 'minimal' ? true : undefined;
       const head = buildHead(page, site, {
-        css: inlineCss, cssHref, graph: registry.graph(page, site), coreVersion: core.version, data: consentData,
-        scripts: [consentScript, page.forms ? formsScript : null].filter(Boolean),
+        css: inlineCss, cssHref, graph: registry.graph(page, site), coreVersion: core.version, data: consentData, draft,
+        scripts: [consentScript, page.forms ? formsScript : campaignScript].filter(Boolean),
       });
       page.html = shell({
-        lang: site.language, head, main: markLinks(main, marks), draft: draftNotice,
+        lang: site.language, head, main: markLinks(main, marks), draft: draftNotice, draftMark,
         header: markLinks(header(ctx, minimal ? { minimal } : undefined), marks), footer: markLinks(footer(ctx), marks),
-        bodyClass: `page--${page.kind} scheme-${theme.scheme} density-${theme.density} motion-${theme.motion}`,
+        bodyClass: `page--${page.kind} scheme-${theme.scheme} density-${theme.density} motion-${theme.motion} struct-${theme.structure.family}${draft ? ' is-draft' : ''}`,
       });
     });
-    problems.push(...checkPage(page, page.html, site));
-    const typed = markdownLeft(proseOf(page.html));
-    if (typed) warnings.push(`${page.path} shows Markdown as it was typed (${typed.slice(0, 60)}): that field takes plain text`);
-    if (page.unsourced.length) warnings.push(`${page.path} shows ${page.unsourced.length === 1 ? 'a figure' : `${page.unsourced.length} figures`} with no source (${page.unsourced.slice(0, 3).map((x) => `"${String(x).slice(0, 50)}"`).join(', ')}): name a line of the brief's proof (proof: p1) or give a source (source: label and href)`);
-    if (page.held.size) warnings.push(`${page.path} leaves out what stands on the brief's proof ${[...page.held].join(', ')}: ${draft ? 'the brief says it may not be shown' : 'it may not be shown, or waits to be confirmed (a draft build shows what waits, marked)'}`);
   }
 
-  // The brief's own rules.
-  const rules = evaluateRules(brief, { theme, homeSections: homePage.sections, pages });
-  for (const r of rules.filter((x) => x.result === 'fail')) problems.push(`The brief's rule "${r.text}" (${r.id}) does not hold: ${r.detail}`);
-  warnings.push(...avoidedWords(brief, pages));
-  // Where the form goes: a path on the site itself, also when it is written as a full address
-  // on the site's own origin, or null when it goes to another host.
-  const formUrl = site.forms.action.startsWith('/') ? null : new URL(site.forms.action);
-  const leadPath = !formUrl ? site.forms.action : (formUrl.origin === origin && formUrl.pathname !== '/' ? formUrl.pathname : null);
-  const formAway = Boolean(formUrl) && formUrl.origin !== origin;
-  if (site.forms.visitorCookie && formAway) warnings.push('this site asks for the cookie that recognises a returning visitor (forms.visitor_cookie), but its form is sent to another host (forms.action), where that cookie is never set: the setting does nothing here');
-  else if (site.forms.visitorCookie) warnings.push('this site asks for the cookie that recognises a returning visitor (forms.visitor_cookie): its privacy page has to say so, and where the law wants consent for such a cookie the visitor has to be asked first, which nothing here does. Published with the go-live module the site gets the cookie only where that module\'s own settings ask for it (form.visitorCookie): it does not read this one');
-  if (homePage.emptySections.length) warnings.push(`Home sections with nothing to show were left out: ${homePage.emptySections.join(', ')}`);
-  if (problems.length) throw new BuildError(problems);
+  // A link to a page this build leaves out leads nowhere on the finished site. Said with what
+  // the gate below finds, so that one build names all that waits.
+  const nowhere = new Set();
+  for (const page of leftOut.size ? pages : []) {
+    for (const [, to] of page.html.matchAll(/<a\b[^>]*\shref="([^"#?]+)/g)) {
+      if (leftOut.has(to)) nowhere.add(`${page.source?.source || page.path} links to ${to}, which this build leaves out (${leftOut.get(to)}). Take the link out, or build once the line is confirmed`);
+    }
+  }
 
-  // The files beside the pages. They are read for program-words too: a feed reader shows them as a page does.
+  // The files beside the pages.
   const indexable = pages.filter((p) => !p.noindex);
-  // A key message can carry a figure the company has not confirmed ("2,400 visits in 35
-  // towns"). The file for AI assistants is quoted as fact, so in a draft such a line is
-  // marked, and in a build to publish it is left out until the brief's proof says yes.
-  const sure = new Set(brief.proof.filter((x) => x.may_show === 'yes').flatMap((x) => numbersIn(x.text)));
-  const unsure = new Set(brief.proof.filter((x) => x.may_show !== 'yes').flatMap((x) => numbersIn(x.text)).filter((n) => !sure.has(n)));
-  const waits = (m) => numbersIn(m).some((n) => unsure.has(n));
-  const messages = (brief.content.key_messages || []).filter((m) => draft || !waits(m)).map((m) => (waits(m) ? `${m} (${S.toConfirm})` : m));
-  const dropped = (brief.content.key_messages || []).filter((m) => !draft && waits(m));
-  if (dropped.length) warnings.push(`llms.txt leaves out ${dropped.length === 1 ? 'a key message' : `${dropped.length} key messages`} of the brief that hold${dropped.length === 1 ? 's' : ''} a figure the brief's proof has not confirmed (${dropped.map((m) => `"${m.slice(0, 50)}"`).join(', ')})`);
+  // A key message can state what the company has not confirmed ("2,400 visits in 35 towns").
+  // The file for AI assistants is quoted as fact: in a build to publish such a line is left
+  // out until the brief's proof says yes, and in a draft the gate below marks it.
+  const keyMessages = (brief.content.key_messages || []).map((m) => ({ m, hits: look(m) }));
+  const never = keyMessages.filter((k) => k.hits.some((h) => h.fact.state === 'no'));
+  const dropped = keyMessages.filter((k) => !draft && k.hits.length && !never.includes(k));
+  const messages = keyMessages.filter((k) => !never.includes(k) && !dropped.includes(k)).map((k) => k.m);
+  const quotedList = (list) => list.map((k) => `"${k.m.slice(0, 50)}"`).join(', ');
+  if (dropped.length) {
+    const figure = dropped.every((k) => k.hits.some((h) => /^\D?\d/.test(h.words)));
+    warnings.push(`llms.txt leaves out ${dropped.length === 1 ? 'a key message' : `${dropped.length} key messages`} of the brief that ${figure ? `hold${dropped.length === 1 ? 's' : ''} a figure` : `state${dropped.length === 1 ? 's' : ''} what`} the brief's proof has not confirmed (${quotedList(dropped)})`);
+  }
+  if (never.length) warnings.push(`llms.txt leaves out ${never.length === 1 ? 'a key message' : `${never.length} key messages`} of the brief that state${never.length === 1 ? 's' : ''} what the brief says may not be shown (${quotedList(never)})`);
   // In a draft every page is marked noindex, so the list of pages is taken from all of them.
   const listed = draft ? pages.filter((p) => p.kind !== 'notfound' && p.kind !== 'thanks' && p.source?.noindex !== true) : indexable;
   const files = {
@@ -425,6 +489,48 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
     '_headers': headersFile(site, { formAction: site.forms.action, tags: site.tags, styleHashes: [sha256b64(inlineCss)], hstsSubdomains: settings.security?.hsts_include_subdomains === true }),
     '_redirects': redirectsFile(settings.redirects),
   };
+
+  // The gate. Everything this build is about to write is read for what still waits to be
+  // confirmed: every page, every feed, every other file, the site's own drawn pictures. It
+  // reads what was written, so a block, a field or a file that is added later is read too.
+  const gate = exitGate({ pages, files, pictures: assets.out, facts: waiting.facts, draft });
+  const held = [...nowhere, ...sayFinds(gate.stops)];
+  // The licence and the editorial standards are the company's to agree: a build to publish does not state them before.
+  if (!draft && site.termsWait) held.push('site.json says that the content licence and the editorial standards wait to be confirmed (legal.to_confirm), and every article and the feed name them as the company\'s own. A build to publish states them only once the company has agreed to both pages: then take that line out of site.json');
+  if (held.length) throw new BuildError([...held, ...(gate.stops.length ? [WAYS_OUT] : [])]);
+  for (const line of sayFinds(gate.unmarked)) warnings.push(`${line}. A draft cannot mark it there (words inside a picture or a comment, a field's value, or a name the build itself wrote into the page): read it yourself`);
+
+  for (const page of pages) {
+    problems.push(...checkPage(page, page.html, site));
+    const typed = markdownLeft(proseOf(page.html));
+    if (typed) warnings.push(`${page.path} shows Markdown as it was typed (${typed.slice(0, 60)}): that field takes plain text`);
+    if (page.unsourced.length) warnings.push(`${page.path} shows ${page.unsourced.length === 1 ? 'a figure' : `${page.unsourced.length} figures`} with no source (${page.unsourced.slice(0, 3).map((x) => `"${String(x).slice(0, 50)}"`).join(', ')}): name a line of the brief's proof (proof: p1) or give a source (source: label and href)`);
+    if (page.picturesLeftOut.length) warnings.push(`${page.path} leaves out ${page.picturesLeftOut.length === 1 ? 'a picture' : `${page.picturesLeftOut.length} pictures`} (${page.picturesLeftOut.join(', ')}): this direction's imagery setting allows ${theme.structure.pictures} beside the words of a page`);
+    if (page.held.size) warnings.push(`${page.path} leaves out what stands on the brief's proof ${[...page.held].join(', ')}: ${draft ? 'the brief says it may not be shown' : 'it may not be shown, or waits to be confirmed (a draft build shows what waits, marked)'}`);
+    // The check holds a description to these lengths; said here, so that it is no surprise there.
+    const long = page.kind === 'notfound' ? 0 : String(page.description || '').length;
+    if (long && (long < DESCRIPTION.min || long > DESCRIPTION.max)) warnings.push(`${page.source?.source || page.path}: the description is ${long} characters, and the check asks for ${DESCRIPTION.min} to ${DESCRIPTION.max}`);
+  }
+
+  // The brief's own rules.
+  const rules = evaluateRules(brief, { theme, homeSections: homePage.sections, pages });
+  for (const r of rules.filter((x) => x.result === 'fail')) problems.push(`The brief's rule "${r.text}" (${r.id}) does not hold: ${r.detail}`);
+  warnings.push(...avoidedWords(brief, pages));
+  // Where the form goes: a path on the site itself, also when it is written as a full address
+  // on the site's own origin, or null when it goes to another host.
+  const formUrl = site.forms.action.startsWith('/') ? null : new URL(site.forms.action);
+  const leadPath = !formUrl ? site.forms.action : (formUrl.origin === origin && formUrl.pathname !== '/' ? formUrl.pathname : null);
+  const formAway = Boolean(formUrl) && formUrl.origin !== origin;
+  if (site.campaignTags === 'unasked') warnings.push(`this site's settings say that it serves only places with no consent rule (serves.only_places_without_consent_rule), so a visitor's campaign tags are kept in the browser tab and sent with a form without asking${site.tags.length ? ', also for a visitor who declined in the consent gate' : ''}. Whether that fits the places the site serves, and what its privacy page says of it, is its owner's to settle${formAway ? '. Its form is sent to another host (forms.action), so with scripts off no tag arrives: only the site\'s own host is told the address of the page a form was sent from' : '. Published with the go-live module, the site gets no tag with scripts off yet: that module sends no plain settings to a site\'s script'}`);
+  if (site.forms.visitorCookie && formAway) warnings.push('this site asks for the cookie that recognises a returning visitor (forms.visitor_cookie), but its form is sent to another host (forms.action), where that cookie is never set: the setting does nothing here');
+  else if (site.forms.visitorCookie) warnings.push('this site asks for the cookie that recognises a returning visitor (forms.visitor_cookie): its privacy page has to say so, and where the law wants consent for such a cookie the visitor has to be asked first, which nothing here does. Published with the go-live module the site gets the cookie only where that module\'s own settings ask for it (form.visitorCookie): it does not read this one');
+  // The form function answers at /api/lead unless it is given another path as a plain setting,
+  // and the go-live module gives it none.
+  if (leadPath && leadPath !== '/api/lead') warnings.push(`this site's form is sent to ${leadPath} (forms.action). Published with the go-live module, the form would not be answered there: that module sends no plain settings to a site's script, which then answers at /api/lead alone. Such a site cannot be published with it as it is`);
+  if (homePage.emptySections.length) warnings.push(`Home sections with nothing to show were left out: ${homePage.emptySections.join(', ')}`);
+  if (problems.length) throw new BuildError(problems);
+
+  // The files beside the pages are read for program-words too: a feed reader shows them as a page does.
   const feedSays = saidIn(quoted, ...input.articles.map((a) => a.raw));
   const plain = (markup) => String(markup).replace(/<!\[CDATA\[|\]\]>/g, ' ').replace(/<[^>]*>/g, ' ');
   const words = {
@@ -457,15 +563,18 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
     assets: { directory: './public', binding: 'ASSETS', html_handling: 'force-trailing-slash', not_found_handling: '404-page', run_worker_first: leadPath ? [leadPath] : [] },
     // The cookie that recognises a returning visitor is off unless the site's settings ask for
     // it, and is not asked for where the form goes to another host, which never sets it.
-    vars: { LEAD_PATH: leadPath || '', THANKS_PATH: site.forms.thanks, ...(site.forms.visitorCookie && !formAway ? { VISITOR_COOKIE: 'on' } : {}) },
+    // The same for reading campaign tags from the address of the page a plain form was sent from:
+    // off unless the site's settings say that it serves only places with no consent rule.
+    vars: { LEAD_PATH: leadPath || '', THANKS_PATH: site.forms.thanks, ...(site.forms.visitorCookie && !formAway ? { VISITOR_COOKIE: 'on' } : {}), ...(site.campaignTags === 'unasked' && !formAway ? { CAMPAIGN_FROM_ADDRESS: 'on' } : {}) },
   }, null, 2)}\n`, out);
 
   const manifest = {
     core: { name: core.name, version: core.version, digest: coreDigest },
     brief: { id: brief.brief_id, status: brief.status, schema_version: brief.schema_version },
-    draft, ...(draft ? { draft_notice: draftNotice } : {}),
+    draft, ...(draft ? { draft_notice: draftNotice, draft_mark: draftMark } : {}),
+    campaign_tags: site.campaignTags,
     marks: Object.fromEntries([...marks].map(([at, mark]) => [mark, at])),
-    theme: { direction: theme.direction, templates: theme.templates, section_order: theme.sectionOrder, settings: theme.settings, contrasts: theme.contrasts },
+    theme: { direction: theme.direction, templates: theme.templates, structure: { ...theme.structure, vars: undefined, first_screen: homePage.firstScreen }, section_order: theme.sectionOrder, settings: theme.settings, contrasts: theme.contrasts },
     schema_builders: registry.names(),
     home_sections: homePage.sections,
     pages: pages.map((p) => ({
@@ -473,12 +582,18 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
       ...(p.kind === 'article' ? { social_image: p.image ? 'own' : 'shared' } : {}),
       ...(p.says.length ? { says: p.says } : {}),
     })),
-    rules, proof_withheld: withheld, warnings,
+    rules, proof_withheld: withheld,
+    // What this build looked for in everything it wrote, and where a draft carries it marked.
+    unconfirmed: {
+      watched: watchList(waiting.facts),
+      ...(draft ? { marked: tally(gate.marked), not_marked: tally(gate.unmarked) } : {}),
+    },
+    warnings,
   };
   write('build.json', `${JSON.stringify(manifest, null, 2)}\n`, out);
   if (!quiet) {
     console.log(`Built ${pages.length} pages for ${site.name} with core ${core.version}${theme.direction ? `, direction "${theme.direction.id}"` : ''} -> ${path.relative(process.cwd(), out) || out}`);
     for (const w of warnings) console.log(`  note: ${w}`);
   }
-  return { out, pub, site, theme, pages, articles, manifest, rules, warnings, draft, draftNotice };
+  return { out, pub, site, theme, pages, articles, manifest, rules, warnings, draft, draftNotice, waiting: waiting.facts };
 }

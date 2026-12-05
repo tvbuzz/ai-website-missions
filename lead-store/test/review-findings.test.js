@@ -7,11 +7,21 @@ import { makeStore, joinery, dental, lead, here } from './helpers.js';
 import { isEmail, EMAIL, safeReason } from '../src/util.js';
 import { createLeadStore } from '../src/app.js';
 import { memoryMailer } from '../src/mail.js';
+import { checkLead } from '../src/validate.js';
 import { validateLead } from '../../core/foundation/forms/lead-handler.js';
 
 const src = (name) => fs.readFileSync(path.join(here, '..', 'src', name), 'utf8');
 const deliveries = (s, where = '1=1') => s.db.peek(`SELECT kind, target, status, attempts, last_error FROM deliveries WHERE ${where} ORDER BY kind, target`);
 const bidi = String.fromCharCode(0x202e);
+// One address for each kind of letter that shows as nothing, by its number in Unicode: blanks,
+// the braille blank and the fillers, zero-width and turning marks, the soft hyphen, selectors
+// and tags, control characters, half a pair, and a letter of private use.
+const SHOWS_AS_NOTHING = [0x20, 0x09, 0x0a, 0xa0, 0x2003, 0x3000, 0x2800, 0x3164, 0x115f, 0x1160, 0xffa0, 0x200b, 0x200c, 0x200d, 0x2060, 0xfeff, 0xad, 0x34f, 0x180e,
+  0x200e, 0x200f, 0x61c, 0x202a, 0x202e, 0x2066, 0x2069, 0xfe0f, 0xe0061, 0xe0100, 0x1d173, 0x00, 0x1b, 0x7f, 0x85, 0x2028, 0xd83d, 0xe000];
+const withUnseen = SHOWS_AS_NOTHING.map((code) => [`U+${code.toString(16).toUpperCase().padStart(4, '0')}`, `mira${String.fromCodePoint(code)}okafor@visitor.example`]);
+// Ordinary addresses, also in other scripts, with a mark above a letter and with a face.
+const ORDINARY = ['mira.okafor@visitor.example', "o'brien@visitor.example", 'first+tag@visitor.example', 'josé@visitor.example', 'jose\u0301@visitor.example',
+  'мира@visitor.example', '美良@visitor.example', 'مريم@visitor.example', 'मीरा@visitor.example', 'ミラ@visitor.example', 'μίρα@visitor.example', 'mira\u{1f600}@visitor.example'];
 
 test('the form function and the store agree on what an email address is', () => {
   // A form that passes on the site and is refused by the store could never be sent.
@@ -21,14 +31,55 @@ test('the form function and the store agree on what an email address is', () => 
     'mira okafor@visitor.example', 'mira<x>@visitor.example', '"mira"@visitor.example', 'mira,x@visitor.example', 'mira;x@visitor.example',
     'mira:x@visitor.example', 'mira(x)@visitor.example', 'mira[x]@visitor.example', 'mira\\x@visitor.example', 'mira@bücher.example', '@visitor.example', 'mira@',
   ];
-  for (const address of addresses) {
+  for (const address of [...addresses, ...ORDINARY, ...withUnseen.map(([, a]) => a)]) {
     const onSite = !validateLead({ name: 'Mira Okafor', email: address }).fields.email;
     assert.equal(onSite, isEmail(address), address);
+    // And so does the store's own check of a whole lead, which reads the address as typed.
+    assert.equal(onSite, !checkLead(lead({ email: address })).errors.email, address);
   }
   assert.ok(isEmail("o'brien@visitor.example"), 'an apostrophe is part of many real names');
   // And the rule itself is the same text in both files.
   const handler = fs.readFileSync(path.join(here, '..', '..', 'core', 'foundation', 'forms', 'lead-handler.js'), 'utf8');
   assert.ok(handler.includes(`const EMAIL = ${EMAIL};`), 'the handler holds the same pattern as the store');
+});
+
+test('the store refuses an address that holds a blank, a letter that shows as nothing or an unseen mark', async () => {
+  // Such an address would be kept as typed, used to answer to, and exported: it is not what
+  // it looks like. It is refused, and not mended: with the letters out it is another address.
+  const s = await makeStore();
+  const a = await s.addSite('harbour-lane', joinery);
+  for (const [code, address] of withUnseen) {
+    assert.ok(!isEmail(address), code);
+    const res = await s.call(a.write, 'POST', '/v1/leads', lead({ email: address }));
+    assert.equal(res.status, 422, code);
+    assert.deepEqual(res.data.fields, { email: 'That email address does not look right.' }, code);
+    // Nor in the domain, nor as the list of addresses a site's notices go to.
+    assert.ok(!isEmail(`mira@visi${address.slice(4, -22)}tor.example`), code);
+  }
+  // The smallest cases of the report: thirty braille blanks and words joined by more, a
+  // zero-width mark, a turning mark.
+  const blank = '\u2800';
+  for (const address of [`a${blank.repeat(30)}asked${blank}for${blank}a${blank}refit@x.example`, 'a\u200bb@x.example', 'a\u200fb@x.example']) {
+    assert.equal((await s.call(a.write, 'POST', '/v1/leads', lead({ email: address }))).status, 422, JSON.stringify(address));
+  }
+  assert.equal(s.db.peek('SELECT count(*) AS n FROM leads')[0].n, 0, 'nothing was kept');
+  assert.equal(s.mailer.sent.length, 0, 'and no notice went out');
+  assert.equal((await s.call(a.manage, 'POST', '/v1/leads/erase', { email: 'mira\u200b@visitor.example' })).status, 422);
+
+  // Ordinary addresses are taken as before, also with letters of other scripts, and kept as typed.
+  for (const [i, address] of ORDINARY.entries()) {
+    assert.ok(isEmail(address), address);
+    const res = await s.call(a.write, 'POST', '/v1/leads', lead({ email: address, sender: `sender-ordinary-${String(i).padStart(4, '0')}` }));
+    assert.equal(res.status, 201, address);
+  }
+  assert.deepEqual(s.db.peek('SELECT email FROM leads').map((r) => r.email).sort(), [...ORDINARY].sort());
+  // Blanks around an address are no part of it, as before; in small letters, as before.
+  const around = await s.call(a.write, 'POST', '/v1/leads', lead({ email: '  Mira.Second@Visitor.example\n', sender: 'sender-around-0001' }));
+  assert.equal(around.status, 201);
+  assert.equal(s.db.peek("SELECT count(*) AS n FROM leads WHERE email = 'mira.second@visitor.example'")[0].n, 1);
+  // A mark that the store takes out of other text is not taken out of an address: refused.
+  assert.equal(checkLead(lead({ email: `mi${bidi}ra@visitor.example` })).errors.email, 'That email address does not look right.');
+  assert.equal(checkLead(lead({ name: `Mi${bidi}ra` })).lead.name, 'Mira');
 });
 
 test('every statement that touches a lead names the site and binds it first', () => {

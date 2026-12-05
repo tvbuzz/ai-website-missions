@@ -44,7 +44,19 @@ export const oneLine = (v, max) => clean(v, max * 2).replace(/\s*\n\s*/g, ' ').s
 
 // The same rule as the form function's (core/foundation/forms/lead-handler.js), kept the
 // same by a test. An address is in small letters by the time it is checked.
-export const EMAIL = /^[^\s@<>",;:\\()[\]]+@[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
+// Its first part may hold letters of any script, but nothing that shows as nothing: no blank
+// of any kind, no control or unseen mark (zero-width, turning, soft hyphen, the fillers and
+// selectors that take no room), no braille blank, and no character that has no meaning yet
+// or only a private one. Such an address is refused, not mended: with the letters taken out
+// it would no longer be the address that was typed.
+export const EMAIL = /^[^\s@<>",;:\\()[\]\p{C}\p{Default_Ignorable_Code_Point}\u2800]+@[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/u;
+// What may stand at either end of a pasted address and is taken off, as a blank is: blanks,
+// controls, unseen marks (zero-width, turning, soft hyphen, the fillers and selectors that take
+// no room) and the braille blank. A copy from a page or a chat often brings one along, and the
+// visitor cannot see it to take it out. Only at the ends: inside, such a mark is refused.
+export const EMAIL_EDGES = /^[\s\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}⠀]+|[\s\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}⠀]+$/gu;
+// The address as it is checked and kept: the ends taken off, cut, in small letters.
+export const tidyEmail = (v) => String(v ?? '').replace(EMAIL_EDGES, '').slice(0, 255).toLowerCase();
 export const isEmail = (v) => typeof v === 'string' && v.length <= 254 && EMAIL.test(v);
 
 // A reason that may be written down: one line, with no address of a person and no link

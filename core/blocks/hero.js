@@ -1,62 +1,129 @@
-// The first screen. Five templates, picked by the theme's hero setting:
-// one big sentence; text beside a picture; headline figures; the lead
-// article; or proof up front. All share the same text column and one h1.
+// The first screen. The theme's hero setting names one of five templates: one big sentence
+// (hero-statement); words beside a picture (hero-split-media); headline figures
+// (hero-data-led); the articles (hero-editorial-lead); proof up front (hero-proof-led).
+// Each template has more than one first screen, eleven in all. Which one a direction gets
+// follows from the settings beside its hero setting (core/theme/structure.js) and from what
+// the content can fill: a first screen is never drawn with a hole in it.
+// All of them share the same words (eyebrow, one h1, lead, the two actions) and differ in what
+// stands with the words, and where.
 import { html } from '../foundation/util.js';
 import { S } from '../foundation/strings.js';
-import { btn, eyebrow, inline, toConfirm } from './parts.js';
-import { figures, quotation, quoteFor } from './figures.js';
+import { btn, eyebrow, line, toConfirm } from './parts.js';
+import { figures, quotation, quoteFor, caseResults } from './figures.js';
 
-function aside(ctx, d) {
-  const { theme, img, proof, articles } = ctx;
-  switch (theme.templates.hero) {
-    case 'hero-split-media':
-      return d.image
-        ? html`<figure class="hero__media">${img(d.image.src, { alt: d.image.alt ?? '', priority: true, sizes: '(min-width: 60rem) 45vw, 100vw' })}</figure>`
-        : html`<div class="hero__media hero__media--plain" aria-hidden="true"></div>`;
-    case 'hero-data-led':
-    { const shown = figures(ctx, d.stats); return shown ? html`<div class="hero__panel">${shown}</div>` : ''; }
-    case 'hero-editorial-lead': {
+const NAMES = ['client_name', 'certification', 'award'];
+// The picture of a first screen. It is the largest thing on it, so it is fetched first.
+function media(ctx, d, { cls = '', sizes = '(min-width: 60rem) 45vw, 100vw' } = {}) {
+  if (!d.image) return html`<div class="hero__media hero__media--plain" aria-hidden="true"></div>`;
+  ctx.page.pictures += 1;
+  return html`<figure class="hero__media ${cls}">${ctx.img(d.image.src, { alt: d.image.alt ?? '', priority: true, sizes })}</figure>`;
+}
+// The case study a proof-led first screen opens with: the one the copy names by its address
+// (case: /case-studies/a-name/), else the first one this build shows.
+function leadCase(ctx, d) {
+  if (d.case) return ctx.caseStudies.find((p) => p.path === d.case) || null;
+  return ctx.caseStudies.find((p) => p.source.results?.length) || null;
+}
+// The articles a front page opens with: the newest one large, and, where there are enough
+// to leave some for the articles section below, the next three as a list.
+function frontPage(ctx) {
+  const [lead, ...rest] = ctx.articles;
+  return { lead, more: ctx.articles.length > 4 ? rest.slice(0, 3) : [] };
+}
+
+// What each first screen needs from the content. One that cannot be filled gives way to the next.
+const CAN = {
+  'statement-drawing': (ctx, d) => Boolean(d.image),
+  front: (ctx) => ctx.articles.length > 0,
+  result: (ctx, d) => Boolean(leadCase(ctx, d) || d.stats?.length),
+  quote: (ctx, d) => Boolean(quoteFor(ctx, d.quote, { first: true })),
+};
+export const firstScreenFor = (ctx, d) => ctx.theme.structure.firstScreen.find((v) => !CAN[v] || CAN[v](ctx, d)) || 'statement';
+
+// What stands with the words. `under` is true when it stands below them at full width.
+function side(ctx, d, variant) {
+  const { proof, articles } = ctx;
+  switch (variant) {
+    case 'statement-drawing': // hero-statement: the sentence, and one drawing that explains it
+      return { part: media(ctx, d, { cls: 'hero__media--drawing', sizes: '(min-width: 60rem) 36vw, 100vw' }) };
+    case 'split': // hero-split-media: words beside a picture
+      return { part: media(ctx, d) };
+    case 'stacked': // hero-split-media, centred: the picture under the words, wide
+      return { part: media(ctx, d, { cls: 'hero__media--wide', sizes: '(min-width: 75rem) 72rem, 100vw' }), under: true };
+    case 'panel': { // hero-data-led: figures in a panel beside the words
+      const shown = figures(ctx, d.stats);
+      return { part: shown ? html`<div class="hero__panel">${shown}</div>` : '' };
+    }
+    case 'band': { // hero-data-led with a grid of columns: figures in a row under the words
+      const shown = figures(ctx, d.stats, { cls: 'figures--row' });
+      return { part: shown ? html`<div class="hero__band">${shown}</div>` : '', under: true };
+    }
+    case 'side': { // hero-editorial-lead: the newest article in a panel
       const lead = articles[0];
-      return lead ? html`<div class="hero__panel hero__lead"><p class="eyebrow">${lead.article.topics[0].name}</p><p class="hero__lead-title"><a href="${lead.path}">${lead.title}</a></p><p>${lead.description}</p></div>` : '';
+      if (lead) ctx.page.ledWith = [lead];
+      return { part: lead ? html`<div class="hero__panel hero__lead"><p class="eyebrow">${lead.article.topics[0].name}</p><p class="hero__lead-title"><a href="${lead.path}">${lead.title}</a></p><p>${lead.description}</p></div>` : '' };
     }
-    case 'hero-proof-led': {
-      const quote = quoteFor(ctx, d.quote, { first: true });
-      const names = proof.filter((p) => ['client_name', 'certification', 'award'].includes(p.type));
-      if (quote) return quotation(ctx, quote, { cls: 'hero__panel' });
-      return names.length ? html`<ul class="hero__panel proof-list" role="list">${names.map((p) => html`<li>${p.text}${toConfirm(p, S)}</li>`)}</ul>` : '';
+    case 'front': { // hero-editorial-lead: a front page, the newest article large and the next ones listed
+      const { lead, more } = frontPage(ctx);
+      ctx.page.ledWith = [lead, ...more];
+      const when = (a) => html`<time datetime="${a.article.published}">${a.article.publishedLong}</time>`;
+      return { under: true, part: html`<div class="hero__front">
+<article class="lead-story"><p class="eyebrow">${lead.article.topics[0].name}</p><h2 class="lead-story__title"><a href="${lead.path}">${lead.title}</a></h2><p class="lead-story__text">${lead.description}</p><p class="meta">${when(lead)} · ${lead.article.minutes} ${S.minRead}</p></article>
+${more.length ? html`<div class="more-reading"><h2 class="more-reading__title">${S.moreReading}</h2><ul role="list">${more.map((a) => html`<li><a href="${a.path}">${a.title}</a><span class="meta">${a.article.topics[0].name} · ${when(a)}</span></li>`)}</ul></div>` : ''}
+</div>` };
     }
-    case 'hero-statement': // words only: the headline carries the first screen
+    case 'result': { // hero-proof-led: one case's outcome, as figures with their source
+      const from = leadCase(ctx, d);
+      const shown = from ? caseResults(ctx, from, { cls: '', max: 2 }) : figures(ctx, d.stats, { max: 2 });
+      if (!shown) return { part: '' };
+      return { part: html`<div class="hero__panel hero__result">${from ? html`<p class="eyebrow">${from.source.eyebrow || S.caseStudy}</p><p class="hero__lead-title"><a href="${from.path}">${from.title}</a>${from.caseStudy.item ? toConfirm(from.caseStudy.item, S) : ''}</p>` : ''}${shown}</div>` };
+    }
+    case 'quote': // hero-proof-led: a customer's own words
+      return { part: quotation(ctx, quoteFor(ctx, d.quote, { first: true }), { cls: 'hero__panel' }) };
+    case 'names': { // hero-proof-led: who stands behind the company
+      const names = proof.filter((p) => NAMES.includes(p.type));
+      return { part: names.length ? html`<ul class="hero__panel proof-list" role="list">${names.map((p) => html`<li>${p.text}${toConfirm(p, S)}</li>`)}</ul>` : '' };
+    }
+    case 'statement': // hero-statement: words only, the headline carries the first screen
     default:
-      return '';
+      return { part: '' };
   }
 }
 
-export function hero(ctx, d, { level = 'h1' } = {}) {
+export function hero(ctx, d) {
   const { theme, actions } = ctx;
-  const side = aside(ctx, d);
-  const variant = theme.templates.hero.replace('hero-', '');
-  return html`<section class="hero hero--${variant} ${side ? 'hero--has-side' : ''} ${theme.band ? 'band' : ''}" data-section="hero">
+  const variant = firstScreenFor(ctx, d);
+  const { part, under = false } = side(ctx, d, variant);
+  ctx.page.firstScreen = variant;
+  const template = theme.templates.hero.replace('hero-', '');
+  return html`<section class="hero hero--${template} fs-${variant} ${part ? (under ? 'hero--has-under' : 'hero--has-side') : ''} ${theme.band ? 'band' : ''}" data-section="hero">
 <div class="wrap hero__in">
 <div class="hero__text">
 ${eyebrow(d.eyebrow)}
-<h1>${inline(d.headline)}</h1>
-${d.lead ? html`<p class="lead">${inline(d.lead)}</p>` : ''}
+<h1>${line(ctx, d.headline)}</h1>
+${d.lead ? html`<p class="lead">${line(ctx, d.lead)}</p>` : ''}
 <p class="actions">${btn(actions.primary)}${btn(actions.secondary[0], 'btn--ghost')}</p>
 </div>
-${side}
+${part}
 </div>
 </section>`;
 }
 
-// The smaller opening of an inside page: same parts, no template choice.
+// The opening of an inside page: the same words everywhere (trail, eyebrow, one h1, lead),
+// arranged by the direction's family. `d.side` is what a layout places beside the words.
 export function pageHero(ctx, d, { actions = true } = {}) {
-  return html`<section class="page-hero ${ctx.theme.band ? 'band' : 'tint'}" data-section="hero">
-<div class="wrap">
+  const layout = ctx.theme.structure.inside;
+  return html`<section class="page-hero page-hero--${layout} ${d.side ? 'page-hero--has-side' : ''} ${ctx.theme.band ? 'band' : 'tint'}" data-section="hero">
+<div class="wrap page-hero__in">
+<div class="page-hero__text">
 ${d.crumbs || ''}
 ${eyebrow(d.eyebrow)}
-<h1>${inline(d.headline)}</h1>
-${d.lead ? html`<p class="lead">${inline(d.lead)}</p>` : ''}
+<h1>${line(ctx, d.headline)}</h1>
+${d.lead ? html`<p class="lead">${line(ctx, d.lead)}</p>` : ''}
+${d.dateline || ''}
 ${actions && d.action ? html`<p class="actions">${btn(d.action)}</p>` : ''}
+</div>
+${d.side || ''}
 </div>
 </section>`;
 }

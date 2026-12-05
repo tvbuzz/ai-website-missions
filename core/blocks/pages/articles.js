@@ -31,7 +31,7 @@ ${a.inShort ? html`<aside class="in-short"><h2>${S.inShort}</h2><p>${a.inShort.t
 <div class="prose">${raw(withOffer(a.bodyHtml, String(offerBox(ctx, offer))))}</div>
 ${a.faq?.length ? faq(ctx, a.faq) : ''}
 <ul class="tags" role="list" aria-label="${S.topics}">${a.topics.map((t) => html`<li><a href="${t.path}">${t.name}</a></li>`)}</ul>
-<p class="meta">${S.standardsLine[0]}<a href="${site.urls.standardsPath}">${S.standardsLine[1]}</a>${S.standardsLine[2]}<a href="${site.urls.licencePath}">${S.standardsLine[3]}</a>${S.standardsLine[4]}</p>
+<p class="meta">${S.standardsLine[0]}<a href="${site.urls.standardsPath}">${S.standardsLine[1]}</a>${S.standardsLine[2]}<a href="${site.urls.licencePath}">${S.standardsLine[3]}</a>${S.standardsLine[4]}${site.termsWait ? html` <span class="to-confirm">${S.toConfirm}</span>` : ''}</p>
 </div>
 </article>
 ${a.related.length ? section('related', html`<h2>${S.related}</h2><ul class="grid grid--posts" role="list">${a.related.map((r) => html`<li class="item">${articleCard(r, 'h3')}</li>`)}</ul><p class="section__more"><a href="${topic.path}">${S.allIn} ${topic.name.toLowerCase()}</a></p>`, { cls: 'tint' }) : ''}
@@ -48,16 +48,20 @@ function pager(ctx) {
   return html`<nav class="pager" aria-label="Pages">${page.prevPath ? html`<a rel="prev" href="${page.prevPath}">${S.newer}</a>` : html`<span></span>`}<span>${page.pageNumber} / ${page.pageCount}</span>${page.nextPath ? html`<a rel="next" href="${page.nextPath}">${S.older}</a>` : html`<span></span>`}</nav>`;
 }
 
+// The list of articles takes the arrangement the direction gives articles everywhere.
+const LISTED = { cards: 'grid--posts', ruled: 'grid--ruled posts', list: 'grid--list posts' };
+
 export function listing(ctx) {
   const { page, site } = ctx;
-  return html`<section class="page-hero tint" data-section="hero"><div class="wrap">
+  // The opening is arranged as every inside page's is, by the direction's family.
+  return html`<section class="page-hero page-hero--${ctx.theme.structure.inside} ${ctx.theme.band ? 'band' : 'tint'}" data-section="hero"><div class="wrap page-hero__in"><div class="page-hero__text">
 ${breadcrumb(ctx)}
 <h1>${page.h1 || page.title}</h1>
 <p class="lead">${page.description}</p>
 <p class="meta">${S.feeds} <a href="${site.urls.rssPath}">${S.rss}</a>, <a href="${site.urls.jsonFeedPath}">${S.jsonFeed}</a></p>
 ${topicLinks(ctx)}
-</div></section>
-${section('posts', html`${page.items.length ? html`<ul class="grid grid--posts" role="list">${page.items.map((it) => html`<li class="item">${articleCard(it, 'h2')}</li>`)}</ul>` : html`<p>${S.noArticles}</p>`}${pager(ctx)}`)}`;
+</div></div></section>
+${section('posts', html`${page.items.length ? html`<ul class="grid ${LISTED[ctx.theme.structure.insights] || 'grid--posts'}" role="list">${page.items.map((it) => html`<li class="item">${articleCard(it, 'h2')}</li>`)}</ul>` : html`<p>${S.noArticles}</p>`}${pager(ctx)}`)}`;
 }
 
 export const topic = listing;

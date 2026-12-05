@@ -70,6 +70,7 @@ function form(pointer) {
   const last = keys.at(-1);
   if (last === 'mark') return 'a short name: small letters, digits, "-" and "_", starting with a letter (for example pricing)';
   if (last === 'leave_out') return 'the name of a field, in small letters (for example eyebrow)';
+  if (last === 'case') return 'the address of a case study page on this site, starting and ending with "/" (for example /case-studies/a-name/)';
   if (last === 'href' && keys.at(-2) === 'source') return 'an address on this site that starts and ends with "/" (for example /pricing/), or a full address that starts with https://';
   if (last === 'href') return 'an address on this site that starts and ends with "/" (for example /pricing/)';
   return 'the form its field takes in core/schema/content.schema.json';
@@ -152,7 +153,8 @@ export function loadSite(siteDir, { allowDraft = false } = {}) {
     problems.push(...typed);
     for (const k of ['title', 'description', 'updated']) if (!meta[k]) problems.push(`${rel}: front matter needs "${k}"`);
     if (typeof meta.updated === 'string') try { toDate(meta.updated); } catch { problems.push(`${rel}: "updated" is not a date`); }
-    return { ...meta, body, source: rel, raw };
+    // "source" names the file from here on; a page's own source line (label, href) is kept beside it.
+    return { ...meta, body, source: rel, sourceGiven: meta.source, raw };
   };
 
   const home = read('home')('content/home.md');
@@ -169,6 +171,7 @@ export function loadSite(siteDir, { allowDraft = false } = {}) {
   const directionIds = (brief.directions || []).map((d) => d.id);
   for (const id of Object.keys(home.directions || {})) if (!directionIds.includes(id)) problems.push(`content/home.md: "directions" names "${id}", and the brief has no such direction (it has: ${directionIds.join(', ') || 'none'})`);
   for (const p of pages) {
+    for (const id of Object.keys(p.directions || {})) if (!directionIds.includes(id)) problems.push(`${p.source}: "directions" names "${id}", and the brief has no such direction (it has: ${directionIds.join(', ') || 'none'})`);
     if (!PAGE_TEMPLATES.includes(p.template)) problems.push(`${p.source}: template must be one of ${PAGE_TEMPLATES.join(', ')}`);
     try { p.path = pagePath(p.path); } catch (e) { problems.push(`${p.source}: ${e.message}`); continue; }
     if (seen.has(p.path)) problems.push(`${p.source}: the address ${p.path} is already used by ${seen.get(p.path)}`);

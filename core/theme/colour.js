@@ -27,11 +27,32 @@ const DEFAULTS = {
   dark: { background: '#0f1115', ink: '#f2f3f5', primary: '#8ab4ff' },
 };
 
+// A brief that gives no colour at all still says how warm, how formal and how saturated it
+// wants to be. The default main colour is taken from that: from blue (cool) to red (warm),
+// greyer when the brief asks for muted colour, deeper when it asks for a formal tone. Three
+// directions with different tone settings and no palette are then not all the same blue.
+const HUES = {
+  light: { 1: '#1d4ed8', 2: '#0f6b7a', 3: '#1f7a4d', 4: '#9a4a0c', 5: '#a3233b' },
+  dark: { 1: '#8ab4ff', 2: '#7fd3e0', 3: '#7bd3a8', 4: '#f0b36a', 5: '#ff9aa8' },
+};
+export function defaultPrimary(scheme, tone = {}, background, ink) {
+  const side = scheme === 'dark' ? 'dark' : 'light';
+  let c = HUES[side][tone.warmth];
+  if (!c) return DEFAULTS[side].primary;
+  if (tone.saturation === 'muted') c = mix(c, '#6b7280', 0.4);
+  if (Number(tone.formality) >= 4) c = mix(c, ink, side === 'dark' ? 0.12 : 0.25);
+  // Whatever the mixing did, a link in this colour can be read on the background.
+  return reach(c, background, 4.5, ink);
+}
+
 // Every role a stylesheet needs, from whatever the brief gave. Given roles are never changed.
-export function completePalette(given, scheme, brand) {
+// `tone` (warmth, formality, saturation) is read only when neither the palette nor the
+// brand colours give a main colour.
+export function completePalette(given, scheme, brand, tone) {
   const base = DEFAULTS[scheme === 'dark' ? 'dark' : 'light'];
   const p = { ...base, ...(given || {}) };
   if (!given?.primary && brand?.colours?.length && ['keep_exact', 'evolve'].includes(brand.policy)) p.primary = brand.colours[0];
+  else if (!given?.primary && tone) p.primary = defaultPrimary(scheme, tone, p.background, p.ink);
   p.surface ??= mix(p.background, p.ink, 0.04);
   p.line ??= mix(p.background, p.ink, 0.14);
   p.muted ??= reach(mix(p.ink, p.background, 0.35), p.background, 4.5, p.ink);

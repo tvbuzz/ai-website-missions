@@ -13,8 +13,8 @@ npm install          # four small libraries, see "Dependencies"
 npm run build        # sites/sample  ->  dist/sample
 npm run serve        # http://127.0.0.1:8080, with the lead form working against a store kept in memory
 npm run check        # build, serve, score in Chromium, print tables, exit 1 on any miss. Asks no host but this machine
-npm test             # 295 tests: the core, the lead form's function, the lead store, a published site's form, a draft held to the go-live module, and the check itself.
-                     # The end-to-end ones need Cloudflare's local runtime first: see "The lead form"
+npm test             # 528 tests: the core, the lead form's function, the lead store, a published site's form, a draft held to the go-live module, the places where these parts meet, and the check itself.
+                     # Counted with the two end-to-end ones left out, each as one test skipped; run, the first of them adds its own steps. They need Cloudflare's local runtime first: see "The lead form"
 ```
 
 The go-live module, which puts a built site on Cloudflare and takes it back, is in `publisher/`, with [a read-me](publisher/README.md) and tests of its own. One command runs every part's tests in turn, and stops at the first part that fails: this folder's, which bring the lead store's with them, then the publisher's. Each test runs once: this folder's run brings in every test file of the lead store, the same files that the lead store's own `npm test` runs, so the command leaves that one out, and a test holds it to that. (Here they run together in one process, there each file in its own.)
@@ -28,11 +28,13 @@ Any site folder works in place of the sample:
 ```
 node bin/build.js <site folder> [--out <folder>] [--direction <id>] [--draft]
 node bin/check.js <site folder> [--out <folder>] [--direction <id>] [--draft] [--reference <url>] [--lighthouse]
+node bin/handover.js <site folder> [--out <folder>] [--direction <id>]...
 node bin/format-lock.js [--write | --compare <folder>]
 ```
 
 - `--direction` builds one of the brief's design directions. Without it the build takes the one the brief's approval names.
 - `--draft` (or `"draft": true` in `site.json`) builds a draft: see "A draft build".
+- `bin/handover.js` makes a draft to hand over as files: every direction of the brief (or the ones named), each built as a draft, in one folder that opens from a disk, `dist/<site>-handover` unless `--out` names another. See "A draft to hand over".
 - `--reference` is the one option that reaches outside this machine. It loads one live page, once, scores it with the same scorer and prints it beside the built site: `node bin/check.js sites/sample --reference https://<a live site>/`. It is off unless you type it; no script in `package.json` passes it, and a test keeps it so. If the network refuses the page, the check says so and goes on.
 - `--lighthouse` adds a Lighthouse run of the home page. Lighthouse is not a dependency: install it for one run with `npm install --no-save lighthouse`. It does run with the Chromium that Playwright installs (tried with Lighthouse 13.7.0).
 
@@ -49,7 +51,7 @@ One folder for each site. The sample is `sites/sample`; a second, smaller one is
 | File | What it holds |
 |---|---|
 | `brief.json` | The merged brief, exactly as the intake's interview writes it (`core/schema/brief.schema.json`; see "One format, in one place"). Company, offers, proof, taste settings, must-haves and must-nots, home sections, design directions. It holds only what the client's people say. |
-| `site.json` | What a build needs and the intake brief has no place for: the site's address, navigation, people, the form's address, topics, lead offers, tracking tags, legal pages, icons, redirects (`core/schema/site.schema.json`). |
+| `site.json` | What a build needs and the intake brief has no place for: the site's address, navigation, people, the form's address, topics, lead offers, tracking tags, legal pages, icons, redirects, and what is not confirmed yet beside the brief's own proof (`core/schema/site.schema.json`). |
 | `content/home.md` | The home page's words, one block for each home section, and under `directions` the words that differ in one design direction. |
 | `content/pages/**/*.md` | Service, about, contact, landing, legal and thank-you pages, a plain page (`page`), a case study (`case_study`) and the page that lists them (`case_studies`). Front matter names the template and the address. |
 | `content/articles/*.md` | Articles. Front matter: title, description, date, updated, topics, author. The type of every field a template reads is in `core/schema/content.schema.json`. |
@@ -67,15 +69,28 @@ Content, the brief and the site settings are treated as untrusted: Markdown's ra
 
 **One format, in one place.** Three files state the format: `core/schema/brief.schema.json` (what a brief may hold), `taste-tokens.json` (what each look setting means) and `marks.json` (the marks a rule's test may look for). The intake keeps the same three files beside its receiving check. `core/schema/format.lock.json` holds the digest of each. A test here fails when a file no longer matches the lock, and the intake's receiving check fails by name when its copy does not. After a change made on purpose: `node bin/format-lock.js --write`, then copy the three files and the lock to the intake's folder (`--compare <folder>` says whether they agree). One test compares the two copies byte for byte; it runs when `INTAKE_FORMAT_DIR` names the intake's folder, and is listed as skipped otherwise.
 
-**Proof and figures.** Every number a page shows is a figure (`data-stat`) and names where it comes from (`data-source`): a link, or plain words when there is no public page. A figure of the copy either names a line of the brief's proof (`proof: p3`; the brief then decides whether it may be shown, and gives the source) or carries its own `source` (`label`, and `href` when there is a page). A figure with neither is built and named in a note. Proof marked `confirm_first` is left out of a build to publish and shown marked "to confirm" in a draft; proof marked `no` is never shown. A proof line's `note` is the interviewer's remark to the team and is never printed. A quotation is written as the intake writes it, the words in quotation marks and then who said them; `quote: p4` under any home section places it there.
+**Proof and figures.** Every number a page shows is a figure (`data-stat`) and names where it comes from (`data-source`): a link, or plain words when there is no public page. A figure of the copy either names a line of the brief's proof (`proof: p3`; the brief then decides whether it may be shown, and gives the source) or carries its own `source` (`label`, and `href` when there is a page). A figure with neither is built and named in a note. Proof marked `confirm_first` is left out of a build to publish and shown marked "to confirm" in a draft; proof marked `no` is never shown. A proof line's `note` is the interviewer's remark to the team and is never printed. A quotation is written as the intake writes it, the words in quotation marks and then who said them; `quote: p4` under any home section places it there, with a "Source" link when the brief gives that line one. A service page, the company's page, a landing page and a plain page take `figures:` (and `figures_heading:`) in their front matter, by the same rule, shown under the page's opening: a page needs no case-study template to show a figure.
 
-**Company facts.** The brief's `legal_name` and `since` are what the client's people said, remarks included ("to be confirmed with the accountant"). A remark is never printed. The confirmed values go in `site.json` (`organization.legal_name`, `organization.founding_date`), beside the site's address, navigation, people and form address.
+**What nobody has confirmed.** A fact waits while the brief or the settings say so: a line of the brief's proof that is not `may_show: yes`, a person marked `to_confirm` in `site.json`, an entry of `unconfirmed` there. Such a fact can be typed anywhere: in a page's text, a headline, a description, an offer's one line, the company's own line, a picture's description. So the rule is kept at the build's exit, on what was written and not on how it came to be written (`core/foundation/unconfirmed.js`). Every page, both feeds, `llms.txt`, any other file of words, every picture the site draws in SVG and every file of words the site ships beside its pages (a list, a transcript) is read as a reader or a program reads it: its text, the words in its attributes, the strings and numbers of its schema data, its comments. A build to publish stops on any find and names the file, the place, the words and the line. A draft marks each find "to confirm" where it stands (in text as the mark other figures carry, elsewhere as the words "(to confirm)"; a bare number in schema data is left out), and notes what it could not mark. What the brief says may not be shown (`may_show: no`) stops a draft too. Nothing is registered for a new block, field or file: it is read like the rest. A test adds a footer line, an attribute, a schema key and a file to a copy of the generator and sees each one stopped.
+
+What gives a waiting fact away: the line's own words; its figures that no confirmed line also holds (two digits or more, or one digit with its unit; a figure the line gives with a unit, such as "17%", "16x" or "$5", is looked for with a unit); each client's or partner's name in it; a case study's name; words it quotes. Words are compared without capitals, accents and punctuation, and across markup that stands inside a sentence or a word; a one-word name is found only with its capital. A figure is the same figure however its thousands are grouped, and as an ordinal ("400th"). `site.json` says the rest:
+
+- `unconfirmed: [{ "proof": "p7", "words": ["four hundred or so"] }]` adds words for a line; with `"instead": true` they are looked for in place of what the build takes from the line, which is the way out when a figure such as "16" stands in sentences that say something else; `{ "id": "iso-certificate", "words": ["ISO 50001"] }` names a waiting fact the brief's proof does not hold.
+- `people[].to_confirm: true`: the person is shown and marked in a draft, and left out of a build to publish (an article of theirs is signed by the team).
+- `legal.to_confirm: true`: the content licence and the editorial standards are placeholders. A draft marks the lines that name them and leaves the licence out of the schema data; a build to publish stops.
+- `organization.one_liner`, `organization.description`, `offers.<id>.one_liner`: other words for a line of the brief that states what waits. `organization.contact_type` names what the contact address is for; the schema data assumes none.
+
+A case-study page that stands on a waiting line is left out of a build to publish, and a link to it from any page, the menu or the footer stops that build. The build's record (`build.json`, `unconfirmed`) lists what was looked for and, in a draft, where a mark stands. The check reads what it serves once more by the same rule. A folder that was changed by hand after its build is seen by neither: `node bin/read-again.js <site folder> <built folder>` reads one as it stands, changes nothing, and ends with an error on a find. There a fact that carries a draft's mark passes, and one that may not be shown never does.
+
+What this does not catch, and a person has to: a fact said in other words with no figure, name or listed word in it ("twice as many as last year", a number written out); a fact neither the brief nor the settings mark as waiting; words inside a photograph or another picture made of pixels, and inside a PDF or another file to download that is not plain text; a client named only in an address; a single digit without a unit; styles and scripts, which are the core's own. `sitemap.xml`, `robots.txt`, `_headers` and `_redirects` hold addresses and settings and are not read. Addresses, email addresses, telephone numbers in international form and the dates the build itself writes are not read anywhere. The gate errs on the safe side: it will mark or stop on "400 mm of insulation" while "400 buildings" waits, until `site.json` narrows the line.
+
+**Company facts.** The brief's `legal_name` and `since` are what the client's people said, remarks included ("to be confirmed with the accountant"). A remark is never printed. The confirmed values go in `site.json` (`organization.legal_name`, `organization.founding_date`), beside the site's address, navigation, people and form address. A plain year in `since` is the founding date in the schema data only while no waiting line of the proof holds the same year.
 
 **Rules.** A must-have or must-not carries a test. Where it must hold is read from the optional line `scope` first (`every_page`, `home_page`, `any_page`), and from the rule's own words when the line is absent. "On every page", "on all our pages", "everywhere" and "site-wide" mean every page, also after a "no" or "not" that belongs to the thing and not to the place ("say that we sell no equipment on every page"). Words that name some pages only are never passed on a guess: such a rule fails when the thing is nowhere, passes when it is on every page, and otherwise goes to a person. A test that looks for a `data-` mark must name one from `marks.json`: `data-section`, `data-part`, `data-action` (primary, secondary), `data-link` (home, about, contact, articles, or the name a content file gives itself with `mark: method`), `data-form` (contact, newsletter, download), `data-stat`, `data-source`, `data-draft`. A test that names any other mark would test nothing, so the rule goes to a person and the build says why.
 
-**A draft build.** `--draft`, or `"draft": true` in `site.json`, marks the whole build: every page opens with a visible strip (`data-draft`; its words are `draft_notice` in `site.json`, or the core's own), every page carries `noindex`, `robots.txt` shuts every crawler out, and `llms.txt` opens by saying it is a draft and marks a key message that holds an unconfirmed number "(to confirm)". In a build to publish such a key message is left out of `llms.txt`, with a note. `node bin/check.js <site> --draft` checks all of this, and a check without `--draft` fails if any page shows the strip.
+**A draft build.** `--draft`, or `"draft": true` in `site.json`, marks the whole build: every page opens with a visible strip (`data-draft`; its words are `draft_notice` in `site.json`, or the core's own), one line that stays at the window's lower edge says which of the brief's directions the page is ("Draft · Direction 2 of 3: On site"), every page carries `noindex`, `robots.txt` shuts every crawler out, every page's title and share title open with "Draft · ", and `llms.txt` opens by saying it is a draft and marks a key message that states what is not confirmed "(to confirm)". In a build to publish such a key message is left out of `llms.txt`, with a note; one that states what may not be shown is left out of a draft too. `node bin/check.js <site> --draft` checks all of this, and a check without `--draft` fails if any page shows the strip.
 
-**Case studies.** A content file with `template: case_study` is a page for one case: `proof: p8` ties it to the brief's proof line (so an unconfirmed case is built only in a draft), `facts` and `results` are its figures, `source` names where they come from. `template: case_studies` lists them. The home section `case_studies` shows the copy's own items, else the case study pages, else the brief's case-study proof lines.
+**Case studies.** A content file with `template: case_study` is a page for one case: `proof: p8` ties it to the brief's proof line (so an unconfirmed case is built only in a draft), `facts` and `results` are its figures, `source` names where they come from. `template: case_studies` lists them; each card's figure is marked by its own line of the proof and links to its own source, and to the case page only when it has no other. The home section `case_studies` shows the copy's own items, else the case study pages, else the brief's case-study proof lines.
 
 **Words for one direction.** Three directions are one site's content, not three sites. `content/home.md` holds the words once; under `directions: { d2: { sections: { hero: { heading: ... } } } }` it holds what differs in one direction, field by field. A direction the brief does not have is refused by name.
 
@@ -91,20 +106,23 @@ core/
     files.js                  reading and writing inside one site's folder, never through a link
     jsonld/                   one schema graph a page, from one typed builder for each node
     outputs/                  RSS, JSON feed, sitemap, robots, llms.txt, security headers, redirects
-    forms/                    the form, its small script, the lead handler and its Worker wrapper
+    forms/                    the form, its small script, the lines for campaign tags that a site ships only as its settings say, the lead handler and its Worker wrapper
     consent/                  the gate that holds every tracking tag back
     image.js, markdown.js     sized, lazy images; Markdown with no raw HTML
     invariants.js, rules.js   what every page must hold; the brief's own must-haves and must-nots
-  blocks/       the visible building blocks: five first screens, four grids, two headers,
-                sixteen home sections, the page templates
+  blocks/       the visible building blocks: eleven first screens, three headers, sixteen home
+                sections and the page templates, each drawn by one function in every arrangement it has
   theme/        a brief's taste turned into design tokens and template choices
+    structure.js              what a direction's settings mean for structure: its first screen, its header,
+                              how its lists are arranged, how its inside pages are laid out
   schema/       the brief format, the site settings format, the table from taste to tokens
   build.js      puts them together
+  handover.js   every direction as a draft, in one folder that opens from a disk
 ```
 
 - **Foundation** decides nothing about how a site looks, but it is not blind to the theme: its rules file reads the theme's settings to test the brief's must-haves, and the base stylesheet uses the theme's values. So an update to it is meant to leave a client's design alone, and the check on each design direction is what shows that it did. Nothing enforces it beyond that.
-- **Theme** belongs to the client's site. It is computed from the brief's taste settings and the chosen direction, through the intake's own table (`core/schema/taste-tokens.json`): colours, type scale, spacing, density, radius, motion, and which first screen, grid and header to use.
-- **Blocks** are the fixed set that every design is put together from, so a core update reaches every site.
+- **Theme** belongs to the client's site. It is computed from the brief's taste settings and the chosen direction, through the intake's own table (`core/schema/taste-tokens.json`): colours, type scale, spacing, density, radius, motion, and which first screen, grid and header to use. From the same settings it works out the direction's structure (`theme/structure.js`): see "Design directions".
+- **Blocks** are the fixed set that every design is put together from, so a core update reaches every site. A block that can be arranged in more than one way is still one function: the arrangement is a name it is handed, never a copy of the block for one direction. A test keeps it so.
 
 Each build records the core's version: in `build.json` beside the pages, and in each page's `generator` tag. The version is typed by hand in `core/package.json`, so `build.json` also holds a digest of the core's own files: two cores that differ have different digests even if nobody changed the number. A test fails if the changelog's newest entry, the lock file and the package file disagree.
 
@@ -135,9 +153,49 @@ dist/<site>/
 
 The same input builds the same bytes: no clock, no random value.
 
+### A draft to hand over
+
+A built site opens through a server: every address starts at the site's root, and its form is sent to one. `node bin/handover.js <site folder>` makes the folder a client can be sent instead:
+
+```
+dist/<site>-handover/
+  index.html         the cover: the directions, one line on each, and where to start
+  d1/ d2/ d3/        each direction as a draft: the pages of `public/`, with addresses that lead from file to file
+```
+
+Each page is a draft build's own page, so it carries the draft strip, the line that names its direction, and "to confirm" on every unconfirmed fact. Three things are changed, and no word: addresses lead from file to file; a form's button is switched off and the form says so; the form's script, the script that asks before counting visits and the script that keeps a visitor's campaign tags are left out, so nothing is sent, no visit is counted and no tag is kept. The schema data keeps the site's real addresses. The cover is read by the rule on unconfirmed facts like any page: a waiting fact in a direction's name or line is marked there, and one that may not be shown stops the hand-over. The folder is written whole or not at all, and only where a build may write.
+
 ## The lead form
 
 A form posts to the address in `site.json` (`forms.action`). With scripts on, the page sends it in the background and shows the result in place; with scripts off, the browser posts it and lands on the thank-you page.
+
+**Campaign tags.** What a site does with the campaign tags (`utm_source`, `utm_medium`, `utm_campaign`, `utm_term`, `utm_content`) of the link that brought a visitor is a setting of the site. The build takes one of three ways and records which (`campaign_tags` in `build.json`):
+
+| The site | What it does | `campaign_tags` |
+|---|---|---|
+| As it comes, with no consent gate (it sets no tracking tag) | Keeps no campaign tag in the browser, reads none from it and sends none with a form. A lead carries none. | `none` |
+| As it comes, with a consent gate (it sets a tracking tag) | The same, until the visitor accepts in the gate. After a yes the tags are kept and go with a form. After a no, what was kept is taken away. | `after_yes` |
+| Its settings say that it serves only places with no consent rule | Keeps the tags and sends them with a form without asking anyone. | `unasked` |
+
+The setting is one line in `site.json`, and states a fact about the site as its owner gives it: `"serves": { "only_places_without_consent_rule": true }`. Left out or `false`, the site is as it comes. The build does not check the statement. It notes what the setting does each time such a site is built.
+
+Why a site as it comes waits: what it does with campaign tags should not, of itself, call for a consent banner anywhere, as with the cookie that recognises a returning visitor. The European regulators' guidance on what a site keeps in or reads from a browser (EDPB Guidelines 2/2023 on Article 5(3) of the ePrivacy Directive, version 2 of 7 October 2024, paragraphs 44 and 49 to 51) reads that rule broadly: any information, any kind of storage, and links that carry a tag for tracking among them. It does not name campaign tags: that they fall under it is the careful reading that this default takes. Whether a place has such a rule, and what it asks of a site, is not judged here. It is the site owner's to settle, and none of this is legal advice.
+
+*A site as it comes, with no consent gate.* No page loads a script for campaign tags: a page with no form loads no script at all, and the form's script holds no line about them. The form function leaves the address of the page a form was sent from unread.
+
+*A site as it comes, with a consent gate.* Every page loads the gate first, then one script that asks it: `campaign.js` on a page with no form (deferred, about 1,060 bytes), the form's script on a page with one. Neither reads the tab's storage, the tab's list of addresses, the page that led here or the page's own address until the gate answers yes, and each asks the gate anew every time it would read.
+
+- A yes is the visitor's own click on "Accept", on this visit or an earlier one in the same browser (the gate keeps the choice under `consent`). A tracking tag that loads unasked outside Europe is no yes. So with `analytics.consent` left at `ask_in_europe`, a visitor outside Europe is not asked, and their lead carries no campaign tags unless they open "Privacy choices" and accept; `ask_everyone` asks everyone. A browser that sends Global Privacy Control is not asked either. Where the gate's script does not load, there is no yes. The yes is kept in the browser until the visitor changes it, so it also holds for other tabs and for later visits, by whatever link. A browser that refuses to keep it holds it for the page it was given on, and forgets it when that page is left, also when the Back button brings the page back.
+- The panel says what a yes covers: both of its texts end with a sentence on the campaign tags.
+- The tags of the page a visitor landed on, when they accept later in the visit: nothing was kept before the yes. At the yes, a page reads its own address. From then on the form's script also looks in the tab's list of this site's addresses (the Navigation API: in the current version of every main browser since January 2026, and in no older Safari or Firefox) and in the page that led to the form. So in a current browser the landing page's tags still arrive. In a browser with no such list they arrive only if the visitor accepted on the landing page itself, went from it straight to the form and accepted there, or came back to it with the Back button after the yes.
+- After a no, also one that follows a yes, the only thing either script does is take away what was kept. A form page that was open while the yes stood, or that the Back button brings back as it was, sends none: it asks the gate when the form is sent. A page that stands open in another tab, or that the Back button brings back, is told of the choice, and takes away what that tab kept then.
+- With scripts off no tag arrives: the gate cannot answer, and the form function cannot know of a yes.
+
+*A site that says it serves only places with no consent rule.* A page with a form reads the tags in the form's own script. A page with no form (a case study, the about page, a legal page, the not-found page) loads `campaign.js`: one deferred file of under 600 bytes, which a browser may keep for a year like every file under `/assets/`, and asks for again only when a new core changes it. It does nothing unless the address carries a tag. The tags are those of the first address of the visit that had any. The consent gate, where such a site has one, is not asked about them: they are kept also for a visitor who declined there, and the build's note says so.
+
+What is kept, in the two ways that keep anything: the five tags, cut at 100 letters each, in the tab's own storage (`sessionStorage`, key `lead-campaign`), which a browser keeps for as long as the tab lives; one that reopens a closed tab may bring it back with the tab. No cookie is set, nothing is kept for a visit with no tags, and neither script sends anything until the visitor sends a form. Where nothing was kept, because the browser refuses storage or the small script did not run, the form's script looks for the tags in the tab's list of this site's addresses, then in the address of the page that led to the form, then in the form page's own. A browser with neither storage nor that list carries the tags one step only, from the page it landed on to a form on the next. On a site that waits for a yes, a browser that refuses storage keeps no yes either: every page asks again, and the form's script looks only once the visitor has accepted on the form page itself. The same holds for a form opened in a new tab: the tab starts with empty storage and a list of its own, so the tags arrive only if the page that opened it still carried them in its address.
+
+With scripts off, on a site that says it serves only places with no consent rule, the form function reads the tags from the address of the page the form was sent from (`CAMPAIGN_FROM_ADDRESS=on`, which the build writes into the sketch of the deploy settings for such a site alone). There they survive only if that page still carries them, and only where the function runs on the site's own host, since a browser names to another host the site and not the page's address. `npm run serve` and `npm run check` give the function that setting as the build wrote it. A site published with the go-live module does not get it yet, whatever its settings say: that module sends no plain settings to a site's script.
 
 The form's function is `core/foundation/forms/lead-handler.js`: one file with no imports, which is also the whole of a site's Worker script in the **Cloudflare Workers with static assets** layout (not the Pages functions layout). It takes the form's address and hands every other request back to the static files, so an address that matches no file still gets the site's own not-found page. `worker.js` beside it only re-exports it.
 
@@ -169,10 +227,11 @@ npm test
 - for each page, the whole head, by one list the build uses too (`core/foundation/head-rules.js`): character set, viewport, four icons that are the site's own files, title, description, canonical, both feed links, the licence link, Open Graph with site name and image size, the Twitter card, article dates. A missing, doubled, empty or wrong tag is named, on every page;
 - for each page, what a visitor would see as broken: a word only a program writes, in the text, an attribute, the title or the schema; Markdown shown as typed; an empty heading, link, button, paragraph or list item; one id on two elements;
 - for the site: sitemap and RSS parsed by the browser, the JSON feed, robots, llms.txt listing every page, every sitemap address answering, no broken internal link or anchor, the security header with each rule once, social images, each article's own social image, feeds that list every article and hold no program's word, full addresses in the JSON feed;
-- that at least one page carries the lead form, then the form from a real page to the store, with scripts off, with the trap filled, from another site, with a bad address, and a search of every served file for a key;
+- that at least one page carries the lead form, then the form from a real page to the store, the campaign tags as the site's settings have them (on a site as it comes: none kept in the browser, read from it or sent before a visitor accepts, then the tags of the page they landed on after a yes in the consent gate, and none again after a no; on a site that keeps them unasked: the tags of a page with no form in a form sent later from another page), with scripts off, with the trap filled, from another site, with a bad address, and a search of every served file for a key;
 - the consent gate as a visitor in Europe, one outside it (who is told that counting is on when the panel is reopened), and one who sends Global Privacy Control;
 - the brief's own must-haves and must-nots, each where it must hold (the rule's `scope` line, else its words; see "Rules" above). A rule that only a person can check, or whose test names a mark no page carries, is listed as such with the reason and is never counted as passed;
 - in a draft, the draft strip, `noindex` and the closed `robots.txt` on every page; in a build to publish, that no page shows the strip;
+- that no served page, feed or `llms.txt` states a fact that is not confirmed (in a draft: that each such fact carries its mark), read from what the server hands out;
 - the count of pages that have a social image of their own, from the build's record.
 
 Two of its answers come from the check's own stand-in server and say nothing about a real host: the redirect to a trailing slash, and the 404 for an unknown address. The report marks them.
@@ -194,21 +253,33 @@ No client-side framework, no bundler, no template engine: pages are built with a
 
 ## Design directions: what there is, and what the full set needs
 
-The intake design decided that directions differ in structure, not one layout in three colours. Today the generator has:
+The intake design decided that directions differ in structure, not one layout in three colours. A direction is a handful of the brief's taste settings. `core/theme/structure.js` reads those settings once more and says how every block that has more than one arrangement is drawn. Nothing there is a setting of its own, and the brief's format is not touched.
 
-- five first screens (statement, words beside a picture, data-led, latest article, a customer's result), four grids (single column, cards, ruled columns, asymmetric) and two headers, chosen by the names in the taste table; a test checks that every name the table can produce exists;
-- the order of home sections taken from the direction;
-- a building block for each of the sixteen home section types the brief format names;
-- the brief's rule that two directions must differ on enough main settings, checked at build;
-- the sample's three directions, which build to three different first screens, each with a headline of its own, and all pass the check.
+| A direction's setting | What it decides |
+|---|---|
+| First screen (`/taste/layout/hero`) | The family: statement, showcase, figures, journal or evidence. With it the first screen, the layout of every inside page, whether the header is a masthead, and how a heading's stressed words are set (upright in the main colour in a statement site, in italics in the second colour elsewhere) |
+| Grid (`/taste/layout/grid`) | How lists are shaped: cards, ruled columns with numbers, rows, or the first entry large |
+| Density, alignment, menu | Which of a family's first screens; the method as a timeline; the smallest header |
+| Amount of imagery | How many pictures a page may carry beside its words |
+| Heading case | Whether the small labels are in capitals |
+
+The brief's own rule makes any two directions shown together differ in their first-screen setting, so they are of two families, and differ in first screen, inside pages and lists.
+
+- **Eleven first screens.** Statement: one sentence, with a drawing beside it when the copy has one. Showcase: the picture beside the words, or under them. Figures: in a panel beside the words, or in a band under them. Journal: a front page (the newest article large, three more listed), or the lead article in a panel. Evidence: one case's figures, else a customer's words, else names. One the content cannot fill gives way to the next, and the build's record says which was drawn.
+- **Three headers:** the full one, the smallest (logo and button), and a journal's masthead.
+- **Lists.** Offers as cards, numbered ruled columns or numbered rows. Case studies with the figure first, the first one large with its figures, or as a table. The method as steps, a timeline, or beside its heading. Articles as cards, ruled entries or a list.
+- **Five layouts of an inside page,** from one function that every kind of page goes through: centred; split, with the form or the page's call beside the words; figures, with the questions beside the words; journal, with a date line, a list of the page's parts and more reading; evidence, with a customer's words under the opening and more case studies. Title, description, body, questions and schema data are the same in every direction; a page may give one direction an eyebrow, a headline or a lead of its own.
+- The order of home sections taken from the direction, and a building block for each of the sixteen home section types the brief format names.
+- The sample's three directions build to three first screens, three arrangements of each list and three layouts of an inside page, each with a headline of its own, and all pass the check.
 
 What the full template set would still take:
 
 1. **Recipes.** The table's five starting recipes are not read. The generator builds whatever settings a direction holds; it does not start a direction from a recipe or check a recipe's `needs` (for example three recent articles for the journal).
-2. **Inside pages.** Service, article, about and contact pages have one arrangement each. A direction changes their tokens, grid and header, not their structure.
-3. **Fidelity to the mockups.** The first screens were built from the table's names, not from the intake's three mockups. The journal's masthead and its "more reading" list, and the drawn board of the second mockup, are not here.
-4. **Pictures.** The "kind of picture" setting picks no picture: the first screen shows the image the content names, or none.
+2. **Articles.** A single article has one reading layout in every direction. Only its header, type and colours change.
+3. **Fidelity to the mockups.** The masthead, the front page with its "more reading" list, numbered rows, the case table and the result as large figures are here. Not here: a drawing made by the generator (the copy must name a picture), a result drawn as bars, filter chips on the case list, and a second link in the header such as a client login.
+4. **Pictures.** The "kind of picture" setting picks no picture: a block shows the image the content names, or none.
 5. **The sample round.** The interview's twelve small first screens need a way to build one first screen alone from a table of settings. `buildSite` builds whole sites only.
+6. **Styles for one direction only.** Every page carries the styles of every arrangement, 28 KB before compression, though it uses one of each. Leaving out what a direction does not use is not built.
 
 ## Assumptions
 
@@ -216,9 +287,9 @@ Where the project's notes on the reference sites were silent, or showed a fault 
 
 - **Addresses** always end in a slash and are files named `index.html`. The reference mixes both forms.
 - **Hosting files.** `_headers`, `_redirects` and the Worker config follow Cloudflare's conventions as I know them; none was tried against Cloudflare. Strict transport security covers the site's own host only; `security.hsts_include_subdomains` in `site.json` extends it to a client's other subdomains, for a year.
-- **Consent** asks visitors in Europe and loads tags elsewhere unless Global Privacy Control is on, as the reference does. The footer's privacy-choices control is on every page of a site that sets a tracking tag, and on none of a site that sets none: there is then nothing to choose. Europe is guessed from the browser's time zone; a zone that names no place is asked too. `site.json` can ask everyone instead. A choice made on the site outranks the browser's signal. Declining after accepting stops tags from the next page on, not ones already running. A tag that reports to a host other than its own is blocked by the security header until that host is added by hand. This is not legal advice.
+- **Consent** asks visitors in Europe and loads tags elsewhere unless Global Privacy Control is on, as the reference does. The footer's privacy-choices control is on every page of a site that sets a tracking tag, and on none of a site that sets none: there is then nothing to choose. Europe is guessed from the browser's time zone; a zone that names no place is asked too. `site.json` can ask everyone instead. A choice made on the site outranks the browser's signal. Declining after accepting stops tags from the next page on, not ones already running. On a site as it comes, a yes in the gate is also the yes for a visitor's campaign tags, and the panel says so (see "Campaign tags" above). A tag that reports to a host other than its own is blocked by the security header until that host is added by hand. This is not legal advice.
 - **Fonts** are system font stacks. No font is fetched from another host; self-hosted fonts are not built yet.
-- **Styles** are in the page (16 KB before compression) until a site passes 40 pages, then one shared file. The security header allows that one style block by its hash.
+- **Styles** are in the page (28 KB before compression) until a site passes 40 pages, then one shared file. The security header allows that one style block by its hash.
 - **Words the core writes** ("Skip to content", form labels, consent text) are English only.
 - **Schema validity** means the graph's shape and wiring, as this repository's checker reads them. It is not Google's rich results test.
 - **Dates.** A page's modified date is the `updated` line of its content file, which is required. Nothing is read from the file system or from git.

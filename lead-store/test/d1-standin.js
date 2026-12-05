@@ -15,8 +15,9 @@
 // For the tests it can also be told to fail: failNext(pattern, n) makes the next n
 // statements that match fail, as a database that stumbles would.
 //
-// It is a stand-in, not D1: the same tests also run against Cloudflare's own local runtime
-// (runtime.test.js), which is what tells whether the two agree.
+// It is a stand-in, not D1: the store also runs in Cloudflare's own local runtime (in
+// test/lead-capture.test.js at the repository's root), which is what tells whether the two
+// agree.
 import { DatabaseSync } from 'node:sqlite';
 
 const d1Error = (message) => Object.assign(new Error(`D1_ERROR: ${message}`), { name: 'Error' });

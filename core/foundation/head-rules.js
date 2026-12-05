@@ -21,6 +21,10 @@ function attributes(tag) {
 }
 
 // The head of a finished page, as plain facts. The check builds the same shape from the browser's own reading.
+// How long a page's description may be, in characters. The check holds every page to it;
+// the build says so when a page is outside it, so that the check is no surprise.
+export const DESCRIPTION = { min: 50, max: 170 };
+
 export function headFacts(htmlText) {
   const head = /<head>([\s\S]*?)<\/head>/.exec(htmlText)?.[1] ?? '';
   const outside = head.replace(/<(script|style)\b[\s\S]*?<\/\1>/g, '');

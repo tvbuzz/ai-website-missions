@@ -421,7 +421,7 @@ test('each direction may open in its own words, over the same site', async () =>
   assert.equal(h1(d1), 'Find out where your building <em>loses its energy</em>');
   assert.equal(h1(d2), 'We walk the building <em>before</em> we say a word about it');
   assert.equal(h1(d3), 'What a year of meter data <em>says</em> about a building');
-  // Only what a direction says for itself changes: the eyebrow d2 does not set is the shared one, and every other page is the same words.
+  // Only what a direction says for itself changes: the eyebrow d2 does not set is the shared one, and a page that sets none is the same words.
   assert.match(read(d2, 'index.html'), /<p class="eyebrow">Independent energy audits<\/p>\s*<h1>We walk/);
   assert.match(read(d3, 'index.html'), /<p class="eyebrow">The Larkfield briefing<\/p>/);
   // A direction may leave a shared field out, and give the home page a title of its own.
@@ -433,8 +433,12 @@ test('each direction may open in its own words, over the same site', async () =>
   assert.equal(title(d2), 'Larkfield Energy Audits | We walk the building first');
   assert.notEqual(title(d1), title(d2));
   assert.equal(title(d3), title(d1));
-  const words = (b, file) => read(b, file).match(/<main[\s\S]*<\/main>/)[0].replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
-  assert.equal(words(d2, 'how-we-survey/index.html'), words(d1, 'how-we-survey/index.html'));
+  // An inside page that sets no words for a direction says the same in each: its title, its opening, its body.
+  // How those parts are arranged is the direction's own (test/design-range.test.js).
+  const words = (b, file, part) => read(b, file).match(part)[0].replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+  for (const part of [/<title>[^<]*<\/title>/, /<h1>[\s\S]*?<\/h1>/, /<p class="lead">[\s\S]*?<\/p>/, /<div class="prose">[\s\S]*?<\/div>/]) {
+    for (const b of [d2, d3]) assert.equal(words(b, 'how-we-survey/index.html', part), words(d1, 'how-we-survey/index.html', part));
+  }
   for (const b of [d1, d2, d3]) assert.ok(read(b, 'index.html').includes('The same four steps for a corner shop or a business park.'), 'the shared words of a section every direction shows');
   const wrong = copyOf(sample, (edit) => edit('content/home.md', (t) => t.replace('\n  d3:\n', '\n  d9:\n')));
   await assert.rejects(build(wrong), /content\/home\.md: "directions" names "d9", and the brief has no such direction \(it has: d1, d2, d3\)/);

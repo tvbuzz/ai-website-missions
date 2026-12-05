@@ -1,75 +1,145 @@
 // Inside pages: service or product, about, contact, landing, legal, thank-you, a plain page,
 // a case study and the list of them, not found.
+//
+// Each kind of page says what it is made of: its opening, the strips under it, its body, what
+// stands with the body, and what follows. One function, layout(), then arranges those parts
+// by the direction's family (core/theme/structure.js): centred, split, figures, journal or
+// evidence. So the same service page is five different pages in five directions, and still one
+// set of parts: a change to a part reaches every arrangement of it.
 import { html, raw } from '../../foundation/util.js';
 import { S } from '../../foundation/strings.js';
 import { leadForm } from '../../foundation/forms/lead-form.js';
 import { pageHero } from '../hero.js';
 import { breadcrumb, a } from '../frame.js';
-import { ctaBand, faq, people, offerBox } from '../sections.js';
-import { section, sectionHead, grid, toConfirm } from '../parts.js';
-import { figures, statedFigure, sourceOf } from '../figures.js';
+import { sections, ctaBand, faq, people, offerBox, caseList } from '../sections.js';
+import { section, sectionHead, grid, toConfirm, picture, btn } from '../parts.js';
+import { quotation, quoteFor, pageFigures, caseResults } from '../figures.js';
+import { articleCard } from '../cards.js';
 
-const opening = (ctx, extra = {}) => {
-  const s = ctx.page.source;
-  return pageHero(ctx, { crumbs: breadcrumb(ctx), eyebrow: s.eyebrow, headline: s.headline || ctx.page.title, lead: s.lead || ctx.page.description, ...extra });
-};
 const prose = (ctx) => (ctx.page.bodyHtml ? html`<div class="prose">${raw(ctx.page.bodyHtml)}</div>` : '');
 const offerFor = (ctx) => ctx.site.leadOffers.find((o) => o.key === [].concat(ctx.page.source.lead_offers || [])[0]);
-const faqSection = (ctx) => (ctx.page.source.faq?.length ? section('faq', faq(ctx, ctx.page.source.faq), { cls: 'section--narrow' }) : '');
+const questions = (ctx) => (ctx.page.source.faq?.length ? faq(ctx, ctx.page.source.faq) : '');
+// The proof bar on an inside page (proof_bar: heading, show, stats): press lines, a partner,
+// a list of clients or figures, by the same block as the home page's.
+const proofBar = (ctx) => (ctx.page.source.proof_bar ? sections.proof_bar(ctx, ctx.page.source.proof_bar) || '' : '');
+
+// The parts of a page, arranged.
+//   open     words of the opening that differ from the page's own (eyebrow, action); dateline: false leaves the date out
+//   strips   sections right under the opening
+//   body     the page's main words
+//   offer    the lead offer's box, with its form
+//   faq      the page's questions and answers
+//   tail     sections after the body
+//   cta      the closing band's words, or false for none
+//   more     true where the family may add its own closing list (more reading, more case studies)
+function layout(ctx, { open = {}, strips = [], body = '', offer = '', faq: asked = '', tail = [], cta = false, more = false, proof = false }) {
+  const { page, theme, articles } = ctx;
+  const s = page.source;
+  const as = theme.structure.inside;
+  const { dateline = true, ...words } = open;
+  const head = { crumbs: breadcrumb(ctx), eyebrow: s.eyebrow, headline: s.headline || page.title, lead: s.lead || page.description, ...words };
+  // The page's picture: beside the opening's words where the layout is split, else above the body.
+  let lede = '';
+  if (as === 'split') head.side = picture(ctx, s.image, { cls: 'page-hero__media', sizes: '(min-width: 60rem) 40vw, 100vw', priority: true });
+  else lede = picture(ctx, s.image, { cls: 'figure page-figure', sizes: '(min-width: 48rem) 46rem, 100vw', priority: true });
+  if (as === 'journal' && dateline) head.dateline = html`<p class="meta page-hero__date">${S.updated} <time datetime="${page.modified}">${page.modifiedLong}</time></p>`;
+
+  const after = [...tail];
+  let main;
+  // What stands beside the words comes after them in the page, except a list of what the page
+  // holds, which comes first: the order on the screen is the order a keyboard and a screen reader meet.
+  const rail = (side, cls, inner, first = false) => section('body', html`<div class="with-rail ${cls}">${first ? side : ''}<div class="with-rail__main">${inner}</div>${first ? '' : side}</div>`);
+  const toc = as === 'journal' && page.headings?.length > 1
+    ? html`<nav class="rail toc" aria-label="${S.onThisPage}"><p class="eyebrow">${S.onThisPage}</p><ol role="list">${page.headings.map((h) => html`<li><a href="#${h.id}">${raw(h.text)}</a></li>`)}</ol></nav>` : '';
+  if (as === 'split' && body && (offer || cta)) {
+    // The words, and beside them what to do next: the offer with its form, or the page's call.
+    const next = offer || html`<aside class="offer offer--next"><p class="offer__title">${cta.heading || ctx.home?.cta_band?.heading || S.ctaHeading}</p><p>${btn(ctx.actions.primary, 'btn--sm')}</p></aside>`;
+    main = rail(html`<div class="rail rail--sticky">${next}</div>`, 'with-rail--right', html`${lede}${body}`);
+    if (asked) after.unshift(section('faq', asked, { cls: 'section--faq-wide' }));
+  } else if (as === 'figures' && asked && body) {
+    // The words, and beside them the questions they raise.
+    main = rail(html`<section class="rail rail--faq" data-section="faq">${asked}</section>`, 'with-rail--even', html`${lede}${body}${offer}`);
+  } else if (toc) {
+    // The words, and before them what the page holds.
+    main = rail(toc, 'with-rail--left', html`${lede}${body}${offer}`, true);
+    if (asked) after.unshift(section('faq', asked, { cls: 'section--inset' }));
+  } else {
+    main = body || offer || lede ? section('body', html`${lede}${body}${offer}`, { cls: `section--narrow ${as === 'centred' ? 'section--centred' : ''}` }) : '';
+    if (asked) after.unshift(section('faq', asked, { cls: 'section--narrow' }));
+  }
+
+  // What a family adds of its own. Evidence: a customer's words under the opening, and other
+  // cases before the close. A journal: more to read.
+  const quote = as === 'evidence' && proof ? quoteFor(ctx, s.quote, { first: true }) : null;
+  const others = ctx.caseStudies.filter((p) => p !== page).slice(0, 3);
+  if (more && as === 'evidence' && others.length) after.push(section('related', html`${sectionHead(ctx, { heading: S.moreCases })}${caseList(ctx, others.map(caseItem))}`, { cls: 'tint' }));
+  if (more && as === 'journal' && articles.length) after.push(section('related', html`${sectionHead(ctx, { heading: S.moreReading })}${grid(ctx, articles.slice(0, 3), (art) => articleCard(art, 'h3'), { as: 'list', cls: 'posts' })}`, { cls: 'tint' }));
+
+  return html`${pageHero(ctx, head)}
+${quote ? html`<div class="section section--quote section--tight"><div class="wrap">${quotation(ctx, quote)}</div></div>` : ''}
+${strips}
+${main}
+${after}
+${cta ? ctaBand(ctx, cta) : ''}`;
+}
+// A case study's page as an entry of a list.
+const caseItem = (p) => ({ title: p.title, words: p.description, href: p.path, item: p.caseStudy.item, result: p.caseStudy.headline, page: p });
 
 export function service(ctx) {
   const offer = offerFor(ctx);
-  return html`${opening(ctx, { action: ctx.actions.primary })}
-${section('body', html`${prose(ctx)}${offer ? offerBox(ctx, offer, { form: true, id: 'offer' }) : ''}`, { cls: 'section--narrow' })}
-${faqSection(ctx)}
-${ctaBand(ctx, ctx.page.source.cta)}`;
+  return layout(ctx, {
+    open: { action: ctx.actions.primary },
+    strips: [proofBar(ctx), pageFigures(ctx)],
+    body: prose(ctx), offer: offer ? offerBox(ctx, offer, { form: true, id: 'offer' }) : '',
+    faq: questions(ctx), cta: ctx.page.source.cta || {}, more: true, proof: true,
+  });
 }
 
 export function about(ctx) {
   const s = ctx.page.source;
-  return html`${opening(ctx)}
-${section('body', prose(ctx), { cls: 'section--narrow' })}
-${ctx.site.people.length ? section('team', html`${sectionHead({ heading: s.people_heading || 'The people' })}${people(ctx)}`, { cls: 'tint' }) : ''}
-${faqSection(ctx)}
-${ctaBand(ctx, s.cta)}`;
+  return layout(ctx, {
+    strips: [proofBar(ctx), pageFigures(ctx)],
+    body: prose(ctx),
+    tail: [ctx.site.people.length ? section('team', html`${sectionHead(ctx, { heading: s.people_heading || 'The people' })}${people(ctx)}`, { cls: 'tint' }) : ''],
+    faq: questions(ctx), cta: s.cta || {}, proof: true,
+  });
 }
 
 export function contact(ctx) {
   const { site, page } = ctx;
   const s = page.source;
   const where = [site.address?.street, site.address?.locality, site.address?.region, site.address?.postal_code].filter(Boolean).join(', ');
-  return html`${opening(ctx)}
-${s.routes?.length ? section('routes', grid(ctx, s.routes, (r) => html`<h2 class="h3">${r.title}</h2>${r.text ? html`<p>${r.text}</p>` : ''}<p>${a({ href: r.href, label: r.label }, page)}</p>`)) : ''}
-${section('contact_form', html`<div class="split"><div>${sectionHead({ heading: s.form_heading || 'Send us a message' })}${prose(ctx)}
+  return layout(ctx, {
+    strips: [
+      s.routes?.length ? section('routes', grid(ctx, s.routes, (r) => html`<h2 class="h3">${r.title}</h2>${r.text ? html`<p>${r.text}</p>` : ''}<p>${a({ href: r.href, label: r.label }, page)}</p>`)) : '',
+      section('contact_form', html`<div class="split"><div>${sectionHead(ctx, { heading: s.form_heading || 'Send us a message' })}${prose(ctx)}
 <address class="contact-lines">${site.email ? html`<a href="mailto:${site.email}">${site.email}</a><br>` : ''}${site.telephone ? html`<a href="tel:${site.telephone.replace(/[^+\d]/g, '')}">${site.telephone}</a><br>` : ''}${where}</address></div>
-${leadForm(ctx, { offers: [].concat(s.lead_offers || []), enquiry: true, button: s.button })}</div>`, { cls: 'tint' })}
-${faqSection(ctx)}`;
+${leadForm(ctx, { offers: [].concat(s.lead_offers || []), enquiry: true, button: s.button })}</div>`, { cls: 'tint' }),
+    ],
+    faq: questions(ctx),
+  });
 }
 
 export function landing(ctx) {
   const offer = offerFor(ctx);
-  return html`${opening(ctx)}
-${section('offer', html`<div class="split">${prose(ctx)}${offer ? offerBox(ctx, offer, { form: true, id: 'offer' }) : ''}</div>`)}
-${faqSection(ctx)}`;
+  return layout(ctx, {
+    strips: [proofBar(ctx), pageFigures(ctx), section('offer', html`<div class="split">${prose(ctx)}${offer ? offerBox(ctx, offer, { form: true, id: 'offer' }) : ''}</div>`)],
+    faq: questions(ctx),
+  });
 }
 
 export function legal(ctx) {
-  return html`${opening(ctx)}
-${section('body', html`${prose(ctx)}<p class="meta">${S.updated} <time datetime="${ctx.page.modified}">${ctx.page.modifiedLong}</time></p>`, { cls: 'section--narrow' })}`;
+  return layout(ctx, { open: { dateline: false }, body: html`${prose(ctx)}<p class="meta">${S.updated} <time datetime="${ctx.page.modified}">${ctx.page.modifiedLong}</time></p>` });
 }
 
 export function thanks(ctx) {
   const next = ctx.page.source.next || [];
-  return html`${opening(ctx)}
-${section('body', html`${prose(ctx)}${next.length ? html`<ul class="next" role="list">${next.map((l) => html`<li>${a(l, ctx.page, 'btn btn--ghost')}</li>`)}</ul>` : ''}`, { cls: 'section--narrow' })}`;
+  return layout(ctx, { open: { dateline: false }, body: html`${prose(ctx)}${next.length ? html`<ul class="next" role="list">${next.map((l) => html`<li>${a(l, ctx.page, 'btn btn--ghost')}</li>`)}</ul>` : ''}` });
 }
 
 // A page of words and nothing else the other kinds add: a method, a history, a statement.
 export function page(ctx) {
-  return html`${opening(ctx)}
-${section('body', prose(ctx), { cls: 'section--narrow' })}
-${faqSection(ctx)}
-${ctaBand(ctx, ctx.page.source.cta)}`;
+  return layout(ctx, { strips: [proofBar(ctx), pageFigures(ctx)], body: prose(ctx), faq: questions(ctx), cta: ctx.page.source.cta || {}, more: true, proof: true });
 }
 
 // One case study: what it was (facts), what came of it (results, each a figure with its
@@ -79,25 +149,23 @@ ${ctaBand(ctx, ctx.page.source.cta)}`;
 export function case_study(ctx) {
   const s = ctx.page.source;
   const item = ctx.page.caseStudy.item;
-  // The brief's source for the proof line can be this very page: a link from a page to itself says nothing.
-  const named = sourceOf(s.source, item);
-  const fallback = named && ![ctx.page.url, ctx.page.path].includes(named.href) ? named : { label: S.fromThisCaseStudy };
-  const results = figures(ctx, s.results, { cls: 'figures--row', fallback });
-  return html`${opening(ctx, { eyebrow: s.eyebrow || S.caseStudy })}
-${s.facts?.length || results ? section('results', html`${item?.may_show === 'confirm_first' ? html`<p class="case__state">${toConfirm(item, S)}</p>` : ''}
+  const results = caseResults(ctx, ctx.page);
+  return layout(ctx, {
+    open: { eyebrow: s.eyebrow || S.caseStudy },
+    strips: [s.facts?.length || results ? section('results', html`${item?.may_show === 'confirm_first' ? html`<p class="case__state">${toConfirm(item, S)}</p>` : ''}
 ${s.facts?.length ? html`<dl class="facts">${s.facts.map((f) => html`<div><dt>${f.label}</dt><dd>${f.value}</dd></div>`)}</dl>` : ''}
-${results}`, { cls: 'section--tight' }) : ''}
-${section('body', prose(ctx), { cls: 'section--narrow' })}
-${faqSection(ctx)}
-${ctaBand(ctx, s.cta)}`;
+${results}`, { cls: 'section--tight' }) : ''],
+    body: prose(ctx), faq: questions(ctx), cta: s.cta || {}, more: true,
+  });
 }
 
 // Every case study of the site, each with its first result.
 export function case_studies(ctx) {
   const list = ctx.page.items;
-  return html`${opening(ctx)}
-${section('posts', html`${prose(ctx)}${list.length ? grid(ctx, list, (p) => html`<h2 class="h3"><a href="${p.path}">${p.title}</a></h2><p>${p.description}</p>${p.caseStudy.headline ? statedFigure(ctx, p.caseStudy.headline, { item: p.caseStudy.item, source: { label: S.theCaseStudy, href: p.path }, tag: 'p', cls: 'item__result' }) : ''}`) : html`<p>${S.noArticles}</p>`}`)}
-${ctaBand(ctx, ctx.page.source.cta)}`;
+  return layout(ctx, {
+    strips: [section('posts', html`${prose(ctx)}${list.length ? caseList(ctx, list.map(caseItem), { level: 'h2' }) : html`<p>${S.noArticles}</p>`}`)],
+    cta: ctx.page.source.cta || {},
+  });
 }
 
 export function notfound(ctx) {

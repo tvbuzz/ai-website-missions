@@ -6,9 +6,11 @@
 // This is the JavaScript twin of reports/intake/compile_tokens.py and reads the
 // same table, core/schema/taste-tokens.json.
 import { completePalette, bandPalette, contrast, luminance } from './colour.js';
+import { structureOf } from './structure.js';
 import { BuildError } from '../foundation/util.js';
 
-const HEX = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i;
+// Six digits, as the brief's format asks: the contrast sum reads six.
+const HEX = /^#[0-9a-f]{6}$/i;
 // What a design token's value may hold. Nothing that could close the style block or start a new rule.
 const TOKEN_VALUE = /^[\w\s#.,%()'"/+*-]*$/;
 
@@ -75,7 +77,7 @@ export function resolveTheme(brief, table, directionId) {
     if (!entry.values || p === '/taste/colour/brand_colours') continue; // rule-only settings: brand colours, imagery kind, imagery avoid
     // One value from a list. A list or a group here would become a class name and a template choice.
     if (v === null || typeof v === 'object') { problems.push(`${p} must be one of ${Object.keys(entry.values).join(', ')}, and is ${Array.isArray(v) ? 'a list' : 'a group of fields'}: ${JSON.stringify(v).slice(0, 80)}`); continue; }
-    const hit = entry.values[String(v)];
+    const hit = Object.hasOwn(entry.values, String(v)) ? entry.values[String(v)] : null;
     if (!hit) { problems.push(`${p} has the value ${JSON.stringify(v)}, which the token table does not know`); continue; }
     Object.assign(vars, hit.css || {});
     if (hit.template) templates[p.split('/').pop()] = hit.template;
@@ -105,7 +107,8 @@ export function resolveTheme(brief, table, directionId) {
   vars['--img-filter'] ??= 'none';
 
   const scheme = settings['/taste/colour/scheme'];
-  const palette = completePalette(settings['/taste/colour/palette'], scheme, settings['/taste/colour/brand_colours']);
+  // With no colours given, the default takes its hue from the tone settings, so that directions with no palette are not all one blue.
+  const palette = completePalette(settings['/taste/colour/palette'], scheme, settings['/taste/colour/brand_colours'], { warmth: settings['/taste/tone/warmth'], formality: settings['/taste/tone/formality'], saturation: settings['/taste/colour/saturation'] });
   const roles = table.settings['/taste/colour/palette'].roles;
   for (const [role, name] of Object.entries(roles)) vars[name] = palette[role];
 
@@ -131,11 +134,16 @@ export function resolveTheme(brief, table, directionId) {
     return { label, ratio: Number(got.toFixed(2)), needs: want };
   });
 
+  // What the same settings mean for structure: the first screen, the lists, the inside pages.
+  const structure = structureOf(settings, limits);
+  Object.assign(vars, structure.vars);
+
   const order = direction?.section_order ?? brief.content.home_sections.map((s) => s.type);
   return {
     direction: direction ? { id: direction.id, name: direction.name } : null,
     settings, vars, palette, scheme, band: Boolean(band),
     templates: { hero: templates.hero, grid: templates.grid, header: templates.nav },
+    structure,
     limits, copy, contrasts, problems,
     sectionOrder: order,
     motion: settings['/taste/motion'],

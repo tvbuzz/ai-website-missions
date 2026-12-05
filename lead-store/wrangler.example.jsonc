@@ -19,6 +19,9 @@
   "triggers": { "crons": ["*/5 * * * *"] },
 
   // The address notices are sent from. Its domain must be verified with the email provider.
+  // On a plan with more processor time than the free one, "RUN_LETTERS" may be added here: a
+  // whole number, how many letters of visitors' text one timed run builds notices from, in
+  // place of the store's 24,000 (see the read-me, under Email).
   "vars": { "MAIL_FROM": "<an address on the sending domain>" }
 
   // Secrets, set with the secret store and never written here:
