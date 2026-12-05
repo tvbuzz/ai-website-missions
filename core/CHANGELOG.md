@@ -4,7 +4,20 @@ Every site records the core version it was built with, in its `build.json` and i
 
 How versions move: a patch for a fix that changes no page's meaning; a minor version for something added to every site (a schema type, a head tag, a check); a major version when a site's folder must change to build again.
 
-## 0.7.0
+## 0.8.0
+
+Four lines of work that were built apart, each from 0.5.0, are one core here. While they were apart, three of them numbered their own work: two wrote 0.6.0 and one went on to 0.7.0. No core ever held all of what those numbers named; this is the first that does, and its number is one step above every line's own. Each line's entry stands below as it was written, under a heading that says which number it gave itself. Where an entry says "0.6.0", or "as 0.6.0 did", it means the forms line's own 0.6.0, the second heading below; "this core" under the third heading is the generator line's.
+
+What the join changed, where two lines met:
+
+- A folder to hand over (`handover.js`) leaves out `campaign.js`, as it leaves out the form's script and the consent gate's. One line wrote the folder and another the script, so a handed-over page loaded it.
+- The build notes a form whose path on the site is not `/api/lead` (`forms.action`). The check now serves such a form at its own path, and the go-live module, which hands a site's script no plain settings, would not answer it there.
+- The check's server hands a site's script each plain setting that a build may write down for it: the form's path, the cookie that recognises a returning visitor, and the reading of campaign tags from a page's address. Where a form is sent to a full address, a row of the check says that what the pages keep and send of campaign tags is not tried in a browser.
+- The form function's rule for an email address is the lead store's: letters of any script before the @, and no control character, no unseen mark and nothing else that shows as nothing. The address is read as it was typed, and one with such a mark is refused, never mended, so a spelling that needs a joining mark between two letters, as some Persian and Indic ones do, is refused too. This came with the lead-store line, which wrote no entry here.
+
+A minor version, as each part below is one. No site's folder has to change to build again, bar a site whose content states what its brief marks as unconfirmed, which stops until that is settled (third heading).
+
+### Campaign tags wait for the visitor's yes (written as 0.7.0, on the forms line)
 
 A site as it comes keeps no campaign tag in a visitor's browser, reads none from it and sends none with a form before the visitor accepts. Before, every site kept the tags in the tab's storage and read the tab's list of addresses and the page that led to a form, and asked nobody. Why: what a site as it comes does with campaign tags should not, of itself, call for a consent banner anywhere, as 0.4.0 decided for the cookie that recognises a returning visitor, and the European regulators' guidance (EDPB Guidelines 2/2023 on Article 5(3) of the ePrivacy Directive, version 2 of 7 October 2024, paragraphs 44 and 49 to 51) reads the rule on what a site keeps in or reads from a browser broadly, links that carry a tag for tracking among them. It does not name campaign tags: that they fall under it is the careful reading that this default takes. Whether a place has such a rule is the site owner's to settle, and none of this is legal advice.
 
@@ -19,7 +32,7 @@ A site as it comes keeps no campaign tag in a visitor's browser, reads none from
 
 A minor version, though a site as it comes now does less: every site's pages and form function behave differently after its next build, and no site's folder has to change to build again. A site whose owner states that it serves only places with no consent rule says so with the one line, and then keeps the tags as before, bar the reading with scripts off on a published site, named above.
 
-## 0.6.0
+### Campaign tags from a page with no form (written as 0.6.0, on the forms line)
 
 A lead keeps its campaign tags when the visitor landed on a page with no form. Before, the tags were read only by the form's script, so a visitor who came from a campaign to a case study, the about page or any other page with no form, and wrote later from the contact page, reached the lead store with none.
 
@@ -28,7 +41,7 @@ A lead keeps its campaign tags when the visitor landed on a page with no form. B
 - The tags are those of the first address of the visit that had any. Before, a first page with a form and no tags fixed "none" for the whole visit, and an empty entry was kept; now nothing is kept for a visit with no tags.
 - The check sends a form after landing on a page with no form, as a browser with no such list would, and names a site where the tags are lost.
 
-## 0.6.0
+### Unconfirmed facts, small gaps and the design range (written as 0.6.0, on the generator line)
 
 A fact that nobody has confirmed is in no build to publish, wherever it stands. Before, only a figure or a page that named its line of the brief's proof was left out; the same fact typed into a page, an offer's line or the company's own line went through. A site whose content states what its brief marks as unconfirmed built with 0.5.0 and stops with this core, each time with the file, the place and the line. A minor version, like 0.5.0: a site's folder needs no change of form, only of what it says.
 
