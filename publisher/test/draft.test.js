@@ -99,6 +99,31 @@ test('the draft strip is an element with the attribute data-draft, and nothing t
     '<!-- a note --><aside data-draft>',
     '<script>var a = "<b>";</script><aside data-draft>',
     '<style>p > a { color: red }</style><title>A</title><aside data-draft>',
+    // Pages written oddly, by hand. A browser shows the element in each.
+    // Comments that end sooner than they look: "<!-->", "<!--->", "--!>".
+    '<!--><div data-draft></div><!-- -->',
+    '<!---><div data-draft></div><!-- -->',
+    '<!-- a --!><div data-draft></div><!-- -->',
+    // What a browser drops as a comment, up to the next ">", and an end tag
+    // with something in it: a tag named in there opens nothing.
+    '<![CDATA[<title>]]><div data-draft>',
+    '<?php <title> ?><div data-draft>',
+    '</ <script>><div data-draft>',
+    '</p a="<script>"><div data-draft>',
+    // An empty byte in a tag's name makes it another tag.
+    '<scr\0ipt><div data-draft>',
+    // A script ends at "</script" before a space, a slash or ">", and at
+    // nothing else; and not inside "<!-- <script" within it.
+    '<script>"</script\xa0>";"<style>"</script><div data-draft>',
+    '<script><!--<script>a</script><title>--></script><div data-draft>',
+    // <noscript> is text to one browser and elements to another.
+    '<noscript><title></noscript><div data-draft>',
+    '<noscript><aside data-draft></aside></noscript>',
+    '<noscript><p>never closed</p><aside data-draft>',
+    // Inside <svg> and <math>, <style> and <title> are elements like any other.
+    '<svg><style></svg><div data-draft>',
+    '<svg><title><aside data-draft></aside></title></svg>',
+    '<math><title></math><p data-draft>',
     Buffer.from(`<!doctype html><html><body>${STRIP}</body></html>`),
     new Uint8Array(Buffer.from(`<html><body>${STRIP}</body></html>`)),
     // A page saved two bytes to a character.
@@ -121,6 +146,15 @@ test('the draft strip is an element with the attribute data-draft, and nothing t
     '<input value="<aside data-draft>">',
     '<a href=/x?data-draft>a link</a>',
     '<!-- <aside data-draft> -->',
+    '<!-- a > b <aside data-draft> -->',
+    '<!-- never closed <aside data-draft>',
+    '<?xml <aside data-draft> ?>',
+    '<script><!--<script></script><aside data-draft>--></script>',
+    '<script>never closed <aside data-draft>',
+    '<plaintext><aside data-draft>',
+    '<svg/><title><aside data-draft></title>',
+    '<svg><![CDATA[ a > b <aside data-draft> ]]></svg>',
+    '<svg></svg><style><aside data-draft></style>',
     '<script>var strip = "<aside data-draft>";</script>',
     '<style>/* <aside data-draft> */</style>',
     '<textarea><aside data-draft></textarea>',
@@ -130,6 +164,26 @@ test('the draft strip is an element with the attribute data-draft, and nothing t
   ]) {
     assert.equal(carriesDraftStrip(page), false, String(page));
   }
+});
+
+test('a very large page, or one that repeats a tag without end, is read in one pass', () => {
+  const kept = (text, times) => Buffer.from(text.repeat(times));
+  const started = Date.now();
+  for (const page of [
+    kept('<a b=c d="e>f">x</a><!-- c --><script>var a = 1;</script><noscript><p>n</p></noscript><svg><title>t</title></svg>', 100000),
+    kept('<', 5000000),
+    kept('<noscript>', 200000),
+    kept('<noscript><p>', 2000) + '</noscript>'.repeat(2000),
+    kept('<script>', 200000),
+    kept('<!--x', 200000),
+    kept('<title></title>', 200000),
+    kept('<svg>', 200000),
+  ]) {
+    assert.equal(carriesDraftStrip(page), false);
+  }
+  assert.equal(carriesDraftStrip(Buffer.concat([kept('<noscript>', 200000), Buffer.from(STRIP)])), true);
+  // Seconds, where reading the page over for each tag would take minutes.
+  assert.ok(Date.now() - started < 20000, `took ${Date.now() - started} ms`);
 });
 
 test('reading a build tells which of its pages carry the draft strip, from the bytes it hashes', async (t) => {
