@@ -1,14 +1,14 @@
-// Building a version with the generator, two ways.
+// Checking a version before it may go live, two ways, and what both share.
 //
-// tryBuild: the generator's own build, in this process, on a throwaway copy.
-//   Every change to the draft goes through it first, so the draft always builds.
-//   It takes well under a second. It also says how large the pages and feeds
-//   came out, and a change that would take a site past its limit is not saved
-//   (see write in tools.js).
 // runCheck: the generator's check command in a process of its own: it builds,
 //   serves the pages on this machine and opens every one in a browser. A preview
 //   runs it. If the check cannot run, the answer is "not passed": a version is
 //   never published on the strength of a check that did not happen.
+// buildOnlyCheck: a check that only builds, in a work process (see work.js).
+//
+// Nothing here builds in the server's own process. The build that every change
+// to the draft goes through first is a job of the work process as well
+// (jobs.js), so the generator and the Markdown library are never loaded here.
 //
 // The generator is used exactly as it is (../../core and ../../bin/check.js);
 // nothing of it is changed from here.
@@ -17,7 +17,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { buildSite, BuildError } from '../../core/index.js';
+import { InputError } from './input-error.js';
+import { sharedWork, readBack } from './work.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const REPO = path.resolve(here, '..', '..');
@@ -37,61 +38,26 @@ export function plainProblems(list, siteDir) {
     .slice(0, 400));
 }
 
-// The pages and feeds of a build, in bytes: every text file a visitor's browser
-// or a feed reader is sent. Pictures are not counted.
-function textBytes(dir) {
-  let n = 0;
-  for (const f of fs.readdirSync(dir, { recursive: true, withFileTypes: true })) if (f.isFile() && /\.(html|xml|json|txt)$/.test(f.name)) n += fs.statSync(path.join(f.parentPath ?? f.path, f.name)).size;
-  return n;
-}
-
-// Builds a tree that is not a version yet. Returns { ok, problems, warnings,
-// pages, bytes }: bytes is the size of the pages and feeds it built.
-export async function tryBuild(store, tree) {
-  const dir = scratch('site-try-');
-  const siteDir = path.join(dir, 'site');
-  const outDir = path.join(dir, 'out');
-  try {
-    store.materializeTree(tree, siteDir);
-    const { manifest, pub } = await buildSite({ siteDir, outDir, quiet: true });
-    return { ok: true, problems: [], warnings: manifest.warnings || [], pages: manifest.pages.map((p) => ({ path: p.path, kind: p.kind, sha: p.sha })), bytes: textBytes(pub) };
-  } catch (e) {
-    if (e instanceof BuildError) return { ok: false, problems: plainProblems(e.problems, siteDir) };
-    // Anything else the generator throws on odd input is still "this does not build".
-    return { ok: false, problems: plainProblems([`The generator could not build this: ${e.message}`], siteDir) };
-  } finally { rm(dir); }
-}
-
-// Builds a version for keeping: the folder holds public/, worker/ and build.json.
-// The caller owns the folder and removes it.
-export async function buildVersion(store, n) {
-  const dir = scratch('site-build-');
-  const siteDir = path.join(dir, 'site');
-  const outDir = path.join(dir, 'out');
-  store.materialize(n, siteDir);
-  try {
-    const { manifest } = await buildSite({ siteDir, outDir, quiet: true });
-    return { ok: true, dir, outDir, manifest };
-  } catch (e) {
-    rm(dir);
-    return { ok: false, problems: plainProblems(e instanceof BuildError ? e.problems : [e.message], siteDir) };
-  }
-}
-
 function run(cmd, args, { timeoutMs, cwd }) {
   return new Promise((resolve) => {
     const child = spawn(cmd, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, FORCE_COLOR: '0' } });
-    let out = '', err = '', timer = null;
+    // The check starts a browser, and nothing here limits its memory. Should
+    // the machine or its memory group run short while it runs, the kernel is
+    // to end the check and not the server: the child is marked as the first
+    // to go, at once, and the mark passes to everything it starts. Linux only;
+    // elsewhere the write fails and nothing is lost by it.
+    if (child.pid) { try { fs.writeFileSync(`/proc/${child.pid}/oom_score_adj`, '1000'); } catch { /* no such mark on this system */ } }
+    let out = '', err = '', timer = null, late = false;
     const cap = (s, chunk) => (s.length < 400000 ? s + chunk : s);
     // The listener for a failed start comes first, and the pipes are not taken
     // for granted: when the machine can start no process (no descriptor left),
     // the child has no pipes and reports its error a moment later, and an
     // error with no listener would end the server.
     child.on('error', (e) => { clearTimeout(timer); resolve({ code: null, out, err: `${err}\n${e.message}`, failed: true }); });
-    child.on('close', (code, signal) => { clearTimeout(timer); resolve({ code, signal, out, err }); });
+    child.on('close', (code, signal) => { clearTimeout(timer); resolve({ code, signal, out, err, late }); });
     child.stdout?.on('data', (c) => { out = cap(out, c); });
     child.stderr?.on('data', (c) => { err = cap(err, c); });
-    timer = setTimeout(() => { child.kill('SIGKILL'); }, timeoutMs);
+    timer = setTimeout(() => { late = true; child.kill('SIGKILL'); }, timeoutMs);
   });
 }
 
@@ -127,17 +93,28 @@ export function runCheck(store, n, { timeoutMs = 180000 } = {}) {
       return { ...base, ran: true, passed: false, summary: stopped.length && !misses.length ? 'The site does not build.' : `The check found ${problems.length} problem${problems.length === 1 ? '' : 's'}.`, problems };
     }
     // The check itself did not finish: no browser, a crash, or it ran out of time.
-    const why = r.signal === 'SIGKILL' ? `it did not finish within ${Math.round(timeoutMs / 1000)} seconds` : r.code === 2 ? 'the browser it needs is not installed on this server' : `it stopped unexpectedly (${String(r.err || r.out).trim().split('\n').slice(-1)[0].slice(0, 200)})`;
+    // A kill that was not this server's own, at the time limit, is the system's: it was short of memory.
+    const why = r.late ? `it did not finish within ${Math.round(timeoutMs / 1000)} seconds` : r.signal === 'SIGKILL' ? 'it was ended before it finished, which happens when the server is short of memory; try again in a moment' : r.code === 2 ? 'the browser it needs is not installed on this server' : `it stopped unexpectedly (${String(r.err || r.out).trim().split('\n').slice(-1)[0].slice(0, 200)})`;
     return { ...base, ran: false, passed: false, summary: `The check could not run: ${why}. Nothing can be published until it runs.`, problems: [] };
   });
 }
 
 // A check that only builds. For tests of everything around the check, where
 // starting a browser for each case would prove nothing new. Never the default.
-export async function buildOnlyCheck(store, n) {
-  const b = await buildVersion(store, n);
-  if (!b.ok) return { ran: true, passed: false, kind: 'build-only', summary: 'The site does not build.', problems: b.problems, dir: null, outDir: null, manifest: null };
-  return { ran: true, passed: true, kind: 'build-only', summary: `${b.manifest.pages.length} pages built. (Build only: the browser check was not run.)`, problems: [], dir: b.dir, outDir: b.outDir, manifest: b.manifest };
+// The build runs in a work process: the server's own (`work`), or the shared
+// one of a command-line tool.
+export async function buildOnlyCheck(store, n, { work = sharedWork() } = {}) {
+  const none = { kind: 'build-only', problems: [], dir: null, outDir: null, manifest: null };
+  let b;
+  try { b = await work.run(store.site.id, { kind: 'build', store: store.dir, version: n }, { keep: true }); } catch (e) {
+    // The build ran out of its limits, or could not start: the check did not run.
+    if (e instanceof InputError) return { ...none, ran: false, passed: false, summary: `The check could not run: the build did not finish. ${e.message}` };
+    throw e;
+  }
+  if (!b.built) { rm(b.dir); return { ...none, ran: true, passed: false, summary: 'The site does not build.', problems: b.problems }; }
+  const outDir = path.join(b.dir, 'out');
+  const manifest = JSON.parse(readBack(path.join(outDir, 'build.json')).toString('utf8'));
+  return { ran: true, passed: true, kind: 'build-only', summary: `${manifest.pages.length} pages built. (Build only: the browser check was not run.)`, problems: [], dir: b.dir, outDir, manifest };
 }
 
 export const cleanup = (dir) => { if (dir) rm(dir); };

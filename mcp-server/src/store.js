@@ -182,8 +182,9 @@ export class SiteStore {
   }
 
   // The tree that `changes` would make of version `base`, without making a
-  // version. The new contents are kept (they are needed to try a build), which
-  // costs nothing: contents are stored by their hash, and unused ones are inert.
+  // version. The new contents are stored, by their hash, so it is called for
+  // a change that is about to become a version: one that the work process
+  // has read, built and found good (see write in tools.js).
   applyChanges(base, changes) {
     const tree = { ...this.tree(base) };
     for (const c of changes || []) {
@@ -196,9 +197,11 @@ export class SiteStore {
 
   // Writes what a build reads (brief, settings, content, assets) as plain
   // files into an empty folder. Archived pages and the library notes stay out.
+  // `fresh` is a Map of contents by their hash, for a tree whose new contents
+  // are not stored yet (a change that is still being tried).
   materialize(n, dest) { return this.materializeTree(this.tree(n), dest); }
 
-  materializeTree(tree, dest) {
+  materializeTree(tree, dest, fresh) {
     const out = path.resolve(dest);
     if (fs.existsSync(out) && fs.readdirSync(out).length) throw new StoreError('not_empty', `${out} is not empty`);
     for (const [p, hash] of Object.entries(tree)) {
@@ -206,7 +209,7 @@ export class SiteStore {
       const f = path.join(out, p);
       if (!f.startsWith(out + path.sep)) throw new StoreError('bad_path', `"${p}" would be written outside the folder`);
       fs.mkdirSync(path.dirname(f), { recursive: true });
-      fs.writeFileSync(f, this.blob(hash));
+      fs.writeFileSync(f, fresh?.get(hash) ?? this.blob(hash));
     }
     return out;
   }

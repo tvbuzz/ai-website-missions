@@ -6,9 +6,11 @@
 // Where it is not installed they are skipped, and say so.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { createRequire } from 'node:module';
-import { runCheck, buildOnlyCheck, buildVersion, cleanup } from '../src/build.js';
-import { world, tool, pkce, sha256, liveFile, webHost } from './helpers.js';
+import { runCheck, buildOnlyCheck, cleanup } from '../src/build.js';
+import { buildVersion } from '../src/jobs.js';
+import { world, tool, pkce, sha256, liveFile, webHost, marksBelow } from './helpers.js';
 
 let chromium = null;
 try { ({ chromium } = createRequire(import.meta.url)('playwright')); } catch { /* skipped below */ }
@@ -21,7 +23,23 @@ test('the generator\'s check, run in a browser, lets a sound change through and 
   try {
     full = true; // the two sites were set up with a plain build; from here every preview is the full check
     await tool(S, T, 'edit_page', { path: '/energy-audit/', add_faq: [{ question: 'Do you work outside Yorkshire?', answer: 'Yes. We cover the whole of the North of England, and travel is included in the fee.' }] });
-    const good = await tool(S, T, 'preview');
+    // While the check runs, look at the processes it has started. Nothing limits
+    // their memory, so each has to carry a mark that makes the kernel end it
+    // before the server, should the machine run short (Linux).
+    const own = marksBelow(process.pid) && Number(fs.readFileSync('/proc/self/oom_score_adj', 'utf8'));
+    const seen = new Map();
+    const watch = setInterval(() => {
+      for (const p of marksBelow(process.pid) || []) {
+        if (/work-process\.js/.test(p.command)) continue;
+        const what = /check\.js/.test(p.command) ? 'check.js' : `${p.command.split(' ')[0].split('/').pop()} ${/--type=([a-z-]+)/.exec(p.command)?.[1] || ''}`.trim();
+        seen.set(what, Math.min(seen.get(what) ?? Infinity, p.mark));
+      }
+    }, 100);
+    const good = await tool(S, T, 'preview').finally(() => clearInterval(watch));
+    if (own !== null) {
+      assert.ok(seen.has('check.js') && seen.size > 3, `the check and its browser were not seen running: ${[...seen.keys()].join(', ')}`);
+      for (const [what, mark] of seen) assert.ok(mark >= own + 200, `${what} carries the mark ${mark}, the server ${own}: the kernel could end the server first`);
+    }
     assert.equal(good.data.check.passed, true, JSON.stringify(good.data.check));
     assert.match(good.data.check.summary, /\d+ pages and \d+ site checks met every target/);
     assert.deepEqual(good.data.check.for_a_person.rules, ['No stock photographs of handshakes'], 'the rule that only a person can judge is named, not just counted');

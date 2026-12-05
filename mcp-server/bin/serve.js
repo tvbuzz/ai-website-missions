@@ -3,7 +3,7 @@
 //
 //   node bin/serve.js --data <folder> [--port 8787] [--check full|build-only]
 //                     [--allow-photo-origin <origin>]... [--allow-client-origin <origin>]...
-//                     [--grace <seconds>]
+//                     [--grace <seconds>] [--limit <name>=<number>]...
 //
 // --check build-only skips the browser check (for trying things out; a version
 //   "passes" as soon as it builds). The default is the generator's full check.
@@ -11,21 +11,31 @@
 //   public-address rules, for a test host on this machine.
 // --grace is how long the answers under way get to go out once the last guard
 //   (below) has fired, before the process ends. The default is 5 seconds.
+// --limit sets one of the limits a text and a site are held to; the names, and
+//   the figures they have when nothing is said, are in src/limits.js and are
+//   printed at start. The first three are the limits of the work process, in
+//   which every text is read and every site built (src/work.js):
+//     work-memory (MB of heap), work-seconds, work-stack (KB),
+//     work-at-once, work-waiting, table-cells, nesting, built-size (MB).
 //
 // Exit codes: 2 for a wrong command line, 70 after the last guard fired.
 import { parseArgs } from 'node:util';
 import { startServer } from '../src/server.js';
 import { runCheck, buildOnlyCheck } from '../src/build.js';
+import { limitsFromFlags, limitLines } from '../src/limits.js';
 
 const { values } = parseArgs({ options: {
   data: { type: 'string' }, port: { type: 'string', default: '8787' }, check: { type: 'string', default: 'full' },
   'allow-photo-origin': { type: 'string', multiple: true, default: [] }, 'allow-client-origin': { type: 'string', multiple: true, default: [] },
-  grace: { type: 'string', default: '5' },
+  grace: { type: 'string', default: '5' }, limit: { type: 'string', multiple: true, default: [] },
 } });
 const graceMs = Number(values.grace) * 1000;
-if (!values.data || !(graceMs >= 0)) { console.error('Usage: node bin/serve.js --data <folder> [--port 8787] [--check full|build-only] [--grace <seconds>]'); process.exit(2); }
-const server = await startServer({ dataDir: values.data, port: Number(values.port), check: values.check === 'build-only' ? buildOnlyCheck : runCheck, fetchAllowOrigins: values['allow-photo-origin'], clientDocumentOrigins: values['allow-client-origin'] });
+if (!values.data || !(graceMs >= 0)) { console.error('Usage: node bin/serve.js --data <folder> [--port 8787] [--check full|build-only] [--grace <seconds>] [--limit <name>=<number>]...'); process.exit(2); }
+let limits;
+try { limits = limitsFromFlags(values.limit); } catch (e) { console.error(e.message); process.exit(2); }
+const server = await startServer({ dataDir: values.data, port: Number(values.port), check: values.check === 'build-only' ? buildOnlyCheck : runCheck, fetchAllowOrigins: values['allow-photo-origin'], clientDocumentOrigins: values['allow-client-origin'], limits });
 console.log(`Website control server: ${server.mcpUrl}`);
+console.log(`Limits: ${limitLines(limits).map((l) => l.replace(/ \(.*\)$/, '')).join(', ')}`);
 console.log(`Sites in ${values.data}: ${server.sites.ids().join(', ') || '(none; add one with bin/seed.js)'}`);
 for (const id of server.sites.ids()) if (server.publisher.liveVersion(id)) console.log(`  live copy of ${id}: ${server.publisher.liveUrl(id)}`);
 

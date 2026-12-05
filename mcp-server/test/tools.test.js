@@ -4,7 +4,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { buildOnlyCheck, tryBuild } from '../src/build.js';
+import { buildOnlyCheck } from '../src/build.js';
+import { tryBuild } from '../src/jobs.js';
 import { toolList, TOOLS } from '../src/tools.js';
 import { world, tool, mcp, localGet, makePng, webHost, builtPage, liveFile, sha256 } from './helpers.js';
 
@@ -275,17 +276,16 @@ test('a change that would not build is not saved', async () => {
 });
 
 // The net under the text door: a site's pages and feeds, as built, have a limit
-// of their own. The generator builds every page in the server's memory on every
-// change, so a site that could grow without end would take the memory of all.
+// of their own. Every page is built again on every change, so a site that could
+// grow without end would in the end need more than a build is allowed.
 test('a change that would make the site\'s pages take more room than a site may is not saved', async () => {
-  const limits = {};
-  const w = await world({ limits });
+  const w = await world();
   const S = w.server, T = w.north, store = w.stores.north;
   try {
     // Room for about two long articles more than the site has now.
     const now = (await tryBuild(store, store.tree(store.head()))).bytes;
     assert.ok(now > 100000, 'the size of the built pages is measured');
-    limits.builtBytes = now + 450000;
+    S.env.work.limits.builtBytes = now + 450000;
     const article = (i) => ({ title: `A long article, part ${i}`, description: 'A description of ordinary length that says what the page is about, in plain words.', topics: ['retrofit'], body: `Sentence ${i} of an article of honest length, in plain words. `.repeat(900) });
     let saved = 0, refusal = null;
     for (let i = 1; i <= 8 && !refusal; i++) {
@@ -316,6 +316,34 @@ test('two changes at the same moment both land, one after the other', async () =
     assert.ok(site.readText(4, 'content/pages/about.md').includes('eyebrow: First'));
     assert.ok(site.readText(4, 'site.json').includes('0113 496 0456'));
     assert.ok(site.readText(4, 'content/pages/contact.md').includes('eyebrow: Third'));
+  } finally { await w.close(); }
+});
+
+// One site's requests wait in a line that has an end (work-waiting). Slow work
+// can so hold a few requests, and never pile them up without limit.
+test('a burst of requests for one site: as many wait as the line holds, the rest are refused at once, and the other site is not kept waiting', async () => {
+  const w = await world({ live: false, limits: { workWaiting: 2 } });
+  const S = w.server, store = w.stores.north;
+  const busy = /still working through earlier requests for this site.*was not started and changed nothing/s;
+  try {
+    // Six changes at the same moment: one is worked on, two wait, three are told to come back.
+    const [south, ...north] = await Promise.all([
+      tool(S, w.south, 'edit_page', { path: '/about/', eyebrow: 'The other site' }),
+      ...Array.from({ length: 6 }, (_, i) => tool(S, w.north, 'edit_page', { path: '/about/', eyebrow: `Change ${i + 1}` })),
+    ]);
+    assert.equal(south.isError, false, south.said);
+    const saved = north.filter((r) => !r.isError), refused = north.filter((r) => r.isError);
+    assert.deepEqual([saved.length, refused.length], [3, 3], north.map((r) => r.said.slice(0, 60)).join(' | '));
+    for (const r of refused) assert.match(r.said, busy);
+    assert.deepEqual(saved.map((r) => r.data.draft_version).sort(), [2, 3, 4]);
+    assert.equal(store.head(), 4, 'a refused change stored nothing');
+    // The same for the reads that are jobs of the work process.
+    const reads = await Promise.all(Array.from({ length: 5 }, () => tool(S, w.north, 'get_page', { path: '/about/' })));
+    assert.deepEqual([reads.filter((r) => !r.isError).length, reads.filter((r) => r.isError).length], [3, 2]);
+    for (const r of reads.filter((x) => x.isError)) assert.match(r.said, busy);
+    // And the line is free again afterwards.
+    assert.equal((await tool(S, w.north, 'edit_page', { path: '/about/', eyebrow: 'Afterwards' })).isError, false);
+    assert.deepEqual(S.env.work.state(), { processes: 0, running: 0, waiting: 0 });
   } finally { await w.close(); }
 });
 

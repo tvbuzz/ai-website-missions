@@ -1,7 +1,9 @@
 // The door every word passes: plain text and Markdown only.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { plainText, markdownText, markdownFits, InputError, linkTarget, pageAddress, slugify } from '../src/text.js';
+import { Marked } from 'marked';
+import { plainText, markdownText, markdownFits, InputError, linkTarget, pageAddress, slugify, shapeOf, setTextLimits } from '../src/text.js';
+import { LIMITS } from '../src/limits.js';
 
 const refused = (fn, hint) => assert.throws(fn, (e) => e instanceof InputError, hint);
 
@@ -52,6 +54,106 @@ test('the addresses and titles of links and images are counted at every place th
   assert.equal(markdownFits(named(600, address), 'The text of /about/'), undefined);
   assert.throws(() => markdownFits(named(601, address), 'The text of /about/'), /The text of \/about\/ would have links and images whose addresses/);
   assert.throws(() => markdownFits('x'.repeat(60001), 'The text of /about/'), /The text of \/about\/ would be 60001 characters long; the most it can be is 60000/);
+});
+
+// The two shapes that cost far more than their length, refused before the
+// Markdown library reads the text. Every row of a table is filled up to the
+// width of its first line; a wide first line over many short rows was read
+// into millions of cells from a few thousand characters.
+const wideTable = (columns, rows) => `${'|a'.repeat(columns)}\n${'|-'.repeat(columns)}\n${'|x\n'.repeat(rows)}`;
+const withLimits = (limits, fn) => { setTextLimits(limits); try { fn(); } finally { setTextLimits({ tableCells: LIMITS['table-cells'].is, nesting: LIMITS.nesting.is }); } };
+
+test('a table\'s columns times rows are bounded before the library reads the text', () => {
+  const big = wideTable(2000, 2000);
+  assert.ok(big.length < 20000, 'the text itself is short');
+  const started = Date.now();
+  assert.throws(() => markdownText(big, 'body'), (e) => e instanceof InputError && /^"body" has a table, or tables, of more than 10000 cells in all \(columns times rows, counted from line 2 on\)\./.test(e.message));
+  assert.throws(() => markdownFits(big, 'The text of /about/'), (e) => e instanceof InputError && /^The text of \/about\/ would have a table, or tables, of more than 10000 cells/.test(e.message));
+  assert.ok(Date.now() - started < 1000, `the refusal took ${Date.now() - started} ms: the library read the text first`);
+  // Ordinary tables are taken: a wide one, a long one, several in one text, one in a quote, one in a list.
+  for (const ok of [wideTable(12, 40), wideTable(3, 2000), `${wideTable(6, 30)}\n\n${wideTable(6, 30)}\n\n${wideTable(4, 100)}`, wideTable(5, 10).replace(/^/gm, '> '), `- A list\n\n  ${wideTable(4, 6).replace(/\n/g, '\n  ')}`]) assert.equal(markdownText(ok, 'body'), ok.trim());
+  // The count is columns times rows, the first line included, over all tables of the text.
+  withLimits({ tableCells: 100 }, () => {
+    assert.equal(shapeOf(wideTable(10, 9)).tableCells, 100);
+    markdownText(wideTable(10, 9), 'body');
+    refused(() => markdownText(wideTable(10, 10), 'body'), 'one row more');
+    refused(() => markdownText(`${wideTable(10, 4)}\n\n${wideTable(10, 5)}`, 'body'), 'two tables that pass the bound together');
+    refused(() => markdownText(wideTable(10, 10).replace(/^/gm, '> > '), 'body'), 'inside a quote');
+    refused(() => markdownText(`1. One\n   ${wideTable(10, 10).replace(/\n/g, '\n   ')}`, 'body'), 'inside a list');
+    refused(() => markdownText(`a|b|c|d|e\n:-|-|:-:|-|-:\n${'x\n'.repeat(20)}`, 'body'), 'without bars at the ends');
+  });
+});
+
+// A quote inside a quote, a thousand deep on one line: the library reads the
+// rest of the text again for every level.
+test('how deep one line nests is bounded before the library reads the text', () => {
+  const deep = `${'>'.repeat(1000)} ${'words '.repeat(2000)}`;
+  const started = Date.now();
+  assert.throws(() => markdownText(deep, 'body'), (e) => e instanceof InputError && /^"body" has line 1 nested 1000 levels deep, counting its quote marks \(>\), its list marks and its indentation; the most is 32\./.test(e.message));
+  assert.ok(Date.now() - started < 1000, `the refusal took ${Date.now() - started} ms: the library read the text first`);
+  for (const bad of [`${'> '.repeat(33)}x`, `${'- '.repeat(33)}x`, `${'1. '.repeat(33)}x`, `${'> - '.repeat(17)}x`, `intro\n\n${'\t'.repeat(17)}- x`, `intro\n\n${' '.repeat(64)}- x`, `ok\n\n${'>'.repeat(40)}`]) refused(() => markdownText(bad, 'body'), JSON.stringify(bad.slice(0, 40)));
+  // The count reads a line once, however many marks it has: a line of nothing
+  // but list marks is as cheap to refuse as any other.
+  for (const marks of ['- ', '* ', '+ ', '> ', '1. ', '- * ']) {
+    const long = `intro\n\n${marks.repeat(Math.floor(58000 / marks.length))}x`;
+    const began = Date.now();
+    refused(() => markdownText(long, 'body'), `a line of "${marks}" marks`);
+    assert.ok(Date.now() - began < 500, `a line of "${marks}" marks took ${Date.now() - began} ms to count`);
+  }
+  // Ordinary writing is taken: quotes and lists some levels deep, rules across the page, long lists.
+  const steps = (n) => Array.from({ length: n }, (_, i) => `${'  '.repeat(i)}- level ${i + 1}`).join('\n');
+  for (const ok of [`${'> '.repeat(32)}x`, steps(32), '> - A list in a quote\n>   - and a list in that\n>     1. with a numbered step', `Above\n\n${'- '.repeat(60).trim()}\n\nBelow`, `Above\n\n${'* '.repeat(60).trim()}\n\nBelow`, '- one\n'.repeat(3000), '5 - 3 = 2 and 1. is not a list here', `${' '.repeat(80)}far to the right, and no list`]) assert.equal(markdownText(ok, 'body'), ok.trim());
+  refused(() => markdownText(steps(33), 'body'), 'a list that goes one step deeper with every line');
+  withLimits({ nesting: 3 }, () => {
+    markdownText('> > > x', 'body');
+    refused(() => markdownText('> > > > x', 'body'));
+    assert.throws(() => markdownFits('- - - - x', 'The text of /about/'), (e) => e instanceof InputError && /^The text of \/about\/ would have line 1 nested 4 levels deep/.test(e.message));
+  });
+});
+
+// Neither count may be less than what the library makes of the same text, or
+// a text could pass the bound and still be read into more. Lines and tables
+// put together at random, always the same ones, are read both ways.
+test('the two counts are never below what the Markdown library makes: of one line\'s nesting, and of a table\'s cells', () => {
+  const lexer = new Marked({ gfm: true });
+  let seed = 7;
+  const rnd = (n) => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) % n; };
+  const pick = (list) => list[rnd(list.length)];
+  const made = (tokens) => {
+    let cells = 0;
+    const depth = (list) => (list || []).reduce((most, t) => {
+      if (t.type === 'table') cells += t.header.length * (t.rows.length + 1);
+      return Math.max(most, (t.type === 'blockquote' || t.type === 'list' ? 1 : 0) + Math.max(depth(t.tokens), depth(t.items)));
+    }, 0);
+    const nesting = depth(tokens);
+    return { nesting, tableCells: cells };
+  };
+  const PARTS = ['>', '> ', '- ', '* ', '+ ', '1. ', '2) ', '10. ', ' ', '  ', '   ', '\t', '-', '*', '_', '- - -', '* * *', '>  ', '-   ', 'a', 'a ', '|', '-|-', '#'];
+  let deepest = 0;
+  for (let k = 0; k < 6000; k++) {
+    let line = '';
+    for (let i = 0, n = 1 + rnd(14); i < n; i++) line += pick(PARTS);
+    line = (line + (rnd(3) ? 'x' : '')).replace(/[ \t]+$/, '');
+    const is = made(lexer.lexer(line)).nesting;
+    deepest = Math.max(deepest, is);
+    assert.ok(shapeOf(line).nesting >= is, `${JSON.stringify(line)} nests ${is} deep and was counted as ${shapeOf(line).nesting}`);
+  }
+  assert.ok(deepest >= 8, 'the lines of this test nest too little to show anything');
+  let largest = 0;
+  for (let k = 0; k < 1500; k++) {
+    const columns = 1 + rnd(8), before = pick(['', '', '> ', '  ', '> > ', '- ', '1. ']), below = before.replace(/[-0-9.]/g, ' '), bars = rnd(2) === 0;
+    const cell = () => pick(['a', '', 'bb', ' c ', '\\|', '`x`']);
+    const row = (n, ends) => (ends ? '|' : '') + Array.from({ length: n }, cell).join('|') + (ends ? '|' : '');
+    const lines = [before + row(columns, bars), below + (bars ? '|' : '') + Array.from({ length: columns }, () => pick(['-', '--', ':-', '-:', ':-:', ' - '])).join('|') + (bars ? '|' : '')];
+    for (let r = rnd(14); r > 0; r--) lines.push(below + row(pick([1, columns, columns + 2, 1 + rnd(columns)]), rnd(2) === 0));
+    if (rnd(3) === 0) lines.push(pick(['', 'text', '> q', '# h', below + row(columns, true)]));
+    if (rnd(4) === 0) lines.unshift(pick(['text', '', '# h']));
+    const text = lines.join('\n').replace(/[ \t]+$/gm, '').trim();
+    const is = made(lexer.lexer(text)).tableCells;
+    largest = Math.max(largest, is);
+    assert.ok(shapeOf(text).tableCells >= is, `${JSON.stringify(text)} has ${is} cells and was counted as ${shapeOf(text).tableCells}`);
+  }
+  assert.ok(largest >= 40, 'the tables of this test are too small to show anything');
 });
 
 test('Markdown takes headings, lists, links, emphasis, tables and library images', () => {

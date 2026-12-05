@@ -20,7 +20,7 @@ import https from 'node:https';
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import { imageSize } from 'image-size';
-import { InputError } from './text.js';
+import { InputError } from './input-error.js';
 
 export const LIMITS = { bytes: 8 * 1024 * 1024, ms: 15000, redirects: 3, minWidth: 200, maxSide: 8000 };
 

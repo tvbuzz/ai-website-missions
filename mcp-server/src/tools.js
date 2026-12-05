@@ -5,14 +5,20 @@
 // client's site. Reads look at the draft. Writes make a new version of the
 // draft and change nothing a visitor sees. Only `publish`, and `undo` with
 // make_live, change the live site.
+//
+// Whatever reads a text with the Markdown library or builds the site is not
+// done here but handed to the work process (ctx.env.work, see work.js): every
+// change to the draft, and the reads that look into a page's Markdown. This
+// module, and with it the server's own process, loads neither the library nor
+// the generator.
 import crypto from 'node:crypto';
+import path from 'node:path';
 import Ajv2020 from 'ajv/dist/2020.js';
-import { imageSize } from 'image-size';
-import { InputError, plainText, markdownImages } from './text.js';
-import { readSite, todayIn, findPost, mustFindPage, mustFindPost, libraryImages, sameImage, normalPath } from './content.js';
-import { editPage, savePost, updateSettings, swapImage } from './edits.js';
+import { InputError } from './input-error.js';
+import { readSite, todayIn, normalPath } from './content.js';
 import { treeHash, StoreError } from './store.js';
-import { tryBuild, cleanup } from './build.js';
+import { cleanup } from './build.js';
+import { BUSY, readBack } from './work.js';
 import { fetchImage } from './images.js';
 import { PublishError } from './publisher.js';
 
@@ -37,22 +43,6 @@ const next = (version) => `Saved as draft version ${version}. Visitors do not se
 // ---- shared pieces ----------------------------------------------------------
 
 function siteName(site, store) { return site.settings.site_name || site.brief.company?.name || store.site.name; }
-
-function usesOf(site, image) {
-  const on = [];
-  const docs = [{ doc: site.home, name: '/' }, ...site.pages.map((p) => ({ doc: p, name: p.path })), ...site.posts.map((p) => ({ doc: p, name: p.path }))];
-  for (const { doc, name } of docs) {
-    const inText = markdownImages(doc.body).filter((i) => sameImage(i.rel, image));
-    if (inText.length) on.push({ on: name, where: 'in the text', description: inText[0].alt });
-    if (sameImage(doc.meta.sections?.hero?.image?.src, image)) on.push({ on: name, where: 'the opening section (shown only if the design has a picture there)', description: doc.meta.sections.hero.image.alt });
-    if (doc.meta.image && sameImage(doc.meta.image, image)) on.push({ on: name, where: 'the picture shown when the post is shared', description: doc.meta.image_alt });
-  }
-  for (const p of site.settings.people || []) if (p.image && sameImage(p.image, image)) on.push({ on: 'the team list', where: p.name });
-  return on;
-}
-
-const imagesIn = (site, md) => markdownImages(md).map((i) => ({ image: libraryImages(site).find((l) => sameImage(l.name, i.rel))?.name || i.rel, description: i.alt }));
-const faqOut = (list) => (list || []).map((f) => ({ question: f.q, answer: f.a }));
 
 function summaryLine(v) {
   return { version: v.version, at: v.at, what: v.summary, by: v.by?.account, assistant: v.by?.assistant?.name, ...(v.reason ? { note: v.reason } : {}), ...(v.restores ? { same_content_as_version: v.restores } : {}) };
@@ -94,57 +84,10 @@ function getSite({ store, env }) {
   };
 }
 
-function getPage({ store }, args) {
-  const site = readSite(store, store.head());
-  const found = mustFindPage(site, args.path);
-  if (found.kind === 'home') {
-    const m = site.home.meta;
-    return {
-      path: '/', title: m.title, description: m.description, updated: String(m.updated),
-      sections: m.sections,
-      how_to_change: 'Use edit_page with path "/". "headline", "lead" and "eyebrow" change the opening section (the big headline is sections.hero.headline). Other sections: sections: { "<name>": { "<field>": value } } with the names and fields shown here. Words between *stars* are shown with emphasis.',
-    };
-  }
-  const p = found.doc, m = p.meta;
-  const shown = ['template', 'path', 'title', 'description', 'headline', 'lead', 'eyebrow', 'updated', 'lead_offers', 'faq'];
-  return {
-    path: p.path, template: m.template, title: m.title, description: m.description,
-    headline: m.headline ?? null, lead: m.lead ?? null, eyebrow: m.eyebrow ?? null, updated: String(m.updated),
-    form: m.lead_offers ? [].concat(m.lead_offers)[0] : null,
-    faq: faqOut(m.faq),
-    body: p.body.trim(),
-    images: imagesIn(site, p.body),
-    other_fields_read_only: Object.fromEntries(Object.entries(m).filter(([k]) => !shown.includes(k))),
-  };
-}
-
-function getPost({ store }, args) {
-  const site = readSite(store, store.head());
-  const p = mustFindPost(site, args.slug), m = p.meta;
-  return {
-    slug: p.slug, address: p.path, title: m.title, description: m.description, published: String(m.date), updated: String(m.updated),
-    topics: m.topics, author: m.author || 'team', reviewer: m.reviewer ?? null, form_offer: m.lead_offer ?? null,
-    in_short: m.in_short ?? null, faq: faqOut(m.faq), image: m.image ?? null, image_description: m.image_alt ?? null,
-    body: p.body.trim(), images: imagesIn(site, p.body),
-  };
-}
-
-function listImages({ store }) {
-  const n = store.head();
-  const site = readSite(store, n);
-  const org = site.settings.organization;
-  const design = [org.logo, org.logo_on_dark, ...Object.values(site.settings.icons || {}), site.settings.social_image?.src].filter(Boolean);
-  return {
-    images: libraryImages(site).map((img) => {
-      const file = img.files.includes(img.name) ? img.name : img.files.at(-1);
-      let size = {};
-      try { const d = imageSize(store.read(n, `assets/${file}`)); size = { width: Math.round(d.width), height: Math.round(d.height) }; } catch { /* a file whose size cannot be read is listed without one */ }
-      const used = usesOf(site, img.name);
-      const belongs = design.some((d) => sameImage(d, img.name)) || (img.name.startsWith('social/') && !used.length);
-      return { image: img.name, ...size, description: site.library[img.name]?.description || used.find((u) => u.description)?.description || null, used_on: used.map((u) => `${u.on} (${u.where})`), ...(belongs ? { part_of_the_design: true } : {}), ...(site.library[img.name]?.from ? { came_from: site.library[img.name].from } : {}) };
-    }),
-    how_to_use: 'In a page\'s or post\'s Markdown, show a picture as ![what it shows](image-name), with the name from this list. swap_image replaces a picture or adds a new one from a web address. Pictures marked part_of_the_design cannot be swapped here.',
-  };
+// The reads that look into a page's Markdown (which pictures it shows) are jobs
+// of the work process: get_page, get_post and list_images.
+async function read({ store, env }, kind, args) {
+  return (await env.work.run(store.site.id, { kind, store: store.dir, base: store.head(), args })).data;
 }
 
 const FIXED_WORDS = 'the words the studio set for the site';
@@ -198,39 +141,45 @@ function getHistory({ store }, args) {
 const locks = new Map();
 // One change to a site at a time, in this process. The store itself refuses a
 // second writer on its own (a version number can be taken once), so this only
-// saves the loser of a race from having to try again.
-function oneAtATime(siteId, fn) {
-  const prev = locks.get(siteId) || Promise.resolve();
-  const run = prev.then(fn, fn);
-  locks.set(siteId, run.catch(() => {}));
+// saves the loser of a race from having to try again. The line has an end:
+// when `most` are waiting behind the one at work, one more is refused at once
+// and holds nothing, so slow work cannot pile requests up without limit.
+function oneAtATime(key, fn, most = 8) {
+  const line = locks.get(key) || { tail: Promise.resolve(), held: 0 };
+  if (line.held > most) throw new InputError(BUSY);
+  line.held += 1;
+  locks.set(key, line);
+  const run = line.tail.then(fn, fn).finally(() => { line.held -= 1; if (!line.held) locks.delete(key); });
+  line.tail = run.catch(() => {});
   return run;
 }
 
-// The most a site's pages and feeds may take when built, unless the server was
-// started with another figure (limits.builtBytes). The sample site builds into
-// less than a megabyte. The limit is a net under the text door: the generator
-// builds every page of a site in this process's memory on every change, so a
-// site that could grow without end would in the end take the memory of all.
-const BUILT_MOST = 16 * 1024 * 1024;
-const megabytes = (bytes) => (bytes / (1024 * 1024)).toFixed(1);
-
-async function write(ctx, tool, args, make) {
-  const { store } = ctx;
+// A change to the draft. The work process does all of it but the last step:
+// it reads what was sent, makes the changed files, builds the site with them
+// and holds the result to the limit on a site's size (jobs.js). It stores
+// nothing. Only when its answer says the change is good are the new files put
+// into the store and the version made, here. A change that is refused, by its
+// own words or because the work ran out of memory or time, leaves the store
+// exactly as it was.
+async function write(ctx, tool, args, fetched) {
+  const { store, env } = ctx;
+  const waiting = env.work.limits.workWaiting;
   return oneAtATime(store.site.id, async () => {
     const base = store.head();
-    const site = readSite(store, base);
-    const today = todayIn(store.site.timezone);
-    const reason = args.note != null ? plainText(args.note, 'note', { max: 300 }) : undefined;
-    const { changes, summary, result } = await make(site, { today, by: ctx.by });
-    const tree = store.applyChanges(base, changes);
-    if (treeHash(tree) === store.version(base).tree_hash) throw new InputError('The site already says exactly that; nothing was changed.');
-    const built = await tryBuild(store, tree);
-    if (!built.ok) throw new InputError(`Nothing was saved, because the site would not build with this change:\n- ${built.problems.join('\n- ')}`);
-    const most = ctx.env.limits?.builtBytes ?? BUILT_MOST;
-    if (built.bytes > most) throw new InputError(`Nothing was saved, because the site's pages and feeds would then take ${megabytes(built.bytes)} MB, and a site may take ${megabytes(most)} MB at most. Shorten the text, or take a page or a post away first. If the site has simply grown, the studio can raise this limit.`);
-    const record = store.commit({ base, tree, by: ctx.by, tool, summary, reason });
-    return { saved: true, draft_version: record.version, what: summary, ...result, live_version: store.live()?.version ?? null, next: next(record.version) };
-  });
+    const { bytes, ...about } = fetched || {};
+    const job = { kind: 'change', tool, store: store.dir, base, args, today: todayIn(store.site.timezone), by: ctx.by, ...(fetched ? { fetched: about } : {}) };
+    return env.work.run(store.site.id, job, {
+      ...(fetched ? { files: { fetched: bytes } } : {}),
+      then: (a, dir) => {
+        const changes = a.changes.map((c) => (c.remove ? { path: c.path, remove: true } : { path: c.path, data: readBack(path.join(dir, 'changes', String(Number(c.file)))) }));
+        const tree = store.applyChanges(base, changes);
+        // What is stored is what was built and measured, or nothing.
+        if (treeHash(tree) !== a.tree_hash) throw new Error('the files the work process left are not the ones it built');
+        const record = store.commit({ base, tree, by: ctx.by, tool, summary: a.summary, reason: a.reason });
+        return { saved: true, draft_version: record.version, what: a.summary, ...a.result, live_version: store.live()?.version ?? null, next: next(record.version) };
+      },
+    });
+  }, waiting);
 }
 
 async function doSwapImage(ctx, args) {
@@ -239,7 +188,7 @@ async function doSwapImage(ctx, args) {
     fetched = await fetchImage(args.from_url, { allowOrigins: ctx.env.fetchAllowOrigins || [] });
     fetched.hash = crypto.createHash('sha256').update(fetched.bytes).digest('hex');
   }
-  return write(ctx, 'swap_image', args, (site, more) => swapImage(site, args, { ...more, fetched }));
+  return write(ctx, 'swap_image', args, fetched);
 }
 
 // ---- preview, publish, undo ---------------------------------------------------
@@ -267,7 +216,7 @@ async function preview(ctx) {
     let rec = store.preview(n);
     let fresh = false;
     if (!rec || !rec.check?.passed) {
-      const r = await env.check(store, n);
+      const r = await env.check(store, n, { work: env.work });
       try {
         let address = null;
         if (r.outDir) ({ url: address } = await env.publisher.preview(store.site.id, n, r.outDir));
@@ -344,7 +293,8 @@ async function undo(ctx, args) {
   const { store, env } = ctx;
   const to = args.to_version;
   const makeLive = args.make_live === true;
-  const reason = args.note != null ? plainText(args.note, 'note', { max: 300 }) : undefined;
+  // The note is words like any other: the work process reads them.
+  const reason = args.note != null ? (await env.work.run(store.site.id, { kind: 'note', note: args.note })).reason : undefined;
   return oneAtATime(store.site.id, () => oneAtATime(`${store.site.id}:live`, async () => {
     const head = store.head();
     if (!Number.isInteger(to) || to < 1 || to >= head) throw new InputError(`"to_version" must be an earlier version, from 1 to ${head - 1}. get_history lists the versions and what each one changed.`);
@@ -385,19 +335,19 @@ export const TOOLS = [
     name: 'get_page', title: 'Read a page', scope: SCOPES.read, annotations: READ,
     description: 'Returns one page of the draft with all its words: title, description, headline, opening lines, main text (Markdown), questions and answers, and the pictures it shows. Path "/" is the home page, which is made of named sections instead of one main text. Read a page before changing it.',
     inputSchema: { type: 'object', properties: { path: str('The page\'s address as get_site lists it, such as /about/. "/" is the home page.') }, required: ['path'], additionalProperties: false },
-    run: getPage,
+    run: (ctx, args) => read(ctx, 'page', args),
   },
   {
     name: 'get_post', title: 'Read a post', scope: SCOPES.read, annotations: READ,
     description: 'Returns one post (blog article) of the draft: title, description, dates, topics, author, summary box, questions and answers, and its main text in Markdown. Read a post before correcting it.',
     inputSchema: { type: 'object', properties: { slug: str('The post\'s slug as get_site lists it (the last part of its address).') }, required: ['slug'], additionalProperties: false },
-    run: getPost,
+    run: (ctx, args) => read(ctx, 'post', args),
   },
   {
     name: 'list_images', title: 'List the pictures', scope: SCOPES.read, annotations: READ,
     description: 'Lists every picture in the site\'s library with its name, size, description and the pages it is shown on. Use it to find the name of "that photo" before swap_image.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-    run: listImages,
+    run: (ctx) => read(ctx, 'images', {}),
   },
   {
     name: 'find_text', title: 'Find words on the site', scope: SCOPES.read, annotations: READ,
@@ -436,7 +386,7 @@ export const TOOLS = [
       },
       required: ['path'], additionalProperties: false,
     },
-    run: (ctx, args) => write(ctx, 'edit_page', args, (site, more) => editPage(site, args, more)),
+    run: (ctx, args) => write(ctx, 'edit_page', args),
   },
   {
     name: 'save_post', title: 'Write, change or remove a post', scope: SCOPES.write, annotations: DRAFT,
@@ -465,7 +415,7 @@ export const TOOLS = [
       },
       additionalProperties: false,
     },
-    run: (ctx, args) => write(ctx, 'save_post', args, (site, more) => savePost(site, args, more)),
+    run: (ctx, args) => write(ctx, 'save_post', args),
   },
   {
     name: 'swap_image', title: 'Swap or add a picture', scope: SCOPES.write, annotations: { ...DRAFT, openWorldHint: true },
@@ -505,7 +455,7 @@ export const TOOLS = [
       },
       additionalProperties: false,
     },
-    run: (ctx, args) => write(ctx, 'update_settings', args, (site) => updateSettings(site, args)),
+    run: (ctx, args) => write(ctx, 'update_settings', args),
   },
   {
     name: 'preview', title: 'Build and check the draft', scope: SCOPES.write, annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },

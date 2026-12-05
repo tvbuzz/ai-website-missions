@@ -10,6 +10,7 @@ import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { openData, seedSite, goLive } from '../src/admin.js';
 import { runCheck, buildOnlyCheck } from '../src/build.js';
+import { closeSharedWork } from '../src/work.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const { values } = parseArgs({ options: {
@@ -21,3 +22,5 @@ const data = openData(values.data, values.url);
 const store = seedSite(data, { id: values.site, account: values.account, from: values.from, name: values.name, timezone: values.timezone });
 console.log(`Site "${values.site}" of account "${values.account}": version ${store.head()} from ${values.from}`);
 if (values.live) { const n = await goLive({ store, publisher: data.publisher, check: values.check === 'build-only' ? buildOnlyCheck : runCheck }); console.log(`Version ${n} is live in the stand-in publisher.`); }
+// The build-only check runs in a work process; its runner is closed with the command.
+await closeSharedWork();

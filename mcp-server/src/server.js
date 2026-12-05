@@ -8,6 +8,12 @@
 // It is a local server for development, tests and the measured runs. It is not
 // a deploy, and it calls nothing outside this machine except a photo address a
 // client gives, and an assistant's published identity document during sign-in.
+//
+// This process holds every client's site, so it does not read a client's text
+// with the Markdown library, and it does not build: both are handed to a work
+// process with limits of its own (work.js), which this file starts the runner
+// of. Its folder is <dataDir>/work, cleared at every start; so one server
+// runs on a data folder, not two.
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -16,6 +22,7 @@ import { Auth } from './auth.js';
 import { LocalPublisher } from './publisher.js';
 import { createMcp } from './mcp.js';
 import { runCheck } from './build.js';
+import { createWork } from './work.js';
 
 export const SERVER_INFO = { name: 'ai-website-site-control', title: 'Website control', version: '0.1.0' };
 // The pages of these assistants may call from a browser. Their servers send no Origin at all.
@@ -103,7 +110,9 @@ export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check
   // A log that cannot be written (a full disk, a folder that is gone) costs the
   // line, never the answer and never the server.
   const safeLog = (entry) => { try { writeLog(entry); } catch { /* go on without the line */ } };
-  const env = { publisher, check, fetchAllowOrigins, limits, log: safeLog };
+  // Stops the start if a limit was given a figure it cannot have.
+  const work = createWork({ root: path.join(dataDir, 'work'), limits, log: safeLog });
+  const env = { publisher, check, fetchAllowOrigins, limits, log: safeLog, work };
   const mcp = createMcp({ sites, auth, env, serverInfo: SERVER_INFO, allowedOrigins, limits });
 
   const json = (body, status = 200, extra = {}) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...extra } });
@@ -155,7 +164,7 @@ export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check
   app = { handle, env };
   return {
     url, port: actual, mcpUrl: `${url}/mcp`, sites, auth, publisher, env, handle,
-    close: () => new Promise((resolve) => { server.closeAllConnections?.(); server.close(() => resolve()); }),
+    close: async () => { await new Promise((resolve) => { server.closeAllConnections?.(); server.close(() => resolve()); }); await work.close(); },
     // Takes no new request, lets the answers under way go out, and comes back
     // when the last one has gone, or after graceMs with the rest cut off.
     finish: (graceMs) => new Promise((resolve) => {

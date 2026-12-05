@@ -3,7 +3,7 @@
 // values, never glued together from text, so a value can never spill into
 // another key or out of its quotes.
 import YAML from 'yaml';
-import { InputError } from './text.js';
+import { InputError } from './input-error.js';
 
 export const HOME = 'content/home.md';
 export const SETTINGS = 'site.json';

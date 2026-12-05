@@ -6,6 +6,7 @@ import path from 'node:path';
 import http from 'node:http';
 import zlib from 'node:zlib';
 import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { startServer } from '../src/server.js';
 import { seedSite, goLive } from '../src/admin.js';
@@ -134,4 +135,47 @@ export function builtPage(w, site, version, pagePath) {
 export function liveFile(w, site, rel) {
   const file = path.join(w.dataDir, 'published', site, 'live', 'public', rel);
   return fs.existsSync(file) ? fs.readFileSync(file) : null;
+}
+
+// The processes a process has started that still run, by their ids. A process
+// that has ended and only waits to be collected does not count.
+export function childrenOf(pid) {
+  if (fs.existsSync('/proc/self/stat')) {
+    const out = [];
+    for (const name of fs.readdirSync('/proc')) {
+      if (!/^\d+$/.test(name)) continue;
+      let stat;
+      try { stat = fs.readFileSync(`/proc/${name}/stat`, 'utf8'); } catch { continue; }
+      const [state, parent] = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+      if (Number(parent) === pid && state !== 'Z') out.push(Number(name));
+    }
+    return out;
+  }
+  try { return execFileSync('pgrep', ['-P', String(pid)], { encoding: 'utf8' }).split('\n').filter(Boolean).map(Number); } catch { return []; }
+}
+// Every process below a process, however deep, each with its command line and
+// the mark it carries for the kernel (oom_score_adj: the higher, the sooner it
+// is ended when memory runs short). Null where the system has no such mark.
+export function marksBelow(pid) {
+  if (!fs.existsSync('/proc/self/oom_score_adj')) return null;
+  const all = [];
+  for (const name of fs.readdirSync('/proc')) {
+    if (!/^\d+$/.test(name)) continue;
+    try {
+      const stat = fs.readFileSync(`/proc/${name}/stat`, 'utf8');
+      all.push({ pid: Number(name), parent: Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]), command: fs.readFileSync(`/proc/${name}/cmdline`, 'utf8').replace(/\0/g, ' ').trim(), mark: Number(fs.readFileSync(`/proc/${name}/oom_score_adj`, 'utf8')) });
+    } catch { /* it ended while it was read */ }
+  }
+  const below = (parent) => all.filter((p) => p.parent === parent).flatMap((p) => [p, ...below(p.pid)]);
+  return below(pid);
+}
+export const running = (pid) => {
+  if (fs.existsSync('/proc/self/stat')) { try { const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8'); return stat.slice(stat.lastIndexOf(')') + 2)[0] !== 'Z'; } catch { return false; } }
+  try { process.kill(pid, 0); return true; } catch { return false; }
+};
+
+// Every file under a folder with its size, as lines, to see whether anything was added or changed.
+export function filesUnder(dir) {
+  return fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter((f) => f.isFile())
+    .map((f) => { const file = path.join(f.parentPath ?? f.path, f.name); return `${path.relative(dir, file)} ${fs.statSync(file).size}`; }).sort();
 }
