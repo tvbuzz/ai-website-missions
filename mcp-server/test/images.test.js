@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { isPublicAddress, sniffImage, inspectImage, fetchImage, guardedFetch, LIMITS } from '../src/images.js';
 import { InputError } from '../src/text.js';
-import { makePng, webHost } from './helpers.js';
+import { makePng, webHost, drippingHost } from './helpers.js';
 
 const refused = (promise, pattern) => assert.rejects(promise, (e) => e instanceof InputError && (!pattern || pattern.test(e.message)));
 
@@ -13,6 +13,24 @@ test('only public addresses count as public', () => {
     assert.equal(isPublicAddress(no), false, no);
   }
   for (const yes of ['93.184.216.34', '8.8.8.8', '172.32.0.1', '2606:4700::6810:84e5', '::ffff:8.8.8.8']) assert.equal(isPublicAddress(yes), true, yes);
+});
+
+test('the ranges set aside for something else are not public, however the address is written', () => {
+  const no = {
+    'the old relay into IPv6 tunnels': ['192.88.99.1', '192.88.99.254', '::ffff:192.88.99.1'],
+    'site-local, the older private range': ['fec0::1', 'feff:ffff::1'],
+    '6to4, with a public or an inward IPv4 address inside': ['2002::1', '2002:5db8:d822::1', '2002:7f00:1::1', '2002:a00:1::1', '2002:c0a8:101::1'],
+    'Teredo, in each spelling': ['2001::1', '2001:0::1', '2001:0000::1', '2001:0:4136:e378:8000:63bf:3fff:fdd2'],
+    'the other protocol assignments in 2001::/23': ['2001:2::1', '2001:10::1', '2001:1f:ffff::1', '2001:20::1', '2001:2f::1', '2001:1ff::1'],
+    'documentation': ['2001:db8::1', '2001:0db8::1', '2001:DB8::1', '3fff::1', '3fff:fff:ffff::1'],
+    'discard only': ['100::1', '0100::1', '100:0:0:0:ffff::1'],
+    'segment identifiers': ['5f00::1', '5f00:ffff::1'],
+    'outside the block handed out to the world': ['::7f00:1', '::127.0.0.1', '::8.8.8.8', '64:ff9b:1::1', '400::1', '1fff::1', '4000::1', 'a000::1', 'e000::1', 'fe00::1'],
+    'an inward IPv4 address written as IPv6': ['::ffff:a00:1', '::ffff:0a00:0001', '0:0:0:0:0:ffff:127.0.0.1', '64:ff9b::a00:1', '64:ff9b::c0a8:101', '64:ff9b::192.168.1.1'],
+  };
+  for (const [why, list] of Object.entries(no)) for (const a of list) assert.equal(isPublicAddress(a), false, `${a} (${why})`);
+  // The neighbours of each range still are, so that the list refuses no more than it says.
+  for (const yes of ['192.88.98.1', '192.88.100.1', '2001:200::1', '2001:4860:4860::8888', '2003::1', '2a00:1450:4001::1', '3ffe::1', '3fff:1000::1', '::ffff:808:808', '64:ff9b::808:808', '64:ff9b::8.8.8.8']) assert.equal(isPublicAddress(yes), true, yes);
 });
 
 test('a picture is known by its first bytes, not by its name or stated type', () => {
@@ -84,5 +102,26 @@ test('the size limit holds even when the host does not state a length', async ()
   try {
     await refused(guardedFetch(`${host.origin}/doc.json`, { allowOrigins: [host.origin], maxBytes: 1024 }), /over the limit/);
     assert.ok((await guardedFetch(`${host.origin}/doc.json`, { allowOrigins: [host.origin], maxBytes: 64 * 1024 })).body.length > 5000);
+  } finally { await host.close(); }
+});
+
+test('the time limit is on the whole fetch: a host that drips is cut off like one that is silent', async () => {
+  const host = await drippingHost();
+  const allow = { allowOrigins: [host.origin], ms: 400 };
+  // What a fetch came to within five seconds: its refusal, or that it is still being held.
+  const outcome = (route) => Promise.race([guardedFetch(`${host.origin}${route}`, allow).then(() => 'answered', (e) => e), new Promise((r) => setTimeout(() => r('still held after 5 seconds'), 5000))]);
+  const settled = async () => { const started = Date.now(); while (host.open() && Date.now() - started < 3000) await new Promise((r) => setTimeout(r, 20)); return host.open(); };
+  try {
+    for (const route of ['/slow', '/hop']) {
+      const started = Date.now();
+      const e = await outcome(route);
+      assert.ok(e instanceof InputError && /took too long/.test(e.message), `${route} against a limit of 400 ms: ${e.message || e}`);
+      assert.ok(Date.now() - started >= 300, `${route} was given up early`);
+      assert.equal(await settled(), 0, `${route}: the connection was left open`);
+    }
+    // An answer that is no use is not waited for either: the connection is dropped with the refusal.
+    const gone = await outcome('/gone');
+    assert.ok(gone instanceof InputError && /status 404/.test(gone.message), String(gone.message || gone));
+    assert.equal(await settled(), 0, 'the connection of a refused answer was left open');
   } finally { await host.close(); }
 });

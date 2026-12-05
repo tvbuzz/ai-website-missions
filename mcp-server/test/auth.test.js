@@ -8,7 +8,7 @@ import crypto from 'node:crypto';
 import { auth as referenceAuth, Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { auth as olderAuth } from '@modelcontextprotocol/sdk/client/auth.js';
 import { seedSite } from '../src/admin.js';
-import { world, mcp, tool, pkce, webHost, SAMPLE } from './helpers.js';
+import { world, mcp, tool, pkce, webHost, drippingHost, SAMPLE } from './helpers.js';
 
 const CLAUDE = 'https://claude.ai/api/mcp/auth_callback';
 const form = (url, fields) => fetch(url, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: fields instanceof URLSearchParams ? fields : new URLSearchParams(fields) });
@@ -323,6 +323,21 @@ test('an assistant known by its published identity document needs no registratio
       assert.equal(r.status, 400, inside);
     }
   } finally { await w.close(); await host.close(); }
+});
+
+test('an identity document that never finishes holds the sign-in page for the time limit and no longer', async () => {
+  const host = await drippingHost();
+  const w = await world({ clientDocumentOrigins: [host.origin] });
+  try {
+    const started = Date.now();
+    const page = fetch(authorizeUrl(w, { client_id: `${host.origin}/oauth/slow.json`, challenge: pkce().challenge }), { redirect: 'manual' });
+    const r = await Promise.race([page, new Promise((resolve) => setTimeout(() => resolve(null), 12000))]);
+    assert.ok(r, 'the page was still held after 12 seconds, against a limit of 5');
+    assert.ok(Date.now() - started >= 4000, 'the document was given up early');
+    assert.equal(r.status, 400);
+    assert.match(await r.text(), /not known to this server/);
+    assert.equal((await tool(w.server, w.north, 'get_site')).status, 200);
+  } finally { await host.close(); await w.close(); }
 });
 
 // A client-side store of the kind an assistant keeps, for the reference clients' own sign-in code.

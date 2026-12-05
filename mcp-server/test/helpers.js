@@ -101,6 +101,28 @@ export async function webHost(routes) {
   return { origin, hits, close: () => new Promise((resolve) => { server.closeAllConnections?.(); server.close(resolve); }) };
 }
 
+// A host on this machine that answers at once and then sends one byte now and
+// then, for as long as it is let: never silent, never finished.
+//   /gone  answers 404 that way, /hop forwards to /slow that way, anything else 200.
+// open() says how many of its connections are still open.
+export async function drippingHost({ everyMs = 40, type = 'application/json' } = {}) {
+  const dripping = new Set();
+  const server = http.createServer((req, res) => {
+    const route = req.url.split('?')[0];
+    if (route === '/hop') res.writeHead(302, { location: '/slow', 'content-type': type });
+    else res.writeHead(route === '/gone' ? 404 : 200, { 'content-type': type });
+    const timer = setInterval(() => res.write(' '), everyMs);
+    dripping.add(timer);
+    res.on('close', () => { clearInterval(timer); dripping.delete(timer); });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return {
+    origin: `http://127.0.0.1:${server.address().port}`,
+    open: () => dripping.size,
+    close: () => new Promise((resolve) => { for (const t of dripping) clearInterval(t); server.closeAllConnections?.(); server.close(resolve); }),
+  };
+}
+
 export const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 export const pkce = () => { const verifier = crypto.randomBytes(40).toString('base64url'); return { verifier, challenge: crypto.createHash('sha256').update(verifier).digest('base64url') }; };
 
