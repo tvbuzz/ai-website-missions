@@ -5,7 +5,8 @@ import { inlineMarkdown } from '../foundation/markdown.js';
 const GRID = { 'grid-cards': 'grid--cards', 'grid-single-column': 'grid--single', 'grid-ruled-columns': 'grid--ruled', 'grid-asymmetric': 'grid--asym' };
 export const gridClass = (theme) => GRID[theme.templates.grid] || 'grid--cards';
 
-export const btn = (a, cls = '') => (a ? html`<a class="btn ${cls}" href="${a.href}">${a.label}</a>` : '');
+// A button that carries one of the brief's actions says which (data-action), so a rule's test can find it.
+export const btn = (a, cls = '') => (a ? html`<a class="btn ${cls}" href="${a.href}"${a.action ? raw(` data-action="${a.action === 'primary' ? 'primary' : 'secondary'}"`) : ''}>${a.label}</a>` : '');
 export const eyebrow = (t) => (t ? html`<p class="eyebrow">${t}</p>` : '');
 // Headings and short lines may carry *emphasis*; nothing else gets through.
 export const inline = (t) => raw(inlineMarkdown(t));

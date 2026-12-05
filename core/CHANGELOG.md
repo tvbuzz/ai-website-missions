@@ -4,6 +4,22 @@ Every site records the core version it was built with, in its `build.json` and i
 
 How versions move: a patch for a fix that changes no page's meaning; a minor version for something added to every site (a schema type, a head tag, a check); a major version when a site's folder must change to build again.
 
+## 0.3.0
+
+The generator builds a brief exactly as the intake's interview writes it. A site folder that built with 0.2.0 may be refused where its brief is not in the intake's format, each time by name.
+
+- Format: `schema/brief.schema.json` and `schema/taste-tokens.json` are the intake's files, byte for byte. `schema/marks.json` lists the marks a page carries. `schema/format.lock.json` holds the digest of the three; a test fails when one changes without the lock, and the intake's receiving check fails when its copy differs.
+- Rules: an optional line `scope` (`every_page`, `home_page`, `any_page`) says where a rule must hold, and is read before the rule's words. In the words, a "no" or "not" before "on every page" no longer makes it some pages, and "on all our pages" is every page. A rule whose words name some pages only fails when the thing is nowhere, passes when it is everywhere, and otherwise goes to a person. A test that names a `data-` mark no block writes goes to a person, with the reason.
+- Marks: buttons carry `data-action` (primary, secondary), links to named pages `data-link`, lead forms `data-form`, figures `data-stat`, sources `data-source`. A content file names its page with `mark:`, a short name in small letters; anything else stops the build, and the name is written into a link as text whatever it holds.
+- Content files: a field whose text has a set form in `schema/content.schema.json` (`mark`, a source's or an item's `href`, `leave_out`) is held to it, and a direction's block takes `sections` and `full_title` only. Before, the build passed such a fault over in silence. No kind of fault is passed over now.
+- Figures: a figure names a line of the brief's proof (`proof:`) or its own `source` (label, href). Unconfirmed proof is left out of a build to publish and marked in a draft. The proof bar shows the brief's statistics with their sources. A proof line's note is never printed; a quotation's signer is read from its text; `quote:` places a quotation with any home section; `show:` picks the offers a section lists.
+- Company: a remark in the brief's `legal_name` or `since` is set aside with a note; `site.json` holds the confirmed `organization.legal_name` and `organization.founding_date`. A site with no logo file shows its name in words.
+- Draft: `--draft` or `"draft": true` in `site.json`. Every page shows a draft strip (`data-draft`), carries `noindex`, `robots.txt` shuts crawlers out, and `llms.txt` says it is a draft and marks unconfirmed figures; a build to publish leaves a key message with an unconfirmed number out of `llms.txt`.
+- Pages: `page` (a plain page), `case_study` (facts, results with sources, an `Article` in the schema graph) and `case_studies` (the list). The home section `case_studies` falls back from the copy's items to the pages to the brief's proof.
+- Directions: `directions:` in `content/home.md` holds the words that differ in one direction.
+- Small mends: a control character in a content file, the brief or the settings is left out with a note, and none reaches a feed or the sitemap; a look setting of the wrong type (a list or a group where one value belongs) is named instead of tripping the build; the check counts a page's own social image from the build's record; the check's `--help` prints the usage; a brief's word to avoid that is a sentence is said once and not searched for.
+- Accessibility: the movement on scroll (`motion: expressive`) moves and no longer fades. The fade lowered the contrast of text while it ran, which Lighthouse counted (97); it is 100 again.
+
 ## 0.2.0
 
 Mends from the review of the first version. A site folder that built with 0.1.0 may now be refused, each time by name: the build says which file and which field.

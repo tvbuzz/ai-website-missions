@@ -4,8 +4,7 @@
 import { html } from '../foundation/util.js';
 import { S } from '../foundation/strings.js';
 import { btn, eyebrow, inline, toConfirm } from './parts.js';
-
-const figures = (stats) => html`<dl class="figures">${stats.map((s) => html`<div><dt>${s.label}</dt><dd>${s.value}</dd></div>`)}</dl>`;
+import { figures, quotation, quoteFor } from './figures.js';
 
 function aside(ctx, d) {
   const { theme, img, proof, articles } = ctx;
@@ -15,15 +14,15 @@ function aside(ctx, d) {
         ? html`<figure class="hero__media">${img(d.image.src, { alt: d.image.alt ?? '', priority: true, sizes: '(min-width: 60rem) 45vw, 100vw' })}</figure>`
         : html`<div class="hero__media hero__media--plain" aria-hidden="true"></div>`;
     case 'hero-data-led':
-      return d.stats?.length ? html`<div class="hero__panel">${figures(d.stats)}</div>` : '';
+    { const shown = figures(ctx, d.stats); return shown ? html`<div class="hero__panel">${shown}</div>` : ''; }
     case 'hero-editorial-lead': {
       const lead = articles[0];
       return lead ? html`<div class="hero__panel hero__lead"><p class="eyebrow">${lead.article.topics[0].name}</p><p class="hero__lead-title"><a href="${lead.path}">${lead.title}</a></p><p>${lead.description}</p></div>` : '';
     }
     case 'hero-proof-led': {
-      const quote = proof.find((p) => p.type === 'testimonial');
+      const quote = quoteFor(ctx, d.quote, { first: true });
       const names = proof.filter((p) => ['client_name', 'certification', 'award'].includes(p.type));
-      if (quote) return html`<figure class="hero__panel quote"><blockquote><p>${quote.text}${toConfirm(quote, S)}</p></blockquote>${quote.note ? html`<figcaption>${quote.note}</figcaption>` : ''}</figure>`;
+      if (quote) return quotation(ctx, quote, { cls: 'hero__panel' });
       return names.length ? html`<ul class="hero__panel proof-list" role="list">${names.map((p) => html`<li>${p.text}${toConfirm(p, S)}</li>`)}</ul>` : '';
     }
     case 'hero-statement': // words only: the headline carries the first screen

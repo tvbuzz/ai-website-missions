@@ -4,62 +4,220 @@
   "title": "Front matter of a content file",
   "description": "The types of every front-matter field a template reads. A field that holds text must hold text: a YAML line with a colon in it (\"- Controls first: they cost least\") is read as a map, and a map printed on a page is \"[object Object]\". Fields no template reads are allowed and never printed. Numbers are kept as the text the author typed; an empty field counts as left out.",
   "$defs": {
-    "text": { "type": "string", "minLength": 1 },
-    "texts": { "type": "array", "items": { "$ref": "#/$defs/text" } },
-    "day": { "type": "string", "minLength": 1 },
+    "text": {
+      "type": "string",
+      "minLength": 1
+    },
+    "texts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/text"
+      }
+    },
+    "day": {
+      "type": "string",
+      "minLength": 1
+    },
     "qa": {
       "type": "array",
-      "items": { "type": "object", "required": ["q", "a"], "properties": { "q": { "$ref": "#/$defs/text" }, "a": { "$ref": "#/$defs/text" } } }
+      "items": {
+        "type": "object",
+        "required": [
+          "q",
+          "a"
+        ],
+        "properties": {
+          "q": {
+            "$ref": "#/$defs/text"
+          },
+          "a": {
+            "$ref": "#/$defs/text"
+          }
+        }
+      }
     },
     "figures": {
       "type": "array",
-      "items": { "type": "object", "required": ["label", "value"], "properties": { "label": { "$ref": "#/$defs/text" }, "value": { "$ref": "#/$defs/text" } } }
+      "description": "Figures. Each may name the line of the brief's proof it stands on (proof: p1): the brief then says whether it may be shown, and gives its source. Or it names its own source.",
+      "items": {
+        "type": "object",
+        "required": [
+          "label",
+          "value"
+        ],
+        "properties": {
+          "label": {
+            "$ref": "#/$defs/text"
+          },
+          "value": {
+            "$ref": "#/$defs/text"
+          },
+          "proof": {
+            "$ref": "#/$defs/text"
+          },
+          "source": {
+            "$ref": "#/$defs/source"
+          }
+        }
+      }
     },
     "titled": {
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["title"],
-        "properties": { "title": { "$ref": "#/$defs/text" }, "text": { "$ref": "#/$defs/text" }, "result": { "$ref": "#/$defs/text" } }
+        "required": [
+          "title"
+        ],
+        "properties": {
+          "title": {
+            "$ref": "#/$defs/text"
+          },
+          "text": {
+            "$ref": "#/$defs/text"
+          },
+          "result": {
+            "$ref": "#/$defs/text"
+          }
+        }
       }
     },
     "links": {
       "type": "array",
-      "items": { "type": "object", "required": ["label", "href"], "properties": { "label": { "$ref": "#/$defs/text" }, "href": { "$ref": "#/$defs/text" } } }
+      "items": {
+        "type": "object",
+        "required": [
+          "label",
+          "href"
+        ],
+        "properties": {
+          "label": {
+            "$ref": "#/$defs/text"
+          },
+          "href": {
+            "$ref": "#/$defs/text"
+          }
+        }
+      }
     },
     "section": {
       "type": "object",
       "description": "The words of one home section. Every section may have a heading; each kind reads its own few fields.",
       "properties": {
-        "eyebrow": { "$ref": "#/$defs/text" },
-        "heading": { "$ref": "#/$defs/text" },
-        "headline": { "$ref": "#/$defs/text" },
-        "lead": { "$ref": "#/$defs/text" },
-        "text": { "$ref": "#/$defs/text" },
-        "offer": { "$ref": "#/$defs/text" },
-        "link_label": { "$ref": "#/$defs/text" },
-        "image": { "type": "object", "required": ["src"], "properties": { "src": { "$ref": "#/$defs/text" }, "alt": { "type": "string" } } },
-        "stats": { "$ref": "#/$defs/figures" },
+        "eyebrow": {
+          "$ref": "#/$defs/text"
+        },
+        "heading": {
+          "$ref": "#/$defs/text"
+        },
+        "headline": {
+          "$ref": "#/$defs/text"
+        },
+        "lead": {
+          "$ref": "#/$defs/text"
+        },
+        "text": {
+          "$ref": "#/$defs/text"
+        },
+        "offer": {
+          "$ref": "#/$defs/text"
+        },
+        "link_label": {
+          "$ref": "#/$defs/text"
+        },
+        "image": {
+          "type": "object",
+          "required": [
+            "src"
+          ],
+          "properties": {
+            "src": {
+              "$ref": "#/$defs/text"
+            },
+            "alt": {
+              "type": "string"
+            }
+          }
+        },
+        "stats": {
+          "$ref": "#/$defs/figures"
+        },
         "items": {
           "type": "array",
           "items": {
             "type": "object",
             "properties": {
-              "title": { "$ref": "#/$defs/text" }, "text": { "$ref": "#/$defs/text" }, "result": { "$ref": "#/$defs/text" },
-              "q": { "$ref": "#/$defs/text" }, "a": { "$ref": "#/$defs/text" }
+              "title": {
+                "$ref": "#/$defs/text"
+              },
+              "text": {
+                "$ref": "#/$defs/text"
+              },
+              "result": {
+                "$ref": "#/$defs/text"
+              },
+              "q": {
+                "$ref": "#/$defs/text"
+              },
+              "a": {
+                "$ref": "#/$defs/text"
+              },
+              "proof": {
+                "$ref": "#/$defs/text"
+              },
+              "href": {
+                "type": "string",
+                "pattern": "^/([a-z0-9][a-z0-9-]*/)*$"
+              },
+              "source": {
+                "$ref": "#/$defs/source"
+              }
             }
           }
         },
-        "steps": { "$ref": "#/$defs/titled" },
+        "steps": {
+          "$ref": "#/$defs/titled"
+        },
         "plans": {
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["name", "price"],
+            "required": [
+              "name",
+              "price"
+            ],
             "properties": {
-              "name": { "$ref": "#/$defs/text" }, "price": { "$ref": "#/$defs/text" }, "period": { "$ref": "#/$defs/text" },
-              "text": { "$ref": "#/$defs/text" }, "features": { "$ref": "#/$defs/texts" }
+              "name": {
+                "$ref": "#/$defs/text"
+              },
+              "price": {
+                "$ref": "#/$defs/text"
+              },
+              "period": {
+                "$ref": "#/$defs/text"
+              },
+              "text": {
+                "$ref": "#/$defs/text"
+              },
+              "features": {
+                "$ref": "#/$defs/texts"
+              }
             }
+          }
+        },
+        "quote": {
+          "$ref": "#/$defs/text",
+          "description": "The id of a quotation in the brief's proof, to place with this section."
+        },
+        "show": {
+          "$ref": "#/$defs/ids",
+          "description": "Which offers (in the offers section) or proof lines (in the proof bar) stand here. Without it, all that may be shown."
+        },
+        "leave_out": {
+          "type": "array",
+          "description": "In the words for one direction only: the fields of this section's shared words that this direction leaves out (for example the eyebrow).",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*$"
           }
         }
       }
@@ -67,69 +225,265 @@
     "common": {
       "type": "object",
       "properties": {
-        "title": { "$ref": "#/$defs/text" },
-        "description": { "$ref": "#/$defs/text" },
-        "updated": { "$ref": "#/$defs/day" },
-        "full_title": { "$ref": "#/$defs/text" },
-        "og_title": { "$ref": "#/$defs/text" },
-        "og_description": { "$ref": "#/$defs/text" },
-        "nav_title": { "$ref": "#/$defs/text" },
-        "eyebrow": { "$ref": "#/$defs/text" },
-        "headline": { "$ref": "#/$defs/text" },
-        "lead": { "$ref": "#/$defs/text" },
-        "noindex": { "type": "boolean" },
-        "faq": { "$ref": "#/$defs/qa" }
+        "title": {
+          "$ref": "#/$defs/text"
+        },
+        "description": {
+          "$ref": "#/$defs/text"
+        },
+        "updated": {
+          "$ref": "#/$defs/day"
+        },
+        "full_title": {
+          "$ref": "#/$defs/text"
+        },
+        "og_title": {
+          "$ref": "#/$defs/text"
+        },
+        "og_description": {
+          "$ref": "#/$defs/text"
+        },
+        "nav_title": {
+          "$ref": "#/$defs/text"
+        },
+        "eyebrow": {
+          "$ref": "#/$defs/text"
+        },
+        "headline": {
+          "$ref": "#/$defs/text"
+        },
+        "lead": {
+          "$ref": "#/$defs/text"
+        },
+        "noindex": {
+          "type": "boolean"
+        },
+        "faq": {
+          "$ref": "#/$defs/qa"
+        },
+        "mark": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]*$",
+          "description": "The page's name for the links that lead to it (data-link), for example method."
+        }
       }
     },
     "home": {
-      "allOf": [{ "$ref": "#/$defs/common" }],
+      "allOf": [
+        {
+          "$ref": "#/$defs/common"
+        }
+      ],
       "type": "object",
       "properties": {
-        "sections": { "type": "object", "additionalProperties": { "$ref": "#/$defs/section" } }
+        "sections": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/section"
+          }
+        },
+        "directions": {
+          "type": "object",
+          "description": "Words for one direction only, by the direction's id in the brief. Laid over the shared words field by field; leave_out drops a shared field; full_title is the title tag of the home page in that direction.",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "sections": {
+                "type": "object",
+                "additionalProperties": {
+                  "$ref": "#/$defs/section"
+                }
+              },
+              "full_title": {
+                "$ref": "#/$defs/text"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
       }
     },
     "page": {
-      "allOf": [{ "$ref": "#/$defs/common" }],
+      "allOf": [
+        {
+          "$ref": "#/$defs/common"
+        }
+      ],
       "type": "object",
       "properties": {
-        "template": { "$ref": "#/$defs/text" },
-        "path": { "$ref": "#/$defs/text" },
-        "chrome": { "enum": ["minimal", "full"] },
-        "offer": { "$ref": "#/$defs/text" },
-        "service_type": { "$ref": "#/$defs/text" },
-        "lead_offers": { "anyOf": [{ "$ref": "#/$defs/text" }, { "$ref": "#/$defs/texts" }] },
-        "cta": { "type": "object", "properties": { "heading": { "$ref": "#/$defs/text" }, "text": { "$ref": "#/$defs/text" } } },
+        "template": {
+          "$ref": "#/$defs/text"
+        },
+        "path": {
+          "$ref": "#/$defs/text"
+        },
+        "chrome": {
+          "enum": [
+            "minimal",
+            "full"
+          ]
+        },
+        "offer": {
+          "$ref": "#/$defs/text"
+        },
+        "service_type": {
+          "$ref": "#/$defs/text"
+        },
+        "lead_offers": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/text"
+            },
+            {
+              "$ref": "#/$defs/texts"
+            }
+          ]
+        },
+        "cta": {
+          "type": "object",
+          "properties": {
+            "heading": {
+              "$ref": "#/$defs/text"
+            },
+            "text": {
+              "$ref": "#/$defs/text"
+            }
+          }
+        },
         "routes": {
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["title", "href", "label"],
-            "properties": { "title": { "$ref": "#/$defs/text" }, "text": { "$ref": "#/$defs/text" }, "href": { "$ref": "#/$defs/text" }, "label": { "$ref": "#/$defs/text" } }
+            "required": [
+              "title",
+              "href",
+              "label"
+            ],
+            "properties": {
+              "title": {
+                "$ref": "#/$defs/text"
+              },
+              "text": {
+                "$ref": "#/$defs/text"
+              },
+              "href": {
+                "$ref": "#/$defs/text"
+              },
+              "label": {
+                "$ref": "#/$defs/text"
+              }
+            }
           }
         },
-        "form_heading": { "$ref": "#/$defs/text" },
-        "button": { "$ref": "#/$defs/text" },
-        "people_heading": { "$ref": "#/$defs/text" },
-        "next": { "$ref": "#/$defs/links" }
+        "form_heading": {
+          "$ref": "#/$defs/text"
+        },
+        "button": {
+          "$ref": "#/$defs/text"
+        },
+        "people_heading": {
+          "$ref": "#/$defs/text"
+        },
+        "next": {
+          "$ref": "#/$defs/links"
+        },
+        "proof": {
+          "$ref": "#/$defs/text",
+          "description": "Case study: the line of the brief's proof the page stands on. The page is built only when that line may be shown."
+        },
+        "facts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "label",
+              "value"
+            ],
+            "properties": {
+              "label": {
+                "$ref": "#/$defs/text"
+              },
+              "value": {
+                "$ref": "#/$defs/text"
+              }
+            }
+          }
+        },
+        "results": {
+          "$ref": "#/$defs/figures"
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        }
       }
     },
     "article": {
-      "allOf": [{ "$ref": "#/$defs/common" }],
+      "allOf": [
+        {
+          "$ref": "#/$defs/common"
+        }
+      ],
       "type": "object",
       "properties": {
-        "date": { "$ref": "#/$defs/day" },
-        "topics": { "$ref": "#/$defs/texts" },
-        "author": { "$ref": "#/$defs/text" },
-        "reviewer": { "$ref": "#/$defs/text" },
-        "lead_offer": { "$ref": "#/$defs/text" },
-        "image": { "$ref": "#/$defs/text" },
-        "image_alt": { "type": "string" },
+        "date": {
+          "$ref": "#/$defs/day"
+        },
+        "topics": {
+          "$ref": "#/$defs/texts"
+        },
+        "author": {
+          "$ref": "#/$defs/text"
+        },
+        "reviewer": {
+          "$ref": "#/$defs/text"
+        },
+        "lead_offer": {
+          "$ref": "#/$defs/text"
+        },
+        "image": {
+          "$ref": "#/$defs/text"
+        },
+        "image_alt": {
+          "type": "string"
+        },
         "in_short": {
           "type": "object",
-          "required": ["text"],
-          "properties": { "text": { "$ref": "#/$defs/text" }, "points": { "$ref": "#/$defs/texts" } }
+          "required": [
+            "text"
+          ],
+          "properties": {
+            "text": {
+              "$ref": "#/$defs/text"
+            },
+            "points": {
+              "$ref": "#/$defs/texts"
+            }
+          }
         }
       }
+    },
+    "source": {
+      "type": "object",
+      "required": [
+        "label"
+      ],
+      "description": "Where a figure comes from: words, and a link when there is a page to link to (an address on this site, or a full https address).",
+      "properties": {
+        "label": {
+          "$ref": "#/$defs/text"
+        },
+        "href": {
+          "type": "string",
+          "pattern": "^(/([a-z0-9][a-z0-9-]*/)*(#[a-z0-9-]+)?|https://\\S+)$"
+        }
+      }
+    },
+    "ids": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/text"
+      },
+      "description": "Ids of the brief: proof lines (p1) or offers (o1)."
     }
   }
 }

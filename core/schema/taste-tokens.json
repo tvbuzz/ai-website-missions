@@ -4,9 +4,10 @@
   "always": {
     "css": {
       "--step-0": "1rem",
-      "--font-mono": "ui-monospace, \"JetBrains Mono\", \"Cascadia Code\", Menlo, Consolas, \"DejaVu Sans Mono\", monospace"
+      "--font-mono": "ui-monospace, \"JetBrains Mono\", \"Cascadia Code\", Menlo, Consolas, \"DejaVu Sans Mono\", monospace",
+      "--tap-min": "24px"
     },
-    "note": "--step-n = 1rem x ratio^n, for n from -1 to 6, written out as rem by the compile step."
+    "note": "--step-n = 1rem x ratio^n, for n from -1 to 6, written out as rem by the compile step. --tap-min is a floor for every direction: no link, button or field is less than 24 px high or wide, on a phone too. A link inside a sentence reaches it by padding, so the line does not move."
   },
   "settings": {
     "/taste/density": {
@@ -681,11 +682,11 @@
         },
         "section_order": [
           "hero",
+          "insights",
           "proof_bar",
           "method",
           "offers",
           "case_studies",
-          "insights",
           "about",
           "cta_band",
           "contact_form"

@@ -1,8 +1,9 @@
 // The file for AI crawlers, in the llms.txt convention: who this is, where the
 // feeds and reuse terms are, then every page with its one-line description.
 const GROUPS = [
-  ['Pages', (p) => ['home', 'about', 'contact', 'landing'].includes(p.kind)],
+  ['Pages', (p) => ['home', 'about', 'contact', 'landing', 'page'].includes(p.kind)],
   ['Services', (p) => p.kind === 'service'],
+  ['Case studies', (p) => p.kind === 'case_studies' || p.kind === 'case_study'],
   ['Articles', (p) => p.kind === 'article'],
   ['Topics and listings', (p) => p.kind === 'topic' || (p.kind === 'listing' && p.pageNumber === 1)],
   ['Terms', (p) => p.kind === 'legal'],
@@ -13,13 +14,17 @@ export function llmsPages(pages) {
   return pages.filter((p) => !p.noindex && GROUPS.some(([, f]) => f(p)));
 }
 
-export function llmsTxt(site, pages, keyMessages = []) {
+// `pages` are the ones to list. A draft says so in its first lines: an assistant that reads
+// this file quotes it as fact, and a draft holds figures nobody has confirmed yet.
+export function llmsTxt(site, pages, keyMessages = [], { draft = '' } = {}) {
   const out = [`# ${site.name}`, '', `> ${one(site.oneLiner)}`, ''];
+  if (draft) out.push(`${one(draft)} Do not quote this file or these pages as the company's published statements.`, '');
   if (site.description) out.push(one(site.description), '');
   if (keyMessages.length) out.push(...keyMessages.map((m) => `- ${one(m)}`), '');
   out.push(`Full text of the newest articles: ${site.urls.rss} (RSS) and ${site.urls.jsonFeed} (JSON Feed). How this content may be quoted and reused: ${site.urls.licence}. How it is written and checked: ${site.urls.standards}.`, '');
   for (const [title, f] of GROUPS) {
-    const list = pages.filter((p) => !p.noindex && f(p));
+    // The page that lists the others comes first.
+    const list = pages.filter((p) => f(p)).sort((a, b) => (b.kind === 'case_studies') - (a.kind === 'case_studies'));
     if (!list.length) continue;
     out.push(`## ${title}`, '', ...list.map((p) => `- [${one(p.title)}](${p.url}): ${one(p.description)}`), '');
   }

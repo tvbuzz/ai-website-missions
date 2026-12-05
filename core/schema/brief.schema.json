@@ -146,7 +146,7 @@
     "stakeholders": {
       "type": "array",
       "minItems": 1,
-      "description": "Who gave input. People are stored by role. A merged brief has exactly one decider.",
+      "description": "Who gave input, or was asked to. People are stored by role. A merged brief has exactly one decider.",
       "items": {
         "type": "object",
         "required": [
@@ -182,8 +182,79 @@
           "simulated": {
             "type": "boolean",
             "description": "True when this voice was invented for a test."
+          },
+          "status": {
+            "enum": [
+              "invited",
+              "answered",
+              "passed_over",
+              "answered_late"
+            ],
+            "description": "Merged brief. invited: asked, no brief yet. answered: their brief is in (the meaning when this line is absent). passed_over: silent for five working days after being invited; the merge went on without them and the decision-maker's side stands. answered_late: their brief came after they were passed over; it reopens a settled point only if the decision-maker agrees (see late_views)."
+          },
+          "invited_at": {
+            "type": "string",
+            "format": "date"
+          },
+          "answered_at": {
+            "type": "string",
+            "format": "date"
+          },
+          "passed_over_at": {
+            "type": "string",
+            "format": "date"
+          },
+          "brief_id": {
+            "type": "string",
+            "description": "Merged brief: the brief_id of this person's own brief, so that a check can read it beside the merged one."
+          },
+          "account": {
+            "type": "string",
+            "description": "The signed-in account this person acts from, as an opaque id that the app sets. Never a name or an address."
           }
-        }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "status": {
+                  "const": "passed_over"
+                }
+              },
+              "required": [
+                "status"
+              ]
+            },
+            "then": {
+              "required": [
+                "invited_at",
+                "passed_over_at"
+              ],
+              "properties": {
+                "is_decider": {
+                  "const": false
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "status": {
+                  "const": "invited"
+                }
+              },
+              "required": [
+                "status"
+              ]
+            },
+            "then": {
+              "required": [
+                "invited_at"
+              ]
+            }
+          }
+        ]
       }
     },
     "audience": {
@@ -319,7 +390,8 @@
           },
           "source_url": {
             "type": "string",
-            "format": "uri"
+            "format": "uri",
+            "description": "A public page where a stranger can check the claim. A full web address only; words go under note."
           },
           "may_show": {
             "enum": [
@@ -330,7 +402,16 @@
             "description": "confirm_first: a generator may place it in a draft, marked, and the client confirms wording and permission before approval."
           },
           "note": {
-            "type": "string"
+            "type": "string",
+            "description": "Anything the item needs said. Also where the claim comes from when there is no public page for source_url: 'our own figure, from the sales system'."
+          },
+          "confirmed_by": {
+            "type": "string",
+            "description": "Stakeholder id of the person who confirmed the wording and the permission, when may_show became 'yes'."
+          },
+          "confirmed_at": {
+            "type": "string",
+            "format": "date"
           }
         }
       }
@@ -479,7 +560,7 @@
           }
         },
         "density": {
-          "description": "How much sits on one screen. Generator: --section-pad 7rem/5rem/3rem; --gap 2.5rem/1.75rem/1rem; --leading 1.7/1.6/1.5; --measure 60ch/68ch/76ch; words per section cap 60/110/180; columns allowed 1/2/3-4.",
+          "description": "How much sits on one screen. Generator: --section-pad 7rem/5rem/3rem; --gap 2.5rem/1.75rem/1rem; --leading 1.7/1.6/1.5; --measure 60ch/68ch/76ch; words per section cap 60/110/180; columns allowed 1/3/4.",
           "allOf": [
             {
               "$ref": "#/$defs/setting_meta"
@@ -635,7 +716,15 @@
                       "items": {
                         "type": "string",
                         "pattern": "^#[0-9a-fA-F]{6}$"
-                      }
+                      },
+                      "description": "Six-digit codes only."
+                    },
+                    "named": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Brand colours as the person named them when they had no six-digit code: 'our blue', 'Pantone 3435', 'cream'. The synthesis finds the code; a generator reads only colours."
                     }
                   }
                 }
@@ -1208,6 +1297,78 @@
     },
     "approval": {
       "$ref": "#/$defs/approval"
+    },
+    "late_views": {
+      "type": "array",
+      "description": "Merged brief: where a brief that came in after its author was passed over differs from a point already settled. The point reopens only if the decision-maker agrees; either way the view stays on record here.",
+      "items": {
+        "type": "object",
+        "required": [
+          "by",
+          "field",
+          "value",
+          "received_at",
+          "reopened"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "by": {
+            "type": "string",
+            "description": "Stakeholder id."
+          },
+          "field": {
+            "type": "string",
+            "pattern": "^/"
+          },
+          "value": {},
+          "strength": {
+            "enum": [
+              "must",
+              "strong",
+              "mild"
+            ]
+          },
+          "received_at": {
+            "type": "string",
+            "format": "date"
+          },
+          "reopened": {
+            "type": "boolean",
+            "description": "True only by the decision-maker's own act."
+          },
+          "decided_by": {
+            "type": "string",
+            "description": "The decision-maker's id."
+          },
+          "decided_at": {
+            "type": "string",
+            "format": "date"
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "reopened": {
+                  "const": true
+                }
+              },
+              "required": [
+                "reopened"
+              ]
+            },
+            "then": {
+              "required": [
+                "decided_by",
+                "decided_at"
+              ]
+            }
+          }
+        ]
+      }
     }
   },
   "allOf": [
@@ -1369,7 +1530,7 @@
             "mild",
             "no_view"
           ],
-          "description": "Individual brief: how much this person cares. 'no_view' means the value is a default, not a wish, and never causes a conflict."
+          "description": "Individual brief: how much this person cares. 'no_view' means the value is a default that the interviewer filled in, not this person's wish: it never causes a conflict, never locks anything, and is the first to vary between directions."
         },
         "state": {
           "enum": [
@@ -1382,7 +1543,7 @@
             "varies_by_direction",
             "open"
           ],
-          "description": "stated: the person said it. inferred: read from their references and choices, then shown back to them. agreed: all who care want the same. adopted: only one person cares, so theirs stands. yielded: someone held another value, but only mildly, against others who agree and hold theirs strongly; the stronger value stands and the mild view is kept under evidence. settled: a conflict was decided. varies_by_direction: left free on purpose, each direction takes a side; the value here is the decision-maker's own side, which the direction closest to the brief takes. open: a conflict not yet decided."
+          "description": "Individual brief: stated: the person was asked and said it. inferred: read from the person's own words, which are quoted under evidence, shown back at the playback and confirmed; held as 'mild' at most. A line with strength 'no_view' is neither. Merged brief: inferred: nobody has a view, so a default stands, unlocked and unsure. agreed: all who care want the same. adopted: only one person cares, so theirs stands. yielded: someone held another value, but only mildly, against others who agree and hold theirs strongly; the stronger value stands and the mild view is kept under evidence, naming who held it. On the seven main settings a mild view does not yield while its holder's look is carried by a direction: it travels with that look. settled: a conflict was decided. varies_by_direction: left free on purpose, each direction takes a side; the value here is the decision-maker's own side, which the direction closest to the brief takes. open: a conflict not yet decided."
         },
         "locked": {
           "type": "boolean",
@@ -1466,14 +1627,16 @@
       "properties": {
         "url": {
           "type": "string",
-          "format": "uri"
+          "format": "uri",
+          "description": "A full web address the person gave or the interviewer opened. Never words, never a guess."
         },
         "name": {
-          "type": "string"
+          "type": "string",
+          "description": "The site's name as the person said it."
         },
         "description": {
           "type": "string",
-          "description": "Only when the person can name no single site: the kind of site they mean. The interview asks for a real address first, because a kind of site cannot be looked at."
+          "description": "When there is no address: the kind of site the person means, or a site they named without its address ('the JCB site'), with name holding the name. An address is better, because a kind of site cannot be looked at; it is never guessed."
         },
         "by": {
           "type": "string",
@@ -1512,7 +1675,7 @@
         },
         "not_this": {
           "type": "string",
-          "description": "For a liked site: what should NOT be copied from it. For a disliked site: anything about it that is fine."
+          "description": "For a liked site: what should NOT be copied from it, which is also the answer to 'picture your own name on that page: what would feel wrong?'. For a disliked site: anything about it that is fine."
         },
         "strength": {
           "type": "integer",
@@ -1581,6 +1744,14 @@
           "type": "boolean",
           "description": "One of this person's three non-negotiables. A direction that breaks one is never shown."
         },
+        "scope": {
+          "enum": [
+            "every_page",
+            "home_page",
+            "any_page"
+          ],
+          "description": "Optional. Where the rule must hold. every_page: on each page of the site; one page is not enough. home_page: on the home page. any_page: somewhere on the site. When this line is absent, a generator reads the place from the rule's own words ('on every page', 'on the home page'), and hands a rule whose words it cannot read for sure to a person. A must-not holds everywhere unless this line names the home page."
+        },
         "check": {
           "type": "object",
           "description": "How a program tests the rule on a generated page. A person's own brief may leave it out; the merge adds it, and a merged brief must have it.",
@@ -1642,7 +1813,7 @@
             "pure_taste",
             "hard_clash"
           ],
-          "description": "Decides who settles it. fact: what is true of the business; the person whose lens it is, else the decider, before any direction is made. priority: only one can be first; the decider. rule: one side breaks the shared core, the law or the client's own brand rules; the rule wins, nobody votes. audience_answerable: the primary audience's needs point one way; the system recommends, the decider confirms. pure_taste: no fact can settle it; it is carried into the directions so people choose by seeing. hard_clash: one person's must-have is another's must-not; the decider, before any direction is made."
+          "description": "Decides who settles it. fact: what is true of the business; the person whose lens it is, else the decider, before any direction is made. priority: only one can be first; the decider. rule: one side breaks the shared core, the law, a contract or the client's own brand rules; the rule wins, nobody votes, and the record under resolution.rule says what the rule is, who stated it and that the decision-maker confirmed it exists. audience_answerable: the primary audience's needs point one way; the system recommends, the decider confirms. pure_taste: no fact can settle it; it is carried into the directions so people choose by seeing. hard_clash: one person's must-have is another's must-not; the decider, before any direction is made."
         },
         "impact": {
           "enum": [
@@ -1742,13 +1913,16 @@
                 "lens_owner",
                 "rule",
                 "audience_evidence",
-                "shown_as_directions"
-              ]
+                "shown_as_directions",
+                "silence",
+                "left_off"
+              ],
+              "description": "decider: the decision-maker's own act. lens_owner: the person whose field covers the fact. rule: a rule nobody votes on; needs the record under rule. audience_evidence: the system's recommendation from the main buyer, confirmed by the decision-maker. shown_as_directions: carried. silence: the person awaited said nothing for five working days, so the decision-maker's side stands. left_off: a question of fact was still open after five working days, so the claim is left off the site and nothing else waits for it."
             },
             "value": {},
             "settled_by": {
               "type": "string",
-              "description": "Stakeholder id, or 'rule'."
+              "description": "Stakeholder id, or 'rule', or 'time_limit' when the method is left_off."
             },
             "settled_at": {
               "type": "string",
@@ -1756,6 +1930,34 @@
             },
             "note": {
               "type": "string"
+            },
+            "rule": {
+              "type": "object",
+              "required": [
+                "what",
+                "stated_by",
+                "confirmed_by"
+              ],
+              "additionalProperties": false,
+              "description": "Required when the method is 'rule': what makes this a rule and not a view.",
+              "properties": {
+                "what": {
+                  "type": "string",
+                  "description": "The law, contract, permission or core rule, and where it is written."
+                },
+                "stated_by": {
+                  "type": "string",
+                  "description": "Stakeholder id of the person who said the rule exists, or 'shared_core' for a rule of the product such as the contrast floor."
+                },
+                "confirmed_by": {
+                  "type": "string",
+                  "description": "The decision-maker's id: their word that the rule exists. They do not vote on the outcome."
+                },
+                "confirmed_at": {
+                  "type": "string",
+                  "format": "date"
+                }
+              }
             }
           },
           "allOf": [
@@ -1801,6 +2003,11 @@
               }
             }
           ]
+        },
+        "opened_at": {
+          "type": "string",
+          "format": "date",
+          "description": "When the card was opened. A card that waits on a person has five working days."
         }
       }
     },
@@ -2009,7 +2216,7 @@
         },
         "approved_by": {
           "type": "string",
-          "description": "The decider's stakeholder id. Nobody else's approval counts."
+          "description": "The decider's stakeholder id. Nobody else's approval counts, and nothing else approves: not silence, not the end of the change window, not a remark, a vote or a payment."
         },
         "approved_at": {
           "type": "string",
@@ -2049,6 +2256,40 @@
             },
             "proof_confirmed": {
               "const": true
+            }
+          }
+        },
+        "approved_account": {
+          "type": "string",
+          "description": "The signed-in account that pressed, as the app recorded it. It must be the decision-maker's own account (stakeholders[].account)."
+        },
+        "statement": {
+          "type": "string",
+          "description": "The sentence shown at the press, with the version's number in it."
+        },
+        "human_checks": {
+          "type": "array",
+          "description": "The must-nots a program cannot test, each ticked by the decision-maker.",
+          "items": {
+            "type": "object",
+            "required": [
+              "rule",
+              "by",
+              "at"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "rule": {
+                "type": "string",
+                "description": "Rule id."
+              },
+              "by": {
+                "type": "string"
+              },
+              "at": {
+                "type": "string",
+                "format": "date"
+              }
             }
           }
         }

@@ -1,7 +1,7 @@
-// The articles a listing or topic page shows, in order.
+// The articles a listing or topic page shows, or the case studies their list shows, in order.
 export default {
   name: 'itemlist',
-  when: (page) => (page.kind === 'listing' || page.kind === 'topic') && page.items.length > 0,
+  when: (page) => ['listing', 'topic', 'case_studies'].includes(page.kind) && page.items.length > 0,
   build: ({ page, id }) => ({
     '@type': 'ItemList',
     '@id': id.of(page, 'itemlist'),

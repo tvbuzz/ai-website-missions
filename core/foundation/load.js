@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Ajv2020 from 'ajv/dist/2020.js';
 import YAML from 'yaml';
-import { BuildError, toDate } from './util.js';
+import { BuildError, toDate, CONTROL } from './util.js';
 import { pagePath } from './urls.js';
 import { siteRoot, readInside, listInside } from './files.js';
 
@@ -63,9 +63,26 @@ function found(v) {
 const WANT = { string: 'text', array: 'a list', object: 'a group of named fields', boolean: 'true or false' };
 const where = (pointer) => pointer.split('/').slice(1).map((s) => (/^\d+$/.test(s) ? `item ${Number(s) + 1}` : `"${s.replace(/~1/g, '/').replace(/~0/g, '~')}"`)).join(', ');
 
+// The fields whose text must have a set form, in words an author can act on.
+const short = (v) => { const t = JSON.stringify(v) ?? String(v); return t.length > 90 ? `${t.slice(0, 90)}… (${t.length} characters)` : t; };
+function form(pointer) {
+  const keys = pointer.split('/').slice(1).filter((k) => !/^\d+$/.test(k));
+  const last = keys.at(-1);
+  if (last === 'mark') return 'a short name: small letters, digits, "-" and "_", starting with a letter (for example pricing)';
+  if (last === 'leave_out') return 'the name of a field, in small letters (for example eyebrow)';
+  if (last === 'href' && keys.at(-2) === 'source') return 'an address on this site that starts and ends with "/" (for example /pricing/), or a full address that starts with https://';
+  if (last === 'href') return 'an address on this site that starts and ends with "/" (for example /pricing/)';
+  return 'the form its field takes in core/schema/content.schema.json';
+}
+// A fault of one of these kinds only says that a part inside did not fit: the part's own
+// fault is in the list too, and is the one that is said.
+const WRAPPERS = new Set(['allOf', 'anyOf', 'oneOf', 'if', 'not', '$ref']);
+
 let contentAjv;
 // Every field a template prints is typed in core/schema/content.schema.json. A field of
-// the wrong type stops the build here, with the file and the field, before it can reach a page.
+// the wrong type or the wrong form stops the build here, with the file and the field, before
+// it can reach a page. No kind of fault is passed over: one that has no words of its own
+// below is said in the checker's words.
 export function frontMatterProblems(kind, meta, file) {
   if (!contentAjv) { contentAjv = newAjv(); contentAjv.addSchema(readJson(path.join(schemaDir, 'content.schema.json')), 'content'); }
   const check = contentAjv.getSchema(`content#/$defs/${kind}`);
@@ -78,6 +95,9 @@ export function frontMatterProblems(kind, meta, file) {
     else if (e.keyword === 'minLength') out.add(`${file}: front matter ${at} is empty`);
     else if (e.keyword === 'required') out.add(`${file}: front matter ${at ? `${at} ` : ''}needs "${e.params.missingProperty}"`);
     else if (e.keyword === 'enum') out.add(`${file}: front matter ${at} must be one of: ${e.params.allowedValues.join(', ')}`);
+    else if (e.keyword === 'pattern') out.add(`${file}: front matter ${at} is ${short(value)}, and must be ${form(e.instancePath)}`);
+    else if (e.keyword === 'additionalProperties') out.add(`${file}: front matter ${at ? `${at} ` : ''}has a field it does not take: "${e.params.additionalProperty}"`);
+    else if (!WRAPPERS.has(e.keyword)) out.add(`${file}: front matter ${at || 'as a whole'} ${e.message}`);
   }
   return [...out];
 }
@@ -88,7 +108,7 @@ function walk(root, relDir) {
 }
 
 const READY = ['ready', 'directions_shown', 'approved'];
-export const PAGE_TEMPLATES = ['service', 'about', 'contact', 'landing', 'legal', 'thanks'];
+export const PAGE_TEMPLATES = ['service', 'about', 'contact', 'landing', 'legal', 'thanks', 'page', 'case_study', 'case_studies'];
 
 export function loadSite(siteDir, { allowDraft = false } = {}) {
   const dir = siteRoot(siteDir);
@@ -96,8 +116,23 @@ export function loadSite(siteDir, { allowDraft = false } = {}) {
   const sweep = (rel) => { for (const e of listInside(dir, rel)) if (e.dir) sweep(e.rel); };
   sweep('.');
   const json = (f) => { const text = readInside(dir, f, 'utf8'); try { return JSON.parse(text); } catch (e) { throw new BuildError(`${f} is not valid JSON: ${e.message}`); } };
-  const brief = json('brief.json');
-  const settings = json('site.json');
+  const notes = [];
+  // A control character that came in with pasted text is no part of the writing, and breaks a feed.
+  const held = (n) => `held ${n} control character${n === 1 ? '' : 's'} (pasted with the text, never seen on a page); the build left ${n === 1 ? 'it' : 'them'} out`;
+  const clean = (file) => {
+    let n = 0;
+    const walk = (v) => {
+      if (typeof v === 'string') { const out = v.replace(CONTROL, ''); n += v.length - out.length; return out; }
+      if (Array.isArray(v)) return v.map(walk);
+      if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)]));
+      return v;
+    };
+    const out = walk(json(file));
+    if (n) notes.push(`${file} ${held(n)}`);
+    return out;
+  };
+  const brief = clean('brief.json');
+  const settings = clean('site.json');
   const problems = [...validate('brief.schema.json', brief, 'brief.json'), ...validate('site.schema.json', settings, 'site.json')];
   if (problems.length) throw new BuildError(problems);
 
@@ -105,11 +140,13 @@ export function loadSite(siteDir, { allowDraft = false } = {}) {
   if (brief.kind !== 'merged') problems.push(`brief.json is a brief of kind "${brief.kind}"; a site is built only from a merged brief`);
   const open = (brief.conflicts || []).filter((c) => c.resolution.state === 'open').map((c) => c.id);
   if (open.length) problems.push(`brief.json has open conflicts (${open.join(', ')}); they must be settled or carried into directions first`);
-  if (!READY.includes(brief.status) && !allowDraft) problems.push(`brief.json has status "${brief.status}"; a build needs one of: ${READY.join(', ')} (or the draft switch)`);
+  if (!READY.includes(brief.status) && !allowDraft && settings.draft !== true) problems.push(`brief.json has status "${brief.status}"; a build needs one of: ${READY.join(', ')} (or the draft switch)`);
   if (problems.length) throw new BuildError(problems);
 
   const read = (kind) => (rel) => {
-    const raw = readInside(dir, rel, 'utf8');
+    const typedText = readInside(dir, rel, 'utf8');
+    const raw = typedText.replace(CONTROL, '');
+    if (raw !== typedText) notes.push(`${rel} ${held(typedText.length - raw.length)}`);
     const { meta, body } = parseFrontMatter(raw, rel);
     const typed = frontMatterProblems(kind, meta, rel);
     problems.push(...typed);
@@ -128,6 +165,9 @@ export function loadSite(siteDir, { allowDraft = false } = {}) {
   const people = new Set((settings.people || []).map((p) => p.id));
   const offers = new Set((settings.lead_offers || []).map((o) => o.key));
   const seen = new Map([['/', 'content/home.md']]);
+  // Words for one direction only must name a direction the brief has.
+  const directionIds = (brief.directions || []).map((d) => d.id);
+  for (const id of Object.keys(home.directions || {})) if (!directionIds.includes(id)) problems.push(`content/home.md: "directions" names "${id}", and the brief has no such direction (it has: ${directionIds.join(', ') || 'none'})`);
   for (const p of pages) {
     if (!PAGE_TEMPLATES.includes(p.template)) problems.push(`${p.source}: template must be one of ${PAGE_TEMPLATES.join(', ')}`);
     try { p.path = pagePath(p.path); } catch (e) { problems.push(`${p.source}: ${e.message}`); continue; }
@@ -147,5 +187,5 @@ export function loadSite(siteDir, { allowDraft = false } = {}) {
     if (a.lead_offer && !offers.has(a.lead_offer)) problems.push(`${a.source}: site.json has no lead offer "${a.lead_offer}"`);
   }
   if (problems.length) throw new BuildError(problems);
-  return { dir, brief, settings, home, pages, articles };
+  return { dir, brief, settings, home, pages, articles, notes };
 }

@@ -2,13 +2,14 @@
 // a skip link, one main landmark, and its header and footer in the same places.
 import { html } from './util.js';
 
-export function shell({ lang, head, header, main, footer, bodyClass, after = '' }) {
+export function shell({ lang, head, header, main, footer, bodyClass, after = '', draft = '' }) {
   return `<!doctype html>\n${html`<html lang="${lang}">
 <head>
 ${head}
 </head>
 <body class="${bodyClass}">
 <a class="skip" href="#main">Skip to content</a>
+${draft ? html`<aside class="draft-strip" data-draft aria-label="Draft"><p>${draft}</p></aside>` : ''}
 ${header}
 <main id="main" tabindex="-1">
 ${main}
