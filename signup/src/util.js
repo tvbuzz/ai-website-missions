@@ -1,0 +1,158 @@
+// Small helpers. Nothing here knows about Stripe or the database.
+
+const encoder = new TextEncoder();
+
+export const nowSeconds = () => Math.floor(Date.now() / 1000);
+
+// ---- text -----------------------------------------------------------------------
+
+const ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+export const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ESCAPES[c]);
+
+// A value that is already HTML, made only by `html` below.
+class Safe {
+  constructor(text) { this.text = text; }
+  toString() { return this.text; }
+}
+
+// html`<p>${anything}</p>`: every value is escaped unless `html` itself made it.
+export function html(strings, ...values) {
+  let out = strings[0];
+  values.forEach((value, i) => {
+    out += render(value) + strings[i + 1];
+  });
+  return new Safe(out);
+}
+function render(value) {
+  if (value instanceof Safe) return value.text;
+  if (Array.isArray(value)) return value.map(render).join('');
+  if (value === null || value === undefined || value === false) return '';
+  return escapeHtml(value);
+}
+
+// An email address as we keep it: trimmed, small letters, one @, no spaces or control
+// characters, at most 254 characters. Returns null for anything else.
+export function cleanEmail(value) {
+  if (typeof value !== 'string') return null;
+  const email = value.trim().toLowerCase();
+  if (email.length < 3 || email.length > 254) return null;
+  if (!/^[^\s@<>"',;:\\()[\]\u0000-\u001f\u007f]+@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/.test(email)) return null;
+  return email;
+}
+
+// One line of plain text, cut to size, with control characters taken out.
+export function cleanLine(value, max = 120) {
+  if (typeof value !== 'string') return '';
+  return value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+}
+
+// "j•••@northgate.example", for a page that anyone holding the address of it can open.
+export function maskEmail(email) {
+  const at = email.lastIndexOf('@');
+  if (at < 1) return '•••';
+  return `${email[0]}•••${email.slice(at)}`;
+}
+
+// ---- randomness and hashes ----------------------------------------------------------
+
+export function randomToken(bytes = 32) {
+  const buffer = crypto.getRandomValues(new Uint8Array(bytes));
+  let text = '';
+  for (const b of buffer) text += String.fromCharCode(b);
+  return btoa(text).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+export const newId = (prefix) => `${prefix}_${randomToken(16)}`;
+
+export async function sha256Hex(text) {
+  const digest = await crypto.subtle.digest('SHA-256', encoder.encode(text));
+  return hex(new Uint8Array(digest));
+}
+
+export function hex(bytes) {
+  let out = '';
+  for (const b of bytes) out += b.toString(16).padStart(2, '0');
+  return out;
+}
+
+export async function hmacSha256Hex(secret, message) {
+  const key = await crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const signature = await crypto.subtle.sign('HMAC', key, encoder.encode(message));
+  return hex(new Uint8Array(signature));
+}
+
+// Compares two texts in a time that does not depend on where they differ.
+export function sameText(a, b) {
+  const x = encoder.encode(String(a));
+  const y = encoder.encode(String(b));
+  let difference = x.length ^ y.length;
+  const length = Math.max(x.length, y.length);
+  for (let i = 0; i < length; i += 1) difference |= (x[i] ?? 0) ^ (y[i] ?? 0);
+  return difference === 0;
+}
+
+// ---- requests and answers -------------------------------------------------------------
+
+export function readCookie(request, name) {
+  const header = request.headers.get('cookie') || '';
+  for (const part of header.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq > 0 && part.slice(0, eq).trim() === name) return part.slice(eq + 1).trim();
+  }
+  return null;
+}
+
+// Reads a form post, at most `limit` bytes of it.
+export async function readForm(request, limit = 16 * 1024) {
+  const type = request.headers.get('content-type') || '';
+  if (!type.toLowerCase().startsWith('application/x-www-form-urlencoded')) return null;
+  const text = await readText(request, limit);
+  if (text === null) return null;
+  const form = {};
+  for (const [key, value] of new URLSearchParams(text)) form[key] = value;
+  return form;
+}
+
+// Reads a body as text, or null when it is larger than `limit`.
+export async function readText(request, limit) {
+  const declared = Number(request.headers.get('content-length') || 0);
+  if (declared > limit) return null;
+  const buffer = await request.arrayBuffer();
+  if (buffer.byteLength > limit) return null;
+  return new TextDecoder().decode(buffer);
+}
+
+const SECURITY_HEADERS = {
+  'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; form-action 'self' https:; base-uri 'none'; frame-ancestors 'none'",
+  'x-content-type-options': 'nosniff',
+  'referrer-policy': 'no-referrer',
+  'x-frame-options': 'DENY',
+};
+
+export function page(body, { status = 200, headers = {}, cache = 'no-store' } = {}) {
+  return new Response(String(body), {
+    status,
+    headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': cache, ...SECURITY_HEADERS, ...headers },
+  });
+}
+
+export function redirect(location, headers = {}) {
+  return new Response(null, { status: 303, headers: { location, 'cache-control': 'no-store', ...headers } });
+}
+
+export function plain(text, status = 200, headers = {}) {
+  return new Response(text, { status, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', ...headers } });
+}
+
+// A form post must come from our own pages. Browsers send Origin with every form post
+// to another origin, and Sec-Fetch-Site where they know it.
+export function fromOurOwnPage(request) {
+  const url = new URL(request.url);
+  const origin = request.headers.get('origin');
+  if (origin && origin !== 'null') return origin === url.origin;
+  const site = request.headers.get('sec-fetch-site');
+  if (site) return site === 'same-origin' || site === 'none';
+  // No Origin and no Sec-Fetch-Site: not a browser of the last years. The cookie is
+  // SameSite=Lax, so another site's form could not carry it anyway.
+  return true;
+}
