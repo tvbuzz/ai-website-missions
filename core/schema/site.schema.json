@@ -129,6 +129,13 @@
         "visitor_cookie": { "type": "boolean", "default": false, "description": "Whether the form's function sets the cookie that recognises a returning visitor, after a form was handed in and kept. Off unless the client asks for it: a cookie of this kind needs the visitor's consent in several countries, and the site's privacy page has to state it." }
       }
     },
+    "serves": {
+      "type": "object", "additionalProperties": false,
+      "description": "Facts about whom the site serves, as its owner states them. Nothing here is checked, and nothing here is a legal opinion of the core's.",
+      "properties": {
+        "only_places_without_consent_rule": { "type": "boolean", "default": false, "description": "True when the owner states that the site serves only visitors in places with no rule that asks for a visitor's consent before a site keeps information in their browser or reads it from there. A site that says so keeps a visitor's campaign tags in the browser tab and sends them with a form without asking. Left out or false, which is how a site comes, no campaign tag is kept, read or sent before the visitor has accepted in the site's consent gate, and a site with no gate keeps and sends none." }
+      }
+    },
     "analytics": {
       "type": "object", "additionalProperties": false,
       "properties": {

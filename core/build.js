@@ -19,6 +19,7 @@ import { robots } from './foundation/outputs/robots.js';
 import { llmsTxt } from './foundation/outputs/llms.js';
 import { headersFile, redirectsFile } from './foundation/outputs/headers.js';
 import { gateScript } from './foundation/consent/gate.js';
+import { campaignMode, pageScript, formScript } from './foundation/forms/campaign.js';
 import { evaluateRules, avoidedWords } from './foundation/rules.js';
 import { saidIn, findLeaks, strings, proseOf, markdownLeft } from './foundation/leaks.js';
 import { waitingFacts, watcher, watchList, exitGate, sayFinds, WAYS_OUT } from './foundation/unconfirmed.js';
@@ -168,6 +169,9 @@ function siteModel({ brief, settings: s }, assets, pages, notes, { look, draft }
     leadOffers: s.lead_offers || [],
     forms: { action: s.forms.action, thanks: s.forms.thanks, privacyNote: s.forms.privacy_note, visitorCookie: s.forms.visitor_cookie === true },
     tags: s.analytics?.tags || [],
+    // What the site does with a visitor's campaign tags: nothing, after a yes in the consent
+    // gate, or unasked where its settings say that it serves only places with no consent rule.
+    campaignTags: campaignMode({ unasked: s.serves?.only_places_without_consent_rule === true, gate: (s.analytics?.tags || []).length > 0 }),
     consentMode: s.analytics?.consent || 'ask_in_europe',
     socialImage: { ...image(s.social_image.src), alt: s.social_image.alt },
     icons: Object.fromEntries(Object.entries(s.icons).map(([k, rel]) => [k, file(rel)])),
@@ -384,10 +388,18 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
   const asFile = wanted === 'file' || (wanted === 'auto' && pages.length > 40);
   const inlineCss = asFile ? tokens : tokens + css;
   const cssHref = asFile ? assets.generated('site.css', css) : null;
-  const formsScript = assets.generated('forms.js', read('foundation/forms/client.js'));
+  // Campaign tags are a setting of the site (foundation/forms/campaign.js). A site as it comes
+  // keeps none before the visitor's yes: with no consent gate its form's script holds no line
+  // about them, and a page with no form loads no script at all. Otherwise a page with no form
+  // gets the few lines that keep them for the form the visitor may send from another page.
+  const formsScript = assets.generated('forms.js', formScript(read('foundation/forms/client.js'), site.campaignTags));
+  const campaignScript = site.campaignTags === 'none' ? null : assets.generated('campaign.js', pageScript(site.campaignTags));
+  // The gate comes first in every page: the other two ask it for the visitor's choice.
   const consentScript = site.tags.length ? assets.generated('consent.js', gateScript()) : null;
+  const alsoAsks = site.campaignTags === 'after_yes' ? ` ${S.consentCampaign}` : '';
   const consentData = site.tags.length ? {
-    'consent-config': { mode: site.consentMode, tags: site.tags, privacy: site.urls.privacyPath, words: { title: S.privacyChoices, text: S.consentText, textOn: S.consentTextOn, more: 'Privacy', accept: S.accept, decline: S.decline } },
+    // Where a yes is also the yes for campaign tags, both texts of the panel say so.
+    'consent-config': { mode: site.consentMode, tags: site.tags, privacy: site.urls.privacyPath, words: { title: S.privacyChoices, text: S.consentText + alsoAsks, textOn: S.consentTextOn + alsoAsks, more: 'Privacy', accept: S.accept, decline: S.decline } },
   } : {};
 
   // One page at each address: a page, an article, a listing and a topic can all claim one.
@@ -432,7 +444,7 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
       const minimal = page.source.chrome === 'minimal' ? true : undefined;
       const head = buildHead(page, site, {
         css: inlineCss, cssHref, graph: registry.graph(page, site), coreVersion: core.version, data: consentData, draft,
-        scripts: [consentScript, page.forms ? formsScript : null].filter(Boolean),
+        scripts: [consentScript, page.forms ? formsScript : campaignScript].filter(Boolean),
       });
       page.html = shell({
         lang: site.language, head, main: markLinks(main, marks), draft: draftNotice, draftMark,
@@ -509,6 +521,7 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
   const formUrl = site.forms.action.startsWith('/') ? null : new URL(site.forms.action);
   const leadPath = !formUrl ? site.forms.action : (formUrl.origin === origin && formUrl.pathname !== '/' ? formUrl.pathname : null);
   const formAway = Boolean(formUrl) && formUrl.origin !== origin;
+  if (site.campaignTags === 'unasked') warnings.push(`this site's settings say that it serves only places with no consent rule (serves.only_places_without_consent_rule), so a visitor's campaign tags are kept in the browser tab and sent with a form without asking${site.tags.length ? ', also for a visitor who declined in the consent gate' : ''}. Whether that fits the places the site serves, and what its privacy page says of it, is its owner's to settle${formAway ? '. Its form is sent to another host (forms.action), so with scripts off no tag arrives: only the site\'s own host is told the address of the page a form was sent from' : '. Published with the go-live module, the site gets no tag with scripts off yet: that module sends no plain settings to a site\'s script'}`);
   if (site.forms.visitorCookie && formAway) warnings.push('this site asks for the cookie that recognises a returning visitor (forms.visitor_cookie), but its form is sent to another host (forms.action), where that cookie is never set: the setting does nothing here');
   else if (site.forms.visitorCookie) warnings.push('this site asks for the cookie that recognises a returning visitor (forms.visitor_cookie): its privacy page has to say so, and where the law wants consent for such a cookie the visitor has to be asked first, which nothing here does. Published with the go-live module the site does not get the cookie yet: that module sends no plain settings to a site\'s script');
   if (homePage.emptySections.length) warnings.push(`Home sections with nothing to show were left out: ${homePage.emptySections.join(', ')}`);
@@ -547,13 +560,16 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
     assets: { directory: './public', binding: 'ASSETS', html_handling: 'force-trailing-slash', not_found_handling: '404-page', run_worker_first: leadPath ? [leadPath] : [] },
     // The cookie that recognises a returning visitor is off unless the site's settings ask for
     // it, and is not asked for where the form goes to another host, which never sets it.
-    vars: { LEAD_PATH: leadPath || '', THANKS_PATH: site.forms.thanks, ...(site.forms.visitorCookie && !formAway ? { VISITOR_COOKIE: 'on' } : {}) },
+    // The same for reading campaign tags from the address of the page a plain form was sent from:
+    // off unless the site's settings say that it serves only places with no consent rule.
+    vars: { LEAD_PATH: leadPath || '', THANKS_PATH: site.forms.thanks, ...(site.forms.visitorCookie && !formAway ? { VISITOR_COOKIE: 'on' } : {}), ...(site.campaignTags === 'unasked' && !formAway ? { CAMPAIGN_FROM_ADDRESS: 'on' } : {}) },
   }, null, 2)}\n`, out);
 
   const manifest = {
     core: { name: core.name, version: core.version, digest: coreDigest },
     brief: { id: brief.brief_id, status: brief.status, schema_version: brief.schema_version },
     draft, ...(draft ? { draft_notice: draftNotice, draft_mark: draftMark } : {}),
+    campaign_tags: site.campaignTags,
     marks: Object.fromEntries([...marks].map(([at, mark]) => [mark, at])),
     theme: { direction: theme.direction, templates: theme.templates, structure: { ...theme.structure, vars: undefined, first_screen: homePage.firstScreen }, section_order: theme.sectionOrder, settings: theme.settings, contrasts: theme.contrasts },
     schema_builders: registry.names(),

@@ -422,7 +422,9 @@ test('the consent panel says what is true: counting is on where the tag has alre
   assert.ok(script.includes('function panelText'), 'the served script holds the function');
   for (const p of b.manifest.pages) {
     const config = JSON.parse(/<script type="application\/json" id="consent-config">([\s\S]*?)<\/script>/.exec(read(b, p.file))?.[1] ?? '{}');
-    assert.equal(config.words?.textOn, S.consentTextOn, `${p.file} does not carry the words for a tag that is already on`);
+    // On the sample a yes is also the yes for campaign tags, and both texts end by saying so.
+    assert.equal(config.words?.textOn, `${S.consentTextOn} ${S.consentCampaign}`, `${p.file} does not carry the words for a tag that is already on`);
+    assert.equal(config.words?.text, `${S.consentText} ${S.consentCampaign}`);
   }
 });
 
