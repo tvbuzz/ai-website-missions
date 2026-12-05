@@ -20,7 +20,8 @@ import { runLighthouse } from '../check/lighthouse.js';
 import { countVerdict } from '../core/foundation/rules.js';
 import { HEAD_PARTS, headMissing } from '../core/foundation/head-rules.js';
 import { findLeaks } from '../core/foundation/leaks.js';
-import { TRAP_FIELD } from '../core/foundation/forms/names.js';
+import { TRAP_FIELD, VISITOR_COOKIE } from '../core/foundation/forms/names.js';
+import { FORGOTTEN_KEY } from '../core/foundation/forms/returning.js';
 import { S } from '../core/foundation/strings.js';
 
 const require = createRequire(import.meta.url);
@@ -286,6 +287,15 @@ try {
     };
     // The gate keeps the visitor's choice under "consent": that reach is its own business.
     const GATE_OWN = /^local\.(getItem|setItem)\(consent\)$/;
+    // Whether this site's forms greet a returning visitor: read from its settings, like the way
+    // above. Its settings ask for the cookie, and its form goes to the site's own host.
+    const formHost = (() => { try { return new URL(own.forms.action, own.origin).origin; } catch { return ''; } })();
+    const greetsVisitors = own.forms?.visitor_cookie === true && formHost === new URL(own.origin).origin;
+    // On such a site a page with a form looks up how often "Not you?" was pressed in this
+    // browser, so that a page of an earlier visitor empties itself. That look holds no campaign
+    // tag and is not the rows' matter. On any other site it is named like every other reach.
+    const FORGET_OWN = new RegExp(`^local\\.getItem\\(${FORGOTTEN_KEY}\\)$`);
+    const ownBusiness = (t) => GATE_OWN.test(t) || (greetsVisitors && FORGET_OWN.test(t));
     // A cookie that names a campaign tag, or holds one of the values this check comes with. Any
     // other cookie, like the one that recognises a returning visitor, is not this row's matter.
     const tagCookies = (cookies) => cookies.filter((c) => /utm_|check|local|landing|second/.test(decodeURIComponent(`${c.name}=${c.value}`)));
@@ -295,7 +305,7 @@ try {
       await ctx.route((u) => u.origin !== server.url, (r) => r.abort());
       const page = await ctx.newPage();
       const touched = [];
-      const note = async () => { touched.push(...(await page.evaluate(() => window.__watch.seen.splice(0))).filter((t) => !GATE_OWN.test(t))); };
+      const note = async () => { touched.push(...(await page.evaluate(() => window.__watch.seen.splice(0))).filter((t) => !ownBusiness(t))); };
       return {
         ctx, page, touched, note,
         go: async (to) => { if (page.url() !== 'about:blank') await note(); await page.goto(server.url + to); },
@@ -420,6 +430,63 @@ try {
     ok('Lead form: a post from another site is refused', foreign.status === 403 && server.leads.length === before + 1, `status ${foreign.status}`);
     const bad = await post({ name: 'X', email: 'not-an-address' }, { accept: 'application/json' });
     ok('Lead form: a bad email address is refused with a reason', bad.status === 422 && Boolean((await bad.json()).fields?.email));
+
+    // The greeting of a returning visitor and "Not you?": only on a site whose settings ask for
+    // the cookie that recognises one. Tried as a visitor outside Europe with no choice made.
+    const formAsked = [];
+    const back = await browser.newContext({ viewport: { width: 1366, height: 900 }, timezoneId: 'America/New_York' });
+    await back.route((u) => u.origin !== server.url, (r) => r.abort());
+    back.on('request', (r) => { if (new URL(r.url()).pathname === new URL(action, server.url).pathname) formAsked.push(r.method()); });
+    const tab = await back.newPage();
+    const theForm = tab.locator('form[data-lead-form]').first();
+    const theGreeting = theForm.locator('.lead-form__known');
+    const cookieNow = async () => (await back.cookies()).some((c) => c.name === VISITOR_COOKIE);
+    // On a site that greets, a page with a form asks the function once it has loaded: the answer is waited for.
+    const formPath = new URL(action, server.url).pathname;
+    const arrive = async () => {
+      const answer = greetsVisitors ? tab.waitForResponse((r) => new URL(r.url()).pathname === formPath && r.request().method() === 'GET', { timeout: 8000 }).catch(() => null) : null;
+      await tab.goto(server.url + formPage.path, { waitUntil: 'load' });
+      await answer;
+      await tab.waitForTimeout(greetsVisitors ? 200 : 400);
+    };
+    const sendByHand = async () => {
+      await theForm.locator('input[name="name"]').fill('Check Runner');
+      await theForm.locator('input[name="email"]').fill('check.returning@example.org');
+      await tab.waitForTimeout(1600);
+      await theForm.locator('button[type="submit"]').click();
+      await theForm.locator('[data-form-status]').waitFor({ state: 'visible', timeout: 8000 }).catch(() => {});
+    };
+    await arrive();
+    const greetedFirst = await theGreeting.isVisible().catch(() => false);
+    await sendByHand();
+    await arrive();
+    if (greetsVisitors) {
+      const greeted = await theGreeting.isVisible().catch(() => false);
+      const words = greeted ? (await theGreeting.textContent()).trim() : '';
+      ok('Returning visitor: after a form was kept, the form greets this browser on its return, with "Not you?"',
+        !greetedFirst && greeted && words === `${S.knownVisitor} ${S.notYou}` && await cookieNow(),
+        greeted ? `on ${formPage.path}: "${words}"` : `no greeting on ${formPage.path}; the browser ${await cookieNow() ? 'holds' : 'does not hold'} the cookie`);
+      formAsked.length = 0;
+      if (greeted) {
+        await theGreeting.locator('button').click();
+        await theForm.locator('[data-form-status]').waitFor({ state: 'visible', timeout: 8000 }).catch(() => {});
+      }
+      const said = greeted ? ((await theForm.locator('[data-form-status]').textContent().catch(() => '')) || '') : '';
+      const heldAfter = await cookieNow();
+      const askedThen = formAsked.join(' ');
+      await arrive();
+      const greetedAgain = await theGreeting.isVisible().catch(() => false);
+      ok('Returning visitor: "Not you?" makes the function forget this browser, and the next return is not greeted',
+        greeted && askedThen === 'DELETE' && said === S.forgotten && !heldAfter && !greetedAgain,
+        `asked of the function: ${askedThen || 'nothing'}; the page said "${said.slice(0, 60)}"; cookie ${heldAfter ? 'still held' : 'gone'}; greeted on the next return: ${greetedAgain ? 'yes' : 'no'}`);
+    } else {
+      const lines = manifest.pages.filter((p) => /lead-form__known|name="forget"|\/assets\/returning\./.test(fs.readFileSync(path.join(outDir, 'public', p.file), 'utf8'))).map((p) => p.path);
+      ok('Returning visitor: this site does not ask for the cookie, so no page greets one, and the function is asked nothing but to take a form',
+        lines.length === 0 && formAsked.join(' ') === 'POST' && !(await cookieNow()),
+        `pages with a line of the greeting: ${lines.length ? lines.slice(0, 3).join(', ') : 'none'}; asked of the function over two visits and a form: ${formAsked.join(' ') || 'nothing'}; cookie ${await cookieNow() ? 'set' : 'not set'}`);
+    }
+    await back.close();
+
     const pub = path.join(outDir, 'public');
     const leak = fs.readdirSync(pub, { recursive: true }).filter((f) => /\.(html|js|json|txt|xml)$/.test(f)).filter((f) => SECRET_MARKS.test(fs.readFileSync(path.join(pub, f), 'utf8')));
     ok('Lead form: no key, token or store address in any served file', leak.length === 0, leak.join(', '));

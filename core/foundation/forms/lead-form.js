@@ -1,9 +1,12 @@
 // The lead form, as plain HTML. It posts to the address in site.json and works
 // with scripts off; the small forms script only makes it smoother. A page names
-// one or more offers, and the form carries them with the page's address.
+// one or more offers, and the form carries them with the page's address. On a site that
+// asked for the cookie that recognises a returning visitor, it also carries the greeting
+// and "Not you?" (returning.js); on any other site, not a letter of them.
 import { html, attrs } from '../util.js';
 import { S } from '../strings.js';
 import { TRAP_FIELD } from './names.js';
+import { greets, greeting } from './returning.js';
 
 export function leadForm(ctx, { offers = [], enquiry = false, button, cls = '' } = {}) {
   const { site, page } = ctx;
@@ -24,7 +27,8 @@ ${enquiry ? html`<p class="field field--wide"><label for="${id('message')}">${S.
 <input type="hidden" name="page" value="${page.path}">
 <input type="hidden" name="thanks" value="${thanks}">
 <p class="field field--action"><button class="btn" type="submit">${button || first?.button || 'Send'}</button></p>
-${site.forms.privacyNote ? html`<p class="lead-form__note">${site.forms.privacyNote} <a href="${site.urls.privacyPath}">Privacy</a></p>` : ''}
+${site.forms.privacyNote ? html`<p class="lead-form__note">${site.forms.privacyNote} <a href="${site.urls.privacyPath}">Privacy</a></p>` : ''}${greets(site) ? html`
+${greeting()}` : ''}
 </div>
 <p class="lead-form__status" data-form-status role="status" tabindex="-1" hidden></p>
 </form>`;

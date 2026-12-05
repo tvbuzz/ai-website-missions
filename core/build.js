@@ -20,6 +20,7 @@ import { llmsTxt } from './foundation/outputs/llms.js';
 import { headersFile, redirectsFile } from './foundation/outputs/headers.js';
 import { gateScript } from './foundation/consent/gate.js';
 import { campaignMode, pageScript, formScript } from './foundation/forms/campaign.js';
+import { greets, greetingCss, returningScript } from './foundation/forms/returning.js';
 import { evaluateRules, avoidedWords } from './foundation/rules.js';
 import { saidIn, findLeaks, strings, proseOf, markdownLeft } from './foundation/leaks.js';
 import { S } from './foundation/strings.js';
@@ -330,7 +331,7 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
   pages.push(notFound);
 
   // Styles and scripts. Small sites carry their styles in the page; large ones share one cached file.
-  const css = minify(read('foundation/styles/foundation.css') + read('blocks/styles/blocks.css'));
+  const css = minify(read('foundation/styles/foundation.css') + read('blocks/styles/blocks.css') + (greets(site) ? greetingCss : ''));
   const tokens = themeCss(theme);
   const wanted = settings.styles?.delivery || 'auto';
   const asFile = wanted === 'file' || (wanted === 'auto' && pages.length > 40);
@@ -342,6 +343,9 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
   // gets the few lines that keep them for the form the visitor may send from another page.
   const formsScript = assets.generated('forms.js', formScript(read('foundation/forms/client.js'), site.campaignTags));
   const campaignScript = site.campaignTags === 'none' ? null : assets.generated('campaign.js', pageScript(site.campaignTags));
+  // Only a site that asked for the cookie that recognises a returning visitor: the greeting
+  // and "Not you?" of its forms (foundation/forms/returning.js). No other site gets the file.
+  const returningFile = greets(site) ? assets.generated('returning.js', returningScript()) : null;
   // The gate comes first in every page: the other two ask it for the visitor's choice.
   const consentScript = site.tags.length ? assets.generated('consent.js', gateScript()) : null;
   const alsoAsks = site.campaignTags === 'after_yes' ? ` ${S.consentCampaign}` : '';
@@ -386,7 +390,7 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
       const minimal = page.source.chrome === 'minimal' ? true : undefined;
       const head = buildHead(page, site, {
         css: inlineCss, cssHref, graph: registry.graph(page, site), coreVersion: core.version, data: consentData,
-        scripts: [consentScript, page.forms ? formsScript : campaignScript].filter(Boolean),
+        scripts: [consentScript, page.forms ? formsScript : campaignScript, page.forms ? returningFile : null].filter(Boolean),
       });
       page.html = shell({
         lang: site.language, head, main: markLinks(main, marks), draft: draftNotice,
