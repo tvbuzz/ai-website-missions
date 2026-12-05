@@ -7,22 +7,31 @@ import { planPublish, formatPlan } from './dry-run.js';
 import { connectPublisher } from './index.js';
 import { REAL_API_BASE, keyMayGoTo } from './cloudflare-client.js';
 import { scrub, readKey, secretsOf, TOKEN_VARIABLE } from './redact.js';
+import { DRAFT_PREVIEW_FLAG } from './draft.js';
 
 const HELP = `publisher: puts a built static site on Cloudflare, as a Worker with static files.
 
-  publisher dry-run <folder> --settings <file> [--state <dir>] [--json]
+  publisher dry-run <folder> --settings <file> [--state <dir>] [--json] [${DRAFT_PREVIEW_FLAG}]
       Print every call a publish of this folder would make. No network, no key.
 
-  publisher publish <folder> --settings <file> --state <dir> [--message <text>] --real
+  publisher publish <folder> --settings <file> --state <dir> [--message <text>] [${DRAFT_PREVIEW_FLAG}] --real
       Send the folder up as a new version. It is not live yet.
+      A build that is a draft is refused, here and by dry-run: build.json
+      beside the folder says so, or a page carries the draft strip. So is a
+      build whose build.json cannot be read.
+      ${DRAFT_PREVIEW_FLAG} says that the draft is wanted up for a look: it
+      goes up as a version that can be looked at and can never be made live.
+      Said for a build that is no draft, the word is refused.
   publisher preview <n> --settings <file> --state <dir>
       Print the address where version n can be seen before it is live.
   publisher live <n> --settings <file> --state <dir> [--form-without-token] --real
       Make version n the live site. For a site with a lead store it stops if
       the version's form has no token for the store, and so could keep no
       enquiry; --form-without-token says to go live all the same.
+      A version that is a draft is refused, and no word changes that.
   publisher back [--to <n>] --settings <file> --state <dir> --real
       Take the live site back to the version before, or to version n.
+      Never to a version that is a draft.
   publisher list --settings <file> --state <dir>
       List the versions, and which one is live.
   publisher status --settings <file> --state <dir> --real
@@ -44,7 +53,8 @@ A publish stops at a Worker of the settings' name that this site's record did
 not create. "adoptWorker": true in the settings says that it is this site's.`;
 
 const FLAGS_WITH_VALUE = new Set(['--settings', '--state', '--message', '--to', '--url', '--api-base']);
-const FLAGS = new Set(['--real', '--json', '--force', '--help', '--form-without-token']);
+const FLAGS = new Set(['--real', '--json', '--force', '--help', '--form-without-token', DRAFT_PREVIEW_FLAG]);
+const DRAFT_PREVIEW = DRAFT_PREVIEW_FLAG.slice(2);
 
 function parse(argv) {
   const positional = [];
@@ -99,6 +109,12 @@ export async function run(argv, { env = process.env, out = (text) => process.std
       say(HELP);
       return command || options.help ? 0 : 2;
     }
+    // The word for a draft's preview belongs to the two commands that take a
+    // build folder. Anywhere else it is refused, not passed over: said beside
+    // "live" or "back" it must not look as if it had been heard.
+    if (options[DRAFT_PREVIEW] && command !== 'publish' && command !== 'dry-run') {
+      throw new Error(`${DRAFT_PREVIEW_FLAG} goes with "publish" and "dry-run" only: it puts a draft up for a look. No word makes a draft live.`);
+    }
     if (!options.settings) throw new Error('--settings <file> is needed');
     const settings = await loadSettings(resolve(options.settings), { env });
 
@@ -109,6 +125,7 @@ export async function run(argv, { env = process.env, out = (text) => process.std
         settings,
         stateDir: options.state ? resolve(options.state) : null,
         message: options.message ?? '',
+        draftForPreview: Boolean(options[DRAFT_PREVIEW]),
       });
       say(options.json ? JSON.stringify(plan, null, 2) : formatPlan(plan));
       return 0;
@@ -145,7 +162,7 @@ export async function run(argv, { env = process.env, out = (text) => process.std
     switch (command) {
       case 'publish':
         if (!rest[0]) throw new Error('publish needs the folder of the build');
-        print(await publisher.publish(resolve(rest[0]), { message: options.message ?? '' }));
+        print(await publisher.publish(resolve(rest[0]), { message: options.message ?? '', draftForPreview: Boolean(options[DRAFT_PREVIEW]) }));
         return 0;
       case 'preview':
         say(await publisher.previewUrl(wholeNumber(rest[0], 'preview <n>')));

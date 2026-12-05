@@ -1,9 +1,11 @@
 // The publisher: four actions on one site, and a list.
 //
-//   publish(folder)   send a build up as a new numbered version (not live)
+//   publish(folder)   send a build up as a new numbered version (not live);
+//                     a draft only when told so, and then for a look only
 //   previewUrl(n)     the address where version n can be seen before it is live
-//   makeLive(n)       switch the live site to version n
-//   takeBack()        switch the live site back to the version before, or to one named
+//   makeLive(n)       switch the live site to version n; never to a draft
+//   takeBack()        switch the live site back to the version before, or to
+//                     one named; never to a draft
 //   listVersions()    every version, and which one is live
 //
 // plus status(), verify() and exportBuild(), which check the record against
@@ -26,6 +28,11 @@
 // "publish" again) sends the same copy once more, and it carries it. "live"
 // stops at a version that would go live with a form that keeps nothing,
 // unless it is told to go on.
+//
+// A build that is a draft (draft.js) is not published. Asked for in so many
+// words, it goes up as a version to look at, and the record says of that
+// version that it is a draft. "live" and "back" refuse such a version, and no
+// word changes that: a draft is never what visitors get.
 
 import { lstat, mkdir, readdir, writeFile } from 'node:fs/promises';
 import { dirname, resolve, sep } from 'node:path';
@@ -37,6 +44,7 @@ import { MAX_FILES, SPECIAL_FILES } from './cloudflare-rules.js';
 import { CloudflareError } from './cloudflare-client.js';
 import { scrub } from './redact.js';
 import { assertSameWorker, firstWorker, sameWorkerAgain, certainlyNotDone, NotThisSitesWorker } from './worker.js';
+import { carriesDraftStrip, draftGate, draftWordOf, isPage, refuseDraftSwitch } from './draft.js';
 
 const VERIFY_AGENT = 'ai-website-publisher/0.1 (checks that a site serves the files of its build)';
 
@@ -74,6 +82,9 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
       fileCount: version.fileCount,
       bytes: version.bytes,
       status: version.status,
+      // Only for a version that went up as a draft: it can be looked at, and
+      // never made live.
+      ...(version.draft === true ? { draft: true } : {}),
       live: data.live?.number === version.number,
       cloudflareVersionId: upload?.versionId ?? null,
       previewUrl: upload?.urls?.[0] ?? null,
@@ -171,6 +182,62 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
     await record.write(data);
   }
 
+  // The stop before a switch, for "live" and "back" alike: a version that is a
+  // draft is never made live. The record says of each version whether it went
+  // up as a draft, and that word is read from the record alone, with no file
+  // opened.
+  //
+  // A version with no plain true or false there was saved before the
+  // publisher knew of drafts, or its entry was changed. Then our own copy of
+  // its pages is read, and a page with the draft strip decides. One case is
+  // left as it was: "back" to a version that the history shows live before.
+  // Going back to it shows visitors nothing they were not shown already, and
+  // a way back must not wait on a read of our copy.
+  //
+  // A command that names its version comes here before the Worker is looked
+  // at, so that a refusal has asked nothing of Cloudflare. Every switch comes
+  // here once more in switchTo, which is the only place a plain "back" can:
+  // its version is known only after Cloudflare was read. Nothing is written
+  // to the record here.
+  async function draftStop(data, version, action) {
+    if (version.draft === false) return;
+    const leadStore = version.shape?.leadStore?.service ?? null;
+    const refuse = (how) => refuseDraftSwitch({ site: settings.site, number: version.number, action, how, leadStore });
+    if (version.draft === true) refuse(`It went up to be looked at and for nothing else; "list" shows it as a draft.`);
+    if (action === 'take-back' && data.history.some((entry) => entry.to === version.number)) return;
+    let pages;
+    const marked = [];
+    try {
+      pages = (await record.readBuild(version.number)).files.filter((file) => isPage(file.path));
+      for (const file of pages) if (carriesDraftStrip(await record.readBlob(file.sha256))) marked.push(file.path);
+    } catch (error) {
+      throw new Error(
+        `Whether version ${version.number} of site "${settings.site}" is a draft cannot be told, so nothing was switched: the record has no word on it, and our own copy of its pages could not be read (${error.message}). ` +
+          'Publish the build again, and make that version live.',
+      );
+    }
+    if (marked.length > 0) {
+      refuse(
+        `The record has no word on whether it is one, and ${marked.length} of the ${pages.length} pages of our copy carry the draft strip (${marked.slice(0, 3).join(', ')}${marked.length > 3 ? ` and ${marked.length - 3} more` : ''}).`,
+      );
+    }
+  }
+
+  // Said after every publish of a draft, so that nobody takes its version for
+  // one that can go live.
+  function sayDraft(version) {
+    const address = lastUpload(version)?.urls?.[0] ?? null;
+    log(
+      `Version ${version.number} is a draft, sent to be looked at and for nothing else: "live" and "back" refuse it. ` +
+        (address
+          ? `"preview ${version.number}" gives its address, which is public to whoever has it.`
+          : 'Cloudflare gave it no address to look at it on: version addresses are off for this Worker, or the account has no workers.dev subdomain.') +
+        (version.shape.leadStore
+          ? ` It is linked to the lead store "${version.shape.leadStore.service}" like any version: once the Worker has the store's token, an enquiry sent from the draft's form is kept in the real store.`
+          : ''),
+    );
+  }
+
   const wholeVersionOf = (deployed) => (deployed?.versions?.length === 1 ? deployed.versions[0].version_id : null);
 
   // A switch is noted in the record before Cloudflare is asked for it. If the
@@ -236,7 +303,7 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
     const build = await record.readBuild(version.number);
     // What goes up must be what was saved: the copy is checked against the
     // version's digest here, and each file against its own hash as it is read.
-    const digest = buildDigest({ files: build.files, special: version.special, workerSource: build.worker, shape: version.shape });
+    const digest = buildDigest({ files: build.files, special: version.special, workerSource: build.worker, shape: version.shape, draft: version.draft === true });
     if (digest !== version.digest) {
       throw new Error(`Our copy of version ${version.number} no longer matches its digest; the record is damaged and nothing was sent`);
     }
@@ -277,14 +344,25 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
     return result;
   }
 
-  async function publish(buildDir, { message = '' } = {}) {
+  // draftForPreview: the word that a draft is wanted up, for a look only. A
+  // build that is a draft stops here without it, before anything is saved or
+  // sent; and the word said for a build that is no draft stops too, so that it
+  // is not said out of habit.
+  async function publish(buildDir, { message = '', draftForPreview = false } = {}) {
     const limit = MAX_FILES[settings.plan];
-    const { files, special } = await readBuild(buildDir, {
+    const { files, special, draftPages, pageCount } = await readBuild(buildDir, {
       maxFiles: limit,
       tooMany: `a ${settings.plan} Cloudflare plan takes ${limit} files a version`,
     });
+    const word = await draftWordOf({ buildDir, draftPages, pageCount });
+    const draft = draftGate(word, {
+      site: settings.site,
+      asked: draftForPreview === true,
+      happened: 'nothing was saved and nothing was sent',
+      leadStore: settings.leadStore?.service ?? null,
+    });
     const shape = shapeOf(settings);
-    const digest = buildDigest({ files, special, workerSource: settings.worker.source, shape });
+    const digest = buildDigest({ files, special, workerSource: settings.worker.source, shape, draft });
 
     return record.withLock(async () => {
       const data = await record.read();
@@ -294,6 +372,7 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
       if (latest && latest.digest === digest && latest.status === 'uploaded') {
         if (!waitsForToken(latest)) {
           log(`This build is the same as version ${latest.number}; nothing was sent`);
+          if (draft) sayDraft(latest);
           return describe(data, latest, { unchanged: true });
         }
         // The same build, and its copy at Cloudflare went up while the Worker
@@ -305,9 +384,11 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
         const again = await send(data, latest, { tokenOrNothing: true });
         if (!again) {
           log(`This build is the same as version ${latest.number}, and the Worker still has no token for the lead store; nothing was sent. ${howToSetToken}.`);
+          if (draft) sayDraft(latest);
           return describe(data, latest, { unchanged: true });
         }
         log(`This build is the same as version ${latest.number}. The Worker has a token for the lead store now, so version ${latest.number} went up once more and carries it`);
+        if (draft) sayDraft(latest);
         return describe(data, latest, { unchanged: true, sentAgain: true, filesSent: again.sent, filesReused: again.reused });
       }
 
@@ -331,6 +412,9 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
           fileCount: files.length,
           bytes: files.reduce((sum, file) => sum + file.size, 0),
           shape,
+          // Whether it went up as a draft, for a look only. Always written,
+          // true or false: "live" and "back" read it.
+          draft,
           special,
           status: 'saved',
           cloudflare: [],
@@ -345,6 +429,7 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
       await ensureWorker(data);
       if (data.pending) await settle(data, { onOther: 'drop' });
       const sent = await send(data, version);
+      if (draft) sayDraft(version);
       return describe(data, version, { unchanged: false, filesSent: sent.sent, filesReused: sent.reused });
     });
   }
@@ -377,7 +462,10 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
   // over. If there is still none, "make live" stops, unless it was told to go
   // on (withoutToken); "take back" goes on and says so, since a way back must
   // not wait for anything.
+  //
+  // Before all of that: a version that is a draft is not switched to.
   async function switchTo(data, version, action, { message, force, withoutToken = false }) {
+    await draftStop(data, version, action);
     let reuploaded = false;
     // The Worker was looked at when this run began. "No such version" and a
     // refusal of the switch are what a site's own Worker answers for a
@@ -528,6 +616,9 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
     return record.withLock(async () => {
       const data = await record.read();
       const version = findVersion(data, number);
+      // Before the Worker is looked at, or made: a draft stops here with
+      // nothing asked of Cloudflare.
+      await draftStop(data, version, 'make-live');
       await ensureWorker(data);
       // The command names its version, so a cut-off switch that left something
       // unexpected live does not stop it.
@@ -541,6 +632,12 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
     return record.withLock(async () => {
       const data = await record.read();
       if (!data.live && !data.pending) throw new Error(`Site "${settings.site}" has no live version to take back`);
+      // A version that is named is looked at before the Worker is: a draft
+      // stops here with nothing asked of Cloudflare. The version before, when
+      // none is named, is looked at in switchTo, once it is known: by then the
+      // Worker and what is live have been read, and nothing sent or switched.
+      const named = to === null ? null : data.versions.find((entry) => entry.number === to);
+      if (named) await draftStop(data, named, 'take-back');
       await ensureWorker(data);
       let target = to;
       if (target === null) {
@@ -623,6 +720,21 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
     const split = (deployed?.versions?.length ?? 0) > 1;
     const cloudflareVersionId = wholeVersionOf(deployed);
     const ours = data.versions.find((version) => version.cloudflare.some((entry) => entry.versionId === cloudflareVersionId));
+    // The publisher never makes a draft live. Somebody else can, at Cloudflare
+    // itself, and then this is where it shows.
+    // That is: when what is served, whole or as a share of the traffic, is a
+    // copy that this record sent up as a draft. A copy of a draft that
+    // Cloudflare's own tool made has an id the record does not know, and shows
+    // here only as "not in step".
+    const served = new Set((deployed?.versions ?? []).map((entry) => entry.version_id));
+    const liveDraft = data.versions.find((version) => version.draft === true && version.cloudflare.some((entry) => served.has(entry.versionId)));
+    const draftIsLive = Boolean(liveDraft);
+    if (draftIsLive) {
+      log(
+        `Cloudflare serves version ${liveDraft.number} of site "${settings.site}", which is a draft: visitors get its draft strip, and search engines are kept out. ` +
+          'The publisher did not make it live. Make the version live that should be, with "live <n>".',
+      );
+    }
     return {
       recordLive: data.live?.number ?? null,
       recordCloudflareVersionId: data.live?.cloudflareVersionId ?? null,
@@ -631,6 +743,7 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
       split,
       inStep: !split && !data.pending && (data.live?.cloudflareVersionId ?? null) === cloudflareVersionId,
       unsettledSwitchTo: data.pending?.to ?? null,
+      ...(draftIsLive ? { draftIsLive: true } : {}),
     };
   }
 
@@ -669,7 +782,7 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
     const data = await readHeld();
     const version = findVersion(data, number);
     const build = await record.readBuild(number);
-    const digest = buildDigest({ files: build.files, special: version.special, workerSource: build.worker, shape: version.shape });
+    const digest = buildDigest({ files: build.files, special: version.special, workerSource: build.worker, shape: version.shape, draft: version.draft === true });
     if (digest !== version.digest) {
       throw new Error(`Our copy of version ${number} no longer matches its digest; the record is damaged and nothing was written`);
     }
@@ -693,7 +806,11 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
       await writeFile(target, await record.readBlob(file.sha256));
     }
     for (const [name, text] of Object.entries(version.special)) await writeFile(inside(name), text);
-    return { version: number, files: build.files.length };
+    // What is written is the pages. Whether the version is a draft is in the
+    // record, and in no file of the folder unless its pages carry the strip:
+    // so it is said here.
+    if (version.draft === true) log(`Version ${number} is a draft. The folder holds its files and no build.json, so nothing beside the folder says so.`);
+    return { version: number, files: build.files.length, ...(version.draft === true ? { draft: true } : {}) };
   }
 
   return { publish, previewUrl, makeLive, takeBack, listVersions, history, status, verify, exportBuild };
