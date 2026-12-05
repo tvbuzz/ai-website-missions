@@ -23,9 +23,12 @@
 //                     checks for that one origin and sends people back to it
 //   THANKS_PATH       where a plain form post is sent after success
 //   LEAD_PATH         the form's address on the site (default /api/lead)
-//   VISITOR_COOKIE    "off" to never set the cookie that recognises a returning visitor.
-//                     A cookie that a browser still holds from before is then never read,
-//                     and is taken away with the next answer that browser gets from here
+//   VISITOR_COOKIE    "on" to set the cookie that recognises a returning visitor. It is
+//                     off unless a site asks for it: a cookie of this kind needs the
+//                     visitor's consent in several countries, and a site should need no
+//                     consent banner as it comes. While it is off, a cookie that a browser
+//                     still holds from before is never read, and is taken away with the
+//                     next answer that browser gets from here
 //
 // The form's address answers three methods:
 //   POST    takes a form (JSON from the page's script, or a plain form post)
@@ -191,17 +194,19 @@ export async function handleLead(request, env = {}, deps = {}) {
   const away = siteOrigin !== url.origin;
   const cors = away ? { 'access-control-allow-origin': siteOrigin, vary: 'origin' } : {};
   const home = away ? siteOrigin : '';
-  const switchedOff = String(env.VISITOR_COOKIE || '').toLowerCase() === 'off';
-  // Switched off on a site that had it on before: a browser may still hold a cookie, for up to
-  // 180 days. Nothing reads it any more. Every answer to a request that carries one, whatever
+  // The cookie is off unless the site asked for it. Only the word "on" switches it on: no
+  // setting, an empty one, or any other word leaves it off.
+  const askedFor = String(env.VISITOR_COOKIE || '').trim().toLowerCase() === 'on';
+  // Off on a site that had it on before: a browser may still hold a cookie, for up to 180
+  // days. Nothing reads it any more. Every answer to a request that carries one, whatever
   // was asked, tells the browser to drop it.
-  const leftOver = switchedOff && cookieValue(request, VISITOR_COOKIE) ? { 'set-cookie': clearVisitor } : {};
+  const leftOver = !askedFor && cookieValue(request, VISITOR_COOKIE) ? { 'set-cookie': clearVisitor } : {};
   const answer = (status, body, extra = {}, asJson = wantsJson) => respond(asJson, status, body, { ...cors, ...leftOver, ...extra }, home);
   const fail = (status, error, message, extra) => answer(status, { ok: false, error, message }, extra);
   const fromSite = request.headers.get('origin') === siteOrigin;
-  // The cookie is the site's own, so it exists only where the handler runs on the site's host,
-  // has a key to sign with, and has not been switched off.
-  const cookies = !away && Boolean(key) && !switchedOff;
+  // The cookie is the site's own, so it exists only where the site asked for it, and the
+  // handler runs on the site's host and has a key to sign with.
+  const cookies = askedFor && !away && Boolean(key);
   // A browser that says "do not sell or share" (Global Privacy Control) is not recognised
   // and not remembered, and a cookie it still holds from before is taken away with its next form.
   const optedOut = request.headers.get('sec-gpc') === '1';

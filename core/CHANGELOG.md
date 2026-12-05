@@ -4,6 +4,15 @@ Every site records the core version it was built with, in its `build.json` and i
 
 How versions move: a patch for a fix that changes no page's meaning; a minor version for something added to every site (a schema type, a head tag, a check); a major version when a site's folder must change to build again.
 
+## 0.4.0
+
+The cookie that recognises a returning visitor is off unless a site asks for it. Before, every site set it with the first form that was kept. Why: a cookie that recognises a visitor needs their consent in several countries, and a site should need no consent banner as it comes. No page changes; every site's form function does, at its next build.
+
+- The form function sets and reads the cookie only with `VISITOR_COOKIE=on`. With no setting, an empty one or any other word it is off: none is set, none is read, a form carries no visitor number, and `GET` on the form's address answers `known: false`.
+- A site asks for it in its settings: `forms.visitor_cookie: true` in `site.json`. The build then writes `VISITOR_COOKIE: "on"` into the sketch of the deploy settings, and notes that the privacy page has to state the cookie and that nothing here asks a visitor for consent.
+- A site that was built with an earlier core had the cookie on. Built again with this one it is off, and a cookie that a browser still holds is taken away as 0.3.2 describes.
+- Not yet: the go-live module sends no plain settings to a site's script, so a published site cannot have the cookie on until it does.
+
 ## 0.3.2
 
 A fix to the form's function for a site whose visitor cookie is switched off after it was on. No page changes.

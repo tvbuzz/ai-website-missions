@@ -64,7 +64,8 @@ test('lead capture, end to end in Cloudflare\'s local runtime', { skip, timeout:
   const options = (tokens) => ({
     workers: [
       // First, so that an address with no route of its own reaches it through Cloudflare's own file router.
-      { name: 'site-larkfield', modules: true, compatibilityDate: DATE, script: script(a), assets: files(a.pub, true), serviceBindings: { LEAD_STORE: 'lead-store' }, bindings: { LEAD_STORE_TOKEN: tokens.a, LEAD_PATH: '/api/lead', THANKS_PATH: '/thanks/' } },
+      // This site asked for the cookie that recognises a returning visitor; the second did not, like any site as it comes.
+      { name: 'site-larkfield', modules: true, compatibilityDate: DATE, script: script(a), assets: files(a.pub, true), serviceBindings: { LEAD_STORE: 'lead-store' }, bindings: { LEAD_STORE_TOKEN: tokens.a, LEAD_PATH: '/api/lead', THANKS_PATH: '/thanks/', VISITOR_COOKIE: 'on' } },
       // The local runtime serves one site's files per instance, so the second site runs as its script alone.
       { name: 'site-tidewater', routes: ['tidewater.example/*'], modules: true, compatibilityDate: DATE, script: script(b), serviceBindings: { LEAD_STORE: 'lead-store' }, bindings: { LEAD_STORE_TOKEN: tokens.b } },
       {
@@ -205,6 +206,8 @@ test('lead capture, end to end in Cloudflare\'s local runtime', { skip, timeout:
     // A lead that comes in through the second site's own script lands under that site alone.
     const res = await postJson(B, { name: 'Ilse van Dam', email: 'ilse@visitor.example', message: 'Do you take on sole traders?', page: '/contact/', [TRAP_FIELD]: '', elapsed_ms: 4000 }, from('203.0.113.12'));
     assert.equal(res.status, 200, await res.clone().text());
+    assert.equal(res.headers.get('set-cookie'), null, 'this site never asked for the cookie, so its form sets none');
+    assert.equal((await rows('SELECT visitor FROM leads WHERE site_id = ?1', 'tidewater'))[0].visitor, '', 'and its lead carries no visitor number');
     assert.deepEqual((await store(manage.b, 'GET', '/v1/leads')).data.leads.map((l) => l.name), ['Ilse van Dam']);
     assert.ok(!(await store(manage.a, 'GET', '/v1/leads/export')).text.includes('Ilse'));
     await until(() => mails.find((m) => m.to === 'hello@tidewater.example'), 'the second site\'s own notice');
@@ -285,6 +288,11 @@ test('lead capture, end to end in Cloudflare\'s local runtime', { skip, timeout:
     assert.equal(res.status, 200);
     const notice = await until(() => mails.find((m) => m.text.includes('we also have a warehouse')), 'the second notice');
     assert.match(notice.text, /Returning: this browser has sent a form on the site before/);
+    // The site that never asked does not know a browser by a cookie of that name, and takes it away.
+    const elsewhere = await get(B, '/api/lead', { cookie: firstCookie });
+    assert.match(elsewhere.headers.get('set-cookie'), new RegExp(`^${VISITOR_COOKIE}=; Path=/; Max-Age=0`));
+    assert.deepEqual(await elsewhere.json(), { ok: true, known: false });
+    assert.equal((await get(B, '/api/lead')).headers.get('set-cookie'), null);
     // Forgetting: the cookie is cleared on request.
     const forget = await mf.dispatchFetch(`${A}/api/lead`, { method: 'DELETE', headers: { origin: A, cookie: firstCookie } });
     assert.match(forget.headers.get('set-cookie'), new RegExp(`^${VISITOR_COOKIE}=; Path=/; Max-Age=0`));

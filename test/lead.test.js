@@ -4,12 +4,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { handleLead, validateLead } from '../core/index.js';
+import { handleLead, validateLead, buildSite } from '../core/index.js';
 import { senderNetwork } from '../core/foundation/forms/lead-handler.js';
 import * as handlerFile from '../core/foundation/forms/lead-handler.js';
 import { TRAP_FIELD, VISITOR_COOKIE } from '../core/foundation/forms/names.js';
 import worker from '../core/foundation/forms/worker.js';
-import { sample, built } from './helpers.js';
+import { sample, built, copyOf, tmp } from './helpers.js';
 import { SECRET_MARKS } from '../check/score.js';
 
 const ORIGIN = 'https://site.example';
@@ -20,7 +20,11 @@ function store({ status = 200 } = {}) {
   const fetch = async (url, init) => { calls.push({ url, headers: init.headers, body: JSON.parse(init.body) }); return new Response('{}', { status }); };
   return { calls, fetch };
 }
-const env = { LEAD_STORE_URL: 'https://store.example/leads', LEAD_STORE_TOKEN: 'test-token-not-a-secret' };
+// A site as it comes: a store, its token, and no word about the visitor cookie, which is then off.
+const plainEnv = { LEAD_STORE_URL: 'https://store.example/leads', LEAD_STORE_TOKEN: 'test-token-not-a-secret' };
+// A site that asked for the visitor cookie. Most tests run so: it is the case with one more
+// thing that a form's answer may carry, so "no cookie here" is a claim and not a given.
+const env = { ...plainEnv, VISITOR_COOKIE: 'on' };
 const json = (body, headers = {}) => new Request(`${ORIGIN}/api/lead`, { method: 'POST', headers: { origin: ORIGIN, 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
 const form = (body, headers = {}) => new Request(`${ORIGIN}/api/lead`, { method: 'POST', headers: { origin: ORIGIN, 'content-type': 'application/x-www-form-urlencoded', ...headers }, body: new URLSearchParams(body).toString() });
 
@@ -375,11 +379,58 @@ test('no cookie where it is switched off, where the browser asks not to be track
   const s = store();
   const off = await handleLead(json(good), { ...env, VISITOR_COOKIE: 'off' }, { fetch: s.fetch });
   const gpc = await handleLead(json(good, { 'sec-gpc': '1' }), env, { fetch: s.fetch });
-  const keyless = await handleLead(json(good), { LEAD_STORE_URL: env.LEAD_STORE_URL }, { fetch: s.fetch });
+  const keyless = await handleLead(json(good), { LEAD_STORE_URL: env.LEAD_STORE_URL, VISITOR_COOKIE: 'on' }, { fetch: s.fetch });
   const away = await handleLead(new Request('https://api.example/lead', { method: 'POST', headers: { origin: ORIGIN, 'content-type': 'application/json' }, body: JSON.stringify(good) }), { ...env, ALLOWED_ORIGIN: ORIGIN }, { fetch: s.fetch });
   for (const res of [off, gpc, keyless, away]) { assert.equal(res.status, 200); assert.equal(res.headers.get('set-cookie'), null); }
   for (const c of s.calls) assert.ok(!('visitor' in c.body));
   assert.equal(s.calls.length, 4, 'the lead itself is still kept each time');
+});
+
+test('a site as it comes sets no cookie: it is off unless the site asked for it, and only the word "on" asks', async () => {
+  const s = store();
+  const cookie = cookieOf(await handleLead(json(good), env, { fetch: s.fetch }));
+  // No setting at all is what a site gets that nobody asked the cookie for; the rest are words that are not "on".
+  for (const setting of [undefined, '', 'off', 'yes', 'true', '1', 'on, off', 'enabled', 'no']) {
+    const site = setting === undefined ? plainEnv : { ...plainEnv, VISITOR_COOKIE: setting };
+    const sent = await handleLead(json(good), site, { fetch: s.fetch });
+    assert.equal(sent.status, 200, String(setting));
+    assert.deepEqual(sent.headers.getSetCookie(), [], `no cookie with the setting ${JSON.stringify(setting)}`);
+    assert.ok(!('visitor' in s.calls.at(-1).body), 'and no visitor number goes to the store');
+    const plain = await handleLead(form({ name: 'Ada', email: 'ada@example.org', thanks: '/thanks/' }), site, { fetch: s.fetch });
+    assert.equal(plain.status, 303);
+    assert.deepEqual(plain.headers.getSetCookie(), []);
+    // A browser that holds a cookie from a time when it was on is not known.
+    const look = await handleLead(new Request(`${ORIGIN}/api/lead`, { headers: { cookie } }), site);
+    assert.deepEqual(await look.json(), { ok: true, known: false }, String(setting));
+  }
+  // The store reached by a service binding, with nothing but the binding and the token: what a
+  // site gets from the go-live module, which sends no plain settings.
+  const binding = { fetch: async () => new Response('{}', { status: 201 }) };
+  const published = await handleLead(json(good), { LEAD_STORE: binding, LEAD_STORE_TOKEN: plainEnv.LEAD_STORE_TOKEN });
+  assert.equal(published.status, 200);
+  assert.deepEqual(published.headers.getSetCookie(), []);
+  // Asked for, in any case of the letters, it is set with a form that was kept.
+  for (const setting of ['on', 'ON', ' On ']) {
+    const sent = await handleLead(json(good), { ...plainEnv, VISITOR_COOKIE: setting }, { fetch: s.fetch });
+    assert.ok(cookieOf(sent).startsWith(`${VISITOR_COOKIE}=`), setting);
+    assert.ok(s.calls.at(-1).body.visitor);
+  }
+});
+
+test('a site asks for the cookie in its settings, and the build writes that down; the sample does not ask', async () => {
+  const sketch = (b) => JSON.parse(fs.readFileSync(path.join(b.out, 'wrangler.example.jsonc'), 'utf8').replace(/^\/\/.*$/gm, ''));
+  const asIs = await built(sample);
+  assert.ok(!('VISITOR_COOKIE' in sketch(asIs).vars), 'a site that says nothing gets no setting, and so no cookie');
+  assert.ok(!asIs.warnings.some((w) => /cookie/i.test(w)));
+  const asking = copyOf(sample, (edit) => edit('site.json', (site) => { site.forms.visitor_cookie = true; }));
+  const withCookie = await buildSite({ siteDir: asking, outDir: tmp('cookie'), quiet: true });
+  assert.equal(sketch(withCookie).vars.VISITOR_COOKIE, 'on');
+  assert.ok(withCookie.warnings.some((w) => /forms\.visitor_cookie/.test(w) && /privacy page/.test(w) && /consent/.test(w)), 'and the build says what that asks of the site');
+  const refusing = copyOf(sample, (edit) => edit('site.json', (site) => { site.forms.visitor_cookie = false; }));
+  assert.ok(!('VISITOR_COOKIE' in sketch(await buildSite({ siteDir: refusing, outDir: tmp('cookie'), quiet: true })).vars));
+  // Only yes or no: a word is refused, by the field's name.
+  const worded = copyOf(sample, (edit) => edit('site.json', (site) => { site.forms.visitor_cookie = 'on'; }));
+  await assert.rejects(buildSite({ siteDir: worded, outDir: tmp('cookie'), quiet: true }), /site\.json\/forms\/visitor_cookie: must be boolean/);
 });
 
 test('switched off after it was on: an older cookie is not read, not passed on, and taken away with the next answer', async () => {
@@ -391,8 +442,8 @@ test('switched off after it was on: an older cookie is not read, not passed on, 
   const cleared = `${VISITOR_COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`;
   const gone = (res, what) => assert.deepEqual(res.headers.getSetCookie(), [cleared], what);
 
-  for (const setting of ['off', 'OFF']) {
-    const off = { ...env, VISITOR_COOKIE: setting };
+  // Off by the word, and off because the site never asked: an older cookie goes either way.
+  for (const off of [{ ...env, VISITOR_COOKIE: 'off' }, { ...env, VISITOR_COOKIE: 'OFF' }, { ...env, VISITOR_COOKIE: '' }, plainEnv]) {
     // A look: the browser is not known any more, and is told to drop what it holds.
     const look = await handleLead(new Request(`${ORIGIN}/api/lead`, { headers: { cookie: `other=1; ${cookie}` } }), off);
     assert.deepEqual(await look.json(), { ok: true, known: false });

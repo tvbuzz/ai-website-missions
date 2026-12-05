@@ -111,7 +111,7 @@ function siteModel({ brief, settings: s }, assets, pages) {
     articles: { path: articlesPath, url: u(articlesPath), title: s.articles.title, description: s.articles.description, perPage: s.articles.per_page ?? 20, feedItems: s.articles.feed_items ?? 50, updated: s.articles.updated },
     topics: s.topics.map((t) => ({ ...t, path: `${articlesPath}topics/${t.slug}/`, url: u(`${articlesPath}topics/${t.slug}/`), count: 0 })),
     leadOffers: s.lead_offers || [],
-    forms: { action: s.forms.action, thanks: s.forms.thanks, privacyNote: s.forms.privacy_note },
+    forms: { action: s.forms.action, thanks: s.forms.thanks, privacyNote: s.forms.privacy_note, visitorCookie: s.forms.visitor_cookie === true },
     tags: s.analytics?.tags || [],
     consentMode: s.analytics?.consent || 'ask_in_europe',
     socialImage: { ...image(s.social_image.src), alt: s.social_image.alt },
@@ -326,6 +326,7 @@ export async function buildSite({ siteDir, outDir, direction, draft = false, reg
   const rules = evaluateRules(brief, { theme, homeSections: homePage.sections, pages });
   for (const r of rules.filter((x) => x.result === 'fail')) problems.push(`The brief's rule "${r.text}" (${r.id}) does not hold: ${r.detail}`);
   warnings.push(...avoidedWords(brief, pages));
+  if (site.forms.visitorCookie) warnings.push('this site asks for the cookie that recognises a returning visitor (forms.visitor_cookie): its privacy page has to say so, and where the law wants consent for such a cookie the visitor has to be asked first, which nothing here does');
   if (homePage.emptySections.length) warnings.push(`Home sections with nothing to show were left out: ${homePage.emptySections.join(', ')}`);
   if (problems.length) throw new BuildError(problems);
 
@@ -371,7 +372,8 @@ export async function buildSite({ siteDir, outDir, direction, draft = false, reg
     main: 'worker/index.js',
     compatibility_date: '2026-11-01',
     assets: { directory: './public', binding: 'ASSETS', html_handling: 'force-trailing-slash', not_found_handling: '404-page', run_worker_first: leadPath ? [leadPath] : [] },
-    vars: { LEAD_PATH: leadPath || '', THANKS_PATH: site.forms.thanks },
+    // The cookie that recognises a returning visitor is off unless the site's settings ask for it.
+    vars: { LEAD_PATH: leadPath || '', THANKS_PATH: site.forms.thanks, ...(site.forms.visitorCookie ? { VISITOR_COOKIE: 'on' } : {}) },
   }, null, 2)}\n`, out);
 
   const manifest = {

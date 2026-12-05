@@ -117,7 +117,8 @@
       "properties": {
         "action": { "type": "string", "pattern": "^(/[A-Za-z0-9/_-]+|https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(:[0-9]{1,5})?/[A-Za-z0-9/_.~-]*)$", "description": "Where every lead form posts. A path on the site itself, or a full https address with a plain host name: the host is written into the security header." },
         "thanks": { "$ref": "#/$defs/path" },
-        "privacy_note": { "type": "string" }
+        "privacy_note": { "type": "string" },
+        "visitor_cookie": { "type": "boolean", "default": false, "description": "Whether the form's function sets the cookie that recognises a returning visitor, after a form was handed in and kept. Off unless the client asks for it: a cookie of this kind needs the visitor's consent in several countries, and the site's privacy page has to state it." }
       }
     },
     "analytics": {
