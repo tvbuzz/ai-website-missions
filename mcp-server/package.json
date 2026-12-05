@@ -1,0 +1,26 @@
+{
+  "name": "@ai-website/mcp-server",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Lets a client run their site by talking to an assistant: a versioned content store, an MCP server over HTTP, sign-in that holds each client to their own site, and a stand-in publisher.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test --test-concurrency=1 \"test/*.test.js\"",
+    "serve": "node bin/serve.js",
+    "seed": "node bin/seed.js",
+    "token": "node bin/token.js"
+  },
+  "dependencies": {
+    "ajv": "^8.20.0",
+    "image-size": "^2.3.0",
+    "marked": "^18.4.0",
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "^2.4.0",
+    "@modelcontextprotocol/sdk": "^1.32.2"
+  }
+}

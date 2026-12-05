@@ -1,0 +1,369 @@
+// The tools, end to end over HTTP: what a client asks for ends up on the built
+// pages, the draft never leaks into the live site, and publish keeps its rules.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { buildOnlyCheck } from '../src/build.js';
+import { toolList, TOOLS } from '../src/tools.js';
+import { world, tool, mcp, localGet, makePng, webHost, builtPage, liveFile, sha256 } from './helpers.js';
+
+const live = (w, site, rel = 'index.html') => liveFile(w, site, rel)?.toString('utf8') ?? null;
+const OLD_H1 = '<h1>Find out where your building <em>loses its energy</em></h1>';
+
+test('the list of tools: thirteen, each marked, none of them takes a site', () => {
+  const list = toolList();
+  assert.deepEqual(list.map((t) => t.name), ['get_site', 'get_page', 'get_post', 'list_images', 'find_text', 'get_history', 'edit_page', 'save_post', 'swap_image', 'update_settings', 'preview', 'publish', 'undo']);
+  for (const t of list) {
+    assert.match(t.name, /^[a-zA-Z0-9_-]{1,64}$/);
+    assert.ok(t.description.length > 60, `${t.name} says what it does`);
+    assert.equal(t.inputSchema.type, 'object');
+    assert.equal(t.inputSchema.additionalProperties, false);
+    for (const hint of ['readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint']) assert.equal(typeof t.annotations[hint], 'boolean', `${t.name}.${hint}`);
+    // The site comes from the sign-in. No tool has a field that could name one.
+    const fields = JSON.stringify(t.inputSchema).match(/"[a-z_]+":\{/g) || [];
+    for (const f of fields) assert.doesNotMatch(f, /"(site|site_id|tenant|account|account_id|store|domain|origin)":/);
+  }
+  const marks = Object.fromEntries(list.map((t) => [t.name, t.annotations]));
+  for (const read of ['get_site', 'get_page', 'get_post', 'list_images', 'find_text', 'get_history']) assert.deepEqual([marks[read].readOnlyHint, marks[read].destructiveHint, marks[read].openWorldHint], [true, false, false], read);
+  for (const draft of ['edit_page', 'save_post', 'update_settings', 'preview']) assert.deepEqual([marks[draft].readOnlyHint, marks[draft].destructiveHint, marks[draft].openWorldHint], [false, false, false], draft);
+  assert.deepEqual([marks.swap_image.readOnlyHint, marks.swap_image.destructiveHint, marks.swap_image.openWorldHint], [false, false, true], 'swap_image reaches out to an address');
+  for (const goesLive of ['publish', 'undo']) assert.deepEqual([marks[goesLive].readOnlyHint, marks[goesLive].destructiveHint, marks[goesLive].openWorldHint], [false, true, true], goesLive);
+  assert.ok(JSON.stringify(list).length < 40000, 'the whole list stays small enough to read at the start of every chat');
+  assert.equal(TOOLS.length, 13);
+});
+
+test('a change goes to the draft, a preview shows it, and only publish makes it public', async () => {
+  const w = await world();
+  try {
+    const headline = 'Know where your building wastes energy before you spend a penny';
+    const edit = await tool(w.server, w.north, 'edit_page', { path: '/', headline, note: 'The client asked for a clearer headline' });
+    assert.equal(edit.isError, false, edit.said);
+    assert.equal(edit.data.draft_version, 2);
+    assert.equal(edit.data.live_version, 1);
+    assert.match(edit.data.next, /preview/);
+    assert.ok(live(w, 'north').includes(OLD_H1), 'the live site still has the old headline');
+
+    const site = await tool(w.server, w.north, 'get_site');
+    assert.equal(site.data.draft_version, 2);
+    assert.equal(site.data.live_version, 1);
+    assert.equal(site.data.draft_differs_from_live, true);
+    assert.equal(site.data.not_yet_public.length, 1);
+    assert.ok(site.said.length < 150000);
+
+    const pre = await tool(w.server, w.north, 'preview');
+    assert.equal(pre.data.version, 2);
+    assert.equal(pre.data.check.passed, true);
+    assert.deepEqual(pre.data.compared_with_live.pages_changed, ['/']);
+    assert.match(pre.data.preview_address, /^http:\/\/p-[0-9a-f]{32}\.localhost:\d+\/$/);
+    const shown = await localGet(pre.data.preview_address);
+    assert.equal(shown.status, 200);
+    assert.ok(shown.text.includes(`<h1>${headline}</h1>`));
+    assert.equal(shown.headers['x-robots-tag'], 'noindex');
+    assert.ok(shown.headers['content-security-policy'], 'the build\'s security header is served');
+    assert.ok(live(w, 'north').includes(OLD_H1), 'a preview changes nothing a visitor sees');
+
+    const pub = await tool(w.server, w.north, 'publish', { version: 2 });
+    assert.equal(pub.isError, false, pub.said);
+    assert.equal(pub.data.live_version, 2);
+    assert.equal(pub.data.was_live_before, 1);
+    assert.ok(live(w, 'north').includes(`<h1>${headline}</h1>`));
+    assert.equal(live(w, 'north').includes('loses its energy</em></h1>'), false);
+    const liveCopy = await localGet(pub.data.live_copy_address);
+    assert.ok(liveCopy.text.includes(`<h1>${headline}</h1>`));
+
+    // The history says who did it, through which assistant, and why.
+    const hist = await tool(w.server, w.north, 'get_history');
+    const v2 = hist.data.versions.find((v) => v.version === 2);
+    assert.equal(v2.by, 'acct-north');
+    assert.equal(v2.assistant, 'Test assistant');
+    assert.equal(v2.note, 'The client asked for a clearer headline');
+    assert.equal(v2.tool, 'edit_page');
+    assert.equal(v2.live_now, true);
+    assert.equal(v2.previewed, 'check passed');
+    assert.equal(w.stores.north.version(2).by.assistant.says, 'tests 1.0.0');
+    assert.ok(w.stores.north.version(2).by.grant.startsWith('grant_'));
+
+    // The neighbour's site is as it was.
+    assert.equal(w.stores.south.head(), 1);
+    assert.ok(live(w, 'south').includes(OLD_H1));
+  } finally { await w.close(); }
+});
+
+test('the everyday edits land on the built pages', async () => {
+  const w = await world();
+  const S = w.server, T = w.north;
+  const ok = async (name, args) => { const r = await tool(S, T, name, args); assert.equal(r.isError, false, `${name}: ${r.said}`); return r.data; };
+  try {
+    const today = (await ok('get_site', {})).today;
+    // A fact corrected in a post, and nothing else touched.
+    const before = (await ok('get_post', { slug: 'what-an-energy-audit-covers' }));
+    assert.ok(before.body.includes('a frost setting at fifteen degrees'));
+    const fix = await ok('save_post', { slug: 'what-an-energy-audit-covers', replace_text: [{ find: 'a frost setting at fifteen degrees', replace: 'a frost setting at twelve degrees' }] });
+    assert.equal(fix.published, before.published);
+    assert.equal(fix.updated, today);
+    // One more question on a page.
+    await ok('edit_page', { path: '/energy-audit/', add_faq: [{ question: 'Do you work outside Yorkshire?', answer: 'Yes. We cover the whole of the North of England, and travel is included in the fee.' }] });
+    // A new phone number, everywhere at once.
+    await ok('update_settings', { contact: { telephone: '0113 496 0456' } });
+    // A link in the menu, in its place.
+    await ok('update_settings', { add_menu_link: { label: 'Free checklist', href: '/audit-checklist/', after: 'About' } });
+    // A new page with a form.
+    const page = await ok('edit_page', { path: '/spring-offer/', action: 'create', title: 'Spring offer: a free heating controls check', description: 'Book an energy audit in April and we check your heating controls free of charge, whatever the size of your building.', lead_offer: 'survey-call', body: 'Book an audit in **April** and we will check your heating controls at no charge.\n\n## What we check\n\n- Time clocks\n- Thermostats\n- Frost settings' });
+    assert.equal(page.form, 'survey-call');
+    // A page taken down, with the links to it.
+    const gone = await ok('edit_page', { path: '/certificates/', action: 'remove' });
+    assert.equal(gone.removed, true);
+    // A new post.
+    const post = await ok('save_post', { title: 'A heating time clock an hour out costs more than an audit', description: 'A time clock that is an hour out heats an empty building every working day. Here is what that costs over a winter, and how to check your own.', topics: ['Energy audits'], body: `Most heating runs on a time clock, and most time clocks are wrong.\n\n## What an hour costs\n\n${'An hour of heating an empty building costs real money every single day. '.repeat(6)}\n\n## How to check your own\n\n1. Find the clock.\n2. Compare it with your phone.\n\n## What to do about it\n\nReset it, and write the date on it.` });
+    assert.equal(post.date, today);
+
+    assert.ok(live(w, 'north', 'certificates/index.html'), 'nothing is public yet');
+    const pre = await ok('preview', {});
+    assert.equal(pre.check.passed, true);
+    assert.deepEqual(pre.compared_with_live.pages_removed, ['/certificates/']);
+    assert.ok(pre.compared_with_live.pages_added.includes('/spring-offer/') && pre.compared_with_live.pages_added.includes(post.address));
+    assert.equal(pre.changes_not_yet_public.length, 7);
+    await ok('publish', { version: pre.version });
+
+    const article = live(w, 'north', 'insights/what-an-energy-audit-covers/index.html');
+    assert.ok(article.includes('twelve degrees') && !article.includes('fifteen degrees'));
+    assert.ok(article.includes(`"dateModified":"${today}`) || article.includes(`"dateModified": "${today}`));
+    const audit = live(w, 'north', 'energy-audit/index.html');
+    assert.ok(audit.includes('Do you work outside Yorkshire?') && audit.includes('travel is included in the fee'));
+    const contact = live(w, 'north', 'contact/index.html');
+    assert.ok(contact.includes('<a href="tel:01134960456">0113 496 0456</a>'));
+    const home = live(w, 'north');
+    assert.ok(home.includes('"telephone":"0113 496 0456"') || home.includes('"telephone": "0113 496 0456"'));
+    let withMenu = 0;
+    for (const file of fs.readdirSync(path.join(w.dataDir, 'published', 'north', 'live', 'public'), { recursive: true })) {
+      if (!String(file).endsWith('.html')) continue;
+      const html = live(w, 'north', String(file));
+      assert.equal(html.includes('496 0123'), false, `${file} still has the old number`);
+      assert.equal(html.includes('href="/certificates/"'), false, `${file} still links to the removed page`);
+      // Pages that show the top menu (the checklist's own landing page and the thank-you page do not).
+      if (html.includes('<nav class="nav" aria-label="Main">')) { withMenu += 1; assert.match(html, /<a[^>]*href="\/about\/"[^>]*>About<\/a>[\s\S]{0,400}?<a[^>]*href="\/audit-checklist\/"[^>]*>Free checklist<\/a>/, `${file} has the new menu entry after About`); }
+    }
+    assert.ok(withMenu >= 15, `${withMenu} pages show the menu`);
+    assert.equal(live(w, 'north', 'certificates/index.html'), null);
+    assert.equal(live(w, 'north', 'sitemap.xml').includes('/certificates/'), false);
+    const spring = live(w, 'north', 'spring-offer/index.html');
+    assert.ok(spring.includes('<h1>Spring offer: a free heating controls check</h1>') && /<form[^>]*>/.test(spring));
+    assert.ok(live(w, 'north', 'sitemap.xml').includes('/spring-offer/'));
+    const posts = live(w, 'north', 'insights/index.html');
+    assert.ok(posts.indexOf(post.address) > 0 && posts.indexOf(post.address) < posts.indexOf('/insights/planning-a-retrofit-in-phases/'), 'the new post is first in the list');
+    for (const feed of ['feed.xml', 'feed.json', 'sitemap.xml', 'llms.txt']) assert.ok(live(w, 'north', feed).includes(post.address), `${feed} lists the new post`);
+
+    // The removed page is kept: version 1 still holds it, and so does the archive of the draft.
+    assert.ok(w.stores.north.has(1, 'content/pages/certificates.md'));
+    assert.ok(w.stores.north.has(w.stores.north.head(), 'archive/pages/certificates.md'));
+    assert.deepEqual((await ok('get_site', {})).removed.pages, ['/certificates/']);
+
+    // And back the way it was, live, in one step.
+    const back = await ok('undo', { to_version: 1, make_live: true, note: 'The client changed their mind' });
+    assert.equal(back.same_content_as_version, 1);
+    assert.equal(back.undone_in_the_draft.length, 7);
+    assert.ok(w.stores.north.same(back.draft_version, 1));
+    assert.ok(live(w, 'north', 'certificates/index.html'));
+    assert.ok(live(w, 'north', 'contact/index.html').includes('+44 113 496 0123'));
+    assert.equal(w.stores.north.head(), 9, 'nothing was deleted: the eight earlier versions are all there');
+  } finally { await w.close(); }
+});
+
+test('publish takes only a version that preview returned, and only if its check passed', async () => {
+  let verdict = 'pass';
+  const check = async (store, n) => {
+    const r = await buildOnlyCheck(store, n);
+    if (verdict === 'fail') return { ...r, passed: false, summary: 'The check found 1 problem.', problems: ['/about/ is 31 KB compressed; the target is 25 KB'] };
+    if (verdict === 'cannot-run') return { ...r, ran: false, passed: false, summary: 'The check could not run: the browser it needs is not installed on this server. Nothing can be published until it runs.' };
+    return r;
+  };
+  const w = await world({ check });
+  const S = w.server, T = w.north;
+  const liveNow = () => sha256(liveFile(w, 'north', 'about/index.html'));
+  try {
+    const first = liveNow();
+    await tool(S, T, 'edit_page', { path: '/about/', lead: 'We are three assessors and a small office in Leeds, and we sell nothing but our time.' });
+
+    // No preview at all.
+    let r = await tool(S, T, 'publish', { version: 2 });
+    assert.equal(r.isError, true);
+    assert.match(r.said, /has not been previewed/);
+    // A version that does not exist, and things that are not version numbers.
+    assert.match((await tool(S, T, 'publish', { version: 99 })).said, /There is no version 99/);
+    for (const bad of [{}, { version: '2' }, { version: 2.5 }, { version: 0 }, { version: -1 }, { version: 2, force: true }, { version: null }]) assert.equal((await tool(S, T, 'publish', bad)).isError, true, JSON.stringify(bad));
+    assert.equal(liveNow(), first);
+
+    // A preview whose check failed.
+    verdict = 'fail';
+    const failed = await tool(S, T, 'preview');
+    assert.equal(failed.data.check.passed, false);
+    assert.deepEqual(failed.data.check.problems, ['/about/ is 31 KB compressed; the target is 25 KB']);
+    assert.match(failed.data.next, /cannot be published/);
+    r = await tool(S, T, 'publish', { version: 2 });
+    assert.equal(r.isError, true);
+    assert.match(r.said, /did not pass its check/);
+    assert.equal(liveNow(), first);
+
+    // A check that could not run counts as not passed.
+    verdict = 'cannot-run';
+    const blind = await tool(S, T, 'preview');
+    assert.equal(blind.data.check.passed, false);
+    assert.match((await tool(S, T, 'publish', { version: 2 })).said, /did not pass its check/);
+    assert.equal(liveNow(), first);
+
+    // Once the check passes, the same version can go live.
+    verdict = 'pass';
+    assert.equal((await tool(S, T, 'preview')).data.check.passed, true);
+    // The preview stands for version 2 only. A newer change is not covered by it.
+    await tool(S, T, 'edit_page', { path: '/about/', eyebrow: 'Who we are' });
+    r = await tool(S, T, 'publish', { version: 3 });
+    assert.match(r.said, /has not been previewed/);
+    r = await tool(S, T, 'publish', { version: 2 });
+    assert.equal(r.isError, false, r.said);
+    assert.match(r.data.note, /draft is at version 3/);
+    assert.notEqual(liveNow(), first);
+    assert.equal(liveFile(w, 'north', 'about/index.html').toString().includes('Who we are'), false, 'version 3 is not public');
+    // Twice the same, and backwards, are both refused.
+    assert.match((await tool(S, T, 'publish', { version: 2 })).said, /live version already/);
+    assert.match((await tool(S, T, 'publish', { version: 1 })).said, /older than the live version/);
+
+    // Straight back is only for a version that was live before.
+    r = await tool(S, T, 'undo', { to_version: 2, make_live: true });
+    assert.equal(r.isError, false, r.said);
+    await tool(S, T, 'edit_page', { path: '/about/', eyebrow: 'The firm' });
+    r = await tool(S, T, 'undo', { to_version: 3, make_live: true });
+    assert.match(r.said, /was never live/);
+
+    // Every refusal is on record.
+    const refused = w.stores.north.events().filter((e) => e.kind === 'publish_refused').map((e) => e.why);
+    assert.ok(['not_previewed', 'no_such_version', 'check_not_passed', 'older_than_live'].every((why) => refused.includes(why)), refused.join(','));
+  } finally { await w.close(); }
+});
+
+test('a site can be published only so many times an hour', async () => {
+  const w = await world({ limits: { publishesPerHour: 2 } });
+  try {
+    // The first publish of the hour was the site going live at set-up.
+    await tool(w.server, w.north, 'edit_page', { path: '/about/', eyebrow: 'One' });
+    assert.equal((await tool(w.server, w.north, 'publish', { version: (await tool(w.server, w.north, 'preview')).data.version })).isError, false);
+    await tool(w.server, w.north, 'edit_page', { path: '/about/', eyebrow: 'Two' });
+    const r = await tool(w.server, w.north, 'publish', { version: (await tool(w.server, w.north, 'preview')).data.version });
+    assert.equal(r.isError, true);
+    assert.match(r.said, /2 times within the last hour/);
+    assert.match((await tool(w.server, w.north, 'undo', { to_version: 1, make_live: true })).said, /within the last hour/);
+  } finally { await w.close(); }
+});
+
+test('a change that would not build is not saved', async () => {
+  const w = await world();
+  try {
+    // The sample's brief forbids one word on the site; the generator stops the build for it.
+    const r = await tool(w.server, w.north, 'edit_page', { path: '/about/', lead: 'We offer energy solutions for every kind of commercial building in the North.' });
+    assert.equal(r.isError, true);
+    assert.match(r.said, /Nothing was saved, because the site would not build/);
+    assert.equal(w.stores.north.head(), 1);
+    // A link to a page that is not there is caught before the build.
+    const link = await tool(w.server, w.north, 'edit_page', { path: '/about/', body: 'Read about [our prices](/prices/) before you call.' });
+    assert.match(link.said, /the site has no page there/);
+    assert.equal(w.stores.north.head(), 1);
+    // Saying the same thing twice changes nothing.
+    await tool(w.server, w.north, 'edit_page', { path: '/about/', eyebrow: 'The firm' });
+    assert.match((await tool(w.server, w.north, 'edit_page', { path: '/about/', eyebrow: 'The firm' })).said, /already says exactly that/);
+    assert.equal(w.stores.north.head(), 2);
+  } finally { await w.close(); }
+});
+
+test('two changes at the same moment both land, one after the other', async () => {
+  const w = await world();
+  try {
+    const [a, b, c] = await Promise.all([
+      tool(w.server, w.north, 'edit_page', { path: '/about/', eyebrow: 'First' }),
+      tool(w.server, w.north, 'update_settings', { contact: { telephone: '0113 496 0456' } }),
+      tool(w.server, w.north, 'edit_page', { path: '/contact/', eyebrow: 'Third' }),
+    ]);
+    assert.deepEqual([a.data.draft_version, b.data.draft_version, c.data.draft_version].sort(), [2, 3, 4]);
+    const site = w.stores.north;
+    assert.ok(site.readText(4, 'content/pages/about.md').includes('eyebrow: First'));
+    assert.ok(site.readText(4, 'site.json').includes('0113 496 0456'));
+    assert.ok(site.readText(4, 'content/pages/contact.md').includes('eyebrow: Third'));
+  } finally { await w.close(); }
+});
+
+test('a photo comes by address or from the library, always with a description', async () => {
+  const van = makePng(1200, 800, [30, 90, 160]);
+  const host = await webHost({ '/van.png': { type: 'image/png', body: van }, '/logo.svg': { type: 'image/svg+xml', body: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>') }, '/page.html': { type: 'text/html', body: '<html><img src="van.png"></html>' } });
+  const w = await world({ fetchAllowOrigins: [host.origin] });
+  const S = w.server, T = w.north;
+  try {
+    const images = await tool(S, T, 'list_images');
+    const old = images.data.images.find((i) => i.image === 'img/site-survey.jpg');
+    assert.ok(old.used_on.some((u) => u.startsWith('/about/')));
+
+    // No description, no swap.
+    let r = await tool(S, T, 'swap_image', { current: 'img/site-survey.jpg', page: '/about/', from_url: `${host.origin}/van.png` });
+    assert.equal(r.isError, true);
+    assert.match(r.said, /needs "description"/);
+    // Not a photo.
+    for (const bad of ['/logo.svg', '/page.html']) assert.match((await tool(S, T, 'swap_image', { current: 'img/site-survey.jpg', from_url: `${host.origin}${bad}`, description: 'Our survey van outside a warehouse' })).said, /did not return a photo/);
+    // Not an address the server will fetch.
+    for (const bad of ['http://example.com/van.png', 'https://127.0.0.1/van.png', 'https://169.254.169.254/latest/meta-data/', 'file:///etc/passwd', 'https://localhost/x.png']) {
+      r = await tool(S, T, 'swap_image', { current: 'img/site-survey.jpg', from_url: bad, description: 'Our survey van outside a warehouse' });
+      assert.equal(r.isError, true, bad);
+    }
+    // The logo is the design's.
+    assert.match((await tool(S, T, 'swap_image', { current: 'logo.svg', from_url: `${host.origin}/van.png`, description: 'Our survey van outside a warehouse' })).said, /belong to the design/);
+    // A description is words, not markup.
+    assert.equal((await tool(S, T, 'swap_image', { current: 'img/site-survey.jpg', from_url: `${host.origin}/van.png`, description: 'A van"><script>alert(1)</script>' })).isError, true);
+    assert.equal(w.stores.north.head(), 1);
+
+    // The swap, on the one page the client named.
+    r = await tool(S, T, 'swap_image', { current: 'img/site-survey.jpg', page: '/about/', from_url: `${host.origin}/van.png`, description: 'Our survey van parked outside a client\'s warehouse' });
+    assert.equal(r.isError, false, r.said);
+    assert.deepEqual(r.data.swapped_on, ['/about/']);
+    assert.match(r.data.image, /^img\/our-survey-van-parked-outside-a-client[a-z0-9-]*-[0-9a-f]{8}\.png$/);
+    assert.deepEqual([r.data.width, r.data.height], [1200, 800]);
+    const pre = await tool(S, T, 'preview');
+    await tool(S, T, 'publish', { version: pre.data.version });
+    const about = liveFile(w, 'north', 'about/index.html').toString();
+    const img = /<img[^>]*alt="Our survey van parked outside a client&#39;s warehouse"[^>]*>|<img[^>]*alt="Our survey van parked outside a client's warehouse"[^>]*>/.exec(about)?.[0];
+    assert.ok(img, 'the About page shows the new picture with its description');
+    assert.match(img, /width="1200"/);
+    assert.match(img, /height="800"/);
+    const src = /src="([^"]+)"/.exec(img)[1];
+    assert.ok(liveFile(w, 'north', src.replace(/^\//, '')).equals(van), 'the bytes on the page are the new photo\'s');
+    assert.equal(about.includes('site-survey'), false, 'the old photo is off the About page');
+    assert.ok(w.stores.north.readText(2, 'content/home.md').includes('src: img/site-survey.jpg'), 'the home page was not touched');
+    // Where it came from is on record.
+    const listed = (await tool(S, T, 'list_images')).data.images.find((i) => i.image === r.data.image);
+    assert.equal(listed.came_from, `${host.origin}/van.png`);
+    assert.deepEqual(listed.used_on, ['/about/ (in the text)']);
+
+    // The same picture again, from the library, for the home page's opening section.
+    r = await tool(S, T, 'swap_image', { current: 'img/site-survey.jpg', page: '/', from_library: r.data.image, description: 'Our survey van parked outside a warehouse' });
+    assert.equal(r.isError, false, r.said);
+    assert.ok(w.stores.north.readText(3, 'content/home.md').includes('our-survey-van'));
+  } finally { await w.close(); await host.close(); }
+});
+
+test('arguments a tool does not take are refused, with words that help', async () => {
+  const w = await world();
+  try {
+    let r = await tool(w.server, w.north, 'get_site', { site: 'south' });
+    assert.equal(r.isError, true);
+    assert.match(r.said, /has "site", which get_site does not take/);
+    r = await tool(w.server, w.north, 'edit_page', { path: '/about/', html: '<b>x</b>' });
+    assert.match(r.said, /has "html", which edit_page does not take/);
+    r = await tool(w.server, w.north, 'edit_page', { path: '/about/', action: 'delete' });
+    assert.match(r.said, /must be one of: change, create, remove, restore/);
+    r = await tool(w.server, w.north, 'save_post', { slug: 'no-such-post', title: 'A new title for it' });
+    assert.match(r.said, /leave "slug" out/);
+    r = await tool(w.server, w.north, 'get_page', { path: '/nowhere/' });
+    assert.equal(r.isError, true);
+    r = await tool(w.server, w.north, 'undo', { to_version: 1 });
+    assert.match(r.said, /must be an earlier version/);
+    const raw = await mcp(w.server, w.north, 'tools/call', { name: 'get_site', arguments: [] });
+    assert.equal(raw.json.result.isError, true);
+    assert.equal(w.stores.north.head(), 1);
+  } finally { await w.close(); }
+});
