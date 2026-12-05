@@ -35,7 +35,10 @@ function wayTo(address, fromFile, has, origin) {
   if (origin && (given === origin || given.startsWith(`${origin}/`))) given = given.slice(origin.length) || '/';
   if (!given.startsWith('/') || given.startsWith('//')) return null;
   const [, p, , anchor = ''] = /^([^?#]*)(\?[^#]*)?(#.*)?$/.exec(given);
-  let file = decodeURI(p.endsWith('/') ? `${p}index.html` : p).slice(1);
+  // An address that is not well formed, like one with a lone percent sign, names no file of
+  // the site: it is left as it is, as the build left it.
+  let file;
+  try { file = decodeURI(p.endsWith('/') ? `${p}index.html` : p).slice(1); } catch { return null; }
   if (!has(file)) { if (has(`${file}/index.html`)) file = `${file}/index.html`; else return null; }
   // A file knows nothing of a query: what follows the question mark is left out.
   return `${encodeURI(path.posix.relative(path.posix.dirname(fromFile), file) || path.posix.basename(file))}${anchor}`;
@@ -85,6 +88,29 @@ ${d.idea ? html`<p>${d.idea}</p>` : ''}
 </html>`}\n`;
 }
 
+// Fill a new folder beside `out`, then put it in the place of `out`. Until the last step the
+// folder asked for is not touched; if filling fails, the new folder goes, and with it any
+// folder above it that this run made.
+function swapIn(out, fill) {
+  const parent = path.dirname(out);
+  const made = fs.mkdirSync(parent, { recursive: true });
+  const name = path.basename(out);
+  let next, old = null;
+  try {
+    next = fs.mkdtempSync(path.join(parent, `.${name}.new-`));
+    fill(next);
+    // The earlier folder steps aside into a folder of its own, and comes back if the new one cannot take its place.
+    if (fs.existsSync(out)) { old = fs.mkdtempSync(path.join(parent, `.${name}.old-`)); fs.renameSync(out, path.join(old, name)); }
+    try { fs.renameSync(next, out); } catch (e) { if (old) fs.renameSync(path.join(old, name), out); throw e; }
+  } catch (e) {
+    if (next) fs.rmSync(next, { recursive: true, force: true });
+    if (old && !fs.existsSync(path.join(old, name))) fs.rmSync(old, { recursive: true, force: true });
+    if (made) fs.rmSync(made, { recursive: true, force: true });
+    throw e;
+  }
+  if (old) fs.rmSync(old, { recursive: true, force: true });
+}
+
 // Build every direction of a site as a draft, into one folder that opens from a disk.
 //   siteDir     the site's folder
 //   outDir      the folder to hand over: new, empty, or one an earlier run wrote
@@ -92,7 +118,7 @@ ${d.idea ? html`<p>${d.idea}</p>` : ''}
 export async function handOver({ siteDir, outDir, directions: wanted, quiet = false } = {}) {
   const input = loadSite(siteDir, { allowDraft: true });
   const all = input.brief.directions || [];
-  const ids = wanted?.length ? wanted : all.map((d) => d.id);
+  const ids = [...new Set(wanted?.length ? wanted : all.map((d) => d.id))];
   for (const id of ids) if (!all.some((d) => d.id === id)) throw new BuildError(`The brief has no direction "${id}" (it has: ${all.map((d) => d.id).join(', ') || 'none'})`);
   if (!ids.length) throw new BuildError('The brief names no direction to hand over');
   const out = claimOutput(outDir, input.dir);
@@ -114,23 +140,26 @@ export async function handOver({ siteDir, outDir, directions: wanted, quiet = fa
     const gate = exitGate({ pages: cover, files: {}, facts: first.waiting, draft: true });
     if (gate.stops.length) throw new BuildError([...sayFinds(gate.stops).map((line) => `the cover page: ${line}`), WAYS_OUT]);
 
-    fs.rmSync(out, { recursive: true, force: true });
-    const write = (rel, data) => { const f = path.join(out, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, data); };
-    write(MARKER, 'Written by a build of the ai-website core, which empties this folder each time it builds.\n');
-    write('index.html', cover[0].html);
+    // Whole or nothing: the folder is written new beside the one asked for, and takes its
+    // place only once every file is in it. A run that fails leaves an earlier folder as it was.
     const result = [];
-    for (const b of built) {
-      const id = b.theme.direction.id;
-      const files = fs.readdirSync(b.pub, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => path.relative(b.pub, path.join(e.parentPath, e.name)).split(path.sep).join('/'));
-      const kept = files.filter((f) => !FOR_A_HOST.has(f) && !SCRIPT_FILE.test(f));
-      const has = (f) => kept.includes(f);
-      const origin = new URL(b.pages[0].url).origin;
-      for (const f of kept) {
-        const data = fs.readFileSync(path.join(b.pub, f));
-        write(path.join(id, f), /\.html?$/.test(f) ? pageForDisk(data.toString('utf8'), f, has, origin) : data);
+    swapIn(out, (next) => {
+      const write = (rel, data) => { const f = path.join(next, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, data); };
+      write(MARKER, 'Written by a build of the ai-website core, which empties this folder each time it builds.\n');
+      write('index.html', cover[0].html);
+      for (const b of built) {
+        const id = b.theme.direction.id;
+        const files = fs.readdirSync(b.pub, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => path.relative(b.pub, path.join(e.parentPath, e.name)).split(path.sep).join('/'));
+        const kept = files.filter((f) => !FOR_A_HOST.has(f) && !SCRIPT_FILE.test(f));
+        const has = (f) => kept.includes(f);
+        const origin = new URL(b.pages[0].url).origin;
+        for (const f of kept) {
+          const data = fs.readFileSync(path.join(b.pub, f));
+          write(path.join(id, f), /\.html?$/.test(f) ? pageForDisk(data.toString('utf8'), f, has, origin) : data);
+        }
+        result.push({ id, name: b.theme.direction.name, home: path.join(out, id, 'index.html'), pages: b.pages.length, first_screen: b.manifest.theme.structure.first_screen, warnings: b.warnings });
       }
-      result.push({ id, name: b.theme.direction.name, home: path.join(out, id, 'index.html'), pages: b.pages.length, first_screen: b.manifest.theme.structure.first_screen, warnings: b.warnings });
-    }
+    });
     if (!quiet) {
       console.log(`Handed over ${result.length} direction${result.length > 1 ? 's' : ''} of ${first.site.name} as drafts -> ${path.relative(process.cwd(), out) || out}`);
       console.log(`  open ${path.join(path.relative(process.cwd(), out) || out, 'index.html')} from the disk: it needs no server`);
