@@ -38,13 +38,15 @@ export async function startServer({ dir, port = 0, withLeadStore = true } = {}) 
   const compressed = new Map();
   const leads = [];
   const storeToken = crypto.randomUUID(); // stands in for the secret a real host would hold; made fresh each run
-  // The one plain setting that changes what a visitor's browser is given: the cookie that
+  // A plain setting that changes what a visitor's browser is given: the cookie that
   // recognises a returning visitor, which is off unless the site asked for it. It is read
   // from the sketch of the deploy settings that the build wrote, as a host would be given it,
   // so that a site served here behaves as its own settings say.
   let asked = {};
   try { asked = JSON.parse(fs.readFileSync(path.join(path.resolve(dir), 'wrangler.example.jsonc'), 'utf8').replace(/^\s*\/\/.*$/gm, '')).vars || {}; } catch { /* no sketch, or not one we wrote: nothing is asked for */ }
-  const plainSettings = asked.VISITOR_COOKIE === 'on' ? { VISITOR_COOKIE: 'on' } : {};
+  // The same for reading campaign tags from the address of the page a plain form was sent
+  // from: off unless the site's settings say that it serves only places with no consent rule.
+  const plainSettings = { ...(asked.VISITOR_COOKIE === 'on' ? { VISITOR_COOKIE: 'on' } : {}), ...(asked.CAMPAIGN_FROM_ADDRESS === 'on' ? { CAMPAIGN_FROM_ADDRESS: 'on' } : {}) };
 
   const assets = {
     async fetch(request) {

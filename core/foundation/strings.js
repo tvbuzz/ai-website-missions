@@ -41,6 +41,7 @@ export const S = {
   notFoundText: 'That address does not lead anywhere. These do:',
   consentText: 'We would like to count visits so we can see which pages help. Nothing is loaded unless you accept.',
   consentTextOn: 'We count visits so we can see which pages help. Counting is on now. Decline, and it stops from the next page you open.',
+  consentCampaign: 'Accepting also lets this site keep the campaign tags of a link that brings you here, in the browser tab while it stays open, to go with a form you send. If you decline, none is kept, and any kept so far is removed.',
   accept: 'Accept',
   decline: 'Decline',
   primaryNav: 'Main',

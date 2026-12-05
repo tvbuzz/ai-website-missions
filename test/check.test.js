@@ -182,6 +182,12 @@ test('the check command exits 1 when a rule that says "on every page" is met on 
   assert.match(run.stdout, /## Result: 1 miss\b/, 'the rule is the only miss');
   // The sample sets a tracking tag, so this run also plays the visitor outside Europe who reopens the panel.
   assert.match(run.stdout, /Consent gate: reopened where the tag already runs, the panel says that counting is on\s+\| pass/);
+  // The sample says nothing of whom it serves and has a consent gate: campaign tags wait for the visitor's yes.
+  assert.match(run.stdout, /Campaign tags: the build's record names the way that the site's settings ask for \("after_yes"\)\s+\| pass/);
+  assert.match(run.stdout, /Campaign tags: before a visitor accepts, none is kept in the browser, read from it or sent with a form\s+\| pass\s+\| landed on \/case-studies\/business-park-heating\/, sent from \/contact\/; tags \{\}; kept in the browser \{\}; cookies with a tag 0; a script reached for: nothing/);
+  assert.match(run.stdout, /Campaign tags: after a yes in the consent gate, the tags of the page the visitor landed on go with the form sent later\s+\| pass\s+\| landed on \/case-studies\/business-park-heating\/, sent from \/contact\/; tags \{"utm_source":"check","utm_campaign":"landing"\}; kept before the yes \{\}, after it \["lead-campaign"\]/);
+  assert.match(run.stdout, /Campaign tags: after a no, what was kept is taken away and a form carries none\s+\| pass\s+\| tags \{\}; kept while the yes stood \["lead-campaign"\], after the no \{\}/);
+  assert.match(run.stdout, /Campaign tags: with scripts off none is read from the address of the page the form was sent from\s+\| pass/);
 });
 
 test('the check command exits 1 when no page of the site carries the lead form', { skip }, () => {
@@ -205,7 +211,11 @@ test('the check command exits 0 on the second site, asks no outside host, and sa
   assert.match(run.stdout, /Head tags: icons, licence, social preview and the rest\s+\| all 27, every page\s+\| 27 of 27\s+\| 27 of 27/);
   assert.match(run.stdout, /Every article has a social image of its own[^|]*\| pass/);
   assert.match(run.stdout, /The RSS feed lists the newest article first\s+\| pass/);
-  assert.match(run.stdout, /Lead form: the campaign tags of a page with no form reach the form sent later from another page\s+\| pass\s+\| landed on \/about\/, sent from \/contact\//);
+  // This site says nothing of whom it serves and has no consent gate: it must keep and send no campaign tag.
+  assert.match(run.stdout, /Campaign tags: the build's record names the way that the site's settings ask for \("none"\)\s+\| pass/);
+  assert.match(run.stdout, /Campaign tags: before a visitor accepts, none is kept in the browser, read from it or sent with a form\s+\| pass\s+\| landed on \/about\/, sent from \/contact\/; tags \{\}; kept in the browser \{\}; cookies with a tag 0; a script reached for: nothing/);
+  assert.match(run.stdout, /Campaign tags: with scripts off none is read from the address of the page the form was sent from\s+\| pass\s+\| tags \{\}/);
+  assert.doesNotMatch(run.stdout, /the lead arrives with page, offers and campaign tags|after a yes in the consent gate/);
   assert.doesNotMatch(run.stdout, /Reference home page|could not be reached/);
 });
 

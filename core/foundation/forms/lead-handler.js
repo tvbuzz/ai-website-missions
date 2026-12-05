@@ -29,6 +29,12 @@
 //                     consent banner as it comes. While it is off, a cookie that a browser
 //                     still holds from before is never read, and is taken away with the
 //                     next answer that browser gets from here
+//   CAMPAIGN_FROM_ADDRESS  "on" to read campaign tags from the address of the page a form
+//                     was sent from, when the form itself carries none (a plain post, with
+//                     scripts off). Off unless a site's settings say that it serves only
+//                     places with no consent rule: the function cannot know whether a
+//                     visitor accepted in the site's consent gate, so on a site as it comes
+//                     it takes only the tags that the page's own script sent
 //
 // The form's address answers three methods:
 //   POST    takes a form (JSON from the page's script, or a plain form post)
@@ -277,7 +283,9 @@ export async function handleLead(request, env = {}, deps = {}) {
 
   // A plain form carries no campaign tags of its own. If the page it was sent from still has
   // them in its address, they are read from there: the browser names that page to its own site.
-  if (!Object.keys(checked.lead.campaign).length) {
+  // Only on a site that asked for it. Only the word "on" switches it on, as for the cookie.
+  const fromAddress = String(env.CAMPAIGN_FROM_ADDRESS || '').trim().toLowerCase() === 'on';
+  if (fromAddress && !Object.keys(checked.lead.campaign).length) {
     try {
       const from = new URL(request.headers.get('referer') || '');
       if (from.origin === siteOrigin) for (const k of CAMPAIGN) { const v = text(from.searchParams.get(k), 100); if (v) checked.lead.campaign[k] = v; }

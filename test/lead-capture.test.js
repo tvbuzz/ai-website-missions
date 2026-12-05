@@ -18,7 +18,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { root, sample, minimal, built, browserTests } from './helpers.js';
+import { root, sample, minimal, built, copyOf, browserTests } from './helpers.js';
 import { TRAP_FIELD, VISITOR_COOKIE } from '../core/foundation/forms/names.js';
 import { d1Standin } from '../lead-store/test/d1-standin.js';
 
@@ -47,7 +47,10 @@ const until = async (check, what, ms = 8000) => {
 
 test('lead capture, end to end in Cloudflare\'s local runtime', { skip, timeout: 240000 }, async (t) => {
   need();
-  const a = await built(sample);
+  // The first site's settings say that it serves only places with no consent rule, so it keeps
+  // campaign tags unasked, and its lead carries them from the form to the notice. The second
+  // says nothing, like any site as it comes, and keeps none.
+  const a = await built(copyOf(sample, (edit) => edit('site.json', (site) => { site.serves = { only_places_without_consent_rule: true }; })));
   const b = await built(minimal);
   const mails = [];
   let mailDown = false;
@@ -61,11 +64,15 @@ test('lead capture, end to end in Cloudflare\'s local runtime', { skip, timeout:
     assetConfig: { html_handling: 'force-trailing-slash', not_found_handling: '404-page' },
   });
   const script = (b_) => fs.readFileSync(path.join(b_.out, 'worker', 'lead-handler.js'), 'utf8');
+  // The plain settings that a build wrote down for its site's script, as a host would be given them.
+  const sketchVars = (b_) => JSON.parse(fs.readFileSync(path.join(b_.out, 'wrangler.example.jsonc'), 'utf8').replace(/^\s*\/\/.*$/gm, '')).vars;
+  assert.equal(sketchVars(a).CAMPAIGN_FROM_ADDRESS, 'on', 'the first site\'s build asks its script to read tags from the posting page\'s address');
+  assert.ok(!('CAMPAIGN_FROM_ADDRESS' in sketchVars(b)), 'the second site\'s does not');
   const options = (tokens) => ({
     workers: [
       // First, so that an address with no route of its own reaches it through Cloudflare's own file router.
       // This site asked for the cookie that recognises a returning visitor; the second did not, like any site as it comes.
-      { name: 'site-larkfield', modules: true, compatibilityDate: DATE, script: script(a), assets: files(a.pub, true), serviceBindings: { LEAD_STORE: 'lead-store' }, bindings: { LEAD_STORE_TOKEN: tokens.a, LEAD_PATH: '/api/lead', THANKS_PATH: '/thanks/', VISITOR_COOKIE: 'on' } },
+      { name: 'site-larkfield', modules: true, compatibilityDate: DATE, script: script(a), assets: files(a.pub, true), serviceBindings: { LEAD_STORE: 'lead-store' }, bindings: { LEAD_STORE_TOKEN: tokens.a, LEAD_PATH: '/api/lead', THANKS_PATH: '/thanks/', VISITOR_COOKIE: 'on', CAMPAIGN_FROM_ADDRESS: sketchVars(a).CAMPAIGN_FROM_ADDRESS } },
       // The local runtime serves one site's files per instance, so the second site runs as its script alone.
       { name: 'site-tidewater', routes: ['tidewater.example/*'], modules: true, compatibilityDate: DATE, script: script(b), serviceBindings: { LEAD_STORE: 'lead-store' }, bindings: { LEAD_STORE_TOKEN: tokens.b } },
       {
@@ -204,8 +211,11 @@ test('lead capture, end to end in Cloudflare\'s local runtime', { skip, timeout:
     assert.equal((await rows('SELECT count(*) AS n FROM leads WHERE site_id = ?1', 'larkfield'))[0].n, 2, 'and nothing was deleted');
 
     // A lead that comes in through the second site's own script lands under that site alone.
-    const res = await postJson(B, { name: 'Ilse van Dam', email: 'ilse@visitor.example', message: 'Do you take on sole traders?', page: '/contact/', [TRAP_FIELD]: '', elapsed_ms: 4000 }, from('203.0.113.12'));
+    // The page it was sent from carries campaign tags in its address. This site says nothing of
+    // whom it serves, so its script leaves that address unread and the lead carries none.
+    const res = await postJson(B, { name: 'Ilse van Dam', email: 'ilse@visitor.example', message: 'Do you take on sole traders?', page: '/contact/', [TRAP_FIELD]: '', elapsed_ms: 4000 }, { ...from('203.0.113.12'), referer: `${B}/contact/?utm_source=spring-letter&utm_campaign=retrofit` });
     assert.equal(res.status, 200, await res.clone().text());
+    assert.equal((await rows('SELECT campaign FROM leads WHERE site_id = ?1', 'tidewater'))[0].campaign, '{}', 'a site as it comes takes no campaign tag from the posting page\'s address');
     assert.equal(res.headers.get('set-cookie'), null, 'this site never asked for the cookie, so its form sets none');
     assert.equal((await rows('SELECT visitor FROM leads WHERE site_id = ?1', 'tidewater'))[0].visitor, '', 'and its lead carries no visitor number');
     assert.deepEqual((await store(manage.b, 'GET', '/v1/leads')).data.leads.map((l) => l.name), ['Ilse van Dam']);

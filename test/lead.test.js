@@ -703,18 +703,38 @@ test('a browser that asks not to be tracked is not recognised, and a cookie from
   assert.equal(third.headers.get('set-cookie'), null);
 });
 
-test('a plain form takes its campaign tags from the page it was sent from, if that page is the site\'s own', async () => {
+test('a plain form takes its campaign tags from the page it was sent from, if that page is the site\'s own, and only on a site that asked for it', async () => {
   const s = store();
   const plain = { name: 'Ada Reader', email: 'ada@example.org', page: '/contact/' };
-  await handleLead(form(plain, { referer: `${ORIGIN}/contact/?utm_source=newsletter&utm_campaign=spring&other=x&utm_medium=${'m'.repeat(300)}` }), env, { fetch: s.fetch });
-  assert.deepEqual(s.calls[0].body.campaign, { utm_source: 'newsletter', utm_medium: 'm'.repeat(100), utm_campaign: 'spring' });
-  // Another site's address, or none, gives none; and tags the form itself carries win.
-  await handleLead(form(plain, { referer: 'https://elsewhere.example/?utm_source=theirs' }), env, { fetch: s.fetch });
-  await handleLead(form(plain, { referer: 'not an address' }), env, { fetch: s.fetch });
-  await handleLead(form(plain), env, { fetch: s.fetch });
-  for (const c of s.calls.slice(1)) assert.deepEqual(c.body.campaign, {});
-  await handleLead(json({ ...good, campaign: { utm_source: 'own' } }, { referer: `${ORIGIN}/?utm_source=page&utm_campaign=page` }), env, { fetch: s.fetch });
+  const tagged = `${ORIGIN}/contact/?utm_source=newsletter&utm_campaign=spring&other=x&utm_medium=${'m'.repeat(300)}`;
+  // A site as it comes: the function cannot know whether the visitor accepted anything, so it
+  // leaves the address unread, for a plain form and for the page's script alike.
+  await handleLead(form(plain, { referer: tagged }), env, { fetch: s.fetch });
+  await handleLead(json(good, { referer: tagged }), env, { fetch: s.fetch });
+  await handleLead(json({ ...good, campaign: {} }, { referer: tagged }), env, { fetch: s.fetch });
+  // Only the word "on" switches it on.
+  for (const word of ['', 'off', 'yes', 'true', '1', 'after_yes']) await handleLead(form(plain, { referer: tagged }), { ...env, CAMPAIGN_FROM_ADDRESS: word }, { fetch: s.fetch });
+  for (const c of s.calls) assert.deepEqual(c.body.campaign, {});
+  assert.equal(s.calls.length, 9);
+  // What the page's own script sends is taken on every site: it sends none before a yes.
+  await handleLead(json({ ...good, campaign: { utm_source: 'own' } }, { referer: tagged }), env, { fetch: s.fetch });
   assert.deepEqual(s.calls.at(-1).body.campaign, { utm_source: 'own' });
+
+  // A site whose settings say that it serves only places with no consent rule.
+  const asked = { ...env, CAMPAIGN_FROM_ADDRESS: 'on' };
+  const t = store();
+  await handleLead(form(plain, { referer: tagged }), asked, { fetch: t.fetch });
+  assert.deepEqual(t.calls[0].body.campaign, { utm_source: 'newsletter', utm_medium: 'm'.repeat(100), utm_campaign: 'spring' });
+  await handleLead(form(plain, { referer: tagged }), { ...env, CAMPAIGN_FROM_ADDRESS: ' On ' }, { fetch: t.fetch });
+  assert.deepEqual(t.calls[1].body.campaign, t.calls[0].body.campaign);
+  // Another site's address, or none, gives none; and tags the form itself carries win.
+  await handleLead(form(plain, { referer: 'https://elsewhere.example/?utm_source=theirs' }), asked, { fetch: t.fetch });
+  await handleLead(form(plain, { referer: 'not an address' }), asked, { fetch: t.fetch });
+  await handleLead(form(plain), asked, { fetch: t.fetch });
+  assert.equal(t.calls.length, 5, 'each of the three was kept');
+  for (const c of t.calls.slice(2)) assert.deepEqual(c.body.campaign, {});
+  await handleLead(json({ ...good, campaign: { utm_source: 'own' } }, { referer: `${ORIGIN}/?utm_source=page&utm_campaign=page` }), asked, { fetch: t.fetch });
+  assert.deepEqual(t.calls.at(-1).body.campaign, { utm_source: 'own' });
 });
 
 test('when the whole site has reached its limit the visitor is not told that they sent too often', async () => {

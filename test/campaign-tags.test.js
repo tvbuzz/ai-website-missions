@@ -1,29 +1,40 @@
-// The campaign tags of the link that brought a visitor reach the lead store with the form
-// they send, also when they landed on a page with no form: a case study, the about page.
-// The first tests read the built files. The rest open the built sample site in the installed
-// Chromium and send its contact form; each makes the browser lack one thing, so that each of
-// the three ways the tags are carried is tried alone. Where Playwright is missing they fail;
-// to leave them out on purpose, set SKIP_BROWSER_TESTS=1 (see helpers.js).
+// A site whose settings say that it serves only places with no consent rule
+// (serves.only_places_without_consent_rule in site.json) keeps a visitor's campaign tags
+// unasked. There the tags of the link that brought a visitor reach the lead store with the
+// form they send, also when they landed on a page with no form: a case study, the about page.
+// (A site as it comes keeps none before the visitor accepts: campaign-tags-consent.test.js.)
+// The first tests read the built files. The rest open the sample site, built with that
+// setting, in the installed Chromium and send its contact form; each makes the browser lack
+// one thing, so that each of the three ways the tags are carried is tried alone. Where
+// Playwright is missing they fail; to leave them out on purpose, set SKIP_BROWSER_TESTS=1
+// (see helpers.js).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { startServer } from '../check/server.js';
-import { root, sample, minimal, tmp, built, read, browserTests, generatorCopy } from './helpers.js';
+import { pageScript, formScript } from '../core/foundation/forms/campaign.js';
+import { root, sample, minimal, tmp, built, read, copyOf, browserTests, generatorCopy } from './helpers.js';
 
 const FORMS = /<script src="(\/assets\/forms\.[0-9a-f]+\.js)" defer><\/script>/;
 const CAMPAIGN = /<script src="(\/assets\/campaign\.[0-9a-f]+\.js)" defer><\/script>/;
 const source = (name) => fs.readFileSync(path.join(root, 'core', 'foundation', 'forms', name), 'utf8');
+// The two test sites, each with the one line in its settings that says whom it serves.
+const saysSo = (edit) => edit('site.json', (site) => { site.serves = { only_places_without_consent_rule: true }; });
+const sampleUnasked = copyOf(sample, saysSo);
+const minimalUnasked = copyOf(minimal, saysSo);
 
-test('a page with no form loads the small campaign script and a page with a form loads the form\'s, never both', async () => {
-  for (const site of [sample, minimal]) {
+test('a site set as unasked: a page with no form loads the small campaign script and a page with a form loads the form\'s, never both', async () => {
+  for (const site of [sampleUnasked, minimalUnasked]) {
     const b = await built(site);
+    assert.equal(b.manifest.campaign_tags, 'unasked');
     const with_ = b.manifest.pages.filter((p) => p.forms);
     const without = b.manifest.pages.filter((p) => !p.forms);
     assert.ok(with_.length && without.length, 'the site has pages of both kinds');
     for (const kind of ['case_study', 'case_studies', 'page', 'about', 'legal']) {
-      if (site === sample) assert.ok(without.some((p) => p.kind === kind), `the sample has a ${kind} page with no form`);
+      if (site === sampleUnasked) assert.ok(without.some((p) => p.kind === kind), `the sample has a ${kind} page with no form`);
     }
     for (const p of without) {
       const page = read(b, p.file);
@@ -39,7 +50,7 @@ test('a page with no form loads the small campaign script and a page with a form
 });
 
 test('the campaign script costs a page next to nothing: one deferred file of the site\'s own, under 600 bytes, kept for a year', async () => {
-  const b = await built(minimal); // this site sets no tracking tag, so a page with no form has no other script
+  const b = await built(minimalUnasked); // this site sets no tracking tag, so a page with no form has no other script
   const page = read(b, 'privacy/index.html');
   const scripts = page.match(/<script(?! type="application\/(ld\+)?json")[^>]*>/g) || [];
   assert.equal(scripts.length, 1, 'a page with no form loads one script');
@@ -47,13 +58,20 @@ test('the campaign script costs a page next to nothing: one deferred file of the
   assert.ok(url, 'and it is the campaign script, deferred');
   const served = fs.readFileSync(path.join(b.pub, url));
   assert.ok(served.length < 600, `the campaign script is ${served.length} bytes`);
-  assert.equal(served.toString(), source('campaign.js'), 'it is the core\'s file, as it stands');
+  assert.equal(served.toString(), pageScript('unasked'), 'it is the core\'s script for such a site, as it stands');
   assert.match(read(b, '_headers'), /\/assets\/\*\n\s+Cache-Control: public, max-age=31536000, immutable/, 'a browser asks for it once');
 });
 
+test('the two scripts of a site set as unasked are the scripts that every site had before the setting, to the byte', () => {
+  // The fingerprints of core 0.6.0's campaign.js and client.js, as served then.
+  const fingerprint = (text) => createHash('sha256').update(text).digest('hex');
+  assert.equal(fingerprint(pageScript('unasked')), '706fc8966ff05174610a4b7a5d1cf8c86cb26b872130312c23ef1108d23c4310');
+  assert.equal(fingerprint(formScript(source('client.js'), 'unasked')), '5559f88496276e850026dd5d7275729d034b65f8677a3782c8c0a08e6939009a');
+});
+
 test('the two scripts keep the tags under one key and by the same five names, as the form function reads them', () => {
-  const small = source('campaign.js');
-  const forms = source('client.js');
+  const small = pageScript('unasked');
+  const forms = formScript(source('client.js'), 'unasked');
   const handler = source('lead-handler.js');
   const names = (text) => /\[('utm_[a-z]+'(?:, 'utm_[a-z]+')*)\]/.exec(text)?.[1];
   assert.ok(names(handler), 'the form function lists the names');
@@ -75,9 +93,9 @@ const NO_HISTORY_LIST = () => { Object.defineProperty(window, 'navigation', { ge
 const NO_STORAGE = () => { Object.defineProperty(window, 'sessionStorage', { get: () => { throw new DOMException('The operation is insecure.', 'SecurityError'); }, configurable: true }); };
 
 const browser = browserTests();
-test('in a browser: a lead sent from the contact page carries the campaign tags of the page the visitor landed on', { skip: browser.skip }, async (t) => {
+test('in a browser, a site set as unasked: a lead sent from the contact page carries the campaign tags of the page the visitor landed on', { skip: browser.skip }, async (t) => {
   browser.need();
-  const b = await built(sample);
+  const b = await built(sampleUnasked);
   const study = b.manifest.pages.find((p) => p.kind === 'case_study');
   const about = b.manifest.pages.find((p) => p.kind === 'about');
   const contact = b.manifest.pages.find((p) => p.kind === 'contact');
@@ -210,6 +228,18 @@ test('in a browser: a lead sent from the contact page carries the campaign tags 
     assert.deepEqual(lead.campaign, tags);
   });
 
+  await t.test('the consent gate is not asked about them: a visitor who declines there still has the tags kept and sent, as the build\'s note says', async () => {
+    const lead = await visit({
+      lands: study.path + tagged, then: [about.path, contact.path], lacks: [NO_HISTORY_LIST],
+      before: async (page) => {
+        await page.locator('.consent [data-consent="no"]').click();
+        assert.equal(await page.evaluate(() => localStorage.getItem('consent')), 'no', 'the visitor declined');
+      },
+      also: async (page) => assert.deepEqual(await kept(page), { 'lead-campaign': JSON.stringify(tags) }),
+    });
+    assert.deepEqual(lead.campaign, tags);
+  });
+
   await t.test('the contact page opened in a tab of its own from the page the visitor landed on: the tags arrive', async () => {
     // A new tab starts with empty storage and a list of its own; the page that opened it names
     // the tags. Opened from a later page of the visit, it has nothing to go by: a known limit.
@@ -226,11 +256,24 @@ test('in a browser: a lead sent from the contact page carries the campaign tags 
   });
 });
 
-test('the check command names a site whose pages with no form lost the campaign script, and exits 1', { skip: browser.skip }, () => {
+test('the check command exits 0 on a site set as unasked, and holds that its tags arrive, with scripts off too', { skip: browser.skip }, () => {
+  browser.need();
+  const run = spawnSync(process.execPath, [path.join(root, 'bin', 'check.js'), sampleUnasked, '--out', tmp('unasked-ok')], { encoding: 'utf8', timeout: 240000 });
+  assert.match(run.stdout, /Campaign tags: the build's record names the way that the site's settings ask for \("unasked"\)\s+\| pass/);
+  assert.match(run.stdout, /Lead form: a visitor sends it and sees the thank-you; the lead arrives with page, offers and campaign tags\s+\| pass/);
+  assert.match(run.stdout, /Lead form: the campaign tags of a page with no form reach the form sent later from another page\s+\| pass\s+\| landed on [^;]+, sent from \/contact\/; tags \{"utm_source":"check","utm_campaign":"landing"\}/);
+  // The stand-in server gives the form function the setting as the build wrote it.
+  assert.match(run.stdout, /Campaign tags: with scripts off they are read from the address of the page the form was sent from\s+\| pass\s+\| tags \{"utm_source":"check","utm_campaign":"plain"\}/);
+  assert.doesNotMatch(run.stdout, /before a visitor accepts|after a yes in the consent gate|after a no,/);
+  assert.match(run.stdout, /## Result: pass/);
+  assert.equal(run.status, 0, run.stdout.slice(-800) + run.stderr.slice(-600));
+});
+
+test('the check command names a site set as unasked whose pages with no form lost the campaign script, and exits 1', { skip: browser.skip }, () => {
   browser.need();
   const line = 'page.forms ? formsScript : campaignScript';
   const broken = generatorCopy((edit) => edit('core/build.js', (text) => text.replace(line, 'page.forms ? formsScript : null')));
-  const run = spawnSync(process.execPath, [path.join(broken, 'bin', 'check.js'), minimal, '--out', tmp('no-campaign')], { encoding: 'utf8', timeout: 180000 });
+  const run = spawnSync(process.execPath, [path.join(broken, 'bin', 'check.js'), minimalUnasked, '--out', tmp('no-campaign')], { encoding: 'utf8', timeout: 180000 });
   assert.match(run.stdout, /Lead form: the campaign tags of a page with no form reach the form sent later from another page\s+\| MISS\s+\| landed on \/about\/, sent from \/contact\/; tags \{\}/);
   assert.equal(run.status, 1, run.stdout.slice(-600) + run.stderr.slice(-600));
 });

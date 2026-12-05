@@ -24,6 +24,13 @@ export function panelText({ loaded, words }) {
   return loaded && words.textOn ? words.textOn : words.text;
 }
 
+// Other scripts of a site ask the gate what the visitor chose: consentChoice() answers 'yes',
+// 'no', or null while they have not chosen. Only the visitor's own click counts: a tag that
+// loads unasked outside Europe is no yes. They ask each time anew, since the choice can change
+// on another page, and are told to ask again by the event consent:change: at a click on this
+// page, at a choice made in another tab of the same browser, and when the Back button brings
+// this page back as it was, without running its scripts again. A browser that keeps nothing
+// holds a choice for the page it was made on, and no longer than until that page is left.
 export function gateScript() {
   return `// Consent gate. Built from core/foundation/consent/gate.js.
 (() => {
@@ -34,6 +41,12 @@ export function gateScript() {
   const KEY = 'consent';
   const read = () => { try { return localStorage.getItem(KEY); } catch { return null; } };
   const write = (v) => { try { localStorage.setItem(KEY, v); } catch { /* the choice lasts for this page only */ } };
+  let here = null;
+  window.consentChoice = () => { const kept = read(); return kept === 'yes' || kept === 'no' ? kept : here; };
+  const told = () => document.dispatchEvent(new Event('consent:change'));
+  const choose = (v) => { here = v; write(v); told(); };
+  addEventListener('storage', (e) => { if (e.key === KEY) told(); });
+  addEventListener('pageshow', (e) => { if (e.persisted) { here = null; told(); } });
   let loaded = false;
   const load = () => {
     loaded = true;
@@ -61,8 +74,8 @@ export function gateScript() {
     yes.type = 'button'; yes.className = 'btn'; yes.textContent = config.words.accept; yes.dataset.consent = 'yes';
     const no = document.createElement('button');
     no.type = 'button'; no.className = 'btn btn--ghost'; no.textContent = config.words.decline; no.dataset.consent = 'no';
-    yes.addEventListener('click', () => { write('yes'); close(); load(); });
-    no.addEventListener('click', () => { write('no'); close(); });
+    yes.addEventListener('click', () => { choose('yes'); close(); load(); });
+    no.addEventListener('click', () => { choose('no'); close(); });
     panel.append(p, yes, no);
     document.body.append(panel);
   };
