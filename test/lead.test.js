@@ -98,6 +98,54 @@ test('only the site itself may post', async () => {
   assert.equal(s.calls.length, 0);
 });
 
+// One address for each kind of letter that shows as nothing, by its number in Unicode: blanks,
+// the braille blank and the fillers, zero-width and turning marks, the soft hyphen, selectors
+// and tags, control characters, half a pair, and a letter of private use.
+const SHOWS_AS_NOTHING = [0x20, 0x09, 0x0a, 0xa0, 0x2003, 0x3000, 0x2800, 0x3164, 0x115f, 0x1160, 0xffa0, 0x200b, 0x200c, 0x200d, 0x2060, 0xfeff, 0xad, 0x34f, 0x180e,
+  0x200e, 0x200f, 0x61c, 0x202a, 0x202e, 0x2066, 0x2069, 0xfe0f, 0xe0061, 0xe0100, 0x1d173, 0x00, 0x1b, 0x7f, 0x85, 0x2028, 0xd83d, 0xe000];
+const withUnseen = SHOWS_AS_NOTHING.map((code) => [`U+${code.toString(16).toUpperCase().padStart(4, '0')}`, `mira${String.fromCodePoint(code)}okafor@visitor.example`]);
+// Ordinary addresses, also in other scripts, with a mark above a letter and with a face.
+const ORDINARY = ['mira.okafor@visitor.example', "o'brien@visitor.example", 'first+tag@visitor.example', 'josé@visitor.example', 'jose\u0301@visitor.example',
+  'мира@visitor.example', '美良@visitor.example', 'مريم@visitor.example', 'मीरा@visitor.example', 'ミラ@visitor.example', 'μίρα@visitor.example', 'mira\u{1f600}@visitor.example'];
+
+test('an address with a blank, a letter that shows as nothing or an unseen mark is refused; nothing is delivered', async () => {
+  const s = store();
+  for (const [code, address] of withUnseen) {
+    assert.equal(validateLead({ name: 'Ada', email: address }).fields.email, 'That email address does not look right.', code);
+    // As JSON from the form's script, and as a plain form post. (Half a pair cannot come by
+    // a plain post: a browser sends the sign for "no such letter" in its place, which shows.)
+    const posts = code === 'U+D83D' ? [json({ ...good, email: address })] : [json({ ...good, email: address }), form({ ...good, email: address })];
+    for (const request of posts) {
+      const res = await handleLead(request, env, { fetch: s.fetch });
+      assert.equal(res.status, 422, code);
+    }
+  }
+  // The answer is the usual one for a field that does not look right, and names the field.
+  const res = await handleLead(json({ ...good, email: 'ada\u2800reader@visitor.example' }), env, { fetch: s.fetch });
+  assert.deepEqual((await res.json()).fields, { email: 'That email address does not look right.' });
+  // The smallest cases of the report.
+  const blank = '\u2800';
+  for (const address of [`a${blank.repeat(30)}asked${blank}for${blank}a${blank}refit@x.example`, 'a\u200bb@x.example', 'a\u200fb@x.example']) {
+    assert.ok(validateLead({ name: 'Ada', email: address }).fields.email, JSON.stringify(address));
+  }
+  // It is refused, not mended: a control character is taken out of a name, never out of an address.
+  assert.ok(validateLead({ name: 'Ada', email: 'a\u0000da@visitor.example' }).fields.email);
+  assert.ok(validateLead({ name: 'Ada', email: 'a\u202eda@visitor.example' }).fields.email);
+  assert.equal(s.calls.length, 0, 'the store was never called');
+
+  // Ordinary addresses pass as before, also with letters of other scripts, and go on as typed.
+  for (const address of ORDINARY) {
+    const checked = validateLead({ name: 'Ada', email: address });
+    assert.equal(checked.fields.email, undefined, address);
+    assert.equal(checked.lead.email, address);
+    const ok = await handleLead(json({ ...good, email: address }), env, { fetch: s.fetch });
+    assert.equal(ok.status, 200, address);
+  }
+  assert.deepEqual(s.calls.map((c) => c.body.email), ORDINARY);
+  // Blanks around an address are no part of it; in small letters, as before.
+  assert.equal(validateLead({ name: 'Ada', email: ' Ada@Visitor.example\r\n' }).lead.email, 'ada@visitor.example');
+});
+
 test('validation: each bad field is named; nothing is delivered', async () => {
   const s = store();
   const res = await handleLead(json({ ...good, name: '', email: 'not-an-address' }), env, { fetch: s.fetch });

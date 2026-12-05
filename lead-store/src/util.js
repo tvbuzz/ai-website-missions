@@ -44,7 +44,12 @@ export const oneLine = (v, max) => clean(v, max * 2).replace(/\s*\n\s*/g, ' ').s
 
 // The same rule as the form function's (core/foundation/forms/lead-handler.js), kept the
 // same by a test. An address is in small letters by the time it is checked.
-export const EMAIL = /^[^\s@<>",;:\\()[\]]+@[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
+// Its first part may hold letters of any script, but nothing that shows as nothing: no blank
+// of any kind, no control or unseen mark (zero-width, turning, soft hyphen, the fillers and
+// selectors that take no room), no braille blank, and no character that has no meaning yet
+// or only a private one. Such an address is refused, not mended: with the letters taken out
+// it would no longer be the address that was typed.
+export const EMAIL = /^[^\s@<>",;:\\()[\]\p{C}\p{Default_Ignorable_Code_Point}\u2800]+@[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/u;
 export const isEmail = (v) => typeof v === 'string' && v.length <= 254 && EMAIL.test(v);
 
 // A reason that may be written down: one line, with no address of a person and no link

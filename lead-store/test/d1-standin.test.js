@@ -1,6 +1,6 @@
 // The stand-in database must behave like D1 where the store leans on it; these tests pin
-// that down. Whether D1 itself behaves so is tried in runtime.test.js, on Cloudflare's own
-// local runtime.
+// that down. Whether D1 itself behaves so is tried in test/lead-capture.test.js at the
+// repository's root, on Cloudflare's own local runtime.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { d1Standin } from './d1-standin.js';

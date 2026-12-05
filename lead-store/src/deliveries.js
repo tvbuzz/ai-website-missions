@@ -19,6 +19,73 @@ export const MAX_ATTEMPTS = BACKOFF.length + 1;
 const STALE_CLAIM = 1800;
 // With no mailer or no sender's address yet, look again this often. It costs no attempt.
 const NOT_READY_WAIT = 900;
+// One timed run builds notices from at most this many letters of visitors' text. The time to
+// build a notice grows with the letters of what the visitor typed, and a run has little
+// processor time (10 ms on Cloudflare's free plan), which a Worker cannot measure for
+// itself: its clock stands still while it computes. So the run counts letters, before it
+// takes anything on: each notice's row says how long its lead's text is (the count is
+// written with the row, see site-leads.js), and the run claims only what fits. A notice that
+// does not fit is not touched at all: it keeps its place in the line, its tries and its next
+// time, and a later run takes it.
+//
+// How the number was chosen: from whole runs measured on one machine, in Node, each in a
+// process that had sent nothing before, counting the run's own script and not the database's
+// time; each figure is the middle of nine or twenty-one such runs, and single runs lay up to
+// half as much again above it (the read-me has the figures, and what they leave open).
+// Forty ordinary enquiries of 350 to 550 letters took 5 to 6 ms. With no bound, forty of
+// the longest hostile leads a form can bring took 16 to 30. With the bound at 24,000, the
+// worst lines of waiting notices we could make took 6 to 7 ms: up to a millisecond over the
+// ordinary run. A lower bound made the worst run no quicker that we could measure (6 to
+// 6.6 ms at 8,000), since forty notices of any kind cost about that much; a higher one cost
+// about 0.07 ms for each further 1,000 letters (7.5 to 8.5 ms at 40,000, 10 to 11 at 80,000).
+// So 24,000 is about the most of a stranger's text that can be let in before it shows in a
+// run's time. It is three notices of the longest leads (5,000 letters of message and some
+// 1,900 around it), or forty notices of up to 600 letters each.
+export const RUN_LETTERS = 24000;
+// The bound of this store: a plain setting of the same name may give another whole number,
+// for a plan with more processor time. Anything else leaves the number above, and the run
+// says so in its log. A small number is taken as it is: a run then sends few notices.
+export function runLetters(env) {
+  const set = env?.RUN_LETTERS;
+  const n = typeof set === 'number' ? set : (typeof set === 'string' && /^[0-9]{1,12}$/.test(set.trim()) ? Number(set.trim()) : 0);
+  return Number.isSafeInteger(n) && n >= 1 ? n : RUN_LETTERS;
+}
+const settingRefused = (env) => {
+  const set = env?.RUN_LETTERS;
+  return set !== undefined && set !== null && set !== '' && runLetters(env) !== Number(typeof set === 'string' ? set.trim() : set);
+};
+// How far down the line a timed run looks. The line is kept as two, by the size that stands
+// on each row: the rows with no text to build and the notices of ordinary length (up to 600
+// letters) in one, the longer notices in the other, each in the order of its next time. A
+// run reads the head of each, up to two hundred rows, and takes at most forty things. So
+// however many long notices wait, the ordinary ones behind them are in what the run reads:
+// neither kind can hide the other, for one site or for all. (Whether a run then has room
+// for them is the bound's matter: with the store's own bound it has, see the walk below.)
+// What "long" is stands in the table (migrations/0001_init.sql), which works it out from
+// the count, and in the index the two lists are read by. The run goes by the row's own
+// mark and holds no number for it, so the mark does not follow a bound that is set.
+// Two hundred of each is a choice and was not measured: five runs' worth of rows. Among the
+// long ones it lets a run find a shorter one that fits behind longer ones that do not. A
+// row past the two hundred of its own kind is not read by this run, whatever it is. The
+// rows name a lead and hold nothing of it, and the database reads no lead to list them.
+const LOOK = 200;
+// The order of the line: by next time, and where two rows have the same, by their own key.
+// The index holds each of the two lists in this order, so the database sorts nothing.
+const LINE = ['next_try_at', 'site_id', 'lead_id', 'kind', 'target'];
+const ahead = (a, b) => {
+  for (const key of LINE) if (a[key] !== b[key]) return a[key] < b[key];
+  return false;
+};
+// The two lists as one line again, each row in its place.
+function inLine(plain, long) {
+  const line = [];
+  let i = 0;
+  let j = 0;
+  while (i < plain.length && j < long.length) line.push(ahead(long[j], plain[i]) ? long[j++] : plain[i++]);
+  while (i < plain.length) line.push(plain[i++]);
+  while (j < long.length) line.push(long[j++]);
+  return line;
+}
 
 export function siteFromRow(row) {
   return {
@@ -35,11 +102,14 @@ export function siteFromRow(row) {
 
 const ONE = 'site_id = ?1 AND lead_id = ?2 AND kind = ?3 AND target = ?4';
 
-// A write that must not be lost is tried twice. Says whether it went through.
+// A write that must not be lost is tried twice. Answers what the database said to it, or
+// nothing when it did not go through.
 async function settle(statement, log, what) {
-  try { await statement.run(); return true; } catch { /* once more */ }
-  try { await statement.run(); return true; } catch (e) { log(`${what}: ${safeReason(e)}`); return false; }
+  try { return await statement.run(); } catch { /* once more */ }
+  try { return await statement.run(); } catch (e) { log(`${what}: ${safeReason(e)}`); return null; }
 }
+// The database took the write and changed no row by it: the row was no longer this run's own.
+const refused = (answer) => Boolean(answer) && answer.meta?.changes === 0;
 
 // Two writes that belong together, as one thing to settle: both are kept or neither.
 const together = (db, statements) => ({ run: () => db.batch(statements) });
@@ -65,6 +135,8 @@ export async function deliver(env, { mailer, crm, clock, log, only = null, limit
   const db = env.DB;
   const at = now(clock);
   const { from, why } = mailNotReady(env, mailer);
+  // "dropped": claimed, and then there was nothing left to send it for. Its lead or its site
+  // was deleted meanwhile, or its lead was marked as seen while it was being sent.
   const done = { sent: 0, waiting: 0, failed: 0, dropped: 0, moved: 0 };
 
   if (!only) {
@@ -76,19 +148,74 @@ export async function deliver(env, { mailer, crm, clock, log, only = null, limit
     ]);
   }
   const size = Math.min(100, Math.max(1, Math.trunc(Number(limit)) || 25));
-  const due = only
-    ? await db.prepare("SELECT site_id, lead_id, kind, target, attempts FROM deliveries WHERE site_id = ?1 AND lead_id = ?2 AND status = 'waiting' AND next_try_at <= ?3 ORDER BY kind, target LIMIT ?4").bind(only.site, only.lead, at, size).all()
-    : await db.prepare("SELECT site_id, lead_id, kind, target, attempts FROM deliveries WHERE status = 'waiting' AND next_try_at <= ?1 ORDER BY next_try_at LIMIT ?2").bind(at, size).all();
-  if (!due.results.length) return done;
+  // The timer's rows come with the letters of their lead's text, as it stands on each row:
+  // see RUN_LETTERS. It asks for the two lists of the line in one batch, which is one
+  // question to the database, as the one list was. The pass right after a lead is kept is not
+  // bound and asks as it always did: it sends one lead's mail, at most five notices of one
+  // text, which cost a run less here than forty ordinary enquiries cost the timer; and a
+  // notice it left behind would wait for the timer with no provider being down, behind
+  // whatever waits there.
+  let due;
+  if (only) {
+    due = (await db.prepare("SELECT site_id, lead_id, kind, target, attempts FROM deliveries WHERE site_id = ?1 AND lead_id = ?2 AND status = 'waiting' AND next_try_at <= ?3 ORDER BY kind, target LIMIT ?4").bind(only.site, only.lead, at, size).all()).results;
+  } else {
+    const head = (long) => db.prepare(`SELECT d.site_id, d.lead_id, d.kind, d.target, d.attempts, d.letters, d.long, d.next_try_at FROM deliveries AS d WHERE d.status = 'waiting' AND d.long = ?2 AND d.next_try_at <= ?1 ORDER BY ${LINE.map((key) => `d.${key}`).join(', ')} LIMIT ?3`).bind(at, long, Math.max(size, LOOK));
+    const [plain, long] = await db.batch([head(0), head(1)]);
+    due = inLine(plain.results, long.results);
+  }
+  if (!due.length) return done;
+
+  // What this pass takes on: at most `size` things, and notices only while the text they are
+  // built from stays within the bound. It goes down the line twice.
+  //   First, in the order of the line: every row with no text of a visitor's to build, the
+  //   first notice it comes to, however long (so every run makes headway, and a notice at
+  //   the head of the line never waits for good), and every notice of ordinary length that
+  //   still fits. Ordinary is what the table does not mark as long: up to 600 letters, an
+  //   even share of the store's own bound for each place in the run. So a line of long texts
+  //   cannot use up the room of the enquiries behind it: with the store's own bound, the
+  //   one long notice at the head leaves room for some twenty-seven of the full 600 letters.
+  //   (A bound set below the size of that one notice leaves none, and a run then sends the
+  //   head of the line alone.)
+  //   Then, with the room that is left, the longer ones in the order of the line.
+  // A notice that is not taken is not written to: its row stays as it is, to the last column,
+  // so it loses no try and no place, and it reads to everything else in the store (a lead
+  // marked as seen, a site's new address, a deleted lead) like a notice no run has looked at.
+  // Mail that cannot go yet is put off below and built by nobody, so it counts no letters.
+  const isMail = (d) => d.kind === 'notice' || d.kind === 'download';
+  const bound = only ? Infinity : runLetters(env);
+  if (!only && settingRefused(env)) log(`the setting RUN_LETTERS is no whole number from 1: a run builds notices from at most ${bound} letters, the store's own number`);
+  const textOf = (d) => (isMail(d) && why ? 0 : Number(d.letters) || 0);
+  const picked = new Set();
+  const passed = [];
+  let letters = 0;
+  for (const d of due) {
+    if (picked.size === size) break;
+    const text = textOf(d);
+    if (text && letters && (d.long || letters + text > bound)) { passed.push(d); continue; }
+    letters += text;
+    picked.add(d);
+  }
+  let held = 0;
+  for (const d of passed) {
+    const text = textOf(d);
+    if (picked.size === size || letters + text > bound) { held += 1; continue; }
+    letters += text;
+    picked.add(d);
+  }
+  const taken = due.filter((d) => picked.has(d));
+  if (held) {
+    done.waiting += held;
+    // Counts only: nothing of a site or a person.
+    log(`${held} ${held === 1 ? 'notice waits' : 'notices wait'} for a later run, with no try used: one run builds notices from at most ${bound} letters of visitors' text`);
+  }
 
   // One batch: mail that cannot go yet is put off, and everything else is claimed. Two passes
   // that run together both see a row; only one of them changes it, and that one sends.
-  const isMail = (d) => d.kind === 'notice' || d.kind === 'download';
-  const firstStep = await db.batch(due.results.map((d) => (isMail(d) && why
+  const firstStep = await db.batch(taken.map((d) => (isMail(d) && why
     ? db.prepare(`UPDATE deliveries SET next_try_at = ?5, last_error = ?6 WHERE ${ONE} AND status = 'waiting'`).bind(d.site_id, d.lead_id, d.kind, d.target, at + NOT_READY_WAIT, why)
     : db.prepare(`UPDATE deliveries SET status = 'sending', claimed_at = ?5, attempts = attempts + 1 WHERE ${ONE} AND status = 'waiting' AND next_try_at <= ?5`).bind(d.site_id, d.lead_id, d.kind, d.target, at))));
   const claimed = [];
-  due.results.forEach((d, i) => {
+  taken.forEach((d, i) => {
     if (isMail(d) && why) done.waiting += 1;
     else if (firstStep[i].meta.changes === 1) claimed.push(d);
   });
@@ -124,7 +251,11 @@ export async function deliver(env, { mailer, crm, clock, log, only = null, limit
       // once, when the pass begins (a read for each mail would not fit the fifty questions a
       // run may ask), so a change that lands while a pass is at work does not reach the mails
       // that pass has already claimed: at most the forty of one run.
-      if (await settle(together(db, new SiteLeads(db, d.site_id).noticeMoved(d.lead_id, d.target, site.notify_to, at)), log, `notice not moved to the site's addresses of now: ${tag}`)) done.moved += 1;
+      // Only a row that is still this run's own is moved: one that was set aside meanwhile,
+      // because its lead was marked as seen, stays aside, and nothing is put in line for it.
+      const moved = await settle(together(db, new SiteLeads(db, d.site_id).noticeMoved(d.lead_id, d.target, site.notify_to, at)), log, `notice not moved to the site's addresses of now: ${tag}`);
+      if (moved && refused(moved[1])) done.dropped += 1;
+      else if (moved) done.moved += 1;
       continue;
     }
 
@@ -164,14 +295,18 @@ export async function deliver(env, { mailer, crm, clock, log, only = null, limit
     }
     // An unknown fault is taken as temporary: better one mail late than one never sent.
     // Either way only a row that is still this run's own is changed: one that was set aside
-    // meanwhile, because its lead was marked as seen, stays aside and is not tried again.
+    // meanwhile, because its lead was marked as seen, stays aside and is not tried again. The
+    // counts and the log say what was written down, so such a row is neither "waiting" nor
+    // "failed": it is counted with what was dropped.
     const again = fault.temporary !== false && attempt < MAX_ATTEMPTS;
     const reason = safeReason(fault);
     if (again) {
-      await settle(db.prepare(`UPDATE deliveries SET status = 'waiting', next_try_at = ?5, last_error = ?6, claimed_at = NULL WHERE ${ONE} AND status = 'sending'`).bind(...one, at + BACKOFF[attempt - 1], reason), log, `delivery not put back in line: ${tag}`);
-      done.waiting += 1;
+      const back = await settle(db.prepare(`UPDATE deliveries SET status = 'waiting', next_try_at = ?5, last_error = ?6, claimed_at = NULL WHERE ${ONE} AND status = 'sending'`).bind(...one, at + BACKOFF[attempt - 1], reason), log, `delivery not put back in line: ${tag}`);
+      if (refused(back)) done.dropped += 1;
+      else done.waiting += 1;
     } else {
-      await settle(db.prepare(`UPDATE deliveries SET status = 'failed', done_at = ?5, last_error = ?6, claimed_at = NULL WHERE ${ONE} AND status = 'sending'`).bind(...one, at, reason), log, `delivery not marked as failed: ${tag}`);
+      const given = await settle(db.prepare(`UPDATE deliveries SET status = 'failed', done_at = ?5, last_error = ?6, claimed_at = NULL WHERE ${ONE} AND status = 'sending'`).bind(...one, at, reason), log, `delivery not marked as failed: ${tag}`);
+      if (refused(given)) { done.dropped += 1; continue; }
       done.failed += 1;
       // The line names the site, the lead's id and the reason; nothing of the person.
       log(`delivery failed for good: ${tag}: ${reason}`);

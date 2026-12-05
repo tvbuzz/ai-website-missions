@@ -8,6 +8,7 @@ import { createLeadStore } from '../src/app.js';
 import { memoryMailer, checkMessage } from '../src/mail.js';
 import { NOTICE_GRACE, SiteLeads, untold } from '../src/site-leads.js';
 import { noticeMessage } from '../src/notify.js';
+import { checkLead } from '../src/validate.js';
 import fs from 'node:fs';
 
 const src = (file) => fs.readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8');
@@ -553,20 +554,35 @@ test('a visitor\'s text stands on marked lines: blanks of every kind drawn toget
 });
 
 test('the longest notice a form can bring about still fits into one mail', () => {
+  // Every field at the longest the store takes, each checked by the store's own rule below:
+  // ten offers of the site's with titles of 150 letters, a name and five campaign tags of
+  // fifty two-letter words (each folds into the most lines), an address of 254 letters (one
+  // word: the store takes no blank in an address), and a page of 300 letters.
   const offers = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`offer-${i}`, { title: `${i}`.repeat(150) }]));
-  const base = {
-    id: '0'.repeat(36), name: 'n '.repeat(50), email: `${'e'.repeat(60)}@${'d'.repeat(60)}.example`, offers: Object.keys(offers), offers_unlisted: [],
-    page: `/${'p'.repeat(199)}`, campaign: Object.fromEntries(['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content'].map((k) => [k, 'c '.repeat(50)])),
-    returning_visitor: true, received_at: '2026-03-02T09:00:00.000Z', expires_at: '2027-03-02T09:00:00.000Z',
-  };
   const site = { id: 'harbour-lane', name: 'N'.repeat(100), origin: `https://${'h'.repeat(60)}.example`, offers };
+  const tags = Object.fromEntries(['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content'].map((k) => [k, `${'c '.repeat(49)}cc`]));
+  const email = `${'e.'.repeat(31)}ee@${'d'.repeat(63)}.${'d'.repeat(63)}.${'d'.repeat(53)}.example`;
+  const fields = { id: '0b61bd43-bfc5-4a5c-a22d-3ce6f75d1004', name: `${'n '.repeat(49)}nn`, email, page: `/${'p'.repeat(299)}`, campaign: tags, site: 'www.harbourlane.example' };
+  const dates = { returning_visitor: true, received_at: '2026-03-02T09:00:00.000Z', expires_at: '2027-03-02T09:00:00.000Z' };
+  // The offers a lead names: ten of the site's, shown by their long titles; or ten that are
+  // not the site's, shown as the sender's own keys of 60 letters, marked and folded.
+  const named = [Object.keys(offers), Array.from({ length: 10 }, (_, i) => `${i}`.repeat(60))];
   // Five thousand characters as the form allows them: nothing but line breaks, each of which
-  // costs a mark; and nothing but two-letter words, which fold into the most lines.
-  for (const message of [`a${'\n'.repeat(4998)}b`, 'm '.repeat(2500), `${'w'.repeat(71)} `.repeat(69)]) {
-    const mail = noticeMessage({ site, lead: { ...base, message }, to: OLD, from: 'notices@mail.agency.example' });
+  // costs a mark, alone or with a letter or a blank between; and nothing but two-letter
+  // words, which fold into the most lines.
+  const messages = [`a${'\n'.repeat(4998)}b`, `${'a\n'.repeat(2499)}ab`, `a${'\u2800\n'.repeat(2499)}b`, `${'m '.repeat(2499)}mm`, `${'w'.repeat(71)} `.repeat(69)];
+  let longest = 0;
+  for (const offered of named) for (const message of messages) {
+    const checked = checkLead({ ...fields, offers: offered, message });
+    assert.ok(checked.ok, JSON.stringify(checked.errors));
+    assert.deepEqual([checked.lead.name.length, checked.lead.email.length, checked.lead.page.length, Object.values(checked.lead.campaign).join('').length], [100, 254, 300, 500], 'nothing was cut: each is as long as the store takes it');
+    const mail = noticeMessage({ site, lead: { ...checked.lead, ...dates, offers_unlisted: [] }, to: OLD, from: 'notices@mail.agency.example' });
     assert.doesNotThrow(() => checkMessage(mail));
     assert.ok(mail.text.length < 20000, `${mail.text.length} characters`);
+    longest = Math.max(longest, mail.text.length);
   }
+  // And the fields were long enough to matter: the longest notice is most of what a mail may hold.
+  assert.ok(longest > 17000, `${longest} characters`);
 });
 
 test('the notice itself takes only the site\'s own offers as offers, whatever the lead holds', () => {
@@ -678,7 +694,8 @@ test('a lead marked as seen while its notice is being sent is not mailed later, 
     };
     assert.equal((await s.call(a.write, 'POST', '/v1/leads', one)).status, 201);
     s.mailer.send = send;
-    assert.deepEqual(answer, { ok: true, marked: 1, notices_withdrawn: 1 });
+    // The answer does not call that mail withdrawn: it may still go.
+    assert.deepEqual(answer, { ok: true, marked: 1, notices_withdrawn: 0 });
     // If the mail went, its row says so. If it did not, the row stays aside, with the reason.
     assert.deepEqual(notices(s), [[OLD, goes ? 'sent' : 'skipped']]);
     if (!goes) assert.match(deliveries(s)[0].last_error, /marked as seen/);
@@ -756,7 +773,7 @@ test('a notice stopped on its way to an old address counts as moved only when th
   // The database stumbles twice as the move is written: nothing moved, the run says so and
   // logs it, and nothing went to the old address. A later run finds the row cut off and moves it.
   const t = await waiting();
-  t.db.failNext(/SELECT \?1, l\.id, 'notice', a\.value, 'waiting', \?4 FROM leads AS l/, 2);
+  t.db.failNext(/SELECT \?1, l\.id, 'notice', a\.value, 'waiting', \?4, .* FROM leads AS l, json_each\(\?3\)/, 2);
   assert.equal((await t.admin('POST', '/maintain')).data.delivered.moved, 0);
   assert.ok(t.logs.some((l) => /notice not moved to the site's addresses of now/.test(l)));
   assert.deepEqual([notices(t), mailsTo(t)], [[[OLD, 'sending']], []]);
