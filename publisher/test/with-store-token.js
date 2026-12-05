@@ -174,6 +174,7 @@ export async function setUpStep(t, { settings: overrides = {} } = {}) {
       log: (line) => made.logs.push(line),
       sleep: noWait,
       ...(other.newRun ? { newRun: other.newRun } : {}),
+      ...(other.clock ? { clock: other.clock } : {}),
     });
   // One run of the step. What it returns or throws is kept for the search.
   const run = async (other = {}, input = { siteSettings: AT_STORE }) => {

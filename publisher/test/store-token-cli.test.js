@@ -186,6 +186,27 @@ test('where the admin token may go', () => {
   // The names of this machine are one place.
   for (const alias of ['http://localhost:8787', 'http://[::1]:8787', 'http://LOCALHOST:8787/admin']) assert.equal(adminMayGoTo(alias, { not: ['http://127.0.0.1:8787/client/v4'] }), false, alias);
   assert.equal(adminMayGoTo('http://localhost:8788', { not: ['http://127.0.0.1:8787/client/v4'] }), true);
+  // So are its other addresses, a name with a dot at its end, and an address
+  // with the port of its kind written out or left out.
+  for (const other of ['http://127.0.0.2:8787/client/v4', 'http://127.1.2.3:8787', 'http://[::ffff:127.0.0.1]:8787', 'http://localhost.:8787']) assert.equal(adminMayGoTo('http://127.0.0.1:8787', { not: [other] }), false, other);
+  assert.equal(adminMayGoTo('https://store.example', { not: ['https://store.example.:443/client/v4'] }), false);
+  assert.equal(adminMayGoTo('https://store.example:443', { not: ['https://STORE.example/client/v4'] }), false);
+  assert.equal(adminMayGoTo('https://store.example', { not: ['https://store.example:8443/client/v4'] }), true);
+  assert.equal(adminMayGoTo('https://store.example', { not: ['http://store.example/client/v4'] }), true);
+});
+
+test('the mark of a store\'s address: one for every way of writing the same place, another for another place, and no address in it', () => {
+  const markOf = (baseUrl) => createLeadStoreAdmin({ baseUrl, env: {} }).mark;
+  const mark = markOf('https://store.example/admin');
+  assert.match(mark, /^[0-9a-f]{12}$/);
+  for (const same of ['https://store.example/admin/', 'https://STORE.Example/admin', 'https://store.example:443/admin', 'https://store.example./admin//']) assert.equal(markOf(same), mark, same);
+  for (const other of ['https://store.example', 'https://store.example/Admin', 'https://store.example:8443/admin', 'http://store.example/admin', 'https://other.example/admin', 'https://store.example.org/admin']) assert.notEqual(markOf(other), mark, other);
+  // The names of this machine are one place here as in adminMayGoTo.
+  const local = markOf('http://127.0.0.1:8787');
+  for (const same of ['http://localhost:8787', 'http://[::1]:8787/', 'http://LOCALHOST:8787']) assert.equal(markOf(same), local, same);
+  assert.notEqual(markOf('http://127.0.0.1:8788'), local);
+  // No address is a mark of none, and a note then keeps none.
+  for (const none of ['', 'store.example', undefined, null]) assert.equal(markOf(none), null, String(none));
 });
 
 test('the store\'s client sends nothing to an address the admin token may not go to, and nothing without the token', async () => {
@@ -244,7 +265,9 @@ test('the store\'s client: one header, no following of a redirect, and what each
   answer = () => ({ status: 200, body: { ok: true } });
   await assert.rejects(client.getSite(SITE), /its answer is not a site/);
   await assert.rejects(client.listTokens(SITE), /its answer holds no list/);
-  await assert.rejects(client.mintWriteToken(SITE, 'x'), (error) => error.status === null && !storeCertainlyRefused(error));
+  // The store answered, so the call is over (the status says so), and what
+  // it did is not known: that is no refusal.
+  await assert.rejects(client.mintWriteToken(SITE, 'x'), (error) => error.status === 200 && !storeCertainlyRefused(error));
   answer = () => ({ status: 200, body: { ok: true, tokens: [{ scope: 'write' }] } });
   await assert.rejects(client.listTokens(SITE), /holds an entry with no id/);
   answer = () => ({ status: 200, body: 'not json' });

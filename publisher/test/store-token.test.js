@@ -476,7 +476,7 @@ test('a copy that went up after the token was set went up without it: the step s
   const from = fake.calls.length;
   await failing(
     run(),
-    new RegExp(`^The token that this step set for site "sample-site" is in use at the lead store \\(${set.tokenId}\\), and yet the copy that went up last, of version 1, went up without it\\. Cloudflare carries a secret from the most recent upload only: an upload in between named no lead store, or the version that should hold the secret does not hold it\\. Versions that went up before may still hold the token, so it was not withdrawn; and this step sets no second token beside one that is in use, so nothing was changed\\.`),
+    new RegExp(`^The token that this step set for site "sample-site" is in use at the lead store \\(${set.tokenId}\\), and yet Cloudflare's answer for the copy that went up last, of version 1, lists that copy's bindings without it\\. Either the secret is no longer at Cloudflare, or Cloudflare's answers do not list a secret that a version holds: this step cannot tell which\\. Versions that went up before may still hold the token, so it was not withdrawn; and this step sets no second token beside one that is in use, so nothing was changed\\.`),
   );
   assert.deepEqual(callLines(fake, from), [`GET /workers/${NAME} 200`]);
   assert.deepEqual(store.inUse(SITE), [set.tokenId]);
@@ -507,11 +507,31 @@ test('a version that names no lead store went up after the token was set: the st
   // there is none to carry, records no copy, and says to set the token.
   await assert.rejects(publisher.makeLive(1), /Version 1 was not made live: its form could keep no enquiry/);
   const from = fake.calls.length;
-  await failing(run(), new RegExp(`^The token that this step set for site "sample-site" is in use at the lead store \\(${set.tokenId}\\), and yet the copy that went up last, of version 2, went up without it\\.`));
+  await failing(run(), new RegExp(`^The token that this step set for site "sample-site" is in use at the lead store \\(${set.tokenId}\\), and yet the copy that went up last, of version 2, went up with settings that name no lead store, so without the token\\. Cloudflare carries a secret from the most recent upload only\\. Versions that went up before may still hold the token, so it was not withdrawn; and this step sets no second token beside one that is in use, so nothing was changed\\.`));
   assert.deepEqual(callLines(fake, from), [`GET /workers/${NAME} 200`]);
   assert.deepEqual(store.inUse(SITE), [set.tokenId]);
   assert.equal(store.given().length, 1);
   assert.deepEqual(await noted(), note);
+  await searched();
+});
+
+test('the newest version names no lead store: the step does not say that "live" of that version carries the token', async (t) => {
+  const { publisher, logs, store, run, connect, searched } = await setUpStep(t);
+  await publisher.publish(SAMPLE_SITE);
+  const without = await storeSettings({ leadStore: undefined });
+  assert.equal((await connect({ settings: without }).publish(SAMPLE_SITE)).version, 2);
+  logs.length = 0;
+  const set = await run();
+  assert.equal(set.token, 'set');
+  assert.equal(set.nextLive, 2);
+  const says = /Version 2, the newest, went up with settings that name no lead store, so "live 2" would carry no token: publish the build again with the settings that name the store, then run "live" for the new version\.$/;
+  assert.match(logs.at(-1), says);
+  assert.doesNotMatch(logs.at(-1), /carries the token, and goes live/);
+  logs.length = 0;
+  assert.equal((await run()).token, 'already set');
+  assert.match(logs.at(-1), says);
+  assert.doesNotMatch(logs.at(-1), /If "live 2" stops/);
+  assert.deepEqual(store.inUse(SITE), [set.tokenId]);
   await searched();
 });
 

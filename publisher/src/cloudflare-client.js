@@ -397,7 +397,9 @@ export function createCloudflareClient({ accountId, apiBase = REAL_API_BASE, tra
     // was created, and its annotations, "workers/tag" among them.
     // ASSUMED: the order of the list, which nothing here rests on (every page
     // is read, up to one that adds nothing), and that a page past the end is
-    // empty or repeats what came before.
+    // empty or repeats what came before. ASSUMED too, and store-token.js
+    // rests on it: that a version made later has a higher number ("the
+    // integer version number, starting from one" is all the types say).
     // Answers each version cut down to id, number and tag; of a version's
     // bindings nothing is read here.
     async listVersions(workerId, { perPage = 100, maxPages = 20 } = {}) {

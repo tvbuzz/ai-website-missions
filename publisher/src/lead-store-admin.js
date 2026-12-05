@@ -42,9 +42,16 @@ export const STORE_SITE_ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const CLOUDFLARE_HOSTS = /(^|\.)api\.cloudflare\.com\.?$/i;
 
 // A host and its port, for comparing two addresses. The names of this
-// machine are one host: "localhost" beside "127.0.0.1" is the same place.
+// machine are one host: "localhost" beside "127.0.0.1" is the same place. A
+// dot at the end of a name is the same name, and an address with no port
+// has the port of its kind.
+const hostName = (parsed) => parsed.hostname.toLowerCase().replace(/\.$/, '');
+// Where a plain http address is taken: these three names and no other.
 const LOOPBACK = ['127.0.0.1', 'localhost', '[::1]'];
-const hostKey = (parsed) => `${LOOPBACK.includes(parsed.hostname) ? 'this machine' : parsed.hostname.toLowerCase()}:${parsed.port}`;
+// For comparing, every name that reaches this machine counts as one.
+const thisMachine = (parsed) => LOOPBACK.includes(hostName(parsed)) || hostName(parsed) === '[::ffff:7f00:1]' || /^127(\.\d{1,3}){3}$/.test(hostName(parsed));
+const portOf = (parsed) => parsed.port || (parsed.protocol === 'https:' ? '443' : parsed.protocol === 'http:' ? '80' : '');
+const hostKey = (parsed) => `${thisMachine(parsed) ? 'this machine' : hostName(parsed)}:${portOf(parsed)}`;
 const hostOf = (url) => {
   try {
     return hostKey(new URL(url));
@@ -122,11 +129,12 @@ export function createLeadStoreAdmin({ baseUrl, env = process.env, fetch: fetche
   const base = String(baseUrl ?? '').replace(/\/+$/, '');
   // A mark of the store's address, for a note of which store was asked: it
   // can be compared with the mark of another run, and the address cannot be
-  // had from it. Null for an address that is none.
+  // had from it. Null for an address that is none. Two addresses that
+  // adminMayGoTo takes for one place have one mark.
   let mark = null;
   try {
     const parsed = new URL(base);
-    mark = sha256Hex(`${parsed.protocol}//${parsed.host.toLowerCase()}${parsed.pathname.replace(/\/+$/, '')}`).slice(0, 12);
+    mark = sha256Hex(`${parsed.protocol}//${hostKey(parsed)}${parsed.pathname.replace(/\/+$/, '')}`).slice(0, 12);
   } catch {
     mark = null;
   }
@@ -226,16 +234,18 @@ export function createLeadStoreAdmin({ baseUrl, env = process.env, fetch: fetche
     // once and keeps only its hash; it is handed to the caller and to nobody
     // else. An answer that does not hold a token of the store's shape, with
     // the id that belongs to it, is an answer that cannot be used: what the
-    // store did is then not known (status null), and nothing of the answer is
+    // store did is then not known (the status is the answer's own, and no refusal), and nothing of the answer is
     // repeated.
     async mintWriteToken(site, label) {
       const step = 'have the lead store make a write token';
-      const { data } = await call({ step, method: 'POST', url: `${siteUrl(site)}/tokens`, body: { scope: 'write', label }, quiet: true });
+      const { status, data } = await call({ step, method: 'POST', url: `${siteUrl(site)}/tokens`, body: { scope: 'write', label }, quiet: true });
       const token = data?.token;
       const id = data?.id;
       const sound = data?.ok === true && data.scope === 'write' && typeof token === 'string' && TOKEN_SHAPE.test(token) && typeof id === 'string' && TOKEN_ID.test(id) && sha256Hex(token).slice(0, 12) === id;
       if (!sound) {
-        throw new LeadStoreError('The lead store answered the request for a write token, and its answer holds no token of the shape it gives them, with the id that belongs to it', { step });
+        // The store answered, so the call is over: the status says so to the
+        // caller, and is no refusal (storeCertainlyRefused).
+        throw new LeadStoreError('The lead store answered the request for a write token, and its answer holds no token of the shape it gives them, with the id that belongs to it', { step, status });
       }
       return { token, id };
     },
