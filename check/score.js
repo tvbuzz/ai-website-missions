@@ -70,6 +70,9 @@ const READ = () => {
   };
 };
 
+// How long the scorer waits, past the settle, for the browser to report a largest paint.
+const PAINT_WAIT = 5000;
+
 export async function scorePage(context, url, { settle = 400 } = {}) {
   const page = await context.newPage();
   const origin = new URL(url).origin;
@@ -88,6 +91,10 @@ export async function scorePage(context, url, { settle = 400 } = {}) {
 
   const response = await page.goto(url, { waitUntil: 'load', timeout: 45000 });
   await page.waitForTimeout(settle);
+  // The browser hands the largest paint to the page's observer a moment after it paints, and on a
+  // busy machine that moment can come after the settle. A fixed wait then reads "no largest paint"
+  // on a page that painted. So wait for the report itself, for a bounded time: past it, none came.
+  await page.waitForFunction(() => window.__m.lcp > 0, null, { timeout: PAINT_WAIT }).catch(() => {});
   const data = await page.evaluate(READ);
   const sizes = await response.request().sizes().catch(() => null);
   let decoded = 0;

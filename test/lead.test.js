@@ -16,6 +16,14 @@ import { SECRET_MARKS } from '../check/score.js';
 const ORIGIN = 'https://site.example';
 const good = { name: 'Ada Reader', email: 'Ada@Example.org', message: 'Hello', page: '/contact/', thanks: '/thanks/', [TRAP_FIELD]: '', elapsed_ms: 4000 };
 
+// A log line names a lead by its random id, whose hex digits spell "ada" by chance about one run in 200.
+// The id must be there, whole; it is then read past, so that a search for the person's name looks at the rest.
+const LEAD_ID = /\(lead [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12},/;
+function withoutLeadId(line) {
+  assert.match(line, LEAD_ID, 'the log line names the lead by its id');
+  return line.replace(LEAD_ID, '(lead,');
+}
+
 function store({ status = 200 } = {}) {
   const calls = [];
   const fetch = async (url, init) => { calls.push({ url, headers: init.headers, body: JSON.parse(init.body) }); return new Response('{}', { status }); };
@@ -183,7 +191,7 @@ test('a lead is never dropped quietly: with no store, or a store that fails, the
   assert.equal((await res.json()).ok, false);
   assert.equal(res.headers.get('set-cookie'), null, 'no cookie for a form that was not kept');
   assert.equal(lines.length, 1);
-  assert.ok(!/ada|example\.org|Hello/i.test(lines[0]), 'the log line holds nothing of the person');
+  assert.ok(!/ada|example\.org|Hello/i.test(withoutLeadId(lines[0])), 'the log line holds nothing of the person');
   const down = await handleLead(json(good), env, { fetch: async () => { throw new Error('network down at https://store.example/leads'); }, log: (l) => lines.push(l) });
   assert.equal(down.status, 502);
   assert.ok(!lines[1].includes('store.example'), 'nor the store\'s address');
@@ -381,7 +389,11 @@ test('the visitor cookie is set only after a form was handed in and kept', async
   assert.match(set, new RegExp(`^${VISITOR_COOKIE}=[A-Za-z0-9_-]{22}\\.[A-Za-z0-9_-]{22}; Path=/; Max-Age=15552000; Secure; HttpOnly; SameSite=Lax$`));
   assert.ok(VISITOR_COOKIE.startsWith('__Host-'), 'tied to this one host, over https');
   assert.equal(s.calls[0].body.visitor, cookieOf(ok).split('=')[1].split('.')[0], 'the store gets the number, not the signature');
-  assert.ok(!set.includes('ada') && !set.includes(env.LEAD_STORE_TOKEN), 'nothing of the person, and no key');
+  // The cookie's number is random, so its letters can spell "ada" by chance (about one in 6,000): look for
+  // the person's own words instead, and see that the same person handing in the same form gets another number.
+  assert.ok(!/ada reader|ada@|example\.org|hello/i.test(set) && !set.includes(env.LEAD_STORE_TOKEN), 'nothing of the person, and no key');
+  const again = await handleLead(json(good), env, { fetch: store().fetch });
+  assert.notEqual(cookieOf(again), cookieOf(ok), 'the number is not made from what the person sent');
 
   // Nothing before that: not for a look, a refused form, a filled trap or a lead that was not kept.
   const look = await handleLead(new Request(`${ORIGIN}/api/lead`), env, { fetch: s.fetch });
@@ -710,7 +722,7 @@ test('an entry the store finds at fault is not tried again, and the visitor is t
   assert.equal(res.headers.get('set-cookie'), null);
   assert.equal(logs.length, 1);
   assert.match(logs[0], /refused by the store as not valid \(lead [0-9a-f-]{36}, page \/contact\/, site site\.example\)/);
-  assert.ok(!/ada|example\.org|hello/i.test(logs[0]), 'the log holds nothing of the person');
+  assert.ok(!/ada|example\.org|hello/i.test(withoutLeadId(logs[0])), 'the log holds nothing of the person');
 });
 
 test('the token goes to the store\'s own address only: a redirect is not followed', async () => {
