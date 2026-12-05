@@ -285,10 +285,13 @@ test('an offer the site drops later is no longer named in our words in a notice 
 
 // --- The privacy page's list of facts names everything that is kept of a visitor ------------
 
-// The two tables that hold anything of a visitor, column by column, each with the words by
-// which the read-me's list for a privacy page has to name it. A column that is added to one
-// of these tables and not to this list fails the test, and so does a line taken out of the
-// read-me: whoever writes a privacy page from that list is told of everything that is kept.
+// The tables that hold anything of a visitor or of what was done with an enquiry, column by
+// column, each with the words by which the read-me's list for a privacy page has to name it.
+// A column that is added to one of these tables and not to this list fails the test, and so
+// does a line taken out of the read-me: whoever writes a privacy page from that list is told
+// of everything that is kept. Every migration file is read, and a table that is in neither
+// list below fails the test too, so a new table cannot hold something of a visitor unseen.
+const NOTHING_OF_A_VISITOR = ['sites', 'tokens']; // the client's own settings, and digests of our tokens
 const STATED = {
   leads: {
     site_id: /the business whose site it is/,
@@ -312,6 +315,21 @@ const STATED = {
     sender: /a scrambled mark of the sender's network, kept for two days/,
     at: /a scrambled mark of the sender's network, kept for two days and then deleted\. It counts how many forms/,
   },
+  // What still has to go out for an enquiry, and what went: a row names the enquiry by our
+  // own number and holds nothing that the visitor typed.
+  deliveries: {
+    site_id: /the business whose site it is/,
+    lead_id: null, // the enquiry's random number, as leads.id
+    kind: /sending a download that was asked for, and telling the client/,
+    target: null, // the client's own address, an offer's key or a CRM's name: never the visitor's address
+    status: null, // where the send stands
+    attempts: null,
+    next_try_at: null,
+    claimed_at: null,
+    done_at: /sending a download that was asked for, and telling the client/,
+    reference: null, // the mail service's or the CRM's own number for what it made
+    last_error: null, // our own words for why a send failed or was left out
+  },
 };
 
 test('the read-me\'s list for a privacy page names every column that is kept of a visitor', async () => {
@@ -322,11 +340,18 @@ test('the read-me\'s list for a privacy page names every column that is kept of 
   assert.ok(start > 0, 'the read-me has the list');
   const list = readme.slice(start, readme.indexOf('\n## ', start));
   assert.ok(list.length > 500 && list.length < 6000, 'the list alone, not the read-me after it');
-  const sql = await readFile(new URL('migrations/0001_init.sql', root), 'utf8');
+  const { readdir } = await import('node:fs/promises');
+  const files = (await readdir(new URL('migrations/', root))).filter((f) => f.endsWith('.sql')).sort();
+  assert.ok(files.includes('0001_init.sql'), 'the migration files were found');
+  const sql = (await Promise.all(files.map((f) => readFile(new URL(`migrations/${f}`, root), 'utf8')))).join('\n');
+  const tables = [...sql.matchAll(/^CREATE TABLE (?:IF NOT EXISTS )?(\w+)/gm)].map((m) => m[1]);
+  assert.deepEqual([...new Set(tables)].sort(), [...Object.keys(STATED), ...NOTHING_OF_A_VISITOR].sort(), 'every table of every migration file is in this test: with its columns, or named as holding nothing of a visitor');
+  // A column that a later migration adds to a table counts as that table's too.
+  const added = (table) => [...sql.matchAll(new RegExp(`^ALTER TABLE ${table} ADD (?:COLUMN )?(\\w+)`, 'gm'))].map((m) => m[1]);
   for (const [table, stated] of Object.entries(STATED)) {
     const body = sql.match(new RegExp(`CREATE TABLE IF NOT EXISTS ${table} \\(([\\s\\S]*?)\\n\\) STRICT`));
     assert.ok(body, `the table ${table} is in the migration`);
-    const columns = body[1].split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('--') && !/^(PRIMARY KEY|FOREIGN KEY|UNIQUE|CHECK)\b/.test(l)).map((l) => l.split(/\s+/)[0]);
+    const columns = body[1].split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('--') && !/^(PRIMARY KEY|FOREIGN KEY|UNIQUE|CHECK)\b/.test(l)).map((l) => l.split(/\s+/)[0]).concat(added(table));
     assert.ok(columns.length >= 3, `the columns of ${table} were read`);
     for (const column of columns) {
       assert.ok(column in stated, `${table}.${column} is kept, and this test does not say how the privacy list names it: add it to the read-me's list and to this one`);

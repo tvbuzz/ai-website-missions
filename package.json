@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "description": "Turns a client brief into a fast, static, AI-ready website. Prototype: generator, shared core, sample site, check.",
   "type": "module",
-  "engines": { "node": ">=22" },
+  "engines": { "node": ">=22.13" },
   "workspaces": ["core"],
   "peerDependencies": { "playwright": ">=1.50" },
   "peerDependenciesMeta": { "playwright": { "optional": true } },

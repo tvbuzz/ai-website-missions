@@ -11,7 +11,8 @@ const GROUPS = [
   ['Terms', (p) => p.kind === 'legal'],
 ];
 const one = (s) => String(s).replace(/\s+/g, ' ').trim();
-// A name or a title, where a square bracket would open or close a link of its own.
+// A name, a title or a page's description, where a square bracket would open or close a
+// link of its own.
 const label = (s) => one(s).replace(/[\\[\]]/g, '\\$&');
 
 export function llmsPages(pages) {
@@ -30,7 +31,7 @@ export function llmsTxt(site, pages, keyMessages = [], { draft = '' } = {}) {
     // The page that lists the others comes first.
     const list = pages.filter((p) => f(p)).sort((a, b) => (b.kind === 'case_studies') - (a.kind === 'case_studies'));
     if (!list.length) continue;
-    out.push(`## ${title}`, '', ...list.map((p) => `- [${label(p.title)}](${p.url}): ${one(p.description)}`), '');
+    out.push(`## ${title}`, '', ...list.map((p) => `- [${label(p.title)}](${p.url}): ${label(p.description)}`), '');
   }
   return out.join('\n');
 }

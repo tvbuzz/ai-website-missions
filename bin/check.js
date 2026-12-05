@@ -259,7 +259,13 @@ try {
   // 6. The lead form, through the built Worker file and a stand-in lead store on this machine.
   const formPage = manifest.pages.find((p) => p.kind === 'contact' && p.forms) || manifest.pages.find((p) => p.forms);
   ok('Lead form: at least one page carries it', Boolean(formPage), formPage ? `${manifest.pages.filter((p) => p.forms).length} pages have a form` : 'no page of this site has a lead form');
-  if (formPage) {
+  // A full form address is a real host's, not this machine's. The browser would send the test
+  // form there, so it is not sent: on the site's own host the plain posts below still go to
+  // this check's server, at the address's path; on another host nothing of the form is tried.
+  const formUrl = site.forms.action.startsWith('/') ? null : new URL(site.forms.action);
+  const formAway = Boolean(formUrl) && formUrl.origin !== site.origin;
+  if (formPage && formUrl) ok(`Lead form: ${formAway ? 'not tried, since it is sent to another host' : 'the send from a browser is not tried, since the form\'s address is a full one'}; this check asks no host but its own server`, true, site.forms.action);
+  if (formPage && !formUrl) {
     const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 }, timezoneId: 'Europe/London' });
     const fp = await ctx.newPage();
     await fp.goto(`${server.url}${formPage.path}?utm_source=check&utm_campaign=local`);
@@ -277,8 +283,9 @@ try {
       server.leads.length === 1 && lead?.email === 'check.runner@example.org' && lead.page === formPage.path && lead.campaign?.utm_source === 'check' && Array.isArray(lead.offers) && shown.length > 10 && findLeaks(shown).length === 0,
       `on ${formPage.path}; status line: "${shown.slice(0, 60)}"`);
     await ctx.close();
-
-    const action = site.forms.action;
+  }
+  if (formPage && !formAway) {
+    const action = formUrl ? formUrl.pathname : site.forms.action;
     const post = (body, headers = {}) => fetch(server.url + action, { method: 'POST', redirect: 'manual', headers: { origin: server.url, 'content-type': 'application/x-www-form-urlencoded', ...headers }, body: new URLSearchParams(body).toString() });
     const before = server.leads.length;
     const plain = await post({ name: 'No Script', email: 'no.script@example.org', page: formPage.path, thanks: site.forms.thanks, [TRAP_FIELD]: '' });
@@ -289,6 +296,8 @@ try {
     ok('Lead form: a post from another site is refused', foreign.status === 403 && server.leads.length === before + 1, `status ${foreign.status}`);
     const bad = await post({ name: 'X', email: 'not-an-address' }, { accept: 'application/json' });
     ok('Lead form: a bad email address is refused with a reason', bad.status === 422 && Boolean((await bad.json()).fields?.email));
+  }
+  if (formPage) {
     const pub = path.join(outDir, 'public');
     const leak = fs.readdirSync(pub, { recursive: true }).filter((f) => /\.(html|js|json|txt|xml)$/.test(f)).filter((f) => SECRET_MARKS.test(fs.readFileSync(path.join(pub, f), 'utf8')));
     ok('Lead form: no key, token or store address in any served file', leak.length === 0, leak.join(', '));

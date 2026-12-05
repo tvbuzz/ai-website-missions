@@ -123,6 +123,15 @@ function siteModel({ brief, settings: s }, assets, pages, notes, { look, draft }
   const waiting = everyone.filter((p) => p.to_confirm === true);
   if (!draft && waiting.length) notes.push(`${waiting.length === 1 ? 'a person is' : `${waiting.length} people are`} left out of this build: site.json marks ${waiting.map((p) => `"${p.id}"`).join(', ')} to_confirm (a draft build shows them, marked). An article they signed is signed by the team`);
   const origin = s.origin;
+  // A full form address has to be one that a browser can read: the settings' pattern lets a
+  // port of five digits through, and no port lies above 65535. On the site's own host it also
+  // has to name a path, or nothing would stand at the form's address to take a form.
+  if (!s.forms.action.startsWith('/')) {
+    let at = null;
+    try { at = new URL(s.forms.action); } catch { /* said in the next line */ }
+    if (!at) throw new BuildError([`site.json: forms.action is not an address a browser can read: ${s.forms.action}. Where it names a port, the port is a number up to 65535`]);
+    if (at.origin === origin && at.pathname === '/') throw new BuildError([`site.json: forms.action is the site's own address with no path after it: ${s.forms.action}. Name the path that takes the form, such as /api/lead`]);
+  }
   const file = (rel) => { const f = assets.file(rel); return { ...f, abs: origin + f.url }; };
   const image = (rel) => { const f = file(rel); return { url: f.abs, width: f.width, height: f.height }; };
   const articlesPath = pagePath(s.articles.path);
