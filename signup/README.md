@@ -47,7 +47,7 @@ Needs Node 22.13 or later. Nothing else: the local runtime comes with `npm ci`.
 ```
 cd signup
 npm ci
-npm test          # 186 tests, about half a minute
+npm test          # 200 tests, about half a minute
 npm run local     # the whole thing on http://127.0.0.1:8787, to click through by hand
 npm run walk      # the same way in a real browser, with a picture of each step
                   # (needs Playwright and its Chromium, which this module does not install)
@@ -365,7 +365,7 @@ a later piece of work.
 | `stand-in/stripe.js` | the stand-in for Stripe |
 | `bin/local.js`, `bin/walk.js` | run it by hand; walk it in a browser |
 | `wrangler.example.jsonc` | a sketch of a deployment, never tried |
-| `test/` | the tests. `races.test.js` and `door.js`: requests that cross each other, with a door that holds, fails or drops a call to Stripe. `probes.test.js` and `gaps.test.js`: the review's trials, and a test for each guard that had none. `second-look.test.js`: a test for each finding of the second review |
+| `test/` | the tests. `races.test.js` and `door.js`: requests that cross each other, with a door that holds, fails or drops a call to Stripe. `probes.test.js` and `gaps.test.js`: the review's trials, and a test for each guard that had none. `second-look.test.js`: a test for each finding of the second review. `fourteen-lines.test.js`: a test for each of fourteen lines that the review of the mends could break with every test still passing |
 
 The Worker has no dependency at run time. `miniflare` (Cloudflare's local runtime) and
 `stripe` (for the signature comparison) are used by the tests only.

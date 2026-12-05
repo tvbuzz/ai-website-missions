@@ -137,7 +137,8 @@ export function createStandIn({ webhookUrl = null, webhookSecret, clock = () => 
 
   function chargeView(ch) {
     return {
-      id: ch.id, object: 'charge', livemode: false, status: 'succeeded', paid: true, customer: ch.customer,
+      // `livemode` is false unless a test says this money moved on the real-money side.
+      id: ch.id, object: 'charge', livemode: ch.livemode === true, status: 'succeeded', paid: true, customer: ch.customer,
       amount: ch.amount, amount_refunded: ch.amount_refunded, refunded: ch.amount_refunded >= ch.amount, disputed: ch.disputed,
       currency: ch.currency, created: ch.created,
     };
