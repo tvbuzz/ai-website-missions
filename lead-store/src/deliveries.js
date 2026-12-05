@@ -1,0 +1,232 @@
+// What goes out for a lead, and the housekeeping.
+//
+// A lead and the list of what has to go out for it are written in one step (site-leads.js).
+// Sending happens afterwards, from that list: right after the lead is kept, and again on a
+// timer for whatever did not go through. So a mail provider that is down delays a notice;
+// it never loses one, and it never makes the visitor's form fail.
+import { now, parse, safeReason, isEmail } from './util.js';
+import { SiteLeads, NOTICE_GRACE, untold } from './site-leads.js';
+import { noticeMessage, downloadMessage } from './notify.js';
+import { checkMessage } from './mail.js';
+
+// After a failure wait a minute, then five, and so on. After the sixth wait comes one last
+// try: seven in all, the last one about a day and a half after the first.
+export const BACKOFF = [60, 300, 1800, 7200, 21600, 86400];
+export const MAX_ATTEMPTS = BACKOFF.length + 1;
+// A send that was claimed and never finished (the Worker was cut off) is released after
+// this. It is longer than the longest a timed run may take, so a run still at work is
+// never taken for one that was cut off.
+const STALE_CLAIM = 1800;
+// With no mailer or no sender's address yet, look again this often. It costs no attempt.
+const NOT_READY_WAIT = 900;
+
+export function siteFromRow(row) {
+  return {
+    id: row.id,
+    name: row.name,
+    origin: row.origin,
+    notify_to: parse(row.notify_to, []),
+    offers: parse(row.offers, {}),
+    crm: row.crm ? parse(row.crm, null) : null,
+    retention_days: row.retention_days,
+    limits: parse(row.limits, {}),
+  };
+}
+
+const ONE = 'site_id = ?1 AND lead_id = ?2 AND kind = ?3 AND target = ?4';
+
+// A write that must not be lost is tried twice. Says whether it went through.
+async function settle(statement, log, what) {
+  try { await statement.run(); return true; } catch { /* once more */ }
+  try { await statement.run(); return true; } catch (e) { log(`${what}: ${safeReason(e)}`); return false; }
+}
+
+// Two writes that belong together, as one thing to settle: both are kept or neither.
+const together = (db, statements) => ({ run: () => db.batch(statements) });
+
+// Why no mail can go out yet, or nothing when it can. A sender's address that is no plain
+// address is a fault in our settings, not in any one mail: the mails wait for it to be
+// mended, like for a mailer that is not there yet, and none of them is given up.
+export function mailNotReady(env, mailer) {
+  const raw = typeof env.MAIL_FROM === 'string' ? env.MAIL_FROM.trim().toLowerCase() : '';
+  if (!mailer) return { from: '', why: 'no mailer is set' };
+  if (!raw) return { from: '', why: 'no address to send from is set (MAIL_FROM)' };
+  if (!isEmail(raw)) return { from: '', why: 'the address to send from is not one plain address (MAIL_FROM)' };
+  return { from: raw, why: '' };
+}
+
+// Sends what is due. `only` narrows it to one lead, for the pass right after that lead is kept.
+//
+// The database is asked as few times as the work allows: Cloudflare's free plan gives one
+// run fifty questions to the database, and a batch counts as one. So the timer's pass costs
+// four questions and one more for each thing it sends, however many sites and leads are in
+// it; the pass right after a lead is kept has no cut-off sends to look for, and costs three.
+export async function deliver(env, { mailer, crm, clock, log, only = null, limit = 25 }) {
+  const db = env.DB;
+  const at = now(clock);
+  const { from, why } = mailNotReady(env, mailer);
+  const done = { sent: 0, waiting: 0, failed: 0, dropped: 0, moved: 0 };
+
+  if (!only) {
+    // Sends that a cut-off run left claimed. One that was cut off at its last try is given up.
+    const cut = 'the run that was sending this was cut off';
+    await db.batch([
+      db.prepare("UPDATE deliveries SET status = 'failed', done_at = ?1, claimed_at = NULL, last_error = ?3 WHERE status = 'sending' AND claimed_at < ?2 AND attempts >= ?4").bind(at, at - STALE_CLAIM, cut, MAX_ATTEMPTS),
+      db.prepare("UPDATE deliveries SET status = 'waiting', claimed_at = NULL, last_error = ?2 WHERE status = 'sending' AND claimed_at < ?1").bind(at - STALE_CLAIM, cut),
+    ]);
+  }
+  const size = Math.min(100, Math.max(1, Math.trunc(Number(limit)) || 25));
+  const due = only
+    ? await db.prepare("SELECT site_id, lead_id, kind, target, attempts FROM deliveries WHERE site_id = ?1 AND lead_id = ?2 AND status = 'waiting' AND next_try_at <= ?3 ORDER BY kind, target LIMIT ?4").bind(only.site, only.lead, at, size).all()
+    : await db.prepare("SELECT site_id, lead_id, kind, target, attempts FROM deliveries WHERE status = 'waiting' AND next_try_at <= ?1 ORDER BY next_try_at LIMIT ?2").bind(at, size).all();
+  if (!due.results.length) return done;
+
+  // One batch: mail that cannot go yet is put off, and everything else is claimed. Two passes
+  // that run together both see a row; only one of them changes it, and that one sends.
+  const isMail = (d) => d.kind === 'notice' || d.kind === 'download';
+  const firstStep = await db.batch(due.results.map((d) => (isMail(d) && why
+    ? db.prepare(`UPDATE deliveries SET next_try_at = ?5, last_error = ?6 WHERE ${ONE} AND status = 'waiting'`).bind(d.site_id, d.lead_id, d.kind, d.target, at + NOT_READY_WAIT, why)
+    : db.prepare(`UPDATE deliveries SET status = 'sending', claimed_at = ?5, attempts = attempts + 1 WHERE ${ONE} AND status = 'waiting' AND next_try_at <= ?5`).bind(d.site_id, d.lead_id, d.kind, d.target, at))));
+  const claimed = [];
+  due.results.forEach((d, i) => {
+    if (isMail(d) && why) done.waiting += 1;
+    else if (firstStep[i].meta.changes === 1) claimed.push(d);
+  });
+  if (!claimed.length) return done;
+
+  // One batch: the sites and the leads of what was claimed. A lead is read through its own
+  // site, like every other read of a lead.
+  const siteIds = [...new Set(claimed.map((d) => d.site_id))];
+  const leadKeys = [...new Set(claimed.map((d) => `${d.site_id} ${d.lead_id}`))];
+  const read = await db.batch([
+    ...siteIds.map((id) => db.prepare('SELECT * FROM sites WHERE id = ?1').bind(id)),
+    ...leadKeys.map((k) => { const [site, lead] = k.split(' '); return new SiteLeads(db, site).reading(lead); }),
+  ]);
+  const sites = new Map(siteIds.map((id, i) => [id, read[i].results[0] ? siteFromRow(read[i].results[0]) : null]));
+  const leads = new Map(leadKeys.map((k, i) => [k, read[siteIds.length + i].results[0] ? SiteLeads.shape(read[siteIds.length + i].results[0]) : null]));
+
+  for (const d of claimed) {
+    const one = [d.site_id, d.lead_id, d.kind, d.target];
+    const tag = `${d.kind} (site ${d.site_id}, lead ${d.lead_id})`;
+    const attempt = d.attempts + 1;
+    const site = sites.get(d.site_id);
+    const lead = site ? leads.get(`${d.site_id} ${d.lead_id}`) : null;
+    if (!site || !lead) {
+      // Deleted in the meantime: there is nothing left to send, and nothing is sent.
+      await settle(db.prepare(`DELETE FROM deliveries WHERE ${ONE}`).bind(...one), log, `delivery not cleared: ${tag}`);
+      done.dropped += 1;
+      continue;
+    }
+    if (d.kind === 'notice' && !site.notify_to.includes(d.target)) {
+      // The site's addresses changed after this notice was put in line, and the change did
+      // not catch it. It is not sent to an address that the site, as this pass read it, no
+      // longer has: it is put in line for the addresses the site has now. The site is read
+      // once, when the pass begins (a read for each mail would not fit the fifty questions a
+      // run may ask), so a change that lands while a pass is at work does not reach the mails
+      // that pass has already claimed: at most the forty of one run.
+      if (await settle(together(db, new SiteLeads(db, d.site_id).noticeMoved(d.lead_id, d.target, site.notify_to, at)), log, `notice not moved to the site's addresses of now: ${tag}`)) done.moved += 1;
+      continue;
+    }
+
+    let reference = '';
+    let fault = null;
+    try {
+      // Every mail is checked here, at the one place mail leaves from, whatever the mailer
+      // behind the interface checks itself.
+      if (d.kind === 'notice') {
+        ({ id: reference } = await mailer.send(checkMessage(noticeMessage({ site, lead, to: d.target, from }))));
+      } else if (d.kind === 'download') {
+        if (!site.offers[d.target]?.download_url) throw Object.assign(new Error('the offer has no download any more'), { temporary: false });
+        ({ id: reference } = await mailer.send(checkMessage(downloadMessage({ site, lead, offerKey: d.target, from }))));
+      } else {
+        const adapter = crm?.get(d.target);
+        if (!adapter || site.crm?.adapter !== d.target) throw Object.assign(new Error('the site no longer names this CRM adapter'), { temporary: false });
+        ({ reference } = await adapter.forward({ lead, site: { id: site.id, name: site.name, origin: site.origin }, settings: site.crm.settings || {}, env, fetch: (...a) => fetch(...a) }));
+      }
+    } catch (e) {
+      fault = e || new Error('unknown');
+    }
+
+    if (!fault) {
+      // It went out. Writing that down is kept apart from the sending: a database that
+      // stumbles here must not make the send look failed, or the same mail would go again
+      // at once. If it cannot be written down even at the second try, the row stays claimed
+      // and is tried again later: a second copy is then possible, and each mail carries a
+      // key by which a provider can refuse one.
+      const sent = db.prepare(`UPDATE deliveries SET status = 'sent', done_at = ?5, reference = ?6, last_error = '', claimed_at = NULL WHERE ${ONE}`)
+        .bind(...one, at, String(reference || '').slice(0, 200));
+      // A notice that went out means the client was told: the lead says so from now on, in
+      // one step with the notice's own row, so the two can never disagree.
+      await settle(d.kind === 'notice' ? together(db, [sent, new SiteLeads(db, d.site_id).announcing(d.lead_id, at)]) : sent,
+        log, `sent, but that could not be written down, so a second copy may go out: ${tag}`);
+      done.sent += 1;
+      continue;
+    }
+    // An unknown fault is taken as temporary: better one mail late than one never sent.
+    // Either way only a row that is still this run's own is changed: one that was set aside
+    // meanwhile, because its lead was marked as seen, stays aside and is not tried again.
+    const again = fault.temporary !== false && attempt < MAX_ATTEMPTS;
+    const reason = safeReason(fault);
+    if (again) {
+      await settle(db.prepare(`UPDATE deliveries SET status = 'waiting', next_try_at = ?5, last_error = ?6, claimed_at = NULL WHERE ${ONE} AND status = 'sending'`).bind(...one, at + BACKOFF[attempt - 1], reason), log, `delivery not put back in line: ${tag}`);
+      done.waiting += 1;
+    } else {
+      await settle(db.prepare(`UPDATE deliveries SET status = 'failed', done_at = ?5, last_error = ?6, claimed_at = NULL WHERE ${ONE} AND status = 'sending'`).bind(...one, at, reason), log, `delivery not marked as failed: ${tag}`);
+      done.failed += 1;
+      // The line names the site, the lead's id and the reason; nothing of the person.
+      log(`delivery failed for good: ${tag}: ${reason}`);
+    }
+  }
+  return done;
+}
+
+// What was given up is put back in line, for one site or for all: after a mail provider was
+// down for longer than the tries last, or after a sender's address was mended.
+export async function retryFailed(env, { clock, site = null }) {
+  const at = now(clock);
+  const done = site
+    ? await env.DB.prepare("UPDATE deliveries SET status = 'waiting', attempts = 0, next_try_at = ?1, done_at = NULL WHERE status = 'failed' AND site_id = ?2").bind(at, site).run()
+    : await env.DB.prepare("UPDATE deliveries SET status = 'waiting', attempts = 0, next_try_at = ?1, done_at = NULL WHERE status = 'failed'").bind(at).run();
+  return done.meta.changes;
+}
+
+// Old leads go, with what was to be sent for them; so do the counts of who sent how often.
+export async function expire(env, { clock }) {
+  const db = env.DB;
+  const at = now(clock);
+  // Each statement finds its rows by an index (leads by expiry, sends by time), so a run
+  // costs by what it deletes and not by how much the store holds. A lead's rows of what
+  // went out are always deleted in one step with the lead, here and everywhere else, so
+  // there is no sweep for rows whose lead is gone.
+  const [, leads, sends] = await db.batch([
+    db.prepare('DELETE FROM deliveries WHERE (site_id, lead_id) IN (SELECT site_id, id FROM leads WHERE expires_at <= ?1)').bind(at),
+    db.prepare('DELETE FROM leads WHERE expires_at <= ?1').bind(at),
+    db.prepare('DELETE FROM sends WHERE at < ?1').bind(at - 2 * 86400),
+    db.prepare('DELETE FROM tokens WHERE revoked_at IS NOT NULL AND revoked_at < ?1').bind(at - 30 * 86400),
+  ]);
+  return { leads: leads.meta.changes, sends: sends.meta.changes };
+}
+
+// The leads nobody has been told of, counted for each site that has any: for our own
+// backend's overview and the timer's log line. Counts and times only, nothing of a person.
+export async function unannouncedBySite(env, { clock }) {
+  const rows = await env.DB.prepare(`SELECT site_id, count(*) AS n, min(received_at) AS oldest FROM leads INDEXED BY leads_unannounced WHERE ${untold(1)} GROUP BY site_id ORDER BY site_id LIMIT 1000`)
+    .bind(now(clock) - NOTICE_GRACE).all();
+  const sites = rows.results.map((r) => ({ id: r.site_id, count: r.n, oldest: new Date(r.oldest * 1000).toISOString() }));
+  return { total: sites.reduce((sum, s) => sum + s.count, 0), sites };
+}
+
+export async function maintain(env, deps) {
+  const expired = await expire(env, deps);
+  // Forty a run: on the free plan a run may call out fifty times and ask the database fifty
+  // times. Forty mails are forty calls out, and forty-six questions with the six around them.
+  const delivered = await deliver(env, { ...deps, limit: 40 });
+  // With no mail that reaches the client, the log is where we hear of it: one line for each
+  // run while any lead has reached nobody. It names sites and counts, and no person.
+  const unannounced = await unannouncedBySite(env, deps);
+  if (unannounced.total) {
+    const shown = unannounced.sites.slice(0, 20).map((s) => `${s.id} (${s.count})`).join(', ');
+    deps.log(`${unannounced.total} ${unannounced.total === 1 ? 'enquiry has' : 'enquiries have'} reached nobody yet: ${shown}${unannounced.sites.length > 20 ? ', and more' : ''}. Read them at /v1/admin/sites/{id}/leads/unannounced`);
+  }
+  return { expired, delivered, unannounced: unannounced.total };
+}

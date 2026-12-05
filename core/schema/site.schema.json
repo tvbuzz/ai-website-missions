@@ -1,0 +1,171 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ai-website:site-settings:0.1",
+  "title": "Site settings",
+  "description": "What a build needs to know about one site that the intake brief has no place for: where it lives, who writes, how pages link, where forms post. Kept small on purpose; it is a candidate to merge into the brief's schema.",
+  "type": "object",
+  "required": ["schema_version", "origin", "language", "organization", "navigation", "articles", "topics", "forms", "legal", "social_image", "icons"],
+  "additionalProperties": false,
+  "$defs": {
+    "path": { "type": "string", "pattern": "^/([a-z0-9][a-z0-9-]*/)*$" },
+    "href": { "type": "string", "pattern": "^(/([a-z0-9][a-z0-9-]*/)*(#[a-z0-9-]+)?|https://.+|mailto:.+|tel:.+)$" },
+    "link": {
+      "type": "object", "required": ["label", "href"], "additionalProperties": false,
+      "properties": { "label": { "type": "string", "minLength": 1 }, "href": { "$ref": "#/$defs/href" } }
+    },
+    "asset": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]*$", "description": "A file under the site's assets folder." }
+  },
+  "properties": {
+    "schema_version": { "const": "0.1" },
+    "origin": { "type": "string", "pattern": "^https://[a-z0-9.-]+$", "description": "The one canonical origin, no trailing slash." },
+    "language": { "type": "string", "pattern": "^[a-z]{2}(-[A-Z]{2})?$" },
+    "site_name": { "type": "string", "description": "Defaults to the brief's company name." },
+    "notice": { "type": "string", "description": "A line shown in every footer, for example that a site is a sample." },
+    "draft": { "type": "boolean", "default": false, "description": "Marks every build of this site as a draft, like the --draft switch: a visible strip on every page, search engines kept out, and unconfirmed proof shown and marked." },
+    "draft_notice": { "type": "string", "minLength": 1, "description": "The words of the draft strip. Without it, the core's own." },
+    "organization": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "logo": { "$ref": "#/$defs/asset", "description": "Without one, the header shows the site's name in words." },
+        "legal_name": { "type": "string", "minLength": 1, "description": "The confirmed legal name, for the footer and the schema data. It wins over the brief's, which can hold a remark." },
+        "founding_date": { "type": "string", "pattern": "^[0-9]{4}(-[0-9]{2}(-[0-9]{2})?)?$", "description": "The confirmed year or day the company began, for the schema data. It wins over the brief's \"since\" line." },
+        "logo_on_dark": { "$ref": "#/$defs/asset", "description": "The logo to show in the header when the theme is dark. Schema data always names the main logo." },
+        "email": { "type": "string", "format": "email" },
+        "telephone": { "type": "string" },
+        "address": {
+          "type": "object", "additionalProperties": false,
+          "properties": { "street": { "type": "string" }, "locality": { "type": "string" }, "region": { "type": "string" }, "postal_code": { "type": "string" }, "country": { "type": "string", "pattern": "^[A-Z]{2}$" } }
+        },
+        "area_served": { "type": "string" },
+        "same_as": { "type": "array", "items": { "type": "string", "format": "uri" } }
+      }
+    },
+    "people": {
+      "type": "array",
+      "items": {
+        "type": "object", "required": ["id", "name", "job_title"], "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+          "name": { "type": "string" }, "job_title": { "type": "string" }, "bio": { "type": "string" },
+          "image": { "$ref": "#/$defs/asset" },
+          "same_as": { "type": "array", "items": { "type": "string", "format": "uri" } }
+        }
+      }
+    },
+    "editorial_team": {
+      "type": "object", "required": ["name"], "additionalProperties": false,
+      "properties": { "name": { "type": "string" }, "description": { "type": "string" } }
+    },
+    "navigation": {
+      "type": "array", "minItems": 1,
+      "items": {
+        "type": "object", "required": ["label", "href"], "additionalProperties": false,
+        "properties": {
+          "label": { "type": "string" }, "href": { "$ref": "#/$defs/href" },
+          "children": { "type": "array", "items": { "$ref": "#/$defs/link" } }
+        }
+      }
+    },
+    "footer": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "columns": {
+          "type": "array",
+          "items": {
+            "type": "object", "required": ["title", "links"], "additionalProperties": false,
+            "properties": { "title": { "type": "string" }, "links": { "type": "array", "items": { "$ref": "#/$defs/link" } } }
+          }
+        }
+      }
+    },
+    "actions": {
+      "type": "object", "additionalProperties": false,
+      "description": "Where the brief's goal buttons lead. Their words come from the brief.",
+      "properties": {
+        "primary": { "$ref": "#/$defs/href" },
+        "secondary": { "type": "array", "items": { "$ref": "#/$defs/href" } }
+      }
+    },
+    "articles": {
+      "type": "object", "required": ["path", "title", "description"], "additionalProperties": false,
+      "properties": {
+        "path": { "$ref": "#/$defs/path" },
+        "title": { "type": "string" }, "description": { "type": "string" },
+        "per_page": { "type": "integer", "minimum": 1, "default": 20 },
+        "feed_items": { "type": "integer", "minimum": 1, "default": 50 },
+        "updated": { "type": "string", "format": "date" }
+      }
+    },
+    "topics": {
+      "type": "array",
+      "items": {
+        "type": "object", "required": ["slug", "name", "description"], "additionalProperties": false,
+        "properties": { "slug": { "type": "string", "pattern": "^[a-z0-9-]+$" }, "name": { "type": "string" }, "description": { "type": "string" } }
+      }
+    },
+    "lead_offers": {
+      "type": "array",
+      "items": {
+        "type": "object", "required": ["key", "kind", "title", "button"], "additionalProperties": false,
+        "properties": {
+          "key": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+          "kind": { "enum": ["download", "newsletter", "enquiry"] },
+          "title": { "type": "string" }, "text": { "type": "string" }, "button": { "type": "string" },
+          "page": { "$ref": "#/$defs/path", "description": "The offer's own landing page, if it has one." },
+          "thanks": { "$ref": "#/$defs/path" }
+        }
+      }
+    },
+    "forms": {
+      "type": "object", "required": ["action", "thanks"], "additionalProperties": false,
+      "properties": {
+        "action": { "type": "string", "pattern": "^(/[A-Za-z0-9/_-]+|https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(:[0-9]{1,5})?/[A-Za-z0-9/_.~-]*)$", "description": "Where every lead form posts. A path on the site itself, or a full https address with a plain host name: the host is written into the security header." },
+        "thanks": { "$ref": "#/$defs/path" },
+        "privacy_note": { "type": "string" },
+        "visitor_cookie": { "type": "boolean", "default": false, "description": "Whether the form's function sets the cookie that recognises a returning visitor, after a form was handed in and kept. Off unless the client asks for it: a cookie of this kind needs the visitor's consent in several countries, and the site's privacy page has to state it." }
+      }
+    },
+    "analytics": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "object", "required": ["id", "src"], "additionalProperties": false,
+            "properties": { "id": { "type": "string", "pattern": "^[a-z0-9-]+$" }, "src": { "type": "string", "pattern": "^https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(:[0-9]{1,5})?/[A-Za-z0-9._~/?&=%+@:,-]*$", "description": "The tag's script: https, a plain host name, then a path. The host is written into the security header." } }
+          }
+        },
+        "consent": { "enum": ["ask_in_europe", "ask_everyone"], "default": "ask_in_europe" }
+      }
+    },
+    "legal": {
+      "type": "object", "required": ["privacy", "licence", "editorial_standards"], "additionalProperties": false,
+      "properties": { "privacy": { "$ref": "#/$defs/path" }, "licence": { "$ref": "#/$defs/path" }, "editorial_standards": { "$ref": "#/$defs/path" }, "terms": { "$ref": "#/$defs/path" } }
+    },
+    "social_image": {
+      "type": "object", "required": ["src", "alt"], "additionalProperties": false,
+      "properties": { "src": { "$ref": "#/$defs/asset" }, "alt": { "type": "string", "minLength": 1 } }
+    },
+    "icons": {
+      "type": "object", "required": ["svg", "png48", "png192", "apple"], "additionalProperties": false,
+      "properties": { "svg": { "$ref": "#/$defs/asset" }, "png48": { "$ref": "#/$defs/asset" }, "png192": { "$ref": "#/$defs/asset" }, "apple": { "$ref": "#/$defs/asset" } }
+    },
+    "styles": {
+      "type": "object", "additionalProperties": false,
+      "properties": { "delivery": { "enum": ["auto", "inline", "file"], "default": "auto" } }
+    },
+    "security": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "hsts_include_subdomains": { "type": "boolean", "default": false, "description": "Extend transport security to every subdomain of the site's host, for a year. Only when all of them are served over https." }
+      }
+    },
+    "redirects": {
+      "type": "array",
+      "items": {
+        "type": "object", "required": ["from", "to"], "additionalProperties": false,
+        "properties": { "from": { "type": "string", "pattern": "^/[A-Za-z0-9/_.~*:%-]*$" }, "to": { "type": "string", "pattern": "^(/|https://)[A-Za-z0-9/_.~:%?#=&@+-]*$" }, "status": { "enum": [301, 302, 307, 308] } }
+      }
+    }
+  }
+}

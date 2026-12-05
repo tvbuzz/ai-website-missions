@@ -1,0 +1,6 @@
+# Sample Site
+
+> A tiny static site for the publisher's tests.
+
+- [About](https://www.example.com/about/)
+- [First post](https://www.example.com/blog/first-post/)

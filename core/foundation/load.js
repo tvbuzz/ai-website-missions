@@ -1,0 +1,191 @@
+// Reads one site's inputs and refuses anything a build should not start from.
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import Ajv2020 from 'ajv/dist/2020.js';
+import YAML from 'yaml';
+import { BuildError, toDate, CONTROL } from './util.js';
+import { pagePath } from './urls.js';
+import { siteRoot, readInside, listInside } from './files.js';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const readJson = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
+export const schemaDir = path.join(here, '..', 'schema');
+export const tokenTable = () => readJson(path.join(schemaDir, 'taste-tokens.json'));
+
+function newAjv() {
+  const ajv = new Ajv2020({ allErrors: true, strict: false });
+  const isUrl = (s) => { try { return Boolean(new URL(s)); } catch { return false; } };
+  ajv.addFormat('uri', isUrl);
+  ajv.addFormat('date', (s) => /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s)));
+  ajv.addFormat('date-time', (s) => /^\d{4}-\d{2}-\d{2}T/.test(s) && !Number.isNaN(Date.parse(s)));
+  // The length is looked at first: on a very long string the pattern alone would run for minutes.
+  ajv.addFormat('email', (s) => s.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s));
+  return ajv;
+}
+const validator = (schemaFile) => newAjv().compile(readJson(path.join(schemaDir, schemaFile)));
+
+export function validate(schemaFile, data, label) {
+  const v = validator(schemaFile);
+  if (v(data)) return [];
+  return v.errors.map((e) => `${label}${e.instancePath || ''}: ${e.message}${e.params?.additionalProperty ? ` (${e.params.additionalProperty})` : ''}`);
+}
+
+// Front matter is YAML. Two things are settled here, before any template sees it:
+//  - a number stays the text the author typed ("1.50" is not 1.5, "007" is not 7);
+//  - a field left empty counts as left out.
+export function parseFrontMatter(text, file) {
+  // Some editors put an unseen mark (a byte-order mark) before the first character.
+  const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(String(text).replace(/^\uFEFF/, ''));
+  if (!m) throw new BuildError(`${file}: no front matter (the file must open with a --- block)`);
+  const doc = YAML.parseDocument(m[1]);
+  if (doc.errors.length) throw new BuildError(`${file}: front matter is not valid YAML: ${doc.errors[0].message}`);
+  YAML.visit(doc, { Scalar(_, node) { if (typeof node.value === 'number' || typeof node.value === 'bigint') node.value = typeof node.source === 'string' ? node.source : String(node.value); } });
+  let meta;
+  try { meta = doc.toJS() ?? {}; } catch (e) { throw new BuildError(`${file}: front matter is not valid YAML: ${e.message}`); }
+  if (typeof meta !== 'object' || Array.isArray(meta)) throw new BuildError(`${file}: front matter must be a list of named fields`);
+  const dropEmpty = (v) => {
+    if (Array.isArray(v)) v.forEach(dropEmpty);
+    else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) { if (x === null || x === undefined || (typeof x === 'string' && x.trim() === '')) delete v[k]; else dropEmpty(x); }
+  };
+  dropEmpty(meta);
+  return { meta, body: m[2] };
+}
+
+// What is in a field that should hold text, said so that the author can mend it.
+function found(v) {
+  if (v === null || v === undefined) return 'empty';
+  if (Array.isArray(v)) return 'a list';
+  if (typeof v === 'object') return `a name with a value (${JSON.stringify(v).slice(0, 90)}): YAML reads a line with ": " in it that way, so put the whole line in quotes`;
+  if (typeof v === 'boolean') return `the yes-or-no value ${v}; put it in quotes if it is meant as a word`;
+  return `${typeof v} ${JSON.stringify(v)}`;
+}
+const WANT = { string: 'text', array: 'a list', object: 'a group of named fields', boolean: 'true or false' };
+const where = (pointer) => pointer.split('/').slice(1).map((s) => (/^\d+$/.test(s) ? `item ${Number(s) + 1}` : `"${s.replace(/~1/g, '/').replace(/~0/g, '~')}"`)).join(', ');
+
+// The fields whose text must have a set form, in words an author can act on.
+const short = (v) => { const t = JSON.stringify(v) ?? String(v); return t.length > 90 ? `${t.slice(0, 90)}… (${t.length} characters)` : t; };
+function form(pointer) {
+  const keys = pointer.split('/').slice(1).filter((k) => !/^\d+$/.test(k));
+  const last = keys.at(-1);
+  if (last === 'mark') return 'a short name: small letters, digits, "-" and "_", starting with a letter (for example pricing)';
+  if (last === 'leave_out') return 'the name of a field, in small letters (for example eyebrow)';
+  if (last === 'href' && keys.at(-2) === 'source') return 'an address on this site that starts and ends with "/" (for example /pricing/), or a full address that starts with https://';
+  if (last === 'href') return 'an address on this site that starts and ends with "/" (for example /pricing/)';
+  return 'the form its field takes in core/schema/content.schema.json';
+}
+// A fault of one of these kinds only says that a part inside did not fit: the part's own
+// fault is in the list too, and is the one that is said.
+const WRAPPERS = new Set(['allOf', 'anyOf', 'oneOf', 'if', 'not', '$ref']);
+
+let contentAjv;
+// Every field a template prints is typed in core/schema/content.schema.json. A field of
+// the wrong type or the wrong form stops the build here, with the file and the field, before
+// it can reach a page. No kind of fault is passed over: one that has no words of its own
+// below is said in the checker's words.
+export function frontMatterProblems(kind, meta, file) {
+  if (!contentAjv) { contentAjv = newAjv(); contentAjv.addSchema(readJson(path.join(schemaDir, 'content.schema.json')), 'content'); }
+  const check = contentAjv.getSchema(`content#/$defs/${kind}`);
+  if (check(meta)) return [];
+  const out = new Set();
+  for (const e of check.errors) {
+    const at = where(e.instancePath);
+    const value = e.instancePath.split('/').slice(1).reduce((o, k) => o?.[k.replace(/~1/g, '/').replace(/~0/g, '~')], meta);
+    if (e.keyword === 'type') out.add(`${file}: front matter ${at || 'as a whole'} must be ${WANT[e.params.type] || e.params.type}, and is ${found(value)}`);
+    else if (e.keyword === 'minLength') out.add(`${file}: front matter ${at} is empty`);
+    else if (e.keyword === 'required') out.add(`${file}: front matter ${at ? `${at} ` : ''}needs "${e.params.missingProperty}"`);
+    else if (e.keyword === 'enum') out.add(`${file}: front matter ${at} must be one of: ${e.params.allowedValues.join(', ')}`);
+    else if (e.keyword === 'pattern') out.add(`${file}: front matter ${at} is ${short(value)}, and must be ${form(e.instancePath)}`);
+    else if (e.keyword === 'additionalProperties') out.add(`${file}: front matter ${at ? `${at} ` : ''}has a field it does not take: "${e.params.additionalProperty}"`);
+    else if (!WRAPPERS.has(e.keyword)) out.add(`${file}: front matter ${at || 'as a whole'} ${e.message}`);
+  }
+  return [...out];
+}
+
+// Every Markdown file under one folder of the site, by its path from the site folder.
+function walk(root, relDir) {
+  return listInside(root, relDir).flatMap((e) => (e.dir ? walk(root, e.rel) : e.name.endsWith('.md') ? [e.rel] : []));
+}
+
+const READY = ['ready', 'directions_shown', 'approved'];
+export const PAGE_TEMPLATES = ['service', 'about', 'contact', 'landing', 'legal', 'thanks', 'page', 'case_study', 'case_studies'];
+
+export function loadSite(siteDir, { allowDraft = false } = {}) {
+  const dir = siteRoot(siteDir);
+  // No link anywhere in the folder, used or not: what is in a site's folder is the site's.
+  const sweep = (rel) => { for (const e of listInside(dir, rel)) if (e.dir) sweep(e.rel); };
+  sweep('.');
+  const json = (f) => { const text = readInside(dir, f, 'utf8'); try { return JSON.parse(text); } catch (e) { throw new BuildError(`${f} is not valid JSON: ${e.message}`); } };
+  const notes = [];
+  // A control character that came in with pasted text is no part of the writing, and breaks a feed.
+  const held = (n) => `held ${n} control character${n === 1 ? '' : 's'} (pasted with the text, never seen on a page); the build left ${n === 1 ? 'it' : 'them'} out`;
+  const clean = (file) => {
+    let n = 0;
+    const walk = (v) => {
+      if (typeof v === 'string') { const out = v.replace(CONTROL, ''); n += v.length - out.length; return out; }
+      if (Array.isArray(v)) return v.map(walk);
+      if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)]));
+      return v;
+    };
+    const out = walk(json(file));
+    if (n) notes.push(`${file} ${held(n)}`);
+    return out;
+  };
+  const brief = clean('brief.json');
+  const settings = clean('site.json');
+  const problems = [...validate('brief.schema.json', brief, 'brief.json'), ...validate('site.schema.json', settings, 'site.json')];
+  if (problems.length) throw new BuildError(problems);
+
+  // The brief's own rule: no site is generated from one person's wishes, or while people still disagree.
+  if (brief.kind !== 'merged') problems.push(`brief.json is a brief of kind "${brief.kind}"; a site is built only from a merged brief`);
+  const open = (brief.conflicts || []).filter((c) => c.resolution.state === 'open').map((c) => c.id);
+  if (open.length) problems.push(`brief.json has open conflicts (${open.join(', ')}); they must be settled or carried into directions first`);
+  if (!READY.includes(brief.status) && !allowDraft && settings.draft !== true) problems.push(`brief.json has status "${brief.status}"; a build needs one of: ${READY.join(', ')} (or the draft switch)`);
+  if (problems.length) throw new BuildError(problems);
+
+  const read = (kind) => (rel) => {
+    const typedText = readInside(dir, rel, 'utf8');
+    const raw = typedText.replace(CONTROL, '');
+    if (raw !== typedText) notes.push(`${rel} ${held(typedText.length - raw.length)}`);
+    const { meta, body } = parseFrontMatter(raw, rel);
+    const typed = frontMatterProblems(kind, meta, rel);
+    problems.push(...typed);
+    for (const k of ['title', 'description', 'updated']) if (!meta[k]) problems.push(`${rel}: front matter needs "${k}"`);
+    if (typeof meta.updated === 'string') try { toDate(meta.updated); } catch { problems.push(`${rel}: "updated" is not a date`); }
+    return { ...meta, body, source: rel, raw };
+  };
+
+  const home = read('home')('content/home.md');
+  const pages = walk(dir, 'content/pages').map(read('page'));
+  const articles = walk(dir, 'content/articles').map((f) => ({ ...read('article')(f), slug: path.basename(f, '.md') }));
+  // A field of the wrong type is reported alone: what follows would only trip over it.
+  if (problems.length) throw new BuildError(problems);
+
+  const topics = new Set(settings.topics.map((t) => t.slug));
+  const people = new Set((settings.people || []).map((p) => p.id));
+  const offers = new Set((settings.lead_offers || []).map((o) => o.key));
+  const seen = new Map([['/', 'content/home.md']]);
+  // Words for one direction only must name a direction the brief has.
+  const directionIds = (brief.directions || []).map((d) => d.id);
+  for (const id of Object.keys(home.directions || {})) if (!directionIds.includes(id)) problems.push(`content/home.md: "directions" names "${id}", and the brief has no such direction (it has: ${directionIds.join(', ') || 'none'})`);
+  for (const p of pages) {
+    if (!PAGE_TEMPLATES.includes(p.template)) problems.push(`${p.source}: template must be one of ${PAGE_TEMPLATES.join(', ')}`);
+    try { p.path = pagePath(p.path); } catch (e) { problems.push(`${p.source}: ${e.message}`); continue; }
+    if (seen.has(p.path)) problems.push(`${p.source}: the address ${p.path} is already used by ${seen.get(p.path)}`);
+    seen.set(p.path, p.source);
+    if (p.offer && !brief.offers.some((o) => o.id === p.offer)) problems.push(`${p.source}: the brief has no offer "${p.offer}"`);
+    for (const k of [].concat(p.lead_offers || [])) if (!offers.has(k)) problems.push(`${p.source}: site.json has no lead offer "${k}"`);
+  }
+  for (const a of articles) {
+    if (!/^[a-z0-9][a-z0-9-]*$/.test(a.slug)) problems.push(`${a.source}: the file name must be lower-case letters, digits and hyphens`);
+    if (!a.date) problems.push(`${a.source}: front matter needs "date"`);
+    else try { toDate(a.date); } catch { problems.push(`${a.source}: "date" is not a date`); }
+    if (a.date && a.updated) try { if (toDate(a.updated) < toDate(a.date)) problems.push(`${a.source}: "updated" is earlier than "date"`); } catch { /* reported above */ }
+    if (!Array.isArray(a.topics) || !a.topics.length) problems.push(`${a.source}: front matter needs at least one topic`);
+    for (const t of a.topics || []) if (!topics.has(t)) problems.push(`${a.source}: site.json has no topic "${t}"`);
+    for (const k of ['author', 'reviewer']) if (a[k] && a[k] !== 'team' && !people.has(a[k])) problems.push(`${a.source}: site.json has no person "${a[k]}" (${k})`);
+    if (a.lead_offer && !offers.has(a.lead_offer)) problems.push(`${a.source}: site.json has no lead offer "${a.lead_offer}"`);
+  }
+  if (problems.length) throw new BuildError(problems);
+  return { dir, brief, settings, home, pages, articles, notes };
+}

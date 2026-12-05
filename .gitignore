@@ -1,0 +1,5 @@
+node_modules/
+dist/
+# The go-live module's record of a published site: it holds every published file's bytes.
+# Ignored wherever it is kept in this checkout, not only under publisher/.
+.publisher-state/

@@ -1,0 +1,14 @@
+{
+  "about": "The digest (SHA-256) of each file that states the brief's format. The generator's tests and the intake's receiving check both read this file: a format file that no longer matches it, in either place, fails by name. Written by: node bin/format-lock.js --write",
+  "files": {
+    "brief.schema.json": {
+      "sha256": "0b31af66c3c0a9292ee7e54b7ff50e9e64c911ff7cad0525dd4c96e91e5ac868"
+    },
+    "taste-tokens.json": {
+      "sha256": "004963d54fa80556c304a014d579e8d8ec29b6a8734c16e50cf0fc58faeb67c4"
+    },
+    "marks.json": {
+      "sha256": "fec01148aeaa08b34c916a51e06912605c4853664226c5f0e97ceba732684d40"
+    }
+  }
+}

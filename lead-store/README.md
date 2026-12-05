@@ -1,0 +1,244 @@
+# Lead store
+
+Keeps the enquiries of every site, each under its own site, and tells the client about each one. One small service for all sites: a Cloudflare Worker with a D1 database beside it.
+
+**Nothing here has run on Cloudflare.** It is built and tried on one machine: in Node against a stand-in database, and in Cloudflare's own local runtime (workerd, through the `miniflare` package) with a local D1 database. No email provider is chosen, no account is used, and every person in the tests is made up. "What only a real trial settles" at the end lists what that leaves open.
+
+## How an enquiry travels
+
+```
+visitor's browser
+   │  POST /api/lead on the client's own address (JSON from the page's script, or a plain form post)
+   ▼
+the site's form function            core/foundation/forms/lead-handler.js, the site's Worker script
+   │  checks the entry, then POST /v1/leads with this site's write token
+   │  (over a service binding: no public address in between)
+   ▼
+the lead store                      this folder
+   │  checks the entry again, keeps it under the token's site, lists what has to go out
+   ▼
+D1 database  ──►  mailer interface  ──►  notice to the client, download mail to the visitor
+             ──►  CRM interface     ──►  the client's CRM (no CRM is built)
+```
+
+The form function is part of the core, so every built site gets it (`dist/<site>/worker/lead-handler.js`). The store is deployed once.
+
+## The boundary
+
+| Who | Holds | May do |
+|---|---|---|
+| A page, a visitor's browser | nothing | post a form to its own site |
+| A site's form function | that site's **write** token, as a Worker secret | add a lead to that one site. It can read nothing |
+| A client, or our tooling for one | that site's **manage** token | list, export and delete that one site's leads |
+| Our own backend | the **admin** token | add and change sites, make and withdraw their tokens |
+
+- **The site comes from the token alone.** No request names its site in a body or an address that a site's token could change. The store looks the token's hash up and reads the site from its own table. Every statement that a site's token can reach goes through one class (`src/site-leads.js`) that cannot be made without a site and binds it into every query; a test reads that file and fails on a statement that leaves the site out. Only the timer's own work crosses sites (sending what waits, deleting what is old), and no request reaches it with a site of its choosing.
+- **No secret is in a page or in this repository.** A token is made by the store, shown once, and kept only as its SHA-256. The admin token is never given to the store at all: the Worker holds its hash (`ADMIN_TOKEN_SHA256`). A test builds two sites, sends enquiries, then searches every built file, every answer a browser got and every table for the tokens.
+- **The store answers no browser.** No cross-origin headers, every route wants a token, and it should have no public address at all (`workers_dev: false`, no route): a site reaches it by a service binding.
+- **A visitor's entry is hostile text.** It is checked twice (by the form function, and again by the store, since a leaked write token would let anyone post to the store directly), cut to size, stripped of control characters, bound into SQL as a parameter and never joined into it. Mail is plain text only, a visitor's words are never a header (name and address are refused if they hold a line break), and the notice says which lines a visitor typed: each begins with ">", the name among them. What the browser sent along is the visitor's too, though nobody typed it: a form can be posted with any page, campaign tag or offer key. In the notice each stands on a marked line under "Sent along by the visitor's browser", never among our own lines, and an offer is named in our words only if the site has it. Blanks in a visitor's text are drawn together to one plain space (spaces of every width, the letters that show as nothing, of those we know), and a line is folded by us at a space, at 72 letters, each part marked; a word with no space in it, such as a link, stays whole up to 200. **What that cannot do:** a screen narrower than the fold wraps a marked line once more, and the part it carries over has no mark. Plain text has no way to stop that, so the foot of the notice says it in words. A cell of the CSV export that starts with `=`, `+`, `-` or `@` gets a leading apostrophe, so a spreadsheet shows it as text.
+- **Leads are people's details.** No log line holds a name, an address or a message: a failure is logged by lead id, page and a cleaned reason. The visitor's network address never reaches the store: the form function turns it into a fingerprint keyed with the site's token. Trying addresses against a fingerprint needs that token, and the store keeps no token, only its hash.
+
+What a leaked token costs: a **write** token lets someone add leads to that one site until it is withdrawn (the limits below still hold, and senders with no fingerprint are counted together as one). A **manage** token exposes that one site's leads. The **admin** token exposes all of them: it belongs in one place, never in a site.
+
+## What is kept, and for how long
+
+For each enquiry:
+
+| Kept | Why |
+|---|---|
+| name, email address, message | what the visitor typed, for the client to answer |
+| offers asked for | which download or callback the form was for. The store holds each key against the site's own offers: one the site does not have is kept apart (`offers_unlisted`), as the sender's word, and brings no download |
+| the page's path, five campaign tags (`utm_…`), the site's host | where the enquiry came from |
+| time received, time it expires | order, and deletion |
+| a random visitor number, only on a site that asked for the cookie | so the client sees "returning visitor: yes" on a second enquiry. It comes from the cookie below and is never shown or exported as a number. Empty everywhere else |
+| a digest of site, email address, message, offers and page (the column `fingerprint`, which is not the sender's fingerprint) | to spot the same form sent twice within two minutes. It has no key: whoever holds the row and guesses all five exactly can confirm the guess, and nothing can be read back out of it |
+| the time somebody was first told of it (`announced_at`) | empty until a notice went out or the lead was marked as seen, so that an enquiry no notice reached can be found (see "An enquiry that no notice reached") |
+
+Beside it: one row for each thing that has to go out (the notice, a download mail, a CRM hand-over) with its state, tries and the provider's reference; and, for the rate limit, one row per enquiry with the sender's keyed fingerprint and the time.
+
+**Not kept:** the visitor's network address, their browser's name, the page they came from before, the cookie itself, and anything from a form that was refused (the trap, the timing check, a failed check, a refused flood).
+
+| What | Deleted |
+|---|---|
+| A lead, and its rows of what went out | after the site's `retention_days`: 365 unless the site sets another number, from 1 to 1,095. A timer deletes them, so a lead can be read for some minutes past its date, until the timer next runs. Changing the number moves the date of the leads already kept, in one step with the change |
+| Rate-limit rows | after two days |
+| A withdrawn token's hash | after 30 days |
+| One lead, or every lead of one email address | at once, on the client's request (`DELETE /v1/leads/{id}`, `POST /v1/leads/erase`) |
+| A site with everything it has | at once, when the site leaves (`DELETE /v1/admin/sites/{id}?confirm={id}`) |
+
+Three places hold a lead beyond this store, and deleting here does not reach them:
+
+1. **The database's own history.** D1 keeps every database restorable to any minute of the last 30 days on the paid plan, 7 on the free one (Time Travel). It cannot be switched off. A deleted lead can so be brought back for that long, by someone with the Cloudflare account.
+2. **The mail.** The notice puts the visitor's name, address and message in the client's mailbox, and the email provider keeps its own record for a time of its choosing.
+3. **A CRM**, once a lead was handed over. That is the client's own system.
+
+### The cookie
+
+**It is off unless the site asks for it.** A cookie that recognises a visitor needs their consent in several countries, and a site as it comes should need no consent banner. A site asks with `forms.visitor_cookie: true` in its `site.json`; the build then writes `VISITOR_COOKIE: "on"` into the sketch of the deploy settings, and says that the privacy page has to state the cookie and that nothing here asks a visitor for consent. Only the word `on` switches it on. The go-live module sends no plain settings to a site's script yet, so a site published with it cannot have the cookie on until it does.
+
+Where it is on: after a form is handed in and kept, and never before, the form function sets one cookie, `__Host-lv`: a random number and its signature, for 180 days, readable by the site's server only (`HttpOnly`, `Secure`, `SameSite=Lax`). It lets the site tell a returning visitor (`GET /api/lead` answers `{ "known": true }`) and marks a second enquiry as one. It holds nothing of the person. Where it is off, a lead that comes in carries no visitor number and is never shown as a returning visitor's. Leads kept while it was on keep their numbers: switching it off deletes none.
+
+It is not set when the function runs on another host than the pages. On a site that had it on and no longer asks for it, a cookie that a browser still holds is not read, and is taken away with the next answer that browser gets from the form's address to a request that carried the cookie, whatever it asked there (so also where the function runs on another host than the pages, though it never set one there). Two answers do not: the script's last word when the function itself fails, a 500, and, on another host than the pages, the answer to the browser's own check before a form is sent (`OPTIONS`), which carries no cookie. The pages are static files and cannot take a cookie away, so a visitor who never comes back to a form keeps the unread cookie until its 180 days are over. A browser that sends Global Privacy Control is neither remembered nor recognised: no cookie is set, a cookie it holds from before is not read, and its next form takes that cookie away.
+
+`DELETE /api/lead`, or a plain form post with a field `forget`, removes the cookie. **No page asks for that yet**: the built form has no "Not you?" control, so until one is added a visitor removes the cookie with the browser's own settings. The form's script also does not use the `GET` answer.
+
+### What a privacy page would have to state
+
+A list of facts for whoever writes the page. The wording is the owner's, and so is the legal judgement; none of this is legal advice.
+
+- Who receives an enquiry: the business whose site it is. Who processes it for them: us, with Cloudflare (hosting and database), the email provider once one is chosen, and a CRM where the client has one.
+- What is collected with a form: name, email address, message, the offer asked for, the page, campaign tags from the link that brought the visitor, and, on a site that asked for the cookie, whether the same browser enquired before.
+- What is kept with it that the visitor did not type and does not see:
+  - the site's address (its host) and the time the form was received, with the date on which the enquiry is deleted;
+  - a scrambled mark of the sender's network, kept for two days and then deleted. It counts how many forms one sender has sent, so that a flood can be refused. The rest of this read-me calls it the sender's keyed fingerprint. The network address itself is never kept: the mark is made from it with the site's write token as the key, and the address cannot be read back from the mark without that token;
+  - a mark that spots double sends: a digest of the site, the email address, the message, the offers and the page, kept with the enquiry for as long as the enquiry. It is there so that the same form sent twice within two minutes is kept once. None of the words can be read back out of it, but it has no key: someone who holds it and guesses all of them exactly could confirm the guess;
+  - any other key that the form named as an offer, where the site has no such offer. It is kept as it came, as the sender's word;
+  - the time at which somebody was first told of the enquiry: when a notice went out, or when it was marked as seen, by the client or by us for them.
+- What it is used for: answering the enquiry, sending a download that was asked for, and telling the client. Nothing here sends marketing, and nothing records a consent to it: a client who wants to send any needs their own record of consent.
+- How long: the site's retention (a year unless changed), then up to 30 further days in the database's history; the client's mailbox and CRM for as long as the client keeps them.
+- The cookie, only for a site that asked for it (it is off otherwise, and then there is nothing to state): its name, what it is for, 180 days, that it is set only after a form is sent, and how to remove it. Whether it needs consent first where the visitor is (in Europe a cookie that a service does not strictly need generally does) is the owner's to settle before a site asks for it: nothing here shows a consent banner or records a consent.
+- Where the data is: a D1 database can be pinned to the EU, but **only when it is created**. Decide before the first real lead.
+- How to ask for a copy or for deletion, and that the client can do both themselves (export and erase, below).
+- That a download mail goes to the address typed into the form, which may not be the sender's own. Each address gets at most three a day per site, and the mail holds nothing the sender typed.
+
+## The form function (in the core)
+
+`core/foundation/forms/lead-handler.js` is one file with no imports. It is the site's whole Worker script: it takes the form's address and hands every other request to the static files (`env.ASSETS.fetch(request)`), so an address that matches no file still gets the site's own not-found page.
+
+At the form's address (`LEAD_PATH`, default `/api/lead`):
+
+- `POST` takes a form, as JSON from the page's script or as a plain form post, so the form works with scripts off (it then answers with a redirect to the thank-you page). In order: the post must come from the site's own origin; an optional rate-limit binding; at most 64 KB is read (a plain form post writes one letter of many scripts as nine bytes, so a full message can come to 45 KB); a filled trap field gets an answer that looks like success and nothing is kept; a form filled in under 1.5 seconds is refused with a word to try again; each field is checked; then the lead goes to the store with the page it came from and the campaign tags. The tags come from the page's script, which keeps them from the address the visitor arrived at; a plain form post has no script, so its tags are read from the address of the page it was sent from, when that page is the site's own and still carries them. The store gets eight seconds to answer. If it cannot be reached it is tried once more with the same id, and if that fails the visitor is told to write instead: a lead is never dropped quietly. If the store finds the entry at fault (422) it is not tried again, and the visitor is asked to check their details. A refusal from the store's limits reaches the visitor as "try again later" with `retry-after`, in words that say whether it was this sender or the whole site.
+- `GET` says whether this browser handed in a form before. `DELETE` forgets it.
+
+What a site's Worker needs, none of it in a page or in the repository:
+
+| Name | Kind | What |
+|---|---|---|
+| `LEAD_STORE` | service binding | the lead store. Or `LEAD_STORE_URL`, an address, where no binding can be had |
+| `LEAD_STORE_TOKEN` | secret | this site's write token. It also keys the cookie and the sender's fingerprint, so replacing it forgets returning visitors and starts the sender counts anew |
+| `LEAD_LIMITER` | rate-limit binding, optional | a first fence against bursts. If it fails, the form goes on: the store's limit is the one that counts |
+| `LEAD_PATH`, `THANKS_PATH` | plain settings | written by the build |
+| `ALLOWED_ORIGIN` | plain setting, optional | see the file's head |
+| `VISITOR_COOKIE` | plain setting, optional | `on` for the cookie that recognises a returning visitor. Off without it. The build writes it for a site whose settings ask for the cookie |
+
+Without a store or a token the form answers "we could not take your details just now, please write to us directly" (503) and logs why.
+
+## The store's addresses
+
+All under `/v1`, all with `Authorization: Bearer <token>`, all JSON.
+
+| With | Address | Does |
+|---|---|---|
+| write | `POST /v1/leads` | keeps a lead. An offer key the site does not have does not turn the lead away: it is set apart from the site's own. That holds for a key of the shape of a key (small letters, digits and hyphens, up to sixty) and up to ten of them; a form with anything else as an offer is refused whole, as before, by the form function and by the store (422, "Unknown offer."). 201 with its id; 200 `duplicate` for the same id, or the same words, offers and page from the same address within two minutes; 422 with the fields at fault; 429 with `retry-after` and `scope` (`sender` or `site`) |
+| manage | `GET /v1/site` | the site's settings, its number of leads, and how many of them nobody has been told of (`unannounced`) |
+| manage | `GET /v1/leads/unannounced?limit=` | the leads nobody has been told of, the longest wait first, each with `why` (`no_address`, `failed` or `late`), and their `count` |
+| manage | `POST /v1/leads/seen` `{ "ids": ["…"] }` | marks up to 500 named leads as seen: they leave that list, and a notice that still waits for one of them, or was given up, is taken out, so that nobody is mailed later about an enquiry they have read. That holds for every address of the site, also where another address already got its notice. The answer says both: `marked`, the leads newly marked, and `notices_withdrawn`, the mails that will not go now. A notice that is being handed to the provider in that very moment may still go out; if it does not, it is not tried again |
+| manage | `GET /v1/leads?limit=&before=` | newest first, at most 500 a page, with a cursor |
+| manage | `GET /v1/leads/export?format=csv\|json` | every lead of the site, written out page by page |
+| manage | `GET /v1/leads/{id}`, `DELETE /v1/leads/{id}` | one lead |
+| manage | `POST /v1/leads/erase` `{ "email": "…" }` | deletes every lead of that address |
+| admin | `PUT`, `GET`, `DELETE /v1/admin/sites/{id}` | a site's settings: `name`, `origin`, `notify_to` (up to five addresses; notices that still wait follow a change, see "Email"), `offers` (a title and, where the offer has one, a `download_url`), `retention_days`, `limits`, `crm` |
+| admin | `GET`, `POST /v1/admin/sites/{id}/tokens`, `DELETE …/tokens/{id}` | list, make (`{ "scope": "write" \| "manage" }`, shown once) and withdraw tokens |
+| admin | `…/sites/{id}/leads…` | the same as the manage addresses, for our tooling |
+| admin | `GET /v1/admin/health`, `POST /v1/admin/maintain`, `GET /v1/admin/sites` | counts and what is waiting; run the timer's work now |
+| admin | `GET /v1/admin/unannounced` | which sites have leads nobody has been told of: for each its count and the oldest one's time, and the total. Nothing of a person |
+| admin | `POST /v1/admin/retry-failed`, or `…?site={id}` | puts what was given up back in line, after a provider was down for longer than the tries last |
+
+The admin token is refused at a site's addresses, and a site's token at the admin's.
+
+### Limits
+
+Counted in the database, in one statement with the insert, so two forms that arrive together cannot both slip under a limit. Each can be set per site.
+
+| Limit | Default |
+|---|---|
+| one sender, ten minutes | 5 |
+| one sender, a day | 20 |
+| one site, an hour | 200 |
+| download mails to one address, a day | 3 |
+
+A sender is the keyed fingerprint of an IPv4 address or of an IPv6 network of the usual home size (the first 64 bits). A repeat of the same lead does not count. A refusal says how long to wait: the longest wait among the limits that are full.
+
+What these limits do not do:
+
+- **They bound a flood; they do not stop a patient sender.** Someone who changes networks, or holds a larger IPv6 block than a home has, is a new sender each time. The site's limit for the hour is what holds then, and it holds for everyone: while it is full, real visitors are told to try later too. No challenge such as Turnstile is built.
+- **With no network address there is one sender.** The fingerprint is made from `cf-connecting-ip`, which Cloudflare sets. On a host that does not set it, every visitor counts as the same sender, and the sixth form in ten minutes is refused whoever sent it.
+- **A refused form still costs the database two statements.** The optional rate-limit binding (`LEAD_LIMITER`) stops a burst before the store is asked at all; a site on the free plan should have it.
+- **The limit on download mails counts exact addresses.** `name+1@…` and `name+2@…` are two addresses, and two forms that arrive in the same instant can each be counted as the third.
+- **The double-press check is not exact.** Two identical forms that arrive in the same instant are both kept; a moment apart, the second is answered as a duplicate.
+
+## Email
+
+Sending goes through one interface, `mailer.send(message)` in `src/mail.js`, and nothing else in the store knows how mail leaves. `message` is `{ from, fromName, to, replyTo, subject, text, key }`; it answers `{ id }` or throws a `MailError` that says whether trying again may help.
+
+- `memoryMailer()` is the stand-in that the tests read. `standInMailer(binding)` is the same stand-in reached from inside the local runtime.
+- **No provider is built, and none is chosen.** A deployed store has no mailer until an adapter is added in `mailerFromEnv` (about twenty lines: one HTTPS call, the provider's token read from a Worker secret, the provider's faults mapped to temporary or not). Until then every notice waits in the database and is looked at again every fifteen minutes without using up a try, so nothing is lost between going live and choosing. The same holds while `MAIL_FROM` is missing or is not one plain address.
+- A lead and the list of what has to go out for it are written in one step. Sending happens afterwards from that list: right after the lead is kept, and again on the timer. A provider that is down delays a notice; it never makes the visitor's form fail. A send is tried seven times: at once, then after 1, 5 and 30 minutes, 2, 6 and 24 hours. After that it is marked failed and logged, the lead itself stays in the store and in the export, and `POST /v1/admin/retry-failed` puts it back in line.
+- **A mail goes out at least once, not exactly once.** If the database cannot record a send even at a second try, or a run is cut off between sending and recording, the mail is sent again later. Each message carries a `key` that stays the same across tries, for a provider that can refuse a second copy.
+- The timer sends at most forty things a run. That keeps one run under what the free plan allows it: fifty calls out, and fifty questions to the database (a batch counts as one; a run asks six, and one more for each thing it sends, which a test holds it to. A database that stumbles is asked a second time for each write that failed, so a bad run can ask more).
+- The notice's reply-to is the address the visitor typed. A client's automatic reply (an out-of-office note) will go to that address.
+- The notice names an offer in our words ("Asked for:") only if the site has it, by the site's own title. The page, the campaign tags and any other offer key came from the visitor's browser and stand on lines marked ">", like the message.
+- **A notice that has not gone out follows the site's addresses.** A lead's notices are put in line for the addresses the site has at the moment the lead is written, read in that same step. When a site's `notify_to` changes, the notices that still wait follow, in one step with the change: every lead whose `announced_at` is empty (with no hour of grace here), and every lead with a notice still waiting for an address that is no longer the site's, is put in line for each address of now; what waited for a replaced address, or was given up there, is taken out. So `retry-failed` cannot bring an old address back. A notice that slipped past the change is not sent when its turn comes if its address is not among the site's, and waits for the addresses of now. What this does not do:
+  - **A run that is at work when the change lands finishes with the addresses it began with.** A run reads each site once, when it begins, and then sends what it has claimed, at most forty mails; a read before each mail would not fit the fifty questions a run may ask. So for the length of one run, a few seconds to a few minutes, mail can still go to the address that was just replaced. A lead nobody had been told of is then mailed to the new address as well;
+  - a notice that already went out is not sent again to the new address. That also holds where the old address was wrong but took the mail (a mistyped address at a domain that accepts everything, a mailbox nobody reads): the store counts such a lead as told, it is on no list, and nothing here sends it again. The export has every lead, and that is the way to get them to the client;
+  - a site that gets its first address, or a new one after its notices failed, is sent every enquiry of its own that nobody was told of, however old, forty a run. Leads that were marked as seen are left out.
+- The notice goes to the client's addresses with the visitor's address as reply-to. The download mail goes to the visitor, for an offer whose settings hold a `download_url`, and holds nothing that the sender typed.
+- `MAIL_FROM` is the address mail is sent from. Each provider wants that address's domain verified with DNS records first.
+
+### An enquiry that no notice reached
+
+A lead can be kept while nobody is told of it: the site has no address for notices, the provider refused the notice for good, every try failed, or, as today, there is no provider at all and the notice waits. The store has no second way to send a warning, so it does the simplest thing that needs none. Each lead holds the time somebody was first told of it (`announced_at`), and the leads where that is empty can be counted and listed.
+
+- A lead is **unannounced**, and on the list, when no notice for it has gone out, nobody has marked it as seen, and its notice is not still on its way: a notice is given an hour before its lead counts, and the first four tries fall within that hour. "Went out" means that the mail provider took the mail; whether anyone reads the mailbox, the store cannot know. That a notice went out is written on the lead in one step with the notice's own row.
+- **The client's side** (manage token): `GET /v1/site` carries the count, `GET /v1/leads/unannounced` the leads themselves with the reason for each, at most 500 at a time and the longest wait first (there is no second page: the rest shows as the first are marked), and `POST /v1/leads/seen` takes the named leads off the list once someone has read them. **Nothing in this repository shows a client that count yet.** Whatever a client is given to look after their site (a page of their own, a dashboard) has to show it each time they open it, or the count is read by nobody but us.
+- **Our side** (admin token): `GET /v1/admin/unannounced` names the sites with their counts, `GET /v1/admin/health` has the total, and the timer writes one log line at each run while the total is not zero ("3 enquiries have reached nobody yet: …"). A lead that comes in for a site with no address is logged at once. None of these holds a name, an address or a message.
+- **It is a list to look at, not a message that arrives.** Until a provider is chosen, somebody or something has to look: the client, once they are given a place that shows it, and we by a daily read of the overview or an alert on the log line. With no provider, every lead is on the list an hour after it came in. A site that takes its leads through a CRM alone, with no address for notices, stays on the list for good unless its leads are marked as seen.
+- A lead leaves the list when its notice goes out after all (`retry-failed`, a new address for the site, a provider that is back), when it is marked as seen, or when it is deleted.
+
+## CRM
+
+`src/crm.js` holds the interface: an adapter is `{ name, forward({ lead, site, settings, env, fetch }) → { reference } }`. A site names its adapter in its settings; the store hands each kept lead over once and tries again on a temporary fault, the same way as for mail. **No CRM is built**: `src/worker.js` registers none, and a site that names an unknown adapter has the hand-over marked skipped, with the reason. A site's settings may hold no key or password (the store refuses settings that look like one): an adapter reads its secret from the Worker's secret store.
+
+## Run the tests
+
+Needs Node 22.13 or newer (for `node:sqlite`).
+
+```
+cd lead-store && npm test         # 90 tests in Node, against test/d1-standin.js
+```
+
+From the repository's root, `npm test` runs these too, and with them `test/lead-capture.test.js`: a built sample site, a second site and the store in Cloudflare's local runtime with a local D1 database, plus one pass in a real browser. The runtime is not a dependency. Install it for a run:
+
+```
+npm install --no-save miniflare@4     # tried with 4.20260730.0
+npm test
+```
+
+Without it those tests fail by name rather than pass untried; `SKIP_RUNTIME_TESTS=1` leaves them out on purpose and lists them as skipped.
+
+`test/d1-standin.js` is written from Cloudflare's pages on the D1 binding (prepare, bind, run, all, first, raw, batch as one transaction, no `BEGIN`, a wrong number of values refused). The end-to-end test runs the same statements against the runtime's D1 and against the stand-in and compares the answers. The stand-in can also be told to fail a statement, which is how the tests reach what happens when the database stumbles, and it counts how often it is asked.
+
+`test/review-findings.test.js` holds what two independent reads of the code found, each with the test that would have caught it. `test/second-review.test.js` holds what a later review of lead capture as a whole asked to be mended (enquiries no notice reached, what the visitor's browser sends along, the list for a privacy page, a changed address), each with the test that fails when the mend is taken out, and what a further read of those mends found.
+
+## Deploying, one day
+
+`wrangler.example.jsonc` is a sketch of the store's settings, written from Cloudflare's pages and never tried. In order: create the D1 database (in the EU jurisdiction if that is wanted), apply `migrations/0001_init.sql`, set the secret `ADMIN_TOKEN_SHA256`, deploy with no public address, add each site (`PUT /v1/admin/sites/{id}`), make its write token, and give the site's Worker that token as a secret and the store as a service binding.
+
+That one migration file has been changed in place, since no database has been made from it outside the tests. A database made from an earlier copy lacks two columns and an index that the store's statements name, and every count of unannounced leads would fail on it: make it anew from the file as it is now. Once a database exists that holds leads, a change to the tables is a new numbered file.
+
+One thing stands in the way today, and one step is by hand:
+
+- **No mailer.** See "Email".
+- **The site's token is set at Cloudflare by hand, once, after the site's first publish.** The go-live module names the service binding in every version it uploads, and has Cloudflare carry the secret over from the version before (a binding of type `inherit`), so a release does not lose it. It never takes the token itself. Until the token is set, the form tells each visitor to write directly, and the go-live module does not make the site live unless told to. Its read-me has the steps, under "The lead store".
+
+## What only a real trial on Cloudflare settles
+
+- Whether the settings files are right: the store's, and the site's with its service binding, secret and rate-limit binding. None was tried.
+- That a site's script, as uploaded by the go-live module, starts. The local runtime refused an entry file that exported a string, which is why the two names moved to `names.js`; the real upload may check more.
+- Routing on the real network. Locally, with the form's address listed to run the script first, an address that matches no file gets the not-found page straight from the files, with the site's headers, and never reaches the script; with nothing listed it reaches the script, which hands it back. Both end at the same page. The local tool serves one site's files per instance, so the second site ran as its script alone.
+- The cookie in real browsers on a real https address, and what a consent tool does around it.
+- The sender's address: the function reads `cf-connecting-ip`, which Cloudflare sets. Locally the test sets it.
+- D1 under load: how long a write takes from where the visitors are, and the free plan's limits (100,000 rows written a day; by my count of the statements a lead with one notice writes about eighteen, indexes included; how D1 itself counts them is not known from here).
+- The timer (a cron trigger, every five minutes in the sketch), the time a Worker may run after it has answered, and the free plan's 10 milliseconds of processor time, 50 outside calls and 50 questions to the database for each run. The store is written to stay under the last two and a test counts them on the stand-in, but the local runtime enforces none of the three.
+- Mail: delivery, the sending domain's DNS records, the provider's limits and faults, and whether a notice lands in the client's inbox or in spam.
+- The service binding's cost and limits between two Workers of one account.

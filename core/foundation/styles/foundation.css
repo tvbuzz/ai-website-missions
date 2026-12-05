@@ -1,0 +1,30 @@
+/* Foundation styles: what every site needs whatever it looks like.
+   Sizing, accessibility, forms that work, the consent panel, reduced motion. */
+*,*::before,*::after{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%;scroll-padding-top:5rem}
+body{margin:0;min-height:100vh}
+h1,h2,h3,h4,p,ul,ol,dl,dd,figure,blockquote,address{margin:0}
+address{font-style:normal}
+ul[role="list"],ol[role="list"]{list-style:none;padding:0}
+img,svg{max-width:100%;height:auto}
+img{display:block}
+table{display:block;max-width:100%;overflow-x:auto;border-collapse:collapse}
+button,input,textarea,select{font:inherit;color:inherit}
+[hidden]{display:none!important}
+:focus-visible{outline:3px solid var(--link);outline-offset:3px;border-radius:2px}
+main:focus{outline:none}
+.skip{position:absolute;left:-999rem;top:.5rem;z-index:100;padding:.7rem 1.1rem;background:var(--bg);color:var(--ink);border:2px solid var(--ink)}
+.skip:focus{left:.5rem}
+.sr-only,.hp{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.hp{left:-999rem}
+label{display:block;font-weight:600;margin-bottom:.3rem}
+input,textarea{width:100%;min-height:2.75rem;padding:.6rem .8rem;background:var(--bg);color:var(--ink);border:max(1px,var(--border-w)) solid var(--muted);border-radius:min(var(--radius),.6rem)}
+button,.btn{min-height:2.75rem;cursor:pointer}
+.linklike{background:none;border:0;padding:0;min-height:0;color:inherit;text-decoration:underline;cursor:pointer}
+.consent{position:fixed;inset:auto 1rem 1rem 1rem;z-index:50;max-width:34rem;margin-inline:auto;display:flex;flex-wrap:wrap;gap:.75rem;align-items:center;padding:1rem 1.25rem;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:min(var(--radius),1rem);box-shadow:0 8px 30px rgb(0 0 0 / .18)}
+.consent p{flex:1 1 100%}
+@media (prefers-reduced-motion:reduce){
+:root{--motion:0ms}
+*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+}
+@media print{.site-header,.site-footer,.consent,.offer,.cta{display:none}}

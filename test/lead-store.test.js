@@ -1,0 +1,9 @@
+// The lead store has its own folder and its own tests (lead-store/test). They are run from
+// here too, so that one `npm test` at the top tries everything.
+import '../lead-store/test/d1-standin.test.js';
+import '../lead-store/test/intake.test.js';
+import '../lead-store/test/limits.test.js';
+import '../lead-store/test/client.test.js';
+import '../lead-store/test/notices.test.js';
+import '../lead-store/test/review-findings.test.js';
+import '../lead-store/test/second-review.test.js';
