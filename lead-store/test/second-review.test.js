@@ -251,3 +251,67 @@ test('an offer the site drops later is no longer named in our words in a notice 
   assert.match(notice.text, /^Asked for: The workshop audit checklist$/m);
   assert.match(notice.text, /^> Named as an offer, and not one of this site's: survey-call$/m);
 });
+
+// --- 5. The privacy page's list of facts names everything that is kept of a visitor ---------
+
+// The two tables that hold anything of a visitor, column by column, each with the words by
+// which the read-me's list for a privacy page has to name it. A column that is added to one
+// of these tables and not to this list fails the test, and so does a line taken out of the
+// read-me: whoever writes a privacy page from that list is told of everything that is kept.
+const STATED = {
+  leads: {
+    site_id: /the business whose site it is/,
+    id: null, // a random number of our own making, which says nothing of the visitor
+    received_at: /the time the form was received/,
+    expires_at: /the date on which the enquiry is deleted/,
+    name: /What is collected with a form: name,/,
+    email: /What is collected with a form: name, email address,/,
+    message: /What is collected with a form: name, email address, message,/,
+    offers: /the offer asked for/,
+    offers_unlisted: /any other word that the form named as an offer/,
+    page: /the page,/,
+    campaign: /campaign tags from the link that brought the visitor/,
+    host: /the site's address \(its host\)/,
+    visitor: /whether the same browser enquired before/,
+    fingerprint: /a mark that spots double sends: a digest of the site, the email address and the message/,
+    announced_at: /the time at which somebody was first told of the enquiry/,
+  },
+  sends: {
+    site_id: /the business whose site it is/,
+    sender: /a scrambled mark of the sender's network, kept for two days/,
+    at: /a scrambled mark of the sender's network, kept for two days and then deleted\. It counts how many forms/,
+  },
+};
+
+test('the read-me\'s list for a privacy page names every column that is kept of a visitor', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const root = new URL('../', import.meta.url);
+  const readme = await readFile(new URL('README.md', root), 'utf8');
+  const start = readme.indexOf('### What a privacy page would have to state');
+  assert.ok(start > 0, 'the read-me has the list');
+  const list = readme.slice(start, readme.indexOf('\n## ', start));
+  assert.ok(list.length > 500 && list.length < 6000, 'the list alone, not the read-me after it');
+  const sql = await readFile(new URL('migrations/0001_init.sql', root), 'utf8');
+  for (const [table, stated] of Object.entries(STATED)) {
+    const body = sql.match(new RegExp(`CREATE TABLE IF NOT EXISTS ${table} \\(([\\s\\S]*?)\\n\\) STRICT`));
+    assert.ok(body, `the table ${table} is in the migration`);
+    const columns = body[1].split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('--') && !/^(PRIMARY KEY|FOREIGN KEY|UNIQUE|CHECK)\b/.test(l)).map((l) => l.split(/\s+/)[0]);
+    assert.ok(columns.length >= 3, `the columns of ${table} were read`);
+    for (const column of columns) {
+      assert.ok(column in stated, `${table}.${column} is kept, and this test does not say how the privacy list names it: add it to the read-me's list and to this one`);
+      if (stated[column]) assert.match(list, stated[column], `${table}.${column} is kept, and the list for a privacy page does not name it`);
+    }
+    assert.deepEqual(Object.keys(stated).filter((c) => !columns.includes(c)), [], `this test names a column that ${table} no longer has`);
+  }
+  // The two days that the list states are the two days the store keeps to.
+  const s = await makeStore();
+  const a = await s.addSite('harbour-lane', joinery);
+  await s.call(a.write, 'POST', '/v1/leads', lead());
+  assert.equal(s.db.peek('SELECT count(*) AS n FROM sends')[0].n, 1);
+  s.forward(2 * 86400 - 60);
+  await s.tick();
+  assert.equal(s.db.peek('SELECT count(*) AS n FROM sends')[0].n, 1, 'still there just short of two days');
+  s.forward(120);
+  await s.tick();
+  assert.equal(s.db.peek('SELECT count(*) AS n FROM sends')[0].n, 0, 'gone after two days');
+});

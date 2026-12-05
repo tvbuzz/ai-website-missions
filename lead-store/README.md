@@ -88,6 +88,12 @@ A list of facts for whoever writes the page. The wording is the owner's, and so 
 
 - Who receives an enquiry: the business whose site it is. Who processes it for them: us, with Cloudflare (hosting and database), the email provider once one is chosen, and a CRM where the client has one.
 - What is collected with a form: name, email address, message, the offer asked for, the page, campaign tags from the link that brought the visitor, and, on a site that asked for the cookie, whether the same browser enquired before.
+- What is kept with it that the visitor did not type and does not see:
+  - the site's address (its host) and the time the form was received, with the date on which the enquiry is deleted;
+  - a scrambled mark of the sender's network, kept for two days and then deleted. It counts how many forms one sender has sent, so that a flood can be refused. The network address itself is never kept: the mark is made from it with the site's own key, and the address cannot be read back from the mark without that key;
+  - a mark that spots double sends: a digest of the site, the email address and the message, kept with the enquiry for as long as the enquiry. It holds none of the words, and is there so that the same form sent twice within two minutes is kept once;
+  - any other word that the form named as an offer, where the site has no such offer. It is kept as it came, as the sender's word;
+  - the time at which somebody was first told of the enquiry: when a notice went out, or when the client marked it as seen.
 - What it is used for: answering the enquiry, sending a download that was asked for, and telling the client. Nothing here sends marketing, and nothing records a consent to it: a client who wants to send any needs their own record of consent.
 - How long: the site's retention (a year unless changed), then up to 30 further days in the database's history; the client's mailbox and CRM for as long as the client keeps them.
 - The cookie, only for a site that asked for it (it is off otherwise, and then there is nothing to state): its name, what it is for, 180 days, that it is set only after a form is sent, and how to remove it. Whether it needs consent first where the visitor is (in Europe a cookie that a service does not strictly need generally does) is the owner's to settle before a site asks for it: nothing here shows a consent banner or records a consent.
