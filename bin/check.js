@@ -20,7 +20,7 @@ import { runLighthouse } from '../check/lighthouse.js';
 import { countVerdict } from '../core/foundation/rules.js';
 import { HEAD_PARTS, headMissing } from '../core/foundation/head-rules.js';
 import { findLeaks } from '../core/foundation/leaks.js';
-import { TRAP_FIELD } from '../core/foundation/forms/lead-handler.js';
+import { TRAP_FIELD } from '../core/foundation/forms/names.js';
 import { S } from '../core/foundation/strings.js';
 
 const require = createRequire(import.meta.url);

@@ -1,11 +1,6 @@
-// The thin wrapper for Cloudflare Workers with static assets: the Worker runs
-// only for the form's path; every other request is a static file.
-import { handleLead } from './lead-handler.js';
+// The entry file in the layout of Cloudflare Workers with static assets. The script
+// itself lives in lead-handler.js, which is one file with no imports, so that it can
+// also go up on its own where a host takes a single module.
+import site from './lead-handler.js';
 
-export default {
-  async fetch(request, env) {
-    const { pathname } = new URL(request.url);
-    if (pathname === (env.LEAD_PATH || '/api/lead')) return handleLead(request, env);
-    return env.ASSETS.fetch(request);
-  },
-};
+export default site;

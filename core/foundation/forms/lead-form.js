@@ -3,7 +3,7 @@
 // one or more offers, and the form carries them with the page's address.
 import { html, attrs } from '../util.js';
 import { S } from '../strings.js';
-import { TRAP_FIELD } from './lead-handler.js';
+import { TRAP_FIELD } from './names.js';
 
 export function leadForm(ctx, { offers = [], enquiry = false, button, cls = '' } = {}) {
   const { site, page } = ctx;

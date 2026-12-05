@@ -445,7 +445,7 @@ test('the trap field has a name no browser fills in, and a real visitor whose br
   const res = await post({ name: 'Ada Reader', email: 'ada@example.org', page: '/contact/', elapsed_ms: 4000, website: 'https://ada.example' });
   assert.equal(res.status, 200);
   assert.equal(calls.length, 1, 'the lead of a visitor whose browser filled in "website" was dropped');
-  const { TRAP_FIELD } = await import('../core/foundation/forms/lead-handler.js');
+  const { TRAP_FIELD } = await import('../core/foundation/forms/names.js');
   assert.doesNotMatch(TRAP_FIELD, /web|url|site|mail|name|phone|tel|address|company|org|city|zip|post|country|user|pass/i);
   const b = await built(minimal);
   const contact = read(b, 'contact/index.html');
