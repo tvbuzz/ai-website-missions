@@ -70,7 +70,7 @@ export const numbersOf = (text) => [...String(text ?? '').matchAll(NUMBER)].map(
 // ("6%", "$5"). A bare "3" or "7" is in too many sentences to mean one fact.
 const telling = (n) => n.core.replace(/\D/g, '').length >= 2 || n.unit;
 // "24/7" says "always", and counts nothing.
-const IDIOM = /(?<![\p{L}\p{N}])24\/7(?![\p{L}\p{N}])/g;
+export const IDIOM = /(?<![\p{L}\p{N}])24\/7(?![\p{L}\p{N}])/g;
 
 // What is an address or a moment and not a statement, by its form: left out of the reading
 // for words and figures wherever it stands. The build writes these itself (links, the time a

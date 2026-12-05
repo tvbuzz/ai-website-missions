@@ -10,7 +10,7 @@ import { html, raw, BuildError } from '../foundation/util.js';
 import { S } from '../foundation/strings.js';
 import { isExternal } from '../foundation/urls.js';
 import { inlineMarkdown } from '../foundation/markdown.js';
-import { numbersOf, folded } from '../foundation/unconfirmed.js';
+import { numbersOf, folded, IDIOM } from '../foundation/unconfirmed.js';
 
 // The mark beside what waits to be confirmed, in a draft.
 export const toConfirm = (p, S0 = S) => (p.may_show === 'confirm_first' ? html` <span class="to-confirm">${S0.toConfirm}</span>` : '');
@@ -84,6 +84,9 @@ export function figures(ctx, stats, { cls = '', fallback, max } = {}) {
 //     27%": the word of a direction nearest the number) states another fact, whatever words it
 //     shares. So does one that says what the number is a share of where the line says another
 //     thing, or nothing ("38% of owners" against "heating hours cut 38%").
+//   - "24/7" is a way of saying "at all hours", in a line or in a sentence: it holds no figure. And
+//     a number is read as the rest of the build reads it, so "Q1 '24" holds no 24, also where the
+//     apostrophe is written as an entity (&#39;) that ends a run of words.
 // Where two lines hold the same number, the one the sentence states best gives the source. A
 // number that states no line stays plain text, and is still read by the rule on unconfirmed facts.
 // This reads words, not meaning: a sentence that repeats two of a line's words about the same
@@ -150,6 +153,11 @@ function weight(copy, line) {
   return n;
 }
 const ENOUGH = 2;
+// "24/7" left out of a text, its length kept so that places in it stay where they are.
+const blankIdiom = (t) => t.replace(IDIOM, (m) => ' '.repeat(m.length));
+// Entities that stand for a character a number must not follow (NUMBER's own rule in
+// foundation/unconfirmed.js): an apostrophe, as in "Q1 '24".
+const APOSTROPHE = /^&(?:#0*39|#x0*27|apos|rsquo|lsquo|#0*821[67]|#x0*201[89]);$/i;
 function knownFigures(ctx) {
   if (ctx.known) return ctx.known;
   const known = new Map();
@@ -157,9 +165,10 @@ function knownFigures(ctx) {
     const source = sourceOf(null, item);
     // A source that is this very page says nothing: the number is left as it is.
     if (!source || [ctx.page.url, ctx.page.path].includes(source.href)) continue;
-    for (const n of numbersOf(item.text)) {
+    const text = blankIdiom(item.text);
+    for (const n of numbersOf(text)) {
       if (!telling(n)) continue;
-      known.set(n.core, [...(known.get(n.core) || []), { item, unit: unitOf(n), source, said: saidAbout(item.text, n.end - n.words.length, n.end, ENDS_LINE) }]);
+      known.set(n.core, [...(known.get(n.core) || []), { item, unit: unitOf(n), source, said: saidAbout(text, n.end - n.words.length, n.end, ENDS_LINE) }]);
     }
   }
   return (ctx.known = known);
@@ -176,8 +185,9 @@ export function line(ctx, text) {
   for (const m of markup.matchAll(PIECE)) {
     if (m[0].startsWith('<')) continue;
     at.set(m.index, plain.length);
-    plain += m[0].startsWith('&') ? ' ' : m[0];
+    plain += !m[0].startsWith('&') ? m[0] : APOSTROPHE.test(m[0]) ? "'" : ' ';
   }
+  const read = blankIdiom(plain);
   const sourced = new Set(); // a proof line's source is given once in a line, at its first number
   let inLink = 0;
   // Only the words between tags are read; an entity (&#39;) is no number, and a number that is
@@ -191,7 +201,11 @@ export function line(ctx, text) {
       if (!candidates.length) continue;
       const words = n.words.trim();
       const start = n.end - n.words.length + n.words.indexOf(words);
-      const copy = saidAbout(plain, at.get(offset) + start, at.get(offset) + start + words.length, ENDS_COPY);
+      const from = at.get(offset) + start;
+      // A run of words starts after a tag or an entity: the number is read with what stands before
+      // it, as it is in one run ("Q1 '24", "v2.<em>5</em>"). A number of "24/7" is none.
+      if (/[\p{L}\p{N}.,'’]/u.test(read[from - 1] || '') || read.slice(from, from + words.length) !== words) continue;
+      const copy = saidAbout(read, from, from + words.length, ENDS_COPY);
       let hit = null, best = ENOUGH - 1;
       for (const k of candidates) { const w = weight(copy, k.said); if (w > best) { hit = k; best = w; } }
       if (!hit) continue;

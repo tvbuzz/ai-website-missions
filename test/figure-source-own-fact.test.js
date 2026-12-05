@@ -24,6 +24,8 @@ const LINES = {
   p20: { id: 'p20', type: 'case_study', text: 'Print works, Halifax (heating): heating bills cut 38% in a year.', may_show: 'yes', source_url: 'https://larkfield.example/case-studies/print-works-heating/' },
   p21: { id: 'p21', type: 'case_study', text: 'Office block, Leeds (lighting): fittings cut 75%, from 240 to 60; lighting energy down 52%.', may_show: 'yes', source_url: 'https://larkfield.example/case-studies/office-lighting/' },
   p22: { id: 'p22', type: 'case_study', text: 'Shop, York (glazing): heat loss down 27% and comfort scores up 31%.', may_show: 'yes', source_url: 'https://larkfield.example/case-studies/shop-glazing/' },
+  p23: { id: 'p23', type: 'case_study', text: 'Care home, Harrogate (boiler watch): heating faults answered 24/7 through the winter.', may_show: 'yes', source_url: 'https://larkfield.example/case-studies/care-home-boiler/' },
+  p24: { id: 'p24', type: 'case_study', text: 'Leisure centre, Ripon (pool heating): heating faults fixed within 24 hours all winter.', may_show: 'yes', source_url: 'https://larkfield.example/case-studies/leisure-centre-pool/' },
 };
 // What a source link reads out: the line's words, cut at 90 characters.
 const said = (text) => (text.length > 90 ? `${text.slice(0, 90)}…` : text);
@@ -56,6 +58,7 @@ const STATES = [
   ['another figure of the same line, and one word', 'A list of 240 fittings became 60', ['p21'], [['240', ABOUT.p21], ['60', 'same line']]],
   ['a range cut from one figure to another', 'Fittings cut from 240 to 60 in one office block', ['p21'], [['240', ABOUT.p21], ['60', 'same line']]],
   ['the same way as the line', 'Heat loss down 27% at a shop in York', ['p22'], [['27%', ABOUT.p22]]],
+  ['a count of hours', 'Heating faults fixed within 24 hours all winter', ['p24'], [['24', ABOUT.p24]]],
 ];
 for (const [what, sentence, lines, expected] of STATES) {
   test(`a sentence that states a line's fact keeps that line's source: ${what}`, async () => {
@@ -81,6 +84,13 @@ const OTHER = [
   ['a share of something, with two of the line\'s words', '38% of owners cut their heating', []],
   ['a count in another unit', 'We keep 38 thermal cameras on the road', []],
   ['minutes', 'A survey takes 38 minutes of your time', []],
+  // A short year beside a line's words around "24/7": the apostrophe reaches the page as an entity
+  // (&#39;), and "24" after it once took the line's source. "24/7" holds no figure, and "'24" no 24.
+  ['a short year, with an apostrophe, beside the words of a line that says "24/7"', "Heating faults through the winter of Q1 '24", ['p23']],
+  ['"24/7" in the words of the line that says it', 'Heating faults answered 24/7 through the winter', ['p23']],
+  ['"24 hours", where the line says "24/7"', 'Heating faults answered within 24 hours through the winter', ['p23']],
+  ['a short year, with an apostrophe, beside the words of a line that counts 24 hours', "Heating faults fixed all winter since Q1 '24", ['p24']],
+  ['"24/7", beside the words of a line that counts 24 hours', 'Heating faults fixed 24/7 all winter', ['p24']],
 ];
 for (const [what, sentence, lines] of OTHER) {
   test(`a sentence about something else keeps its number plain: ${what}`, async () => {
