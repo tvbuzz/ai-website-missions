@@ -1,7 +1,6 @@
-// The frame around every page: header, breadcrumb, footer. Two header
-// templates, picked by the theme: a full menu, or a logo and one button.
-// Neither needs script: on a small screen the full menu folds into a
-// details element, which the browser opens and closes by itself.
+// The frame around every page: header, breadcrumb, footer. No header needs
+// script: on a small screen the menu folds into a details element, which the
+// browser opens and closes by itself.
 import { html, attrs } from '../foundation/util.js';
 import { S } from '../foundation/strings.js';
 import { isExternal } from '../foundation/urls.js';
@@ -14,16 +13,41 @@ export const a = (link, page, cls) => html`<a${attrs({
   target: isExternal(link.href) && link.href.startsWith('http') ? '_blank' : null,
 })}>${link.label}</a>`;
 
-export function header(ctx, { minimal = ctx.theme.templates.header === 'header-minimal' } = {}) {
-  const { site, page, img } = ctx;
-  const nav = site.navigation;
+// The header. Three templates, picked by the theme: a full menu (header-full); a logo and one
+// button (header-minimal); or, for a direction that reads like a journal, a masthead: the name
+// large, the company's standing line and where it is, and the menu on a line of its own.
+export function header(ctx, { minimal = ctx.theme.structure.header === 'minimal' } = {}) {
+  const { site, page, img, actions } = ctx;
+  const masthead = !minimal && ctx.theme.structure.header === 'masthead';
+  // The main button stands beside the menu: an entry of the menu that says the same words is
+  // left out, so that the header does not offer one thing twice.
+  const said = (t) => String(t).trim().toLowerCase();
+  const nav = site.navigation.filter((n) => n.children?.length || said(n.label) !== said(actions.primary.label));
   const flat = nav.flatMap((n) => [n, ...(n.children || [])]);
+  const brand = html`<a class="brand" href="/">${site.logoFile ? img(site.logoFile, { alt: site.name, eager: true }) : html`<span class="brand__name">${site.name}</span>`}</a>`;
+  const menu = minimal ? '' : html`<nav class="nav" aria-label="${S.primaryNav}"><ul role="list">${nav.map((n) => html`<li>${a(n, page)}${n.children?.length ? html`<ul class="nav__sub" role="list">${n.children.map((c) => html`<li>${a(c, page)}</li>`)}</ul>` : ''}</li>`)}</ul></nav>`;
+  const folded = minimal ? '' : html`<details class="nav-m"><summary>${S.menu}</summary><nav aria-label="${S.primaryNav} (${S.menu})"><ul role="list">${flat.map((n) => html`<li>${a(n, page)}</li>`)}</ul></nav></details>`;
+  const cta = btn(actions.primary, 'btn--sm site-header__cta');
+  if (masthead) {
+    const where = [site.address?.locality, site.address?.region].filter(Boolean).join(', ');
+    return html`<header class="site-header site-header--masthead">
+<div class="wrap masthead">
+${brand}
+<p class="masthead__line">${site.oneLiner}${where ? html` <span class="masthead__place">${where}</span>` : ''}</p>
+</div>
+<div class="wrap site-header__in masthead__bar">
+${menu}
+${cta}
+${folded}
+</div>
+</header>`;
+  }
   return html`<header class="site-header">
 <div class="wrap site-header__in">
-<a class="brand" href="/">${site.logoFile ? img(site.logoFile, { alt: site.name, eager: true }) : html`<span class="brand__name">${site.name}</span>`}</a>
-${minimal ? '' : html`<nav class="nav" aria-label="${S.primaryNav}"><ul role="list">${nav.map((n) => html`<li>${a(n, page)}${n.children?.length ? html`<ul class="nav__sub" role="list">${n.children.map((c) => html`<li>${a(c, page)}</li>`)}</ul>` : ''}</li>`)}</ul></nav>`}
-${btn(ctx.actions.primary, 'btn--sm site-header__cta')}
-${minimal ? '' : html`<details class="nav-m"><summary>${S.menu}</summary><nav aria-label="${S.primaryNav} (${S.menu})"><ul role="list">${flat.map((n) => html`<li>${a(n, page)}</li>`)}</ul></nav></details>`}
+${brand}
+${menu}
+${cta}
+${folded}
 </div>
 </header>`;
 }

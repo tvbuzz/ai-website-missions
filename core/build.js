@@ -28,7 +28,7 @@ import { pagePath, fileFor } from './foundation/urls.js';
 import { BuildError, esc, raw, hash, sha256b64, isoFull, longDate, wordCount, readingMinutes, toDate, xmlSafe } from './foundation/util.js';
 import { resolveTheme, themeCss, directionsDistinct } from './theme/resolve.js';
 import { header, footer } from './blocks/frame.js';
-import { home } from './blocks/pages/home.js';
+import { home, copyFor, wordsFor } from './blocks/pages/home.js';
 import * as simple from './blocks/pages/simple.js';
 import * as articlePages from './blocks/pages/articles.js';
 
@@ -51,7 +51,7 @@ export const coreDigest = digestOf(here);
 // that is new, empty, or was written by a build (it leaves a marker there), and never
 // one that holds the site, the generator, the folder the command runs in or a home folder.
 export const MARKER = '.ai-website-build';
-function claimOutput(outDir, siteDir) {
+export function claimOutput(outDir, siteDir) {
   const out = path.resolve(outDir);
   const lstat = (p) => { try { return fs.lstatSync(p); } catch { return null; } };
   const real = (p) => { // the true place of a path whose last parts may not exist yet
@@ -249,6 +249,8 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
     p.img = createImageHelper(assets, p);
     p.held = new Set(); // proof lines the copy names and the brief does not let this build show
     p.unsourced = []; // figures shown with no source
+    p.pictures = 0; // pictures shown beside words, held to the imagery setting's limit
+    p.picturesLeftOut = []; // pictures the copy names that the limit left out
     return p;
   };
   const crumb = (name, p) => ({ name, path: p, url: origin + p });
@@ -264,7 +266,9 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
 
   const pageProblems = [];
   const leftOut = new Map(); // the address of a page this build leaves out -> why
-  for (const src of input.pages) {
+  for (const typed of input.pages) {
+    // A page may say some of its words another way in one direction (directions: d2: headline, ...).
+    const src = wordsFor(typed, theme.direction);
     const p = make(src.template, src.path, src);
     if (src.template === 'case_study') {
       // A case study that stands on a line of the brief's proof is shown only when that line may be.
@@ -283,7 +287,9 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
     }
     if (src.template === 'case_studies') p.items = [];
     p.noindex = src.template === 'thanks' || src.noindex === true;
-    p.bodyHtml = placed(src.source, () => renderMarkdown(src.body, { img: p.img }).html);
+    const text = placed(src.source, () => renderMarkdown(src.body, { img: p.img }));
+    p.bodyHtml = text.html;
+    p.headings = text.headings; // the body's own sections, for a layout that lists them
     if (src.template === 'service') {
       const offer = brief.offers.find((o) => o.id === src.offer);
       p.service = { name: offer?.name || src.title, type: src.service_type, description: offer?.one_liner };
@@ -297,7 +303,9 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
     p.breadcrumbs = [homeCrumb, ...trail.map((t) => crumb(t.source.nav_title || t.title, t.path)), crumb(p.source.nav_title || p.title, p.path)];
   }
   if (pageProblems.length) throw new BuildError(pageProblems);
-  const caseStudies = pages.filter((p) => p.kind === 'case_study');
+  // Case studies stand in the order their pages give (order: 1, 2, ...), then as their files are named.
+  const place = (p) => { const n = Number(p.source.order); return Number.isFinite(n) && String(p.source.order ?? '').trim() !== '' ? n : Infinity; };
+  const caseStudies = pages.filter((p) => p.kind === 'case_study').map((p, i) => [p, i]).sort((x, y) => (place(x[0]) - place(y[0])) || (x[1] - y[1])).map(([p]) => p);
   const caseStudiesIndex = pages.find((p) => p.kind === 'case_studies') || null;
   if (caseStudiesIndex) caseStudiesIndex.items = caseStudies;
   const servicePages = new Map(input.pages.filter((p) => p.template === 'service' && p.offer).map((p) => [p.offer, p.path]));
@@ -407,12 +415,18 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
   }
   if (clashes.length) throw new BuildError(clashes);
   const draftNotice = draft ? settings.draft_notice || S.draftNotice : '';
+  // Which draft this is: a client who has three open sees on every screen which one they are in.
+  const all = brief.directions || [];
+  const nth = theme.direction ? all.findIndex((d) => d.id === theme.direction.id) + 1 : 0;
+  const draftMark = !draft ? '' : nth && all.length > 1 ? `${S.draftMark} · ${S.direction} ${nth} ${S.of} ${all.length}: ${theme.direction.name}` : S.draftMark;
+  // The words the home page uses in this direction: an inside page falls back on some of them.
+  const homeCopy = copyFor(input.home, theme.direction);
 
   // Render.
   const problems = [];
   for (const page of pages) {
     if (draft) page.noindex = true; // a draft is shown to the client, never to a search engine
-    const ctx = { site, brief, theme, page, img: page.img, actions, proof, articles, servicePages, caseStudies, caseStudiesIndex, draft, shown: new Set() };
+    const ctx = { site, brief, theme, page, img: page.img, actions, proof, articles, servicePages, caseStudies, caseStudiesIndex, draft, home: homeCopy, shown: new Set() };
     placed(page.source?.source || page.path, () => {
       const main = TEMPLATES[page.kind](ctx);
       const minimal = page.source.chrome === 'minimal' ? true : undefined;
@@ -421,9 +435,9 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
         scripts: [consentScript, page.forms ? formsScript : null].filter(Boolean),
       });
       page.html = shell({
-        lang: site.language, head, main: markLinks(main, marks), draft: draftNotice,
+        lang: site.language, head, main: markLinks(main, marks), draft: draftNotice, draftMark,
         header: markLinks(header(ctx, minimal ? { minimal } : undefined), marks), footer: markLinks(footer(ctx), marks),
-        bodyClass: `page--${page.kind} scheme-${theme.scheme} density-${theme.density} motion-${theme.motion}`,
+        bodyClass: `page--${page.kind} scheme-${theme.scheme} density-${theme.density} motion-${theme.motion} struct-${theme.structure.family}${draft ? ' is-draft' : ''}`,
       });
     });
   }
@@ -479,6 +493,7 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
     const typed = markdownLeft(proseOf(page.html));
     if (typed) warnings.push(`${page.path} shows Markdown as it was typed (${typed.slice(0, 60)}): that field takes plain text`);
     if (page.unsourced.length) warnings.push(`${page.path} shows ${page.unsourced.length === 1 ? 'a figure' : `${page.unsourced.length} figures`} with no source (${page.unsourced.slice(0, 3).map((x) => `"${String(x).slice(0, 50)}"`).join(', ')}): name a line of the brief's proof (proof: p1) or give a source (source: label and href)`);
+    if (page.picturesLeftOut.length) warnings.push(`${page.path} leaves out ${page.picturesLeftOut.length === 1 ? 'a picture' : `${page.picturesLeftOut.length} pictures`} (${page.picturesLeftOut.join(', ')}): this direction's imagery setting allows ${theme.structure.pictures} beside the words of a page`);
     if (page.held.size) warnings.push(`${page.path} leaves out what stands on the brief's proof ${[...page.held].join(', ')}: ${draft ? 'the brief says it may not be shown' : 'it may not be shown, or waits to be confirmed (a draft build shows what waits, marked)'}`);
     // The check holds a description to these lengths; said here, so that it is no surprise there.
     const long = page.kind === 'notfound' ? 0 : String(page.description || '').length;
@@ -538,9 +553,9 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
   const manifest = {
     core: { name: core.name, version: core.version, digest: coreDigest },
     brief: { id: brief.brief_id, status: brief.status, schema_version: brief.schema_version },
-    draft, ...(draft ? { draft_notice: draftNotice } : {}),
+    draft, ...(draft ? { draft_notice: draftNotice, draft_mark: draftMark } : {}),
     marks: Object.fromEntries([...marks].map(([at, mark]) => [mark, at])),
-    theme: { direction: theme.direction, templates: theme.templates, section_order: theme.sectionOrder, settings: theme.settings, contrasts: theme.contrasts },
+    theme: { direction: theme.direction, templates: theme.templates, structure: { ...theme.structure, vars: undefined, first_screen: homePage.firstScreen }, section_order: theme.sectionOrder, settings: theme.settings, contrasts: theme.contrasts },
     schema_builders: registry.names(),
     home_sections: homePage.sections,
     pages: pages.map((p) => ({

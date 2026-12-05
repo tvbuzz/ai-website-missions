@@ -7,6 +7,10 @@ description: What happens between the first call and the written report, what we
 eyebrow: Method
 headline: How we survey, *step by step*
 updated: 2026-11-18
+# The page's picture: beside the opening where the direction's inside pages are split, else above the words.
+image:
+  src: img/meter-week.svg
+  alt: "A week of half-hourly electricity readings: five working days, a quieter weekend, and a base load that never drops"
 faq:
   - q: How do you work out a payback time?
     a: The cost of the work, from two quotes where we can get them, divided by the yearly saving at the price you pay for energy today. We show both numbers, so you can redo the sum when prices move.

@@ -28,11 +28,13 @@ Any site folder works in place of the sample:
 ```
 node bin/build.js <site folder> [--out <folder>] [--direction <id>] [--draft]
 node bin/check.js <site folder> [--out <folder>] [--direction <id>] [--draft] [--reference <url>] [--lighthouse]
+node bin/handover.js <site folder> [--out <folder>] [--direction <id>]...
 node bin/format-lock.js [--write | --compare <folder>]
 ```
 
 - `--direction` builds one of the brief's design directions. Without it the build takes the one the brief's approval names.
 - `--draft` (or `"draft": true` in `site.json`) builds a draft: see "A draft build".
+- `bin/handover.js` makes a draft to hand over as files: every direction of the brief (or the ones named), each built as a draft, in one folder that opens from a disk, `dist/<site>-handover` unless `--out` names another. See "A draft to hand over".
 - `--reference` is the one option that reaches outside this machine. It loads one live page, once, scores it with the same scorer and prints it beside the built site: `node bin/check.js sites/sample --reference https://<a live site>/`. It is off unless you type it; no script in `package.json` passes it, and a test keeps it so. If the network refuses the page, the check says so and goes on.
 - `--lighthouse` adds a Lighthouse run of the home page. Lighthouse is not a dependency: install it for one run with `npm install --no-save lighthouse`. It does run with the Chromium that Playwright installs (tried with Lighthouse 13.7.0).
 
@@ -86,7 +88,7 @@ What this does not catch, and a person has to: a fact said in other words with n
 
 **Rules.** A must-have or must-not carries a test. Where it must hold is read from the optional line `scope` first (`every_page`, `home_page`, `any_page`), and from the rule's own words when the line is absent. "On every page", "on all our pages", "everywhere" and "site-wide" mean every page, also after a "no" or "not" that belongs to the thing and not to the place ("say that we sell no equipment on every page"). Words that name some pages only are never passed on a guess: such a rule fails when the thing is nowhere, passes when it is on every page, and otherwise goes to a person. A test that looks for a `data-` mark must name one from `marks.json`: `data-section`, `data-part`, `data-action` (primary, secondary), `data-link` (home, about, contact, articles, or the name a content file gives itself with `mark: method`), `data-form` (contact, newsletter, download), `data-stat`, `data-source`, `data-draft`. A test that names any other mark would test nothing, so the rule goes to a person and the build says why.
 
-**A draft build.** `--draft`, or `"draft": true` in `site.json`, marks the whole build: every page opens with a visible strip (`data-draft`; its words are `draft_notice` in `site.json`, or the core's own), every page carries `noindex`, `robots.txt` shuts every crawler out, every page's title and share title open with "Draft · ", and `llms.txt` opens by saying it is a draft and marks a key message that states what is not confirmed "(to confirm)". In a build to publish such a key message is left out of `llms.txt`, with a note; one that states what may not be shown is left out of a draft too. `node bin/check.js <site> --draft` checks all of this, and a check without `--draft` fails if any page shows the strip.
+**A draft build.** `--draft`, or `"draft": true` in `site.json`, marks the whole build: every page opens with a visible strip (`data-draft`; its words are `draft_notice` in `site.json`, or the core's own), one line that stays at the window's lower edge says which of the brief's directions the page is ("Draft · Direction 2 of 3: On site"), every page carries `noindex`, `robots.txt` shuts every crawler out, every page's title and share title open with "Draft · ", and `llms.txt` opens by saying it is a draft and marks a key message that states what is not confirmed "(to confirm)". In a build to publish such a key message is left out of `llms.txt`, with a note; one that states what may not be shown is left out of a draft too. `node bin/check.js <site> --draft` checks all of this, and a check without `--draft` fails if any page shows the strip.
 
 **Case studies.** A content file with `template: case_study` is a page for one case: `proof: p8` ties it to the brief's proof line (so an unconfirmed case is built only in a draft), `facts` and `results` are its figures, `source` names where they come from. `template: case_studies` lists them; each card's figure is marked by its own line of the proof and links to its own source, and to the case page only when it has no other. The home section `case_studies` shows the copy's own items, else the case study pages, else the brief's case-study proof lines.
 
@@ -108,16 +110,19 @@ core/
     consent/                  the gate that holds every tracking tag back
     image.js, markdown.js     sized, lazy images; Markdown with no raw HTML
     invariants.js, rules.js   what every page must hold; the brief's own must-haves and must-nots
-  blocks/       the visible building blocks: five first screens, four grids, two headers,
-                sixteen home sections, the page templates
+  blocks/       the visible building blocks: eleven first screens, three headers, sixteen home
+                sections and the page templates, each drawn by one function in every arrangement it has
   theme/        a brief's taste turned into design tokens and template choices
+    structure.js              what a direction's settings mean for structure: its first screen, its header,
+                              how its lists are arranged, how its inside pages are laid out
   schema/       the brief format, the site settings format, the table from taste to tokens
   build.js      puts them together
+  handover.js   every direction as a draft, in one folder that opens from a disk
 ```
 
 - **Foundation** decides nothing about how a site looks, but it is not blind to the theme: its rules file reads the theme's settings to test the brief's must-haves, and the base stylesheet uses the theme's values. So an update to it is meant to leave a client's design alone, and the check on each design direction is what shows that it did. Nothing enforces it beyond that.
-- **Theme** belongs to the client's site. It is computed from the brief's taste settings and the chosen direction, through the intake's own table (`core/schema/taste-tokens.json`): colours, type scale, spacing, density, radius, motion, and which first screen, grid and header to use.
-- **Blocks** are the fixed set that every design is put together from, so a core update reaches every site.
+- **Theme** belongs to the client's site. It is computed from the brief's taste settings and the chosen direction, through the intake's own table (`core/schema/taste-tokens.json`): colours, type scale, spacing, density, radius, motion, and which first screen, grid and header to use. From the same settings it works out the direction's structure (`theme/structure.js`): see "Design directions".
+- **Blocks** are the fixed set that every design is put together from, so a core update reaches every site. A block that can be arranged in more than one way is still one function: the arrangement is a name it is handed, never a copy of the block for one direction. A test keeps it so.
 
 Each build records the core's version: in `build.json` beside the pages, and in each page's `generator` tag. The version is typed by hand in `core/package.json`, so `build.json` also holds a digest of the core's own files: two cores that differ have different digests even if nobody changed the number. A test fails if the changelog's newest entry, the lock file and the package file disagree.
 
@@ -147,6 +152,18 @@ dist/<site>/
 ```
 
 The same input builds the same bytes: no clock, no random value.
+
+### A draft to hand over
+
+A built site opens through a server: every address starts at the site's root, and its form is sent to one. `node bin/handover.js <site folder>` makes the folder a client can be sent instead:
+
+```
+dist/<site>-handover/
+  index.html         the cover: the directions, one line on each, and where to start
+  d1/ d2/ d3/        each direction as a draft: the pages of `public/`, with addresses that lead from file to file
+```
+
+Each page is a draft build's own page, so it carries the draft strip, the line that names its direction, and "to confirm" on every unconfirmed fact. Three things are changed, and no word: addresses lead from file to file; a form's button is switched off and the form says so; the form's script and the script that asks before counting visits are left out, so nothing is sent and no visit is counted. The schema data keeps the site's real addresses. The cover is read by the rule on unconfirmed facts like any page: a waiting fact in a direction's name or line is marked there, and one that may not be shown stops the hand-over. The folder is written whole or not at all, and only where a build may write.
 
 ## The lead form
 
@@ -208,21 +225,33 @@ No client-side framework, no bundler, no template engine: pages are built with a
 
 ## Design directions: what there is, and what the full set needs
 
-The intake design decided that directions differ in structure, not one layout in three colours. Today the generator has:
+The intake design decided that directions differ in structure, not one layout in three colours. A direction is a handful of the brief's taste settings. `core/theme/structure.js` reads those settings once more and says how every block that has more than one arrangement is drawn. Nothing there is a setting of its own, and the brief's format is not touched.
 
-- five first screens (statement, words beside a picture, data-led, latest article, a customer's result), four grids (single column, cards, ruled columns, asymmetric) and two headers, chosen by the names in the taste table; a test checks that every name the table can produce exists;
-- the order of home sections taken from the direction;
-- a building block for each of the sixteen home section types the brief format names;
-- the brief's rule that two directions must differ on enough main settings, checked at build;
-- the sample's three directions, which build to three different first screens, each with a headline of its own, and all pass the check.
+| A direction's setting | What it decides |
+|---|---|
+| First screen (`/taste/layout/hero`) | The family: statement, showcase, figures, journal or evidence. With it the first screen, the layout of every inside page, whether the header is a masthead, and how a heading's stressed words are set (upright in the main colour in a statement site, in italics in the second colour elsewhere) |
+| Grid (`/taste/layout/grid`) | How lists are shaped: cards, ruled columns with numbers, rows, or the first entry large |
+| Density, alignment, menu | Which of a family's first screens; the method as a timeline; the smallest header |
+| Amount of imagery | How many pictures a page may carry beside its words |
+| Heading case | Whether the small labels are in capitals |
+
+The brief's own rule makes any two directions shown together differ in their first-screen setting, so they are of two families, and differ in first screen, inside pages and lists.
+
+- **Eleven first screens.** Statement: one sentence, with a drawing beside it when the copy has one. Showcase: the picture beside the words, or under them. Figures: in a panel beside the words, or in a band under them. Journal: a front page (the newest article large, three more listed), or the lead article in a panel. Evidence: one case's figures, else a customer's words, else names. One the content cannot fill gives way to the next, and the build's record says which was drawn.
+- **Three headers:** the full one, the smallest (logo and button), and a journal's masthead.
+- **Lists.** Offers as cards, numbered ruled columns or numbered rows. Case studies with the figure first, the first one large with its figures, or as a table. The method as steps, a timeline, or beside its heading. Articles as cards, ruled entries or a list.
+- **Five layouts of an inside page,** from one function that every kind of page goes through: centred; split, with the form or the page's call beside the words; figures, with the questions beside the words; journal, with a date line, a list of the page's parts and more reading; evidence, with a customer's words under the opening and more case studies. Title, description, body, questions and schema data are the same in every direction; a page may give one direction an eyebrow, a headline or a lead of its own.
+- The order of home sections taken from the direction, and a building block for each of the sixteen home section types the brief format names.
+- The sample's three directions build to three first screens, three arrangements of each list and three layouts of an inside page, each with a headline of its own, and all pass the check.
 
 What the full template set would still take:
 
 1. **Recipes.** The table's five starting recipes are not read. The generator builds whatever settings a direction holds; it does not start a direction from a recipe or check a recipe's `needs` (for example three recent articles for the journal).
-2. **Inside pages.** Service, article, about and contact pages have one arrangement each. A direction changes their tokens, grid and header, not their structure.
-3. **Fidelity to the mockups.** The first screens were built from the table's names, not from the intake's three mockups. The journal's masthead and its "more reading" list, and the drawn board of the second mockup, are not here.
-4. **Pictures.** The "kind of picture" setting picks no picture: the first screen shows the image the content names, or none.
+2. **Articles.** A single article has one reading layout in every direction. Only its header, type and colours change.
+3. **Fidelity to the mockups.** The masthead, the front page with its "more reading" list, numbered rows, the case table and the result as large figures are here. Not here: a drawing made by the generator (the copy must name a picture), a result drawn as bars, filter chips on the case list, and a second link in the header such as a client login.
+4. **Pictures.** The "kind of picture" setting picks no picture: a block shows the image the content names, or none.
 5. **The sample round.** The interview's twelve small first screens need a way to build one first screen alone from a table of settings. `buildSite` builds whole sites only.
+6. **Styles for one direction only.** Every page carries the styles of every arrangement, 28 KB before compression, though it uses one of each. Leaving out what a direction does not use is not built.
 
 ## Assumptions
 
@@ -232,7 +261,7 @@ Where the project's notes on the reference sites were silent, or showed a fault 
 - **Hosting files.** `_headers`, `_redirects` and the Worker config follow Cloudflare's conventions as I know them; none was tried against Cloudflare. Strict transport security covers the site's own host only; `security.hsts_include_subdomains` in `site.json` extends it to a client's other subdomains, for a year.
 - **Consent** asks visitors in Europe and loads tags elsewhere unless Global Privacy Control is on, as the reference does. The footer's privacy-choices control is on every page of a site that sets a tracking tag, and on none of a site that sets none: there is then nothing to choose. Europe is guessed from the browser's time zone; a zone that names no place is asked too. `site.json` can ask everyone instead. A choice made on the site outranks the browser's signal. Declining after accepting stops tags from the next page on, not ones already running. A tag that reports to a host other than its own is blocked by the security header until that host is added by hand. This is not legal advice.
 - **Fonts** are system font stacks. No font is fetched from another host; self-hosted fonts are not built yet.
-- **Styles** are in the page (16 KB before compression) until a site passes 40 pages, then one shared file. The security header allows that one style block by its hash.
+- **Styles** are in the page (28 KB before compression) until a site passes 40 pages, then one shared file. The security header allows that one style block by its hash.
 - **Words the core writes** ("Skip to content", form labels, consent text) are English only.
 - **Schema validity** means the graph's shape and wiring, as this repository's checker reads them. It is not Google's rich results test.
 - **Dates.** A page's modified date is the `updated` line of its content file, which is required. Nothing is read from the file system or from git.

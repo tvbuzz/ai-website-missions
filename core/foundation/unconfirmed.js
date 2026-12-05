@@ -373,7 +373,8 @@ function readHtml(src, ctx) {
         for (const h of hits) say({ ...h, place, around: around(a.value, h.end), marked: has || markable });
         if (markable) part.s = part.s.replace(a.whole, () => withMark(a));
       }
-      const el = { name, parent: top, marked: false, own: attrs.some((a) => a.name === 'data-stat') || get('data-part') === 'quote' };
+      // Words kept for a screen reader alone (class sr-only) are read like the rest, and take the mark last.
+      const el = { name, parent: top, marked: false, own: attrs.some((a) => a.name === 'data-stat') || get('data-part') === 'quote', unseen: /(^|\s)sr-only(\s|$)/.test(get('class') || '') };
       if (/(^|\s)to-confirm(\s|$)/.test(get('class') || '')) for (let a = top; a && a !== root; a = a.parent) a.marked = true;
       if (!VOID.has(name) && !t.endsWith('/>')) top = el;
       continue;
@@ -388,6 +389,7 @@ function readHtml(src, ctx) {
     if (!holder && !tight) run = { name: '#text', marked: false };
     const scope = holder || run;
     part.glue = tight;
+    part.unseen = Boolean(inside(top, (a) => a.unseen));
     tight = true;
     scopes.set(scope, [...(scopes.get(scope) || []), part]);
   }
@@ -408,10 +410,13 @@ function readHtml(src, ctx) {
     const markable = !has && hits.every((h) => can(h.fact));
     for (const h of hits) say({ fact: h.fact, words: h.words, end: h.end, place, around: around(whole, h.end), marked: has || markable });
     if (!markable) continue;
-    // The mark stands after the last find, in the part of the text that find ends in.
-    const end = hits.at(-1).end;
-    let k = starts.length - 1;
-    while (k > 0 && starts[k] >= end) k--;
+    // The mark stands after the last find, in the part of the text that find ends in. A draft's
+    // mark is there to be seen: where the piece holds the find both in sight and in words for a
+    // screen reader alone (a figure, and its source link's hidden name), the last one in sight takes it.
+    const partAt = (end) => { let k = starts.length - 1; while (k > 0 && starts[k] >= end) k--; return k; };
+    const inSight = hits.filter((h) => !list[partAt(h.end)].unseen);
+    const end = (inSight.length ? inSight : hits).at(-1).end;
+    const k = partAt(end);
     const part = list[k];
     const at = markPlace(part.text, Math.min(part.text.length, end - starts[k]));
     part.text = `${part.text.slice(0, at)}${PLAIN.has(scope.name) ? MARK : ` <span class="to-confirm">${S.toConfirm}</span>`}${part.text.slice(at)}`;
