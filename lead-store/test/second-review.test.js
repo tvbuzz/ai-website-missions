@@ -748,7 +748,7 @@ test('a notice stopped on its way to an old address counts as moved only when th
   // The database stumbles twice as the move is written: nothing moved, the run says so and
   // logs it, and nothing went to the old address. A later run finds the row cut off and moves it.
   const t = await waiting();
-  t.db.failNext(/SELECT \?1, l\.id, 'notice', a\.value, 'waiting', \?4 FROM leads AS l/, 2);
+  t.db.failNext(/SELECT \?1, l\.id, 'notice', a\.value, 'waiting', \?4, .* FROM leads AS l, json_each\(\?3\)/, 2);
   assert.equal((await t.admin('POST', '/maintain')).data.delivered.moved, 0);
   assert.ok(t.logs.some((l) => /notice not moved to the site's addresses of now/.test(l)));
   assert.deepEqual([notices(t), mailsTo(t)], [[[OLD, 'sending']], []]);

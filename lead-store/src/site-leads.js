@@ -13,18 +13,22 @@ export const NOTICE_GRACE = 3600;
 // seen, and no notice is still on its way within the hour of grace. `n` is the number of
 // the bound value that holds the time an hour ago.
 export const untold = (n) => `announced_at IS NULL AND (received_at <= ?${n} OR NOT EXISTS (SELECT 1 FROM deliveries AS d WHERE d.site_id = leads.site_id AND d.lead_id = leads.id AND d.kind = 'notice' AND d.status IN ('waiting', 'sending')))`;
-// How many letters of a visitor's text a notice is built from, for the row `d` of what has
-// to go out: the lengths of the lead's message, name, address, page, campaign tags and offer
-// keys, added up. Nothing for a row that is no notice, and nothing where the lead is gone. A
-// download mail holds nothing a visitor typed. A hand-over to a CRM is given the whole lead
-// and builds no mail here; no adapter exists yet, and one that builds much from the text
-// will have to be counted too. It reads lengths and no word of a lead, and it finds the lead
-// through the row's own site, like every other read of one.
+// How many letters of a visitor's text a notice is built from, for the lead `l`: the lengths
+// of its message, name, address, page, campaign tags and offer keys, added up. It reads
+// lengths and no word of a lead. Every statement below that puts a notice in line writes
+// this count on the notice's own row (`letters`), from the lead as it is kept, in the same
+// step: so the timer's list of what is due knows each notice's size without reading a lead,
+// and can ask for the ordinary ones and the long ones apart (deliveries.js). A lead's text
+// never changes once it is kept, so the count on the row stays true. A row that is no
+// notice has 0: a download mail holds nothing a visitor typed, and a hand-over to a CRM is
+// given the whole lead and builds no mail here (no adapter exists yet, and one that builds
+// much from the text will have to be counted too). The table refuses a row with no count,
+// a notice with 0 and anything else with more (migrations/0001_init.sql).
 // The database counts whole characters; one that a script holds as two halves counts once.
 // The tags and the keys are counted as they are kept, with their brackets and quotes, which
 // is a little more than the notice shows of them. Both lists of keys count: the site's own
 // offers too, since a key that the site drops later is shown as the sender's.
-export const noticeLetters = (d) => `CASE WHEN ${d}.kind = 'notice' THEN coalesce((SELECT length(l.message) + length(l.name) + length(l.email) + length(l.page) + length(l.campaign) + length(l.offers) + length(l.offers_unlisted) FROM leads AS l WHERE l.site_id = ${d}.site_id AND l.id = ${d}.lead_id), 0) ELSE 0 END`;
+export const leadLetters = (l) => `length(${l}.message) + length(${l}.name) + length(${l}.email) + length(${l}.page) + length(${l}.campaign) + length(${l}.offers) + length(${l}.offers_unlisted)`;
 const NOTICES = "SELECT count(*) FROM deliveries AS d WHERE d.site_id = leads.site_id AND d.lead_id = leads.id AND d.kind = 'notice'";
 const stamp = (seconds) => new Date(seconds * 1000).toISOString();
 
@@ -128,13 +132,17 @@ export class SiteLeads {
       // before. So a lead that arrives while the addresses are being changed is in line for
       // the old ones (and the change, which comes after it, moves them) or for the new ones,
       // and never for none or for only some.
-      this.db.prepare(`INSERT INTO deliveries (site_id, lead_id, kind, target, status, next_try_at)
-        SELECT ?1, ?2, 'notice', a.value, 'waiting', ?3 FROM sites AS s, json_each(s.notify_to) AS a
-        WHERE s.id = ?1 AND EXISTS (SELECT 1 FROM leads WHERE site_id = ?1 AND id = ?2)
+      // Each carries the letters of the lead's text, counted from the lead's own row as the
+      // statement above has just kept it (or as it was kept before, for a lead that was
+      // already there): what a run will build the notice from, and not what the caller holds.
+      this.db.prepare(`INSERT INTO deliveries (site_id, lead_id, kind, target, status, next_try_at, letters)
+        SELECT ?1, ?2, 'notice', a.value, 'waiting', ?3, ${leadLetters('l')} FROM sites AS s, json_each(s.notify_to) AS a, leads AS l
+        WHERE s.id = ?1 AND l.site_id = ?1 AND l.id = ?2
         ON CONFLICT (site_id, lead_id, kind, target) DO NOTHING`)
         .bind(this.site, lead.id, at),
-      ...deliveries.map((d) => this.db.prepare(`INSERT INTO deliveries (site_id, lead_id, kind, target, status, next_try_at, last_error)
-        SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE EXISTS (SELECT 1 FROM leads WHERE site_id = ?1 AND id = ?2)
+      // A download or a hand-over: no notice, so no letters.
+      ...deliveries.map((d) => this.db.prepare(`INSERT INTO deliveries (site_id, lead_id, kind, target, status, next_try_at, last_error, letters)
+        SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, 0 WHERE EXISTS (SELECT 1 FROM leads WHERE site_id = ?1 AND id = ?2)
         ON CONFLICT (site_id, lead_id, kind, target) DO NOTHING`)
         .bind(this.site, lead.id, d.kind, d.target, d.status, at, d.reason || '')),
     ];
@@ -245,11 +253,12 @@ export class SiteLeads {
   //     (one it already has, sent or not, stays as it is);
   //   - a notice that waits for an address that is no longer the site's, or was given up
   //     there, goes. One that went out stays, as the record that it did.
+  // A notice put in line here carries the letters of its lead's text, like every other.
   noticesFollow(addresses, at) {
     const now = JSON.stringify(addresses);
     return [
-      this.db.prepare(`INSERT INTO deliveries (site_id, lead_id, kind, target, status, next_try_at)
-        SELECT ?1, l.id, 'notice', a.value, 'waiting', ?3 FROM leads AS l, json_each(?2) AS a
+      this.db.prepare(`INSERT INTO deliveries (site_id, lead_id, kind, target, status, next_try_at, letters)
+        SELECT ?1, l.id, 'notice', a.value, 'waiting', ?3, ${leadLetters('l')} FROM leads AS l, json_each(?2) AS a
         WHERE l.site_id = ?1 AND (l.announced_at IS NULL OR EXISTS (SELECT 1 FROM deliveries AS d
           WHERE d.site_id = l.site_id AND d.lead_id = l.id AND d.kind = 'notice' AND d.status = 'waiting' AND d.target NOT IN (SELECT value FROM json_each(?2))))
         ON CONFLICT (site_id, lead_id, kind, target) DO NOTHING`)
@@ -269,8 +278,8 @@ export class SiteLeads {
   // as the record of it. The second statement's count says which of the two happened.
   noticeMoved(id, oldAddress, addresses, at) {
     return [
-      this.db.prepare(`INSERT INTO deliveries (site_id, lead_id, kind, target, status, next_try_at)
-        SELECT ?1, l.id, 'notice', a.value, 'waiting', ?4 FROM leads AS l, json_each(?3) AS a WHERE l.site_id = ?1 AND l.id = ?2
+      this.db.prepare(`INSERT INTO deliveries (site_id, lead_id, kind, target, status, next_try_at, letters)
+        SELECT ?1, l.id, 'notice', a.value, 'waiting', ?4, ${leadLetters('l')} FROM leads AS l, json_each(?3) AS a WHERE l.site_id = ?1 AND l.id = ?2
           AND EXISTS (SELECT 1 FROM deliveries AS d WHERE d.site_id = ?1 AND d.lead_id = ?2 AND d.kind = 'notice' AND d.target = ?5 AND d.status = 'sending')
         ON CONFLICT (site_id, lead_id, kind, target) DO NOTHING`)
         .bind(this.site, id, JSON.stringify(addresses), at, oldAddress),

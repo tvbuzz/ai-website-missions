@@ -200,7 +200,10 @@ export function createLeadStore({ mailer = null, crm = [], clock = Date.now, log
     const at = now(clock);
     if (path === '/health' && method === 'GET') {
       const counts = await db.prepare('SELECT status, count(*) AS n FROM deliveries GROUP BY status').all();
-      const oldest = await db.prepare("SELECT min(next_try_at) AS t FROM deliveries WHERE status = 'waiting'").first('t');
+      // The line is kept as two, the ordinary rows and the long notices (deliveries.js): the
+      // head of each is one look into the index, where one question for both would read
+      // every waiting row.
+      const oldest = await db.prepare("SELECT min(t) AS t FROM (SELECT min(next_try_at) AS t FROM deliveries WHERE status = 'waiting' AND long = 0 UNION ALL SELECT min(next_try_at) FROM deliveries WHERE status = 'waiting' AND long = 1)").first('t');
       return json(200, {
         ok: true,
         sites: await db.prepare('SELECT count(*) AS n FROM sites').first('n'),
