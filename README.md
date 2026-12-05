@@ -17,6 +17,12 @@ npm test             # 222 tests: the core, the lead form's function, the lead s
                      # The end-to-end ones need Cloudflare's local runtime first: see "The lead form"
 ```
 
+The go-live module, which puts a built site on Cloudflare and takes it back, is in `publisher/`, with [a read-me](publisher/README.md) and tests of its own. One command runs every part's tests in turn, and stops at the first part that fails: this folder's, then the lead store's own, then the publisher's.
+
+```
+npm run test:all
+```
+
 Any site folder works in place of the sample:
 
 ```

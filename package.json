@@ -13,6 +13,7 @@
     "serve": "node bin/serve.js dist/sample",
     "check": "node bin/check.js sites/sample",
     "test": "node --test \"test/*.test.js\"",
+    "test:all": "npm test && npm --prefix lead-store test && npm --prefix publisher test",
     "assets": "node bin/render-assets.js sites/sample"
   }
 }
