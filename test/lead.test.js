@@ -382,6 +382,47 @@ test('no cookie where it is switched off, where the browser asks not to be track
   assert.equal(s.calls.length, 4, 'the lead itself is still kept each time');
 });
 
+test('switched off after it was on: an older cookie is not read, not passed on, and taken away with the next answer', async () => {
+  const s = store();
+  // The site had the cookie on, and this browser took one, good for 180 days.
+  const cookie = cookieOf(await handleLead(json(good), env, { fetch: s.fetch }));
+  assert.ok(cookie.startsWith(`${VISITOR_COOKIE}=`));
+  assert.deepEqual(await (await handleLead(new Request(`${ORIGIN}/api/lead`, { headers: { cookie } }), env)).json(), { ok: true, known: true });
+  const cleared = `${VISITOR_COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`;
+  const gone = (res, what) => assert.deepEqual(res.headers.getSetCookie(), [cleared], what);
+
+  for (const setting of ['off', 'OFF']) {
+    const off = { ...env, VISITOR_COOKIE: setting };
+    // A look: the browser is not known any more, and is told to drop what it holds.
+    const look = await handleLead(new Request(`${ORIGIN}/api/lead`, { headers: { cookie: `other=1; ${cookie}` } }), off);
+    assert.deepEqual(await look.json(), { ok: true, known: false });
+    gone(look, 'a look');
+    // A form: kept, with no visitor number, so it is not linked to the earlier one.
+    const sent = await handleLead(json({ ...good, message: 'A second question' }, { cookie }), off, { fetch: s.fetch });
+    assert.equal(sent.status, 200);
+    assert.ok(!('visitor' in s.calls.at(-1).body), 'the old number is not read and not passed on');
+    gone(sent, 'a form that was kept');
+    const plain = await handleLead(form({ name: 'Ada', email: 'ada@example.org', thanks: '/thanks/' }, { cookie }), off, { fetch: s.fetch });
+    assert.equal(plain.status, 303);
+    assert.ok(!('visitor' in s.calls.at(-1).body));
+    gone(plain, 'a plain form on its way to the thank-you page');
+    // Whatever else the browser asks here, the answer takes the cookie away too.
+    gone(await handleLead(json({ ...good, email: 'nope' }, { cookie }), off, { fetch: s.fetch }), 'a form that was refused');
+    gone(await handleLead(json(good, { cookie }), off, { fetch: store({ status: 500 }).fetch, log: () => {} }), 'a form the store could not take');
+    gone(await handleLead(new Request(`${ORIGIN}/api/lead`, { method: 'DELETE', headers: { origin: ORIGIN, cookie } }), off), '"forget me", once and not twice');
+    gone(await handleLead(form({ forget: '1', page: '/contact/' }, { cookie }), off, { fetch: s.fetch }), '"forget me" with scripts off');
+    // A browser that holds no such cookie gets no cookie header at all: nothing to take away.
+    const fresh = [
+      await handleLead(new Request(`${ORIGIN}/api/lead`), off),
+      await handleLead(new Request(`${ORIGIN}/api/lead`, { headers: { cookie: 'other=1' } }), off),
+      await handleLead(json(good, { cookie: 'other=1' }), off, { fetch: s.fetch }),
+    ];
+    for (const res of fresh) assert.deepEqual(res.headers.getSetCookie(), []);
+  }
+  // Where it is on, a cookie the browser holds is left alone by a look, as before.
+  assert.deepEqual((await handleLead(new Request(`${ORIGIN}/api/lead`, { headers: { cookie } }), env)).headers.getSetCookie(), []);
+});
+
 test('"not you?": the site forgets this browser when asked, with scripts or without', async () => {
   const s = store();
   const cookie = cookieOf(await handleLead(json(good), env, { fetch: s.fetch }));

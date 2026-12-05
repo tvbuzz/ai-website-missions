@@ -23,7 +23,9 @@
 //                     checks for that one origin and sends people back to it
 //   THANKS_PATH       where a plain form post is sent after success
 //   LEAD_PATH         the form's address on the site (default /api/lead)
-//   VISITOR_COOKIE    "off" to never set the cookie that recognises a returning visitor
+//   VISITOR_COOKIE    "off" to never set the cookie that recognises a returning visitor.
+//                     A cookie that a browser still holds from before is then never read,
+//                     and is taken away with the next answer that browser gets from here
 //
 // The form's address answers three methods:
 //   POST    takes a form (JSON from the page's script, or a plain form post)
@@ -189,12 +191,17 @@ export async function handleLead(request, env = {}, deps = {}) {
   const away = siteOrigin !== url.origin;
   const cors = away ? { 'access-control-allow-origin': siteOrigin, vary: 'origin' } : {};
   const home = away ? siteOrigin : '';
-  const answer = (status, body, extra = {}, asJson = wantsJson) => respond(asJson, status, body, { ...cors, ...extra }, home);
+  const switchedOff = String(env.VISITOR_COOKIE || '').toLowerCase() === 'off';
+  // Switched off on a site that had it on before: a browser may still hold a cookie, for up to
+  // 180 days. Nothing reads it any more. Every answer to a request that carries one, whatever
+  // was asked, tells the browser to drop it.
+  const leftOver = switchedOff && cookieValue(request, VISITOR_COOKIE) ? { 'set-cookie': clearVisitor } : {};
+  const answer = (status, body, extra = {}, asJson = wantsJson) => respond(asJson, status, body, { ...cors, ...leftOver, ...extra }, home);
   const fail = (status, error, message, extra) => answer(status, { ok: false, error, message }, extra);
   const fromSite = request.headers.get('origin') === siteOrigin;
   // The cookie is the site's own, so it exists only where the handler runs on the site's host,
   // has a key to sign with, and has not been switched off.
-  const cookies = !away && Boolean(key) && String(env.VISITOR_COOKIE || '').toLowerCase() !== 'off';
+  const cookies = !away && Boolean(key) && !switchedOff;
   // A browser that says "do not sell or share" (Global Privacy Control) is not recognised
   // and not remembered, and a cookie it still holds from before is taken away with its next form.
   const optedOut = request.headers.get('sec-gpc') === '1';

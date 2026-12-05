@@ -76,7 +76,7 @@ Three places hold a lead beyond this store, and deleting here does not reach the
 
 After a form is handed in and kept, and never before, the form function sets one cookie, `__Host-lv`: a random number and its signature, for 180 days, readable by the site's server only (`HttpOnly`, `Secure`, `SameSite=Lax`). It lets the site tell a returning visitor (`GET /api/lead` answers `{ "known": true }`) and marks a second enquiry as one. It holds nothing of the person.
 
-It is not set when the function runs on another host than the pages, or when `VISITOR_COOKIE` is `off`. A browser that sends Global Privacy Control is neither remembered nor recognised: no cookie is set, a cookie it holds from before is not read, and its next form takes that cookie away.
+It is not set when the function runs on another host than the pages, or when `VISITOR_COOKIE` is `off`. Switched off on a site that had it on, a cookie that a browser still holds is not read, and is taken away with the next answer that browser gets from the form's address, whatever it asked there. The pages are static files and cannot take a cookie away, so a visitor who never comes back to a form keeps the unread cookie until its 180 days are over. A browser that sends Global Privacy Control is neither remembered nor recognised: no cookie is set, a cookie it holds from before is not read, and its next form takes that cookie away.
 
 `DELETE /api/lead`, or a plain form post with a field `forget`, removes the cookie. **No page asks for that yet**: the built form has no "Not you?" control, so until one is added a visitor removes the cookie with the browser's own settings. The form's script also does not use the `GET` answer.
 

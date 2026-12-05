@@ -4,6 +4,13 @@ Every site records the core version it was built with, in its `build.json` and i
 
 How versions move: a patch for a fix that changes no page's meaning; a minor version for something added to every site (a schema type, a head tag, a check); a major version when a site's folder must change to build again.
 
+## 0.3.2
+
+A fix to the form's function for a site whose visitor cookie is switched off after it was on. No page changes.
+
+- With `VISITOR_COOKIE=off`, a browser could keep an older `__Host-lv` cookie for up to 180 days: unread, but still there. Now every answer from the form's address to a request that carries one tells the browser to drop it: a form that is kept, a form that is refused, a look (`GET`) and a "forget me" alike. A browser that holds none gets no cookie header at all.
+- The browser has to reach the form's address for that. The pages are static files and cannot take a cookie away, so a visitor who never sends a form again keeps the unread cookie until it runs out.
+
 ## 0.3.1
 
 A fix to the form's function for a site that is published before its token for the lead store is set. No page changes.
