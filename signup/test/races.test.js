@@ -79,19 +79,80 @@ test('the stalled request comes back first, between the take-over and the taker\
   assert.deepEqual(await world.all('SELECT state, attempt, stripe_session_id FROM signups'), [{ state: 'open', attempt: 2, stripe_session_id: sessionIdFrom(rB.location) }]);
 });
 
-test('three takers at the same moment while the first request still hangs: one page', async () => {
-  const a = world.browser();
+// One round of the scene: A's page is made at Stripe and A hangs, half a minute goes by,
+// and three more tabs send three plans at the same moment. Then A comes back.
+//
+// How many of the three are sent on to pay is left to chance, and is not asked: mostly
+// one, since the two others meet a sign-up that is being taken over and are told "one
+// moment". Now and then a taker arrives when another has already finished, and then the
+// module does what it does for any change of plan: it closes that page and opens a new
+// one, so two are sent on (or all three). When two tabs come that late together, both
+// set out to close the same page, Stripe lets one of them, and the other is told that
+// payment cannot be opened just now (503): it has opened nothing, and nothing is charged.
+//
+// What must hold, however they fall: one page that can be paid, the one of the taker that
+// was sent on last; one sign-up, which holds that page; every other page closed at
+// Stripe; nothing written down for the timer; and one account when the page is paid.
+// The scene is played three times in the test, and as often as TAKER_ROUNDS says.
+async function threeTakers() {
+  const plans = [{ tier: 'team' }, { tier: 'solo', yomli_experts: 0 }, { tier: 'firm' }];
+  const a = world.browser(); const tabs = plans.map(() => world.browser());
   door.rule({ name: 'A-create', method: 'POST', path: CREATE, hold: true });
   const pendingA = a.signUp({ tier: 'team' });
   const heldA = await door.waitHeld('A-create');
+  const pageA = JSON.parse(heldA.text).id;
+  const first = (await world.one('SELECT id FROM signups')).id;
   await halfAMinuteLater();
-  const takers = await Promise.all([world.browser().signUp({ tier: 'team' }), world.browser().signUp({ tier: 'solo', yomli_experts: 0 }), world.browser().signUp({ tier: 'firm' })]);
-  assert.equal(takers.filter((r) => r.status === 303).length, 1, `one taker gets a page: ${takers.map((r) => r.status)}`);
-  for (const r of takers) assert.ok([303, 409].includes(r.status));
+
+  const takers = await Promise.all(plans.map((plan, i) => tabs[i].signUp(plan)));
+  const seen = `takers ${takers.map((r) => r.status)}`;
+  for (const r of takers) assert.ok([303, 409, 503].includes(r.status), seen);
+  const sentOn = takers.map((r, i) => ({ r, i })).filter(({ r }) => r.status === 303).map(({ r, i }) => ({ page: sessionIdFrom(r.location), pay: r.location, plan: plans[i], tab: tabs[i] }));
+  assert.ok(sentOn.length >= 1, `at least one taker is sent on to pay: ${seen}`);
+  if (takers.some((r) => r.status === 503)) assert.ok(sentOn.length >= 2, `"not just now" is only for a tab whose change of plan another tab's change overtook: ${seen}`);
+  const given = new Set(sentOn.map((t) => t.page));
+  assert.equal(given.has(pageA), false, 'nobody is sent to the page of the request that hangs');
+
+  // While A still hangs: its page is open at Stripe, and one more, which the sign-up holds.
+  const live = await world.all("SELECT state, stripe_session_id AS page, tier FROM signups WHERE state IN ('new', 'open')");
+  assert.equal(live.length, 1, `one sign-up: ${seen} ${JSON.stringify(live)}`);
+  assert.equal(live[0].state, 'open');
+  const last = sentOn.find((t) => t.page === live[0].page);
+  assert.ok(last, `the sign-up holds a page that a taker was sent to: ${seen}`);
+  assert.equal(live[0].tier, last.plan.tier, 'at the plan that taker chose');
+  assert.deepEqual(openPages().map((s) => s.id).sort(), [pageA, last.page].sort(), `beside A's page one page is open: ${seen}`);
+  // The turn guard of the take-over: the sign-up A began was taken over once, and no
+  // page was asked of Stripe that nobody was sent to. (Whether the takers truly meet at
+  // that guard is chance here; the test "one winner" below holds them there.)
+  assert.equal((await world.one('SELECT attempt FROM signups WHERE id = ?', first)).attempt, 2, `A's sign-up was taken over once: ${seen}`);
+  assert.equal(createCalls().length, 1 + given.size, `Stripe was asked for A's page and one for each taker sent on: ${seen}`);
+
   door.release(heldA);
-  assert.equal((await pendingA).status, 409);
-  assert.equal(openPages().length, 1);
-  assert.equal((await world.one("SELECT COUNT(*) AS n FROM signups WHERE state IN ('new','open')")).n, 1);
+  const rA = await pendingA;
+  assert.equal(rA.status, 409, 'the request that lost its turn sends its browser nowhere');
+  assert.equal(rA.location, null);
+  assert.equal(rA.text.includes(pageA), false);
+  assert.deepEqual(openPages().map((s) => s.id), [last.page], `one page can be paid: ${seen}`);
+  for (const s of standIn.sessions.values()) if (s.id !== last.page) assert.equal(s.status, 'expired', `every other page is closed at Stripe: ${seen}`);
+  assert.deepEqual(await world.all("SELECT state, stripe_session_id AS page, tier FROM signups WHERE state IN ('new', 'open')"), live, 'A coming back changed nothing in the sign-up');
+  assert.equal((await world.one('SELECT COUNT(*) AS n FROM pages_to_close')).n, 0, 'nothing is left for the timer to close');
+
+  // A taker that was sent on before the last one cannot pay its page any more.
+  for (const t of sentOn) if (t.page !== last.page) assert.equal((await t.tab.post(t.pay, { pays_by: 'card' })).status, 410, `a page that was closed takes no payment: ${seen}`);
+  assert.deepEqual(await world.counts(), { accounts: 0, sites: 0, mails: 0, attention: 0 });
+  // The one page that is left makes one account, at the plan that was sent on last.
+  assert.equal((await last.tab.post(last.pay, { pays_by: 'card' })).status, 303);
+  assert.deepEqual(await world.counts(), { accounts: 1, sites: 1, mails: 1, attention: 0 });
+  assert.deepEqual(await world.one('SELECT tier, stripe_session_id AS page FROM accounts'), { tier: last.plan.tier, page: last.page });
+  assert.equal(openPages().length, 0, 'and nothing is left that can be paid');
+}
+
+test('three takers at the same moment while the first request still hangs: one page that can be paid, one sign-up, nothing left over', async () => {
+  const rounds = Number(process.env.TAKER_ROUNDS || 3);
+  for (let i = 0; i < rounds; i += 1) {
+    if (i > 0) { door.reset(); await world.reset(); }
+    await threeTakers();
+  }
 });
 
 // ---- the first line alone: one winner of a take-over ---------------------------------------------
