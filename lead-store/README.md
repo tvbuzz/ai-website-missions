@@ -74,7 +74,7 @@ Three places hold a lead beyond this store, and deleting here does not reach the
 
 ### The cookie
 
-**It is off unless the site asks for it.** A cookie that recognises a visitor needs their consent in several countries, and a site as it comes should need no consent banner. A site asks with `forms.visitor_cookie: true` in its `site.json`; the build then writes `VISITOR_COOKIE: "on"` into the sketch of the deploy settings, and says that the privacy page has to state the cookie and that nothing here asks a visitor for consent. Only the word `on` switches it on. The go-live module sends no plain settings to a site's script yet, so a site published with it cannot have the cookie on until it does.
+**It is off unless the site asks for it.** A site as it comes should, of itself, call for no consent banner anywhere, and whether a place asks for a visitor's consent before such a cookie is set is the site owner's to settle, not the core's. A site asks with `forms.visitor_cookie: true` in its `site.json`; the build then writes `VISITOR_COOKIE: "on"` into the sketch of the deploy settings, and notes that whether that fits the places the site serves, and what its privacy page says of the cookie, is the owner's to settle. Only the word `on` switches it on. The go-live module sends no plain settings to a site's script yet, so a site published with it cannot have the cookie on until it does.
 
 Where it is on: after a form is handed in and kept, and never before, the form function sets one cookie, `__Host-lv`: a random number and its signature, for 180 days, readable by the site's server only (`HttpOnly`, `Secure`, `SameSite=Lax`). It lets the site tell a returning visitor (`GET /api/lead` answers `{ "known": true }`) and marks a second enquiry as one. It holds nothing of the person. Where it is off, a lead that comes in carries no visitor number and is never shown as a returning visitor's. Leads kept while it was on keep their numbers: switching it off deletes none.
 
@@ -82,7 +82,7 @@ It is not set when the function runs on another host than the pages. On a site t
 
 `DELETE /api/lead`, or a plain form post with a field `forget`, removes the cookie. **No page asks for that yet**: the built form has no "Not you?" control, so until one is added a visitor removes the cookie with the browser's own settings. The form's script also does not use the `GET` answer.
 
-### What a privacy page would have to state
+### What a privacy page could state
 
 A list of facts for whoever writes the page. The wording is the owner's, and so is the legal judgement; none of this is legal advice.
 
@@ -94,9 +94,9 @@ A list of facts for whoever writes the page. The wording is the owner's, and so 
   - a mark that spots double sends: a digest of the site, the email address, the message, the offers and the page, kept with the enquiry for as long as the enquiry. It is there so that the same form sent twice within two minutes is kept once. None of the words can be read back out of it, but it has no key: someone who holds it and guesses all of them exactly could confirm the guess;
   - any other key that the form named as an offer, where the site has no such offer. It is kept as it came, as the sender's word;
   - the time at which somebody was first told of the enquiry: when a notice went out, or when it was marked as seen, by the client or by us for them.
-- What it is used for: answering the enquiry, sending a download that was asked for, and telling the client. Nothing here sends marketing, and nothing records a consent to it: a client who wants to send any needs their own record of consent.
+- What it is used for: answering the enquiry, sending a download that was asked for, and telling the client. Nothing here sends marketing, and nothing records a consent to it: a client who wants to send any keeps their own record, as they judge it is needed.
 - How long: the site's retention (a year unless changed), then up to 30 further days in the database's history; the client's mailbox and CRM for as long as the client keeps them.
-- The cookie, only for a site that asked for it (it is off otherwise, and then there is nothing to state): its name, what it is for, 180 days, that it is set only after a form is sent, and how to remove it. Whether it needs consent first where the visitor is (in Europe a cookie that a service does not strictly need generally does) is the owner's to settle before a site asks for it: nothing here shows a consent banner or records a consent.
+- The cookie, only for a site that asked for it (it is off otherwise, and then there is nothing to state): its name, what it is for, 180 days, that it is set only after a form is sent, and how to remove it. Whether it needs consent first where the visitor is is the owner's to settle before a site asks for it (the European regulators' guidance reads the rule on what a site keeps in a browser broadly): nothing here shows a consent banner or records a consent.
 - Where the data is: a D1 database can be pinned to the EU, but **only when it is created**. Decide before the first real lead.
 - How to ask for a copy or for deletion, and that the client can do both themselves (export and erase, below).
 - That a download mail goes to the address typed into the form, which may not be the sender's own. Each address gets at most three a day per site, and the mail holds nothing the sender typed.

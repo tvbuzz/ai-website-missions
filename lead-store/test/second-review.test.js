@@ -318,7 +318,7 @@ test('the read-me\'s list for a privacy page names every column that is kept of 
   const { readFile } = await import('node:fs/promises');
   const root = new URL('../', import.meta.url);
   const readme = await readFile(new URL('README.md', root), 'utf8');
-  const start = readme.indexOf('### What a privacy page would have to state');
+  const start = readme.indexOf('### What a privacy page could state');
   assert.ok(start > 0, 'the read-me has the list');
   const list = readme.slice(start, readme.indexOf('\n## ', start));
   assert.ok(list.length > 500 && list.length < 6000, 'the list alone, not the read-me after it');
