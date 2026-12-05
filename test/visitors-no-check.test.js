@@ -28,7 +28,7 @@ const ROWS = {
   waits: row('Returning visitor: before a visitor accepts in the consent gate, a form sets no cookie, nobody is greeted, and the function is not asked about them'),
   greeted: row('Returning visitor: after a form was kept, the form greets this browser on its return, with "Not you?"'),
   cut: row('Returning visitor: after "Not you?" the next form from that tab carries none of the earlier visitor\'s campaign tags'),
-  noCookie: row('Returning visitor: after a no (a decline in the consent gate, or Global Privacy Control) a form sets no cookie, and takes away one that the browser holds'),
+  noCookie: row('Returning visitor: after a no (a decline in the consent gate, or Global Privacy Control) the cookie goes at the click, before any form, and a form sets none'),
 };
 const verdicts = (out) => Object.fromEntries(Object.entries(ROWS).map(([key, re]) => [key, re.exec(out)?.[1] || 'absent']));
 const said = (out, key) => ROWS[key].exec(out)?.[2].trim() || '';
@@ -40,7 +40,7 @@ test('the check command exits 0 on a site with a consent panel, on one set as se
   assert.deepEqual(verdicts(waiting.stdout), { afterNo: 'pass', signal: 'pass', waits: 'pass', greeted: 'pass', cut: 'pass', noCookie: 'pass' });
   assert.equal(said(waiting.stdout, 'waits'), 'asked of the function over two visits and a form: POST; cookie not set; greeted on the return: no');
   assert.equal(said(waiting.stdout, 'cut'), 'the earlier visitor\'s form carried {"utm_source":"check","utm_campaign":"earlier"}; the next form from the tab {}');
-  assert.equal(said(waiting.stdout, 'noCookie'), 'declined in the gate: cookie gone after the next form, which carries no visitor number; with Global Privacy Control: cookie not set');
+  assert.equal(said(waiting.stdout, 'noCookie'), 'declined in the gate: cookie gone at the click, none after the next form, which carries no visitor number; with Global Privacy Control: cookie not set');
 
   // Such a site does not wait for a yes, so the row on waiting is not its matter.
   const open = check(root, unasked());
@@ -89,11 +89,12 @@ test('the check command names a function that sets the cookie before a visitor a
   assert.equal(verdicts(early.stdout).waits, 'MISS', early.stdout.slice(-900));
   assert.match(said(early.stdout, 'waits'), /cookie set; greeted on the return: no/);
   assert.equal(early.status, 1, early.stdout.slice(-600) + early.stderr.slice(-600));
-  // The function sets none after a decline, and no longer takes away the one that the browser holds.
-  const keeping = breaking('core/foundation/forms/lead-handler.js', "  const forgetOld = cookies && !remember && cookieValue(request, VISITOR_COOKIE) ? { 'set-cookie': clearVisitor } : {};\n", '  const forgetOld = {};\n');
+  // The page no longer asks the function to forget the browser at the click on Decline. The
+  // next form still takes the cookie away (the function's own part, tried in lead.test.js).
+  const keeping = breaking('core/foundation/forms/returning.js', "    if (choice !== 'no' || !(turned || ((forgetting === null) && wasKnown()))) return;\n", '    return;\n');
   const late = check(keeping, panel());
   assert.deepEqual([verdicts(late.stdout).waits, verdicts(late.stdout).noCookie], ['pass', 'MISS'], late.stdout.slice(-900));
-  assert.match(said(late.stdout, 'noCookie'), /declined in the gate: cookie still held after the next form, which carries no visitor number/);
+  assert.match(said(late.stdout, 'noCookie'), /declined in the gate: cookie still held at the click, none after the next form, which carries no visitor number/);
   assert.equal(late.status, 1, late.stdout.slice(-600) + late.stderr.slice(-600));
 });
 

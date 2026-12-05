@@ -835,11 +835,13 @@ test('the check command names a site as it comes whose pages keep campaign tags 
   // A core that builds every site as if its settings had said "unasked", and records what the settings do say.
   const broken = generatorCopy((edit) => edit('core/build.js', (text) => swap(swap(text,
     "formScript(read('foundation/forms/client.js'), site.campaignTags, {", "formScript(read('foundation/forms/client.js'), 'unasked', {"),
-    "site.campaignTags === 'none' ? null : assets.generated('campaign.js', pageScript(site.campaignTags, { forgets: greets(site) }))", "assets.generated('campaign.js', pageScript('unasked'))")));
+    "site.campaignTags === 'none' ? null : assets.generated('campaign.js', pageScript(site.campaignTags, { forgets: greets(site), forgetAt: greets(site) ? site.forms.action : '' }))", "assets.generated('campaign.js', pageScript('unasked'))")));
   const run = check([path.join(broken, 'bin', 'check.js'), minimal, '--out', tmp('kept-anyway')]);
   // The build's own record still names the right way: only the rows that open the pages can tell.
   assert.match(run.stdout, /Campaign tags: the build's record names the way that the site's settings ask for \("none"\)\s+\| pass/);
-  assert.match(run.stdout, /Campaign tags: before a visitor accepts, none is kept in the browser, read from it or sent with a form\s+\| MISS\s+\| landed on \/about\/, sent from \/contact\/; tags \{"utm_source":"check","utm_campaign":"landing"\}; kept in the browser \{"lead-campaign":/);
+  // The form function of a site that keeps none drops the tags that such pages send, so the lead
+  // carries none: what the browser keeps shows the fault.
+  assert.match(run.stdout, /Campaign tags: before a visitor accepts, none is kept in the browser, read from it or sent with a form\s+\| MISS\s+\| landed on \/about\/, sent from \/contact\/; tags \{\}; kept in the browser \{"lead-campaign":/);
   assert.equal(run.status, 1, run.stdout.slice(-600) + run.stderr.slice(-600));
 });
 
@@ -880,7 +882,9 @@ test('the check command names a site as it comes that keeps a campaign tag in a 
 
 test('the check command names a site whose form function reads tags from the posting page\'s address unasked, and exits 1', { skip: browser.skip }, () => {
   browser.need();
-  const broken = generatorCopy((edit) => edit('core/foundation/forms/lead-handler.js', (text) => swap(text, 'if (fromAddress && !saidNo && input.campaign === undefined && !Object.keys(checked.lead.campaign).length) {', 'if (!saidNo && input.campaign === undefined && !Object.keys(checked.lead.campaign).length) {')));
+  // A site as it comes is held by two guards there: the setting that asks for the address to be
+  // read, and its way with campaign tags ("none"), by which the function drops every tag. Both go.
+  const broken = generatorCopy((edit) => edit('core/foundation/forms/lead-handler.js', (text) => swap(text, 'if (fromAddress && !saidNo && !keepsNone && input.campaign === undefined && !Object.keys(checked.lead.campaign).length) {', 'if (!saidNo && input.campaign === undefined && !Object.keys(checked.lead.campaign).length) {')));
   const run = check([path.join(broken, 'bin', 'check.js'), minimal, '--out', tmp('from-address')]);
   assert.match(run.stdout, /Campaign tags: with scripts off none is read from the address of the page the form was sent from\s+\| MISS\s+\| tags \{"utm_source":"check","utm_campaign":"plain"\}/);
   assert.match(run.stdout, /Campaign tags: before a visitor accepts, none is kept in the browser, read from it or sent with a form\s+\| MISS/);

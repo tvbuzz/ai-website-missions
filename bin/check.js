@@ -21,7 +21,7 @@ import { countVerdict } from '../core/foundation/rules.js';
 import { HEAD_PARTS, headMissing } from '../core/foundation/head-rules.js';
 import { findLeaks } from '../core/foundation/leaks.js';
 import { TRAP_FIELD, VISITOR_COOKIE } from '../core/foundation/forms/names.js';
-import { FORGOTTEN_KEY } from '../core/foundation/forms/returning.js';
+import { FORGOTTEN_KEY, KNOWN_KEY } from '../core/foundation/forms/returning.js';
 import { S } from '../core/foundation/strings.js';
 
 const require = createRequire(import.meta.url);
@@ -282,8 +282,10 @@ try {
       Object.defineProperty(window, 'localStorage', { configurable: true, get() { return watched(real.local, 'local'); } });
       Object.defineProperty(window, 'navigation', { configurable: true, get() { say('list'); return noList ? undefined : real.list; } });
       Object.defineProperty(Document.prototype, 'referrer', { configurable: true, get() { say('referrer'); return real.referrer.call(this); } });
-      // What the browser holds for this site: the tab's storage, and the lasting storage bar the gate's own note of the choice.
-      window.__watch = { seen, kept: () => { quiet = true; try { const { consent, ...rest } = { ...real.local }; return { ...real.session, ...rest }; } finally { quiet = false; } } };
+      // What the browser holds for this site: the tab's storage, and the lasting storage bar the
+      // gate's own note of the choice and the forms' note that the function knew this browser
+      // (returning.js, KNOWN_KEY: the word "1", no campaign tag; its reach is named below).
+      window.__watch = { seen, kept: () => { quiet = true; try { const { consent, 'lead-known': known, ...rest } = { ...real.local }; return { ...real.session, ...rest }; } finally { quiet = false; } } };
     };
     // The gate keeps the visitor's choice under "consent": that reach is its own business.
     const GATE_OWN = /^local\.(getItem|setItem)\(consent\)$/;
@@ -295,7 +297,11 @@ try {
     // browser, so that a page of an earlier visitor empties itself. That look holds no campaign
     // tag and is not the rows' matter. On any other site it is named like every other reach.
     const FORGET_OWN = new RegExp(`^local\\.getItem\\(${FORGOTTEN_KEY}\\)$`);
-    const ownBusiness = (t) => GATE_OWN.test(t) || (greetsVisitors && FORGET_OWN.test(t));
+    // The same for the note that the function knew this browser, by which a no takes the cookie
+    // away at once: the page with a form reads, writes and takes it away; the small campaign
+    // script takes it away when it asks for the browser to be forgotten.
+    const KNOWN_OWN = new RegExp(`^local\\.(getItem|setItem|removeItem)\\(${KNOWN_KEY}\\)$`);
+    const ownBusiness = (t) => GATE_OWN.test(t) || (greetsVisitors && (FORGET_OWN.test(t) || KNOWN_OWN.test(t)));
     // A cookie that names a campaign tag, or holds one of the values this check comes with. Any
     // other cookie, like the one that recognises a returning visitor, is not this row's matter.
     const tagCookies = (cookies) => cookies.filter((c) => /utm_|check|local|landing|second/.test(decodeURIComponent(`${c.name}=${c.value}`)));
@@ -562,15 +568,20 @@ try {
           `the earlier visitor's form carried ${JSON.stringify(firstLead?.campaign)}; the next form from the tab ${nextLead ? JSON.stringify(nextLead.campaign) : 'did not arrive'}`);
       }
       // A visitor's no holds for the cookie. The browser holds it again, from the form just
-      // sent. On a site with a gate the visitor now declines there and sends another form:
-      // the function sets none, and takes away the one that the browser holds. And a browser
-      // that sends Global Privacy Control gets none with a form, on every site.
+      // sent. On a site with a gate the visitor now declines there: the page asks the function
+      // to forget the browser at the click, so the cookie goes before any form is sent; then
+      // the visitor sends another form, and the function sets none. And a browser that sends
+      // Global Privacy Control gets none with a form, on every site.
       const heldBefore = await cookieNow();
       let declined = 'no gate to decline in';
       let afterDecline = null;
+      let heldAtClick = false;
       if (hasGate) {
         await arrive();
+        const forgotten = tab.waitForResponse((r) => new URL(r.url()).pathname === formPath && r.request().method() === 'DELETE', { timeout: 5000 }).catch(() => null);
         declined = await choose('no') ? 'declined in the gate' : 'the page has no privacy-choices control to say no with';
+        await forgotten;
+        heldAtClick = await cookieNow();
         afterDecline = await sendByHand('check.declined.cookie@example.org');
       }
       const heldDeclined = await cookieNow();
@@ -588,9 +599,9 @@ try {
       const gpcLead = server.leads.find((l) => l.email === 'check.signal.cookie@example.org');
       const heldSignal = (await gpcCtx.cookies()).some((c) => c.name === VISITOR_COOKIE);
       await gpcCtx.close();
-      ok('Returning visitor: after a no (a decline in the consent gate, or Global Privacy Control) a form sets no cookie, and takes away one that the browser holds',
-        heldBefore && Boolean(gpcLead) && !gpcLead.visitor && !heldSignal && (!hasGate || (Boolean(afterDecline) && !afterDecline.visitor && !heldDeclined)),
-        `${declined}${hasGate ? `: cookie ${heldDeclined ? 'still held' : 'gone'} after the next form, which ${afterDecline?.visitor ? 'carries' : 'carries no'} visitor number` : ''}; with Global Privacy Control: cookie ${heldSignal ? 'set' : 'not set'}`);
+      ok('Returning visitor: after a no (a decline in the consent gate, or Global Privacy Control) the cookie goes at the click, before any form, and a form sets none',
+        heldBefore && Boolean(gpcLead) && !gpcLead.visitor && !heldSignal && (!hasGate || (!heldAtClick && Boolean(afterDecline) && !afterDecline.visitor && !heldDeclined)),
+        `${declined}${hasGate ? `: cookie ${heldAtClick ? 'still held' : 'gone'} at the click, ${heldDeclined ? 'held' : 'none'} after the next form, which ${afterDecline?.visitor ? 'carries' : 'carries no'} visitor number` : ''}; with Global Privacy Control: cookie ${heldSignal ? 'set' : 'not set'}`);
     } else {
       const lines = manifest.pages.filter((p) => /lead-form__known|name="forget"|\/assets\/returning\./.test(fs.readFileSync(path.join(outDir, 'public', p.file), 'utf8'))).map((p) => p.path);
       ok('Returning visitor: this site does not ask for the cookie, so no page greets one, and the function is asked nothing but to take a form',
