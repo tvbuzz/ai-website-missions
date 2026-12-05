@@ -8,13 +8,17 @@ import { handleLead, validateLead, buildSite } from '../core/index.js';
 import { senderNetwork } from '../core/foundation/forms/lead-handler.js';
 import * as handlerFile from '../core/foundation/forms/lead-handler.js';
 import { TRAP_FIELD, VISITOR_COOKIE } from '../core/foundation/forms/names.js';
+import { CHOICE_FIELD, UNASKED } from '../core/foundation/forms/choice.js';
 import worker from '../core/foundation/forms/worker.js';
 import { sample, built, copyOf, tmp } from './helpers.js';
 import { startServer } from '../check/server.js';
 import { SECRET_MARKS } from '../check/score.js';
 
 const ORIGIN = 'https://site.example';
-const good = { name: 'Ada Reader', email: 'Ada@Example.org', message: 'Hello', page: '/contact/', thanks: '/thanks/', [TRAP_FIELD]: '', elapsed_ms: 4000 };
+// The form of a site that does not wait for a visitor's yes, from a visitor who has made no
+// choice: it carries the word that such a form comes with. What the function does with each
+// other word is tried further down ("a visitor's no holds").
+const good = { name: 'Ada Reader', email: 'Ada@Example.org', message: 'Hello', page: '/contact/', thanks: '/thanks/', [TRAP_FIELD]: '', elapsed_ms: 4000, [CHOICE_FIELD]: UNASKED };
 
 function store({ status = 200 } = {}) {
   const calls = [];
@@ -343,8 +347,9 @@ test('the visitor cookie is set only after a form was handed in and kept', async
   const stranger = await handleLead(json(good, { origin: 'https://elsewhere.example' }), env, { fetch: s.fetch });
   for (const res of [look, invalid, trapped, lost, stranger]) assert.equal(res.headers.get('set-cookie'), null);
 
-  // A plain post with scripts off gets it too, on the way to the thank-you page.
-  const plain = await handleLead(form({ name: 'Ada', email: 'ada@example.org', thanks: '/thanks/' }), env, { fetch: s.fetch });
+  // A plain post with scripts off gets it too, on the way to the thank-you page, where the
+  // form comes from a site that does not wait for a yes.
+  const plain = await handleLead(form({ name: 'Ada', email: 'ada@example.org', thanks: '/thanks/', [CHOICE_FIELD]: UNASKED }), env, { fetch: s.fetch });
   assert.equal(plain.status, 303);
   assert.ok(plain.headers.get('set-cookie').startsWith(`${VISITOR_COOKIE}=`));
 });
@@ -426,7 +431,8 @@ test('a site asks for the cookie in its settings, and the build writes that down
   const asking = copyOf(sample, (edit) => edit('site.json', (site) => { site.forms.visitor_cookie = true; }));
   const withCookie = await buildSite({ siteDir: asking, outDir: tmp('cookie'), quiet: true });
   assert.equal(sketch(withCookie).vars.VISITOR_COOKIE, 'on');
-  assert.ok(withCookie.warnings.some((w) => /forms\.visitor_cookie/.test(w) && /privacy page/.test(w) && /consent/.test(w)), 'and the build says what that asks of the site');
+  assert.ok(withCookie.warnings.some((w) => /forms\.visitor_cookie/.test(w) && /only for a visitor who accepted in the consent gate; one who has made no choice gets neither/.test(w) && /what its privacy page says of the cookie, is its owner's to settle/.test(w)), 'and the build says what the site then does');
+  assert.ok(!withCookie.warnings.some((w) => /\blaw\b|has to\b/.test(w)), 'in words that state what the code does, and no rule of law');
   const refusing = copyOf(sample, (edit) => edit('site.json', (site) => { site.forms.visitor_cookie = false; }));
   assert.ok(!('VISITOR_COOKIE' in sketch(await buildSite({ siteDir: refusing, outDir: tmp('cookie'), quiet: true })).vars));
   // Only yes or no: a word is refused, by the field's name.
@@ -459,6 +465,109 @@ test('a site asks for the cookie in its settings, and the build writes that down
   };
   assert.equal(await send(asIs), null);
   assert.match(await send(withCookie), new RegExp(`^${VISITOR_COOKIE}=[A-Za-z0-9_-]+\\.`));
+});
+
+test('a visitor\'s no holds for the cookie: none after a decline or with Global Privacy Control, and none before a yes where the form\'s site waits for one', async () => {
+  const s = store();
+  const send = (choice, headers = {}) => handleLead(json(choice === undefined ? (({ [CHOICE_FIELD]: _, ...rest }) => rest)(good) : { ...good, [CHOICE_FIELD]: choice }, headers), env, { fetch: s.fetch });
+  // The two words that give a cookie: a yes, and the word of a form whose site asks nobody.
+  for (const word of ['yes', UNASKED]) {
+    const res = await send(word);
+    assert.ok(cookieOf(res).startsWith(`${VISITOR_COOKIE}=`), `"${word}" sets the cookie`);
+    assert.ok(s.calls.at(-1).body.visitor, 'and the lead carries the visitor\'s number');
+  }
+  // Every other word gives none: a no, the empty field of a form whose site waits for a yes,
+  // no field at all, and anything that is not one of the two words.
+  for (const word of ['no', '', undefined, 'YES', 'true', 'maybe', 1, true, null, ['yes'], { yes: true }]) {
+    const res = await send(word);
+    assert.equal(res.status, 200, `${JSON.stringify(word)}: the form itself is kept`);
+    assert.equal(res.headers.get('set-cookie'), null, `${JSON.stringify(word)} sets no cookie`);
+    assert.ok(!('visitor' in s.calls.at(-1).body), `${JSON.stringify(word)}: the lead carries no visitor number`);
+  }
+  // The browser's own signal holds against a yes that the form tells of.
+  for (const word of ['yes', UNASKED]) {
+    const res = await send(word, { 'sec-gpc': '1' });
+    assert.equal(res.headers.get('set-cookie'), null, `"${word}" with Global Privacy Control`);
+    assert.ok(!('visitor' in s.calls.at(-1).body));
+  }
+  // The word never reaches the lead store.
+  for (const c of s.calls) assert.ok(!(CHOICE_FIELD in c.body));
+  // The same with scripts off: a plain form says only what it came with.
+  const plain = { name: 'Ada', email: 'ada@example.org', thanks: '/thanks/' };
+  const waits = await handleLead(form({ ...plain, [CHOICE_FIELD]: '' }), env, { fetch: s.fetch });
+  assert.deepEqual([waits.status, waits.headers.get('set-cookie')], [303, null], 'the form of a site that waits for a yes, sent with scripts off');
+  const signal = await handleLead(form({ ...plain, [CHOICE_FIELD]: UNASKED }, { 'sec-gpc': '1' }), env, { fetch: s.fetch });
+  assert.deepEqual([signal.status, signal.headers.get('set-cookie')], [303, null], 'the form of a site that does not wait, from a browser that sends the signal');
+});
+
+test('a visitor\'s no holds for the cookie that the browser still holds: the next form takes it away and is not tied to the one before', async () => {
+  const s = store();
+  const first = await handleLead(json({ ...good, [CHOICE_FIELD]: 'yes' }), env, { fetch: s.fetch });
+  const cookie = cookieOf(first);
+  assert.ok(cookie.startsWith(`${VISITOR_COOKIE}=`) && s.calls[0].body.visitor);
+  const cleared = new RegExp(`^${VISITOR_COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax$`);
+  // The visitor has declined since, or the choice is gone on a site that waits for it.
+  for (const word of ['no', '']) {
+    const res = await handleLead(json({ ...good, [CHOICE_FIELD]: word }, { cookie }), env, { fetch: s.fetch });
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('set-cookie'), cleared, `"${word}": the browser is told to drop the cookie`);
+    assert.ok(!('visitor' in s.calls.at(-1).body), `"${word}": the old number is not passed on`);
+  }
+  // While the yes stands, the same browser is the same visitor.
+  const again = await handleLead(json({ ...good, [CHOICE_FIELD]: 'yes' }, { cookie }), env, { fetch: s.fetch });
+  assert.equal(s.calls.at(-1).body.visitor, s.calls[0].body.visitor);
+  assert.equal(cookieOf(again), cookie);
+  // On a site that never asked for the cookie the word changes nothing: none is set.
+  const off = await handleLead(json({ ...good, [CHOICE_FIELD]: 'yes' }), plainEnv, { fetch: s.fetch });
+  assert.equal(off.headers.get('set-cookie'), null);
+});
+
+test('a visitor\'s no holds for campaign tags: none reaches the store after a decline or with Global Privacy Control, by whichever way one came', async () => {
+  const tagged = `${ORIGIN}/contact/?utm_source=newsletter&utm_campaign=spring`;
+  const plain = { name: 'Ada Reader', email: 'ada@example.org', page: '/contact/' };
+  const sent = { utm_source: 'own', utm_medium: 'email' };
+  // On every kind of site: one that reads the posting page's address, and one that does not.
+  for (const site of [{ ...env, CAMPAIGN_FROM_ADDRESS: 'on' }, env, plainEnv]) {
+    const s = store();
+    const no = [
+      // The form says no: with scripts on, and as a plain post that fell back from a script.
+      json({ ...good, [CHOICE_FIELD]: 'no', campaign: sent }, { referer: tagged }),
+      json({ ...good, [CHOICE_FIELD]: 'no' }, { referer: tagged }),
+      json({ ...good, [CHOICE_FIELD]: 'no', utm_source: 'flat' }, { referer: tagged }),
+      form({ ...plain, [CHOICE_FIELD]: 'no' }, { referer: tagged }),
+      form({ ...plain, [CHOICE_FIELD]: 'no', utm_source: 'flat' }, { referer: tagged }),
+      // The browser says no for itself: with scripts off that is all the function can go by.
+      form({ ...plain, [CHOICE_FIELD]: UNASKED }, { referer: tagged, 'sec-gpc': '1' }),
+      form(plain, { referer: tagged, 'sec-gpc': '1' }),
+      json({ ...good, campaign: sent }, { referer: tagged, 'sec-gpc': '1' }),
+      json({ ...good, [CHOICE_FIELD]: 'yes', campaign: sent }, { referer: tagged, 'sec-gpc': '1' }),
+    ];
+    for (const request of no) assert.ok([200, 303].includes((await handleLead(request, site, { fetch: s.fetch })).status));
+    assert.equal(s.calls.length, no.length, 'every form was kept');
+    for (const [i, c] of s.calls.entries()) assert.deepEqual(c.body.campaign, {}, `form ${i + 1} of a visitor who said no carries a campaign tag`);
+  }
+  // Without a no, on the site that reads the address: the tags arrive as before.
+  const t = store();
+  const asked = { ...env, CAMPAIGN_FROM_ADDRESS: 'on' };
+  await handleLead(form({ ...plain, [CHOICE_FIELD]: UNASKED }, { referer: tagged }), asked, { fetch: t.fetch });
+  await handleLead(form({ ...plain, [CHOICE_FIELD]: UNASKED }, { referer: tagged, 'sec-gpc': '0' }), asked, { fetch: t.fetch });
+  await handleLead(json({ ...good, [CHOICE_FIELD]: 'yes', campaign: sent }, { referer: tagged }), asked, { fetch: t.fetch });
+  assert.deepEqual(t.calls.map((c) => c.body.campaign), [{ utm_source: 'newsletter', utm_campaign: 'spring' }, { utm_source: 'newsletter', utm_campaign: 'spring' }, sent]);
+});
+
+test('the address of the posting page is read only where the form says nothing of campaign tags: a page\'s script that found none, or was told to send none, is not gone behind', async () => {
+  const tagged = `${ORIGIN}/contact/?utm_source=earlier-visitor`;
+  const asked = { ...env, CAMPAIGN_FROM_ADDRESS: 'on' };
+  const s = store();
+  // The page's script always names what it found. After "Not you?" it found none on purpose,
+  // though the address of its page still carries the earlier visitor's tags.
+  await handleLead(json({ ...good, campaign: {} }, { referer: tagged }), asked, { fetch: s.fetch });
+  // The same form fallen back to a plain post: the script left an empty field in it.
+  await handleLead(form({ name: 'Ada Reader', email: 'ada@example.org', campaign: '' }, { referer: tagged }), asked, { fetch: s.fetch });
+  for (const c of s.calls) assert.deepEqual(c.body.campaign, {});
+  // A plain form with no such field, with scripts off: read from the address, as before.
+  await handleLead(form({ name: 'Ada Reader', email: 'ada@example.org' }, { referer: tagged }), asked, { fetch: s.fetch });
+  assert.deepEqual(s.calls.at(-1).body.campaign, { utm_source: 'earlier-visitor' });
 });
 
 test('an older cookie is taken away with every kind of answer the function builds, also on another host than the pages', async () => {
@@ -609,6 +718,9 @@ test('the built script is one file with no imports, so a host that takes a singl
   // Its own copies of the two shared names are the ones the form's markup uses.
   assert.match(handler, new RegExp(`^const TRAP_FIELD = '${TRAP_FIELD}';$`, 'm'));
   assert.match(handler, new RegExp(`^const VISITOR_COOKIE = '${VISITOR_COOKIE}';$`, 'm'));
+  // And of the field that tells of the visitor's choice, with the word of a form that asks nobody.
+  assert.match(handler, new RegExp(`^const CHOICE_FIELD = '${CHOICE_FIELD}';$`, 'm'));
+  assert.match(handler, new RegExp(`^const UNASKED = '${UNASKED}';$`, 'm'));
 });
 
 test('every answer the script writes carries its own headers, since the site\'s header file does not reach them', async () => {

@@ -10,7 +10,14 @@
 //                tags are kept and sent; after a no, what was kept is taken away.
 //   'unasked'    A site whose settings say that it serves only places with no consent rule
 //                (serves.only_places_without_consent_rule in site.json). Tags are kept and
-//                sent without asking, also for a visitor who said no in the gate.
+//                sent without asking, for a visitor who has made no choice. A visitor's no
+//                holds here too: after one, nothing is read, kept or sent, and what was kept
+//                is taken away.
+//
+// What counts as a no is said in choice.js, and is the same in both ways that keep tags: a
+// decline in the site's consent gate, a browser that sends Global Privacy Control, and a gate
+// whose script did not run. A site with no gate has nobody to decline to, so only the
+// browser's signal can be a no there.
 //
 // Why the default waits: what a site as it comes does with campaign tags should not, of
 // itself, call for a consent banner anywhere, and the European regulators' guidance on what
@@ -21,60 +28,79 @@
 // Whether a place has such a rule, and what it asks of a site, is not judged here: it is the
 // site owner's to settle, and the setting is how they say it.
 //
+// "Not you?" (returning.js, only on a site that asked for the cookie that recognises a
+// returning visitor) cuts a tab off from its campaign tags: what was kept is taken away, and
+// a note is left in the tab's storage (CUT_KEY). While the note stands, the scripts of such a
+// site keep and send nothing from that tab, since nothing in its storage, its list of
+// addresses or the page that led here can be told apart from the earlier visitor's.
+//
 // The scripts below are written into a site's files by the build. They are text here, so
 // that a site ships only the lines of its own way.
+import { CHOICE_FIELD, said } from './choice.js';
 
 export const KEY = 'lead-campaign';
+export const CUT_KEY = 'lead-campaign-cut';
 export const TAGS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content'];
 export const MODES = ['none', 'after_yes', 'unasked'];
 const NAMES = TAGS.map((t) => `'${t}'`).join(', ');
+// The question for the visitor's choice, as it is written into a script, inside its function.
+const ASK = said.toString().replace(/\n/g, '\n  ');
 
 // The way of one site. `unasked` is the settings' own statement, `gate` whether the site has a consent gate.
 export const campaignMode = ({ unasked = false, gate = false } = {}) => (unasked === true ? 'unasked' : gate ? 'after_yes' : 'none');
 
-// The script of a page with no form. A site that keeps no tags has none.
-export function pageScript(mode) {
-  if (mode === 'unasked') {
-    return `// On a page with no form: keeps the campaign tags of the link a visitor came by, for the form they may send later.
+// The script of a page with no form. A site that keeps no tags has none. `forgets`: the
+// site's forms carry "Not you?", so its scripts go by the note that a press leaves.
+export function pageScript(mode, { forgets = false } = {}) {
+  if (mode !== 'unasked' && mode !== 'after_yes') return null;
+  const first = mode === 'unasked'
+    ? '// On a page with no form: keeps the campaign tags of the link a visitor came by, for the form they may send later. Not after a no (a decline in the consent gate, or Global Privacy Control): then it reads and keeps nothing, and takes away what was kept.'
+    : '// On a page with no form: keeps the campaign tags of the link a visitor came by, once they said yes in the consent gate. Until then it reads and keeps nothing; after a no it takes away what was kept.';
+  return `${first}
 (() => {
-  try {
-    const q = new URLSearchParams(location.search), found = {};
-    for (const k of [${NAMES}]) { const v = (q.get(k) || '').trim(); if (v) found[k] = v.slice(0, 100); }
-    if (Object.keys(found).length && !sessionStorage.getItem('${KEY}')) sessionStorage.setItem('${KEY}', JSON.stringify(found));
-  } catch { /* storage is off: the form's script looks in the tab's history */ }
-})();
-`;
-  }
-  if (mode === 'after_yes') {
-    return `// On a page with no form: keeps the campaign tags of the link a visitor came by, once they said yes in the consent gate. Until then it reads and keeps nothing; after a no it takes away what was kept.
-(() => {
+  ${ASK}
   const keep = () => {
     try {
-      const said = window.consentChoice(); // the gate's answer; with no gate this throws, and nothing is read
-      if (said === 'no') sessionStorage.removeItem('${KEY}');
-      if (said !== 'yes') return;
-      const q = new URLSearchParams(location.search), found = {};
+      const choice = said();
+      if (choice === 'no') { sessionStorage.removeItem('${KEY}'); return; }
+${mode === 'after_yes' ? `      if (choice !== 'yes') return;
+` : ''}${forgets ? `      if (sessionStorage.getItem('${CUT_KEY}')) return; // "Not you?" was pressed in this tab
+` : ''}      const q = new URLSearchParams(location.search), found = {};
       for (const k of [${NAMES}]) { const v = (q.get(k) || '').trim(); if (v) found[k] = v.slice(0, 100); }
       if (Object.keys(found).length && !sessionStorage.getItem('${KEY}')) sessionStorage.setItem('${KEY}', JSON.stringify(found));
-    } catch { /* no gate answered, or storage is off */ }
+    } catch { /* storage is off: nothing is kept here */ }
   };
   keep();
   document.addEventListener('consent:change', keep); // a click in the gate, a choice in another tab, or this page brought back by Back as it was
 })();
 `;
-  }
-  return null;
+}
+
+// The lines of the form's script that ask for the visitor's choice. They stand inside its
+// function, ahead of the lines that go by it.
+function asker(tells) {
+  return `  // The visitor's choice: "no" after a decline in the consent gate, with Global Privacy Control,
+  // or where the gate's script did not run; "yes" after an accept; nothing while they have not
+  // chosen, and on a site with no gate. Asked anew each time: a page that the Back button
+  // brings back as it was must go by the choice as it stands now.
+  ${ASK}
+${tells ? `  // A form tells the form function of the choice, in a field that it comes with: "yes" or "no"
+  // once the visitor has chosen, and otherwise the word that the field came with.
+  const tell = (form) => { const field = form.elements['${CHOICE_FIELD}']; return field ? (field.value = said() || field.defaultValue) : ''; };
+` : ''}`;
 }
 
 // The lines of the form's script that find the tags. They stand inside its function.
-function reader(mode) {
-  const asks = mode === 'after_yes';
+function reader(mode, forgets) {
+  const waits = mode === 'after_yes';
   return `  // The campaign tags of the first address of this visit that carried any. A page with no form
   // keeps them with campaign.js (same key, same names). Where nothing was kept, they are looked
   // for in the tab's list of this site's addresses, in the page that led here, and in this page.
-${asks ? `  // None of it before the visitor has said yes in the consent gate: until then nothing is read,
+${waits ? `  // None of it before the visitor has said yes in the consent gate: until then nothing is read,
   // from storage, that list, the page that led here or this page's address, and nothing is kept.
-` : ''}  const KEY = '${KEY}';
+` : `  // None of it after a no: then nothing is read, from storage, that list, the page that led here
+  // or this page's address, nothing is kept, and what was kept is taken away.
+`}  const KEY = '${KEY}';
   const TAGS = [${NAMES}];
   const pick = (get) => {
     const found = {};
@@ -83,13 +109,19 @@ ${asks ? `  // None of it before the visitor has said yes in the consent gate: u
   };
   const tagsOf = (address) => { try { const q = new URL(address).searchParams; return pick((k) => q.get(k)); } catch { return {}; } };
   const any = (tags) => Object.keys(tags).length > 0;
-${asks ? `  // The gate's answer, asked anew each time: a page that the Back button brings back as it was
-  // must go by the choice as it stands now. With no gate on the page there is no yes.
-  const said = () => { try { return window.consentChoice(); } catch { return null; } };
-` : ''}  const campaign = () => {
-${asks ? `    const choice = said();
-    if (choice === 'no') { try { sessionStorage.removeItem(KEY); } catch { /* nothing was kept */ } }
-    if (choice !== 'yes') return {};
+  const campaign = () => {
+    const choice = said();
+    if (choice === 'no') { try { sessionStorage.removeItem(KEY); } catch { /* nothing was kept */ } return {}; }
+${waits ? `    if (choice !== 'yes') return {};
+` : ''}${forgets ? `    // "Not you?" was pressed in this tab: nothing of it is read again, and a form that falls
+    // back to a plain post says so too, with an empty field, so that the form function does
+    // not look in the address of this page either.
+    try {
+      if (sessionStorage.getItem('${CUT_KEY}')) {
+        for (const form of document.querySelectorAll('form[data-lead-form]')) if (!form.elements.campaign) form.insertAdjacentHTML('beforeend', '<input type="hidden" name="campaign">');
+        return {};
+      }
+    } catch { /* storage is off: no note could be left */ }
 ` : ''}    let tags = {};
     try {
       const kept = JSON.parse(sessionStorage.getItem(KEY)) || {};
@@ -107,21 +139,26 @@ ${asks ? `    const choice = said();
   // Read now, while this page's address may carry them, and again when a form is sent: a page
   // that the Back button brings back as it was does not run this script a second time.
   campaign();
-${asks ? `  // And when the gate says that the choice may have changed: a yes reads them, a no takes away what was kept.
+  // And when the gate says that the choice may have changed: ${waits ? 'a yes reads them, a no takes away what was kept' : 'a no takes away what was kept'}.
   document.addEventListener('consent:change', campaign);
-` : ''}
+
 `;
 }
 
-// The form's script for one site: the core's client.js with the site's way written in at its
-// two marks, or with both marks taken out for a site that keeps no tags.
+// The form's script for one site: the core's client.js with the site's lines written in at
+// its two marks, or with both marks taken out for a site that has none. `tells`: the site's
+// forms carry the field by which a form tells the form function of the visitor's choice
+// (lead-form.js). `forgets`: they carry "Not you?".
 const READER_MARK = /^ {2}\/\/:campaign-reader\b.*\n/m;
 const SEND_MARK = /^ {6}\/\/:campaign-send\b.*\n/m;
-export function formScript(source, mode) {
+export function formScript(source, mode, { tells = false, forgets = false } = {}) {
   if (!MODES.includes(mode)) throw new Error(`No such way to treat campaign tags: ${mode}`);
   for (const [name, mark] of [['//:campaign-reader', READER_MARK], ['//:campaign-send', SEND_MARK]]) {
     if (source.split(name).length !== 2 || !mark.test(source)) throw new Error(`The form's script must hold the line "${name}" once: the build writes the site's campaign tags in there, or leaves them out`);
   }
   const keeps = mode !== 'none';
-  return source.replace(READER_MARK, () => (keeps ? reader(mode) : '')).replace(SEND_MARK, () => (keeps ? '      data.campaign = campaign();\n' : ''));
+  const asks = keeps || tells;
+  return source
+    .replace(READER_MARK, () => (asks ? asker(tells) : '') + (keeps ? reader(mode, forgets) : asks ? '\n' : ''))
+    .replace(SEND_MARK, () => (keeps ? '      data.campaign = campaign();\n' : '') + (tells ? '      data.consent = tell(form);\n' : ''));
 }

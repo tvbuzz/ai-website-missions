@@ -37,18 +37,39 @@
 // addresses it offers to fill in), or a form that is still on its way to the function when
 // "Not you?" is pressed in another tab.
 //
-// Who is not greeted, and not asked about: a browser that sends Global Privacy Control (the
-// function would answer no anyway), and a visitor who declined in the site's consent gate, or
-// whose gate did not load so that it cannot say. For them the function is not asked at all.
-// A visitor who has made no choice in the gate is greeted: the site asked for this cookie in
-// its settings, and whether that needs a visitor's consent where it serves is its owner's to
-// settle, as the build's note says. Forgetting never waits for a choice: the mark is read for
-// every visitor, so that a page of an earlier visitor is emptied whatever the gate says now.
+// Who is greeted, and who is asked about at all, goes by the visitor's choice (choice.js) and
+// by the site's way, the same way that its campaign tags go (campaign.js):
+//
+//   a site as it comes, with a consent gate   only a visitor who accepted in the gate. One
+//                                             who has made no choice is not greeted, and the
+//                                             function gives their browser no cookie
+//   a site whose settings say that it serves  every visitor but one who said no: who declined
+//   only places with no consent rule, and a   in the gate, whose browser sends Global Privacy
+//   site with no gate                         Control, or whose gate did not load so that it
+//                                             cannot say
+//
+// For a visitor who is not greeted the function is not asked at all. The function holds the
+// same rule for the cookie itself: every form tells it of the choice, in a field of its own
+// (lead-form.js), and it sets no cookie for a visitor whom this page would not greet. Whether
+// a place wants a visitor's yes for such a cookie is not judged here: it is the site owner's
+// to settle. Forgetting never waits for a choice: the mark is read for every visitor, so that
+// a page of an earlier visitor is emptied whatever the gate says now.
+//
+// "Not you?" also cuts the tab off from its campaign tags, on a site that keeps any: what was
+// kept in the tab is taken away, and a note is left there (campaign.js, CUT_KEY), by which the
+// site's scripts keep and send nothing more from that tab. Nothing in the tab's storage, its
+// list of addresses or the page that led here can be told apart from the earlier visitor's,
+// so the next person's form from that tab carries no campaign tag at all. The same is done in
+// another tab when a page with a form there learns of the press. A tab that stood on a page
+// with no form at that moment is not reached, and a browser that refuses its storage can
+// keep no note.
 //
 // With scripts off nobody is greeted, and the form carries a plain button that posts the
 // function's field "forget" in the greeting's place.
 import { html } from '../util.js';
 import { S } from '../strings.js';
+import { said } from './choice.js';
+import { KEY as TAGS_KEY, CUT_KEY } from './campaign.js';
 
 // The key of the count in the browser's lasting storage.
 export const FORGOTTEN_KEY = 'lead-forgotten';
@@ -90,8 +111,10 @@ export const greetingCss = `
 `;
 
 // What runs in the browser. Written as a function so that it is read and checked as code;
-// the build writes its text into the site's file, with the words and the key.
-function onPage(words, KEY) {
+// the build writes its text into the site's file, with the words, the key, the question for
+// the visitor's choice (choice.js) and the site's way: `waits` where only a visitor who
+// accepted is greeted, `cut` the two keys of the tab's campaign tags where the site keeps any.
+function onPage(words, KEY, said, way) {
   const forms = [...document.querySelectorAll('form[data-lead-form]')].filter((f) => f.querySelector('.lead-form__known'));
   if (!forms.length) return;
   const address = forms[0].action;
@@ -112,6 +135,9 @@ function onPage(words, KEY) {
     for (const button of form.querySelectorAll('button')) button.disabled = false;
   };
   const forget = () => { turn += 1; known = false; greet(false); forms.forEach(empty); };
+  // "Not you?" was pressed: the campaign tags kept in this tab go, and the note that keeps the
+  // site's scripts from reading the tab again is left.
+  const cut = () => { if (way.cut) try { sessionStorage.removeItem(way.cut[0]); sessionStorage.setItem(way.cut[1], '1'); } catch { /* storage is off */ } };
 
   // The mark that the last press of "Not you?" left in this browser, and the mark this page
   // last went by. A browser that refuses its storage is blind: no page of it learns of a press.
@@ -129,13 +155,10 @@ function onPage(words, KEY) {
   const settle = () => { wentBy = pressed(); keep(); };
   // Someone pressed since this page last looked: whatever it shows may be an earlier visitor's.
   // Gives back whether it had to forget.
-  const catchUp = () => { if (pressed() === wentBy) return false; forget(); settle(); return true; };
+  const catchUp = () => { if (pressed() === wentBy) return false; forget(); cut(); settle(); return true; };
 
-  const may = () => {
-    if (navigator.globalPrivacyControl === true) return false;
-    if (!document.getElementById('consent-config')) return true; // a site with no consent gate
-    try { return window.consentChoice() !== 'no'; } catch { return false; } // the gate did not load: it cannot say
-  };
+  // Whether this visitor may be greeted, and the function asked about them.
+  const may = () => { const choice = said(); return way.waits ? choice === 'yes' : choice !== 'no'; };
   const ask = async () => {
     turn += 1;
     const mine = turn;
@@ -165,6 +188,7 @@ function onPage(words, KEY) {
       if (done) {
         try { localStorage.setItem(KEY, crypto.getRandomValues(new Uint32Array(2)).join('')); } catch { blind = true; /* other pages learn of it when they ask the function */ }
         forget();
+        cut();
         settle();
       } else button.disabled = false;
       const status = line(form);
@@ -207,8 +231,11 @@ function onPage(words, KEY) {
   document.addEventListener('lead:submitted', (event) => { if (forms.includes(event.target)) event.target.reset(); ask(); });
 }
 
-export function returningScript() {
+// `waits`: the site waits for the visitor's yes (a site as it comes, with a consent gate).
+// `tags`: the site keeps campaign tags, so "Not you?" has a tab to cut off from them.
+export function returningScript({ waits = false, tags = false } = {}) {
+  const way = { waits: waits === true, cut: tags === true ? [TAGS_KEY, CUT_KEY] : null };
   return `// On a page with a lead form, on a site that asked for the cookie that recognises a returning visitor: the greeting and "Not you?". Built from core/foundation/forms/returning.js.
-(${onPage.toString()})(${JSON.stringify({ forgotten: S.forgotten, notForgotten: S.notForgotten })}, ${JSON.stringify(FORGOTTEN_KEY)});
+(${onPage.toString()})(${JSON.stringify({ forgotten: S.forgotten, notForgotten: S.notForgotten })}, ${JSON.stringify(FORGOTTEN_KEY)}, ${said.toString()}, ${JSON.stringify(way)});
 `;
 }

@@ -2,6 +2,10 @@
 // "Not you?", and what a shared computer shows afterwards. Tried on built sites, in a real
 // browser, against this repository's stand-in for the host (check/server.js), which runs the
 // built form function. Every name and address below is made up.
+//
+// Who is greeted at all goes by the visitor's choice: on a site with a consent gate only a
+// visitor who accepted there (visitors-no.test.js holds that rule, and the one for the cookie
+// itself). So the visitor of these tests has accepted, unless a test says otherwise.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -52,10 +56,23 @@ test('the form of a site as it comes is, letter for letter, the form that was wr
   ];
   // The fingerprint of these two forms as the commit before this change wrote them (cbb888c).
   assert.equal(createHash('sha256').update(JSON.stringify(forms(site))).digest('hex'), '83400443828cbfbe3201feb7595297e7f53ce365b85ba73ab0ba44d9cf15aa32');
-  // With the cookie asked for, the same two forms and the greeting's lines after the last line of the fields, nothing else.
-  const asked = forms({ ...site, forms: { ...site.forms, visitorCookie: true } });
-  assert.deepEqual(asked.map((f) => f.replace(`\n${greeting()}\n</div>`, '\n</div>')), forms(site));
-  assert.ok(asked.every((f) => f.includes(String(greeting()))));
+  // With the cookie asked for, the same two forms with two things more and nothing else: the
+  // field that tells the function of the visitor's choice, after the form's other hidden fields,
+  // and the greeting's lines, after the last line of the fields.
+  const tells = (word) => `\n<input type="hidden" name="consent" value="${word}">`;
+  const without = (f, word) => { assert.equal(f.split(tells(word)).length, 2, 'the field is there once'); return f.replace(tells(word), '').replace(`\n${greeting()}\n</div>`, '\n</div>'); };
+  // A site with no consent gate, and one set as serving no place with a consent rule, do not wait for a yes: the field comes with their word.
+  for (const campaignTags of ['none', 'unasked']) {
+    const asked = forms({ ...site, campaignTags, forms: { ...site.forms, visitorCookie: true } });
+    assert.deepEqual(asked.map((f) => without(f, 'unasked')), forms(site));
+    assert.ok(asked.every((f) => f.includes(String(greeting()))));
+  }
+  // A site as it comes, with a gate, waits for the visitor's yes: the field comes empty.
+  const waiting = forms({ ...site, campaignTags: 'after_yes', forms: { ...site.forms, visitorCookie: true } });
+  assert.deepEqual(waiting.map((f) => without(f, '')), forms(site));
+  // And a site set as serving no place with a consent rule tells of the choice also where it asks for no cookie.
+  const unasked = forms({ ...site, campaignTags: 'unasked' });
+  assert.deepEqual(unasked.map((f) => { assert.equal(f.split(tells('unasked')).length, 2); return f.replace(tells('unasked'), ''); }), forms(site));
 });
 
 test('a site that asks for the cookie: every form carries the greeting, hidden, and a plain button for scripts off, both after the form\'s own button', async () => {
@@ -72,6 +89,8 @@ test('a site that asks for the cookie: every form carries the greeting, hidden, 
     const form = formOf(html);
     assert.match(form, /<p class="lead-form__known" hidden>Welcome back\. A form was sent from this browser before\. <button class="lead-form__forget" type="button">Not you\?<\/button><\/p>/);
     assert.match(form, /<noscript><p class="lead-form__note">On a shared computer\? <button class="lead-form__forget" type="submit" name="forget" value="1" formnovalidate>Forget this browser<\/button><\/p><\/noscript>/);
+    // The sample has a consent gate, so its forms wait for the visitor's yes: the field that tells of the choice comes empty.
+    assert.equal(form.split('<input type="hidden" name="consent" value="">').length, 2, `${p.path}: the field for the visitor's choice`);
     // The Enter key in a field presses the first button of a form that sends it: that must stay the form's own.
     const sends = [...form.matchAll(/<button[^>]*type="submit"[^>]*>/g)].map((m) => m[0]);
     assert.ok(sends.length === 2 && !/name="forget"/.test(sends[0]) && /name="forget"/.test(sends[1]), `${p.path}: the form's own button comes first`);
@@ -79,7 +98,8 @@ test('a site that asks for the cookie: every form carries the greeting, hidden, 
     assert.match(html, /\.lead-form__known\[hidden\]\{display:flex!important;visibility:hidden\}/);
   }
   const served = read(b, fs.readdirSync(path.join(b.pub, 'assets')).filter((f) => /^returning\.[0-9a-f]{8}\.js$/.test(f)).map((f) => `assets/${f}`)[0]);
-  assert.equal(served, returningScript(), 'the file is the script as returning.js writes it');
+  assert.equal(served, returningScript({ waits: true, tags: true }), 'the file is the script as returning.js writes it for a site that waits for the visitor\'s yes and keeps campaign tags');
+  assert.notEqual(served, returningScript(), 'and not the one of a site that does neither');
   assert.ok(served.includes(JSON.stringify(S.forgotten)) && served.includes(JSON.stringify(FORGOTTEN_KEY)));
   assert.equal(String(greeting()), formOf(read(b, 'contact/index.html')).match(/<p class="lead-form__known"[\s\S]*<\/noscript>/)[0]);
 });
@@ -147,7 +167,10 @@ const settles = async (page, expected, message, nth = 0) => {
 const mark = (page) => page.evaluate((key) => localStorage.getItem(key), FORGOTTEN_KEY);
 
 // One browser on one site. `asked` lists what was asked of the form's address, by whom ever.
-async function visitor(chrome, server, { zone = 'America/New_York', choice, gpc = false, noStorage = false, early = false, scripts = true, calm = false, block } = {}) {
+// `choice` is what the visitor chose in the consent gate on an earlier visit ("yes" unless a
+// test says otherwise, null for no choice); `word` is what the earlier form told the function
+// of it ("unasked" on a site that does not wait for a yes).
+async function visitor(chrome, server, { zone = 'America/New_York', choice = 'yes', word = 'yes', gpc = false, noStorage = false, early = false, scripts = true, calm = false, block } = {}) {
   const context = await chrome.newContext({
     viewport: { width: 1366, height: 900 }, timezoneId: zone, javaScriptEnabled: scripts, reducedMotion: calm ? 'reduce' : 'no-preference',
     ...(choice ? { storageState: { cookies: [], origins: [{ origin: server.url, localStorage: [{ name: 'consent', value: choice }] }] } } : {}),
@@ -219,7 +242,7 @@ async function visitor(chrome, server, { zone = 'America/New_York', choice, gpc 
     sentBefore: async () => {
       const page = await open();
       await page.goto(`${server.url}/privacy/`);
-      const said = await page.evaluate(async (address) => (await fetch(address, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Ada Example', email: 'ada@visitor.example', page: '/contact/', offers: [], elapsed_ms: 4000 }) })).json(), ADDRESS);
+      const said = await page.evaluate(async ({ address, told }) => (await fetch(address, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Ada Example', email: 'ada@visitor.example', page: '/contact/', offers: [], elapsed_ms: 4000, consent: told }) })).json(), { address: ADDRESS, told: word });
       assert.equal(said.ok, true, 'the earlier form was kept');
       assert.ok(await v.cookie(), 'and the browser took the cookie');
       await page.close();
@@ -253,19 +276,29 @@ test('a returning visitor, "Not you?" and a shared computer, in a real browser',
   browser.need();
   const b = await build(asking(sample));
   const server = await startServer({ dir: b.out });
+  // The same site, set as serving no place with a consent rule: it greets without a yes. A
+  // browser that keeps nothing for a site holds a yes no longer than the page it was given on,
+  // so what such a browser shows of an earlier visitor is tried on this site.
+  const open = await build(asking(sample, (site) => { site.serves = { only_places_without_consent_rule: true }; }));
+  const serverOpen = await startServer({ dir: open.out });
   const chrome = await browser.chromium.launch();
   // Only the full browser brings a page back as it was, and only when it is not told otherwise.
   // Where it is missing, the tests that need it fail by name, like every test that needs a browser.
   let whole = null;
   try { whole = await browser.chromium.launch({ channel: 'chromium', ignoreDefaultArgs: ['--disable-back-forward-cache'] }); } catch { /* said by the tests that need it */ }
-  t.after(async () => { await chrome.close(); await whole?.close(); await server.close(); });
+  t.after(async () => { await chrome.close(); await whole?.close(); await server.close(); await serverOpen.close(); });
   const WHOLE = Symbol('the full browser');
   const cases = [];
   // errorsOk: the errors that the test itself causes, like an address it has cut off.
   const it = (name, fn, { using = chrome, errorsOk = null } = {}) => cases.push(t.test(name, async () => {
     if (using === WHOLE) assert.ok(whole, 'Playwright\'s full Chromium is not installed, and only it brings a page back as it was, so that half of the shared computer is untested. Install it, or set SKIP_BROWSER_TESTS=1 to leave the browser tests out on purpose.');
     const opened = [];
-    const come = async (options) => { const v = await visitor(using === WHOLE ? whole : using, server, options); opened.push(v); return v; };
+    const come = async ({ asksNobody = false, ...options } = {}) => {
+      const onOpen = asksNobody || (options.noStorage === true && asksNobody !== null);
+      const v = await visitor(using === WHOLE ? whole : using, onOpen ? serverOpen : server, onOpen ? { choice: null, word: 'unasked', ...options } : options);
+      opened.push(v);
+      return v;
+    };
     try {
       await fn(come);
       for (const v of opened) assert.deepEqual(v.errors.filter((e) => !errorsOk?.test(e)), [], 'a page reported an error');
@@ -523,7 +556,7 @@ test('a returning visitor, "Not you?" and a shared computer, in a real browser',
     await page.locator('a[href="/about/"]').first().click();
     await page.waitForURL((u) => u.pathname === '/about/');
     // A form is kept meanwhile, sent from the page the visitor went to.
-    assert.equal(await page.evaluate(async (address) => (await fetch(address, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Ada Example', email: 'ada@visitor.example', page: '/about/', offers: [], elapsed_ms: 4000 }) })).json().then((j) => j.ok), ADDRESS), true);
+    assert.equal(await page.evaluate(async (address) => (await fetch(address, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Ada Example', email: 'ada@visitor.example', page: '/about/', offers: [], elapsed_ms: 4000, consent: 'yes' }) })).json().then((j) => j.ok), ADDRESS), true);
     assert.equal(await v.back(page, '/energy-audit/'), true, 'the browser brought the page back as it was');
     await settles(page, { ...asCame, greeting: true, name: 'Ada Example', email: 'ada@visitor.example' });
   }, { using: WHOLE });
@@ -663,13 +696,46 @@ test('a returning visitor, "Not you?" and a shared computer, in a real browser',
     await settles(page, { ...asCame, name: 'Ada Example', email: 'ada@visitor.example' });
   });
 
-  it('a visitor whom the panel asked and who has not answered is greeted: the site\'s settings asked for this cookie', async (come) => {
-    const v = await come({ zone: 'Europe/London' });
+  it('a visitor whom the panel asked and who has not answered is not greeted, and the function is not asked: the site waits for a yes; after the yes it is', async (come) => {
+    const v = await come({ zone: 'Europe/London', choice: null });
     await v.sentBefore();
     const page = await v.open();
-    await v.lands(page, '/contact/');
+    await v.lands(page, '/contact/', { asks: false });
     assert.equal(await page.locator('.consent').count(), 1, 'the panel is open');
-    assert.equal((await shows(page)).greeting, true);
+    assert.deepEqual(await shows(page), asCame);
+    assert.deepEqual(v.asked, [], 'the page asked the function about a visitor who has not accepted');
+    const answer = page.waitForResponse((r) => new URL(r.url()).pathname === ADDRESS);
+    await page.locator('.consent [data-consent="yes"]').click();
+    await answer;
+    await settles(page, { ...asCame, greeting: true });
+  });
+
+  it('the same outside Europe, where the panel does not open by itself: no choice is no yes', async (come) => {
+    const v = await come({ zone: 'America/New_York', choice: null });
+    await v.sentBefore();
+    const page = await v.open();
+    await v.lands(page, '/contact/', { asks: false });
+    assert.equal(await page.locator('.consent').count(), 0, 'the panel is not open');
+    assert.deepEqual(await shows(page), asCame);
+    assert.deepEqual(v.asked, []);
+  });
+
+  it('a browser that keeps nothing for a site holds a yes no longer than the page it was given on: on this site it is greeted there, and not on the next page', async (come) => {
+    const v = await come({ noStorage: true, asksNobody: null, zone: 'Europe/London' });
+    await v.sentBefore();
+    const page = await v.open();
+    await v.lands(page, '/contact/', { asks: false });
+    assert.equal(await page.locator('.consent').count(), 1, 'the panel is open');
+    assert.deepEqual(await shows(page), asCame);
+    assert.deepEqual(v.asked, []);
+    const answer = page.waitForResponse((r) => new URL(r.url()).pathname === ADDRESS);
+    await page.locator('.consent [data-consent="yes"]').click();
+    await answer;
+    await settles(page, { ...asCame, greeting: true });
+    v.asked.length = 0;
+    await v.lands(page, '/contact/', { asks: false });
+    assert.deepEqual(await shows(page), asCame, 'the next page knows of no yes');
+    assert.deepEqual(v.asked, []);
   });
 
   it('a browser that sends Global Privacy Control is not greeted, and the function is not asked', async (come) => {
@@ -691,10 +757,10 @@ test('a returning visitor, "Not you?" and a shared computer, in a real browser',
   }, { errorsOk: /Failed to load resource|ERR_FAILED/ });
 
   it('a page of an earlier visitor is emptied whatever the gate says now: forgetting does not wait for a choice', async (come) => {
-    const v = await come({ zone: 'Europe/London' });
+    const v = await come({ zone: 'Europe/London', choice: null });
     await v.sentBefore();
     const [here, there] = [await v.open(), await v.open()];
-    await v.lands(there, '/energy-audit/');
+    await v.lands(there, '/energy-audit/', { asks: false });
     await v.fills(there, { name: 'Ada Example', email: 'ada@visitor.example' });
     await there.locator('.consent [data-consent="no"]').click();
     await settles(there, { ...asCame, name: 'Ada Example', email: 'ada@visitor.example' }, 'declined: no greeting, and the words stay');
@@ -726,7 +792,9 @@ test('a returning visitor, "Not you?" and a shared computer, in a real browser',
     await form.locator('input[name="email"]').press('Enter');
     await page.waitForURL((u) => u.pathname === '/thanks/');
     assert.equal(server.leads.length, kept + 1, 'Enter sent the form, and did not ask to forget');
-    assert.ok(await v.cookie());
+    assert.equal(await v.cookie(), undefined, 'this site waits for a yes, and with scripts off no form can tell of one: no cookie');
+    // The browser holds the cookie from a visit with scripts on.
+    await v.sentBefore();
     await page.goto(`${server.url}/contact/`);
     assert.equal(await form.locator('.lead-form__known').isVisible(), false, 'no greeting without scripts');
     // No field has to be filled in to be forgotten.
@@ -735,7 +803,7 @@ test('a returning visitor, "Not you?" and a shared computer, in a real browser',
     assert.equal((await answered).status(), 303);
     await page.waitForURL((u) => u.pathname === '/contact/');
     assert.equal(await v.cookie(), undefined, 'the function took the cookie away');
-    assert.equal(server.leads.length, kept + 1, 'and kept nothing new');
+    assert.equal(server.leads.length, kept + 2, 'and kept nothing new');
   });
 
   await Promise.all(cases);
@@ -754,18 +822,18 @@ test('a site with no consent gate greets a returning visitor too, and a site as 
   // With no gate to tell it, a page that the browser brings back as it was asks the function by itself:
   // it was left before a form was sent, and greets when it comes back.
   assert.ok(whole, 'Playwright\'s full Chromium is not installed, and only it brings a page back as it was. Install it, or set SKIP_BROWSER_TESTS=1 to leave the browser tests out on purpose.');
-  const w = await visitor(whole, serverOn);
+  const w = await visitor(whole, serverOn, { choice: null, word: 'unasked' });
   const left = await w.open();
   await w.lands(left, '/contact/');
   assert.deepEqual(await shows(left), asCame);
   await left.goto(`${serverOn.url}/`);
-  assert.equal(await left.evaluate(async (address) => (await fetch(address, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Ada Example', email: 'ada@visitor.example', page: '/', offers: [], elapsed_ms: 4000 }) })).json().then((j) => j.ok), ADDRESS), true);
+  assert.equal(await left.evaluate(async (address) => (await fetch(address, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Ada Example', email: 'ada@visitor.example', page: '/', offers: [], elapsed_ms: 4000, consent: 'unasked' }) })).json().then((j) => j.ok), ADDRESS), true);
   assert.equal(await w.back(left, '/contact/'), true, 'the browser brought the page back as it was');
   await settles(left, { ...asCame, greeting: true });
   assert.deepEqual(w.errors, []);
   await w.close();
 
-  const v = await visitor(chrome, serverOn);
+  const v = await visitor(chrome, serverOn, { choice: null, word: 'unasked' });
   await v.sentBefore();
   const page = await v.open();
   await v.lands(page, '/contact/');
@@ -778,7 +846,7 @@ test('a site with no consent gate greets a returning visitor too, and a site as 
 
   // The same site as it comes: the page asks the function nothing, keeps nothing, and shows nothing,
   // also when a form is sent and the visitor returns.
-  const plain = await visitor(chrome, serverOff);
+  const plain = await visitor(chrome, serverOff, { choice: null });
   const first = await plain.open();
   await plain.lands(first, '/contact/', { asks: false });
   await plain.fills(first);

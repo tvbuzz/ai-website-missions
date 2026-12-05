@@ -299,9 +299,17 @@ try {
     // A cookie that names a campaign tag, or holds one of the values this check comes with. Any
     // other cookie, like the one that recognises a returning visitor, is not this row's matter.
     const tagCookies = (cookies) => cookies.filter((c) => /utm_|check|local|landing|second/.test(decodeURIComponent(`${c.name}=${c.value}`)));
-    const visitor = async ({ noList = false } = {}) => {
-      const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 }, timezoneId: 'Europe/London' });
+    // `gpc`: the browser sends Global Privacy Control, to a page's scripts and, in a header, to
+    // every host. `choice`: what the visitor chose in the consent gate on an earlier visit.
+    const SIGNAL = () => Object.defineProperty(Navigator.prototype, 'globalPrivacyControl', { configurable: true, get: () => true });
+    const visitor = async ({ noList = false, gpc = false, choice = null } = {}) => {
+      const ctx = await browser.newContext({
+        viewport: { width: 1366, height: 900 }, timezoneId: 'Europe/London',
+        ...(gpc ? { extraHTTPHeaders: { 'Sec-GPC': '1' } } : {}),
+        ...(choice ? { storageState: { cookies: [], origins: [{ origin: server.url, localStorage: [{ name: 'consent', value: choice }] }] } } : {}),
+      });
       await ctx.addInitScript(WATCH, noList);
+      if (gpc) await ctx.addInitScript(SIGNAL);
       await ctx.route((u) => u.origin !== server.url, (r) => r.abort());
       const page = await ctx.newPage();
       const touched = [];
@@ -327,6 +335,9 @@ try {
       };
     };
     const none = (lead) => Boolean(lead) && Object.keys(lead.campaign || {}).length === 0;
+    const action = site.forms.action;
+    const post = (body, headers = {}) => fetch(server.url + action, { method: 'POST', redirect: 'manual', headers: { origin: server.url, 'content-type': 'application/x-www-form-urlencoded', ...headers }, body: new URLSearchParams(body).toString() });
+    const hasGate = (own.analytics?.tags || []).length > 0;
 
     const first = await visitor();
     await first.go(`${formPage.path}?utm_source=check&utm_campaign=local`);
@@ -344,6 +355,7 @@ try {
     const tagged = '?utm_source=check&utm_campaign=landing';
     const arrived = (l) => l?.page === formPage.path && l.campaign?.utm_source === 'check' && l.campaign?.utm_campaign === 'landing';
     const told = (l, at) => `landed on ${at}, sent from ${formPage.path}${l ? `; tags ${JSON.stringify(l.campaign)}` : '; no lead arrived'}`;
+    const at = landing?.path || formPage.path;
 
     if (way === 'unasked') {
       // Its tags must reach the form the visitor sends later from another page. Tried as an
@@ -357,6 +369,23 @@ try {
         ok('Lead form: the campaign tags of a page with no form reach the form sent later from another page', arrived(later.lead), told(later.lead, landing.path));
         await old.ctx.close();
       } else ok('Lead form: the campaign tags of a page with no form reach the form sent later from another page', true, 'not tried: this site has no page without a form for a campaign to point at');
+      // A visitor's no holds on such a site too. One who declines in the gate after the tags
+      // were kept: what was kept is taken away at the click, and the form sent later carries
+      // none, though this browser's list of the tab's addresses still names the tags. A site
+      // with no gate has nobody to decline to: there only the browser's signal is a no (below).
+      if (hasGate) {
+        const no = await visitor();
+        await no.go(at + tagged);
+        const keptFirst = await no.kept();
+        await no.answer('no');
+        const afterNo = await no.kept();
+        if (landing) await no.go(formPage.path);
+        const last = await no.send('check.declined@example.org');
+        ok('Campaign tags: after a no, what was kept is taken away and a form carries none',
+          none(last.lead) && Object.keys(keptFirst).join() === 'lead-campaign' && Object.keys(afterNo).length === 0 && Object.keys(await no.kept()).length === 0,
+          `tags ${JSON.stringify(last.lead?.campaign)}; kept before the no ${JSON.stringify(Object.keys(keptFirst))}, after it ${JSON.stringify(afterNo)}`);
+        await no.ctx.close();
+      }
     } else {
       // A site as it comes. A visitor who accepted nothing: lands on a page with tags, goes on to
       // the form by a link with tags of its own, and sends it. Nothing may be kept in the
@@ -364,7 +393,6 @@ try {
       // storage, the tab's list of addresses, the page that led to the form, the form page's own
       // address, or the function reading the address of the page the form was sent from.
       const quiet = await visitor();
-      const at = landing?.path || formPage.path;
       await quiet.go(at + tagged);
       await quiet.go(`${formPage.path}?utm_content=second`);
       const unasked = await quiet.send('check.unasked@example.org');
@@ -414,8 +442,25 @@ try {
       }
     }
 
-    const action = site.forms.action;
-    const post = (body, headers = {}) => fetch(server.url + action, { method: 'POST', redirect: 'manual', headers: { origin: server.url, 'content-type': 'application/x-www-form-urlencoded', ...headers }, body: new URLSearchParams(body).toString() });
+    if (way !== 'none') {
+      // Global Privacy Control is a no for campaign tags on every site that keeps any, also for
+      // a visitor who accepted in the gate: none is kept, and none goes with a form. With
+      // scripts off the function goes by the header that such a browser sends, and reads none
+      // from the address of the page the form was sent from.
+      const signal = await visitor({ gpc: true, choice: hasGate ? 'yes' : null });
+      await signal.go(at + tagged);
+      const keptLanding = await signal.kept();
+      if (landing) await signal.go(`${formPage.path}?utm_content=second`);
+      const signalled = await signal.send('check.signal@example.org');
+      const keptSignal = { ...keptLanding, ...await signal.kept() };
+      await signal.ctx.close();
+      await post({ name: 'No Script', email: 'no.script.signal@example.org', page: formPage.path, thanks: site.forms.thanks, [TRAP_FIELD]: '' }, { referer: `${server.url}${formPage.path}?utm_source=check&utm_campaign=plain`, 'sec-gpc': '1' });
+      const plainSignal = server.leads.find((l) => l.email === 'no.script.signal@example.org');
+      ok('Campaign tags: for a browser that sends Global Privacy Control none is kept or sent, with scripts off too',
+        none(signalled.lead) && none(plainSignal) && Object.keys(keptSignal).length === 0,
+        `${told(signalled.lead, at)}; kept in the browser ${JSON.stringify(keptSignal)}; with scripts off: tags ${JSON.stringify(plainSignal?.campaign)}`);
+    }
+
     const before = server.leads.length;
     // The browser names the page a form was sent from. Here that page's address carries tags:
     // only a site set as serving no place with a consent rule may take them from there.
@@ -432,7 +477,11 @@ try {
     ok('Lead form: a bad email address is refused with a reason', bad.status === 422 && Boolean((await bad.json()).fields?.email));
 
     // The greeting of a returning visitor and "Not you?": only on a site whose settings ask for
-    // the cookie that recognises one. Tried as a visitor outside Europe with no choice made.
+    // the cookie that recognises one. Tried as a visitor outside Europe, where a consent gate
+    // does not ask by itself. A site with a gate waits for the visitor's yes (unless its
+    // settings say that it serves only places with no consent rule): there the visitor first
+    // sends a form with no choice made, then accepts by the page's link to the privacy choices.
+    const waits = greetsVisitors && way === 'after_yes';
     const formAsked = [];
     const back = await browser.newContext({ viewport: { width: 1366, height: 900 }, timezoneId: 'America/New_York' });
     await back.route((u) => u.origin !== server.url, (r) => r.abort());
@@ -441,24 +490,49 @@ try {
     const theForm = tab.locator('form[data-lead-form]').first();
     const theGreeting = theForm.locator('.lead-form__known');
     const cookieNow = async () => (await back.cookies()).some((c) => c.name === VISITOR_COOKIE);
-    // On a site that greets, a page with a form asks the function once it has loaded: the answer is waited for.
+    // On a site that greets, a page with a form asks the function once it has loaded, where the
+    // visitor may be greeted at all: the answer is waited for.
     const formPath = new URL(action, server.url).pathname;
-    const arrive = async () => {
-      const answer = greetsVisitors ? tab.waitForResponse((r) => new URL(r.url()).pathname === formPath && r.request().method() === 'GET', { timeout: 8000 }).catch(() => null) : null;
-      await tab.goto(server.url + formPage.path, { waitUntil: 'load' });
+    const arrive = async ({ asks = greetsVisitors, tags = '' } = {}) => {
+      const answer = asks ? tab.waitForResponse((r) => new URL(r.url()).pathname === formPath && r.request().method() === 'GET', { timeout: 8000 }).catch(() => null) : null;
+      await tab.goto(server.url + formPage.path + tags, { waitUntil: 'load' });
       await answer;
-      await tab.waitForTimeout(greetsVisitors ? 200 : 400);
+      await tab.waitForTimeout(asks ? 200 : 400);
     };
-    const sendByHand = async () => {
+    const sendByHand = async (email = 'check.returning@example.org') => {
       await theForm.locator('input[name="name"]').fill('Check Runner');
-      await theForm.locator('input[name="email"]').fill('check.returning@example.org');
+      await theForm.locator('input[name="email"]').fill(email);
       await tab.waitForTimeout(1600);
       await theForm.locator('button[type="submit"]').click();
       await theForm.locator('[data-form-status]').waitFor({ state: 'visible', timeout: 8000 }).catch(() => {});
+      return server.leads.find((l) => l.email === email);
     };
-    await arrive();
+    // Says yes or no in the gate, by the page's own control.
+    const choose = async (word) => {
+      const again = tab.locator('[data-privacy-choices]').first();
+      if (!await again.count()) return false;
+      await again.click();
+      await tab.locator(`.consent [data-consent="${word}"]`).click();
+      await tab.waitForTimeout(300);
+      return true;
+    };
+    // The visitor comes by a link with campaign tags, where the site keeps any: "Not you?" has them to drop.
+    const earlier = '?utm_source=check&utm_campaign=earlier';
+    const withTags = greetsVisitors && way !== 'none' ? earlier : '';
+    if (waits) {
+      await arrive({ asks: false, tags: withTags });
+      const unanswered = await sendByHand('check.unanswered@example.org');
+      await arrive({ asks: false });
+      const greetedUnasked = await theGreeting.isVisible().catch(() => false);
+      const heldUnasked = await cookieNow();
+      ok('Returning visitor: before a visitor accepts in the consent gate, a form sets no cookie, nobody is greeted, and the function is not asked about them',
+        Boolean(unanswered) && !unanswered.visitor && !heldUnasked && !greetedUnasked && formAsked.join(' ') === 'POST',
+        `asked of the function over two visits and a form: ${formAsked.join(' ') || 'nothing'}; cookie ${heldUnasked ? 'set' : 'not set'}; greeted on the return: ${greetedUnasked ? 'yes' : 'no'}`);
+      await choose('yes');
+      await arrive({ tags: withTags });
+    } else await arrive({ tags: withTags });
     const greetedFirst = await theGreeting.isVisible().catch(() => false);
-    await sendByHand();
+    const firstLead = await sendByHand();
     await arrive();
     if (greetsVisitors) {
       const greeted = await theGreeting.isVisible().catch(() => false);
@@ -479,6 +553,44 @@ try {
       ok('Returning visitor: "Not you?" makes the function forget this browser, and the next return is not greeted',
         greeted && askedThen === 'DELETE' && said === S.forgotten && !heldAfter && !greetedAgain,
         `asked of the function: ${askedThen || 'nothing'}; the page said "${said.slice(0, 60)}"; cookie ${heldAfter ? 'still held' : 'gone'}; greeted on the next return: ${greetedAgain ? 'yes' : 'no'}`);
+      // The next person writes from the same tab. Its storage, its list of addresses and this
+      // page's entry in it are the earlier visitor's: no campaign tag may go with the form.
+      const nextLead = await sendByHand('check.next@example.org');
+      if (way !== 'none') {
+        ok('Returning visitor: after "Not you?" the next form from that tab carries none of the earlier visitor\'s campaign tags',
+          greeted && firstLead?.campaign?.utm_campaign === 'earlier' && none(nextLead),
+          `the earlier visitor's form carried ${JSON.stringify(firstLead?.campaign)}; the next form from the tab ${nextLead ? JSON.stringify(nextLead.campaign) : 'did not arrive'}`);
+      }
+      // A visitor's no holds for the cookie. The browser holds it again, from the form just
+      // sent. On a site with a gate the visitor now declines there and sends another form:
+      // the function sets none, and takes away the one that the browser holds. And a browser
+      // that sends Global Privacy Control gets none with a form, on every site.
+      const heldBefore = await cookieNow();
+      let declined = 'no gate to decline in';
+      let afterDecline = null;
+      if (hasGate) {
+        await arrive();
+        declined = await choose('no') ? 'declined in the gate' : 'the page has no privacy-choices control to say no with';
+        afterDecline = await sendByHand('check.declined.cookie@example.org');
+      }
+      const heldDeclined = await cookieNow();
+      const gpcCtx = await browser.newContext({ viewport: { width: 1366, height: 900 }, timezoneId: 'America/New_York', extraHTTPHeaders: { 'Sec-GPC': '1' }, ...(hasGate ? { storageState: { cookies: [], origins: [{ origin: server.url, localStorage: [{ name: 'consent', value: 'yes' }] }] } } : {}) });
+      await gpcCtx.addInitScript(SIGNAL);
+      await gpcCtx.route((u) => u.origin !== server.url, (r) => r.abort());
+      const gpcTab = await gpcCtx.newPage();
+      await gpcTab.goto(server.url + formPage.path, { waitUntil: 'load' });
+      const gpcForm = gpcTab.locator('form[data-lead-form]').first();
+      await gpcForm.locator('input[name="name"]').fill('Check Runner');
+      await gpcForm.locator('input[name="email"]').fill('check.signal.cookie@example.org');
+      await gpcTab.waitForTimeout(1600);
+      await gpcForm.locator('button[type="submit"]').click();
+      await gpcForm.locator('[data-form-status]').waitFor({ state: 'visible', timeout: 8000 }).catch(() => {});
+      const gpcLead = server.leads.find((l) => l.email === 'check.signal.cookie@example.org');
+      const heldSignal = (await gpcCtx.cookies()).some((c) => c.name === VISITOR_COOKIE);
+      await gpcCtx.close();
+      ok('Returning visitor: after a no (a decline in the consent gate, or Global Privacy Control) a form sets no cookie, and takes away one that the browser holds',
+        heldBefore && Boolean(gpcLead) && !gpcLead.visitor && !heldSignal && (!hasGate || (Boolean(afterDecline) && !afterDecline.visitor && !heldDeclined)),
+        `${declined}${hasGate ? `: cookie ${heldDeclined ? 'still held' : 'gone'} after the next form, which ${afterDecline?.visitor ? 'carries' : 'carries no'} visitor number` : ''}; with Global Privacy Control: cookie ${heldSignal ? 'set' : 'not set'}`);
     } else {
       const lines = manifest.pages.filter((p) => /lead-form__known|name="forget"|\/assets\/returning\./.test(fs.readFileSync(path.join(outDir, 'public', p.file), 'utf8'))).map((p) => p.path);
       ok('Returning visitor: this site does not ask for the cookie, so no page greets one, and the function is asked nothing but to take a form',

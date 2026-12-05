@@ -3,6 +3,8 @@
 // unasked. There the tags of the link that brought a visitor reach the lead store with the
 // form they send, also when they landed on a page with no form: a case study, the about page.
 // (A site as it comes keeps none before the visitor accepts: campaign-tags-consent.test.js.)
+// A visitor's no holds on such a site too: after a decline in its consent gate, or with Global
+// Privacy Control, none is kept or sent (the last tests here, and visitors-no.test.js).
 // The first tests read the built files. The rest open the sample site, built with that
 // setting, in the installed Chromium and send its contact form; each makes the browser lack
 // one thing, so that each of the three ways the tags are carried is tried alone. Where
@@ -49,7 +51,7 @@ test('a site set as unasked: a page with no form loads the small campaign script
   }
 });
 
-test('the campaign script costs a page next to nothing: one deferred file of the site\'s own, under 600 bytes, kept for a year', async () => {
+test('the campaign script costs a page next to nothing: one deferred file of the site\'s own, under 1,400 bytes, kept for a year', async () => {
   const b = await built(minimalUnasked); // this site sets no tracking tag, so a page with no form has no other script
   const page = read(b, 'privacy/index.html');
   const scripts = page.match(/<script(?! type="application\/(ld\+)?json")[^>]*>/g) || [];
@@ -57,29 +59,93 @@ test('the campaign script costs a page next to nothing: one deferred file of the
   const url = CAMPAIGN.exec(page)?.[1];
   assert.ok(url, 'and it is the campaign script, deferred');
   const served = fs.readFileSync(path.join(b.pub, url));
-  assert.ok(served.length < 600, `the campaign script is ${served.length} bytes`);
+  // 594 bytes before it went by a visitor's no: the question for their choice (choice.js) is most of the rest.
+  assert.ok(served.length < 1400, `the campaign script is ${served.length} bytes`);
   assert.equal(served.toString(), pageScript('unasked'), 'it is the core\'s script for such a site, as it stands');
   assert.match(read(b, '_headers'), /\/assets\/\*\n\s+Cache-Control: public, max-age=31536000, immutable/, 'a browser asks for it once');
 });
 
-test('the two scripts of a site set as unasked are the scripts that every site had before the setting, to the byte', () => {
-  // The fingerprints of core 0.6.0's campaign.js and client.js, as served then.
-  const fingerprint = (text) => createHash('sha256').update(text).digest('hex');
-  assert.equal(fingerprint(pageScript('unasked')), '706fc8966ff05174610a4b7a5d1cf8c86cb26b872130312c23ef1108d23c4310');
-  assert.equal(fingerprint(formScript(source('client.js'), 'unasked')), '5559f88496276e850026dd5d7275729d034b65f8677a3782c8c0a08e6939009a');
+// The fingerprints of core 0.6.0's campaign.js and client.js, as every site served them then
+// and as a site set as unasked served them until its scripts went by a visitor's no.
+const WAS = { small: '706fc8966ff05174610a4b7a5d1cf8c86cb26b872130312c23ef1108d23c4310', forms: '5559f88496276e850026dd5d7275729d034b65f8677a3782c8c0a08e6939009a' };
+const fingerprint = (text) => createHash('sha256').update(text).digest('hex');
+// What a site set as unasked serves, as it tells the form function of the visitor's choice.
+const formsNow = () => formScript(source('client.js'), 'unasked', { tells: true });
+
+test('the form\'s script of a site set as unasked is the script that every site had before the setting, to the byte, but for the lines that go by a visitor\'s no', () => {
+  // Every line that was added, in the order it stands. Taken out again, the script is 0.6.0's.
+  const added = [
+    '  // The visitor\'s choice: "no" after a decline in the consent gate, with Global Privacy Control,',
+    '  // or where the gate\'s script did not run; "yes" after an accept; nothing while they have not',
+    '  // chosen, and on a site with no gate. Asked anew each time: a page that the Back button',
+    '  // brings back as it was must go by the choice as it stands now.',
+    '  function said() {',
+    "    if (navigator.globalPrivacyControl === true) return 'no';",
+    "    if (!document.getElementById('consent-config')) return '';",
+    "    try { const choice = window.consentChoice(); return choice === 'yes' || choice === 'no' ? choice : ''; } catch { return 'no'; }",
+    '  }',
+    '  // A form tells the form function of the choice, in a field that it comes with: "yes" or "no"',
+    '  // once the visitor has chosen, and otherwise the word that the field came with.',
+    "  const tell = (form) => { const field = form.elements['consent']; return field ? (field.value = said() || field.defaultValue) : ''; };",
+    '  // None of it after a no: then nothing is read, from storage, that list, the page that led here',
+    '  // or this page\'s address, nothing is kept, and what was kept is taken away.',
+    '    const choice = said();',
+    "    if (choice === 'no') { try { sessionStorage.removeItem(KEY); } catch { /* nothing was kept */ } return {}; }",
+    '  // And when the gate says that the choice may have changed: a no takes away what was kept.',
+    "  document.addEventListener('consent:change', campaign);",
+    '      data.consent = tell(form);',
+  ];
+  // Each is met in turn, going down the script, and left out where it is met.
+  let next = 0;
+  const rest = formsNow().split('\n').filter((line) => (line === added[next] ? (next += 1, false) : true));
+  assert.equal(next, added.length, `this added line is not in the script, or not in this order: ${added[next]}`);
+  assert.equal(fingerprint(rest.join('\n')), WAS.forms, 'with the added lines taken out, the script is not 0.6.0\'s: something else changed');
+});
+
+test('the two scripts of a site set as unasked are pinned: they changed once, to go by a visitor\'s no, and change again only knowingly', () => {
+  // Changed on purpose from 0.6.0's two fingerprints (WAS). The small script was written anew
+  // around the same three lines that read and keep, since it now asks for the visitor's choice
+  // first and is told when the choice changes; the form's script gained the lines listed above.
+  assert.equal(fingerprint(pageScript('unasked')), '17013634eb4009f1a1c51fb1110175e25d6c8987dfb0fedf31781399668b9d7c');
+  assert.equal(fingerprint(formsNow()), 'a2aed26bb2edd5f93c5d9f394889014d07ec3cff2bc2f4a5bff9dca22d25999d');
+  assert.notEqual(fingerprint(pageScript('unasked')), WAS.small);
+  assert.notEqual(fingerprint(formsNow()), WAS.forms);
+  // The three lines of the small script that read and keep are 0.6.0's, letter for letter.
+  for (const line of [
+    'const q = new URLSearchParams(location.search), found = {};',
+    "for (const k of ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content']) { const v = (q.get(k) || '').trim(); if (v) found[k] = v.slice(0, 100); }",
+    "if (Object.keys(found).length && !sessionStorage.getItem('lead-campaign')) sessionStorage.setItem('lead-campaign', JSON.stringify(found));",
+  ]) assert.ok(pageScript('unasked').includes(`      ${line}\n`), line);
+});
+
+test('what a built site set as unasked serves is those two scripts, and its forms carry the field that tells of the visitor\'s choice', async () => {
+  for (const site of [sampleUnasked, minimalUnasked]) {
+    const b = await built(site);
+    const withForm = read(b, b.manifest.pages.find((p) => p.forms).file);
+    const without = read(b, b.manifest.pages.find((p) => !p.forms).file);
+    assert.equal(fs.readFileSync(path.join(b.pub, FORMS.exec(withForm)[1]), 'utf8'), formsNow());
+    assert.equal(fs.readFileSync(path.join(b.pub, CAMPAIGN.exec(without)[1]), 'utf8'), pageScript('unasked'));
+    // Every form of such a site comes with the word of a site that asks nobody.
+    for (const p of b.manifest.pages.filter((x) => x.forms)) {
+      const forms = read(b, p.file).match(/<form[^>]*data-lead-form[\s\S]*?<\/form>/g);
+      assert.ok(forms.length > 0);
+      for (const form of forms) assert.equal(form.split('<input type="hidden" name="consent" value="unasked">').length, 2, `${p.path}: a form without the field, or with two`);
+    }
+  }
 });
 
 test('the two scripts keep the tags under one key and by the same five names, as the form function reads them', () => {
   const small = pageScript('unasked');
-  const forms = formScript(source('client.js'), 'unasked');
+  const forms = formsNow();
   const handler = source('lead-handler.js');
   const names = (text) => /\[('utm_[a-z]+'(?:, 'utm_[a-z]+')*)\]/.exec(text)?.[1];
+  const reaches = small.match(/sessionStorage\.[a-zA-Z]+\('([^']+)'/g);
   assert.ok(names(handler), 'the form function lists the names');
   assert.equal(names(small), names(handler), 'the campaign script keeps other names than the form function reads');
   assert.equal(names(forms), names(handler), 'the form\'s script keeps other names than the form function reads');
   const key = /const KEY = '([a-z-]+)'/.exec(forms)?.[1];
   assert.ok(key, 'the form\'s script names its key');
-  assert.deepEqual(small.match(/sessionStorage\.[a-zA-Z]+\('([^']+)'/g).map((m) => /'([^']+)'/.exec(m)[1]), [key, key], 'the campaign script reads and writes another key');
+  assert.deepEqual(reaches.map((m) => /^sessionStorage\.([a-zA-Z]+)\('([^']+)'/.exec(m).slice(1).join(' ')), [`removeItem ${key}`, `getItem ${key}`, `setItem ${key}`], 'the campaign script takes away, reads and writes one key, and no other');
   // Neither keeps anything longer than the visit, or sends anything on its own.
   for (const text of [small, forms]) assert.doesNotMatch(text, /localStorage|document\.cookie|indexedDB/, 'kept longer than the tab');
   assert.doesNotMatch(small, /fetch|XMLHttpRequest|sendBeacon|\.src\b/, 'the campaign script sends nothing');
@@ -228,16 +294,31 @@ test('in a browser, a site set as unasked: a lead sent from the contact page car
     assert.deepEqual(lead.campaign, tags);
   });
 
-  await t.test('the consent gate is not asked about them: a visitor who declines there still has the tags kept and sent, as the build\'s note says', async () => {
+  await t.test('the consent gate is asked about them: while a visitor has not answered there, the tags are kept and sent, as the build\'s note says', async () => {
     const lead = await visit({
       lands: study.path + tagged, then: [about.path, contact.path], lacks: [NO_HISTORY_LIST],
       before: async (page) => {
-        await page.locator('.consent [data-consent="no"]').click();
-        assert.equal(await page.evaluate(() => localStorage.getItem('consent')), 'no', 'the visitor declined');
+        assert.equal(await page.locator('.consent').count(), 1, 'the panel stands open, unanswered');
+        assert.equal(await page.evaluate(() => localStorage.getItem('consent')), null);
       },
       also: async (page) => assert.deepEqual(await kept(page), { 'lead-campaign': JSON.stringify(tags) }),
     });
     assert.deepEqual(lead.campaign, tags);
+  });
+
+  await t.test('a visitor who declines there has no tag kept or sent: what was kept is taken away at the click, though the tab\'s list still names the tags', async () => {
+    const lead = await visit({
+      lands: study.path + tagged, then: [about.path, contact.path],
+      before: async (page) => {
+        assert.deepEqual(await kept(page), { 'lead-campaign': JSON.stringify(tags) }, 'kept until the visitor answers');
+        assert.ok(await page.evaluate(() => navigation.entries().some((e) => e.url.includes('utm_source='))), 'this browser\'s list of the tab\'s addresses names the tags');
+        await page.locator('.consent [data-consent="no"]').click();
+        assert.equal(await page.evaluate(() => localStorage.getItem('consent')), 'no', 'the visitor declined');
+        assert.deepEqual(await kept(page), {}, 'taken away at the click');
+      },
+      also: async (page) => assert.deepEqual(await kept(page), {}, 'and not kept again when the form was sent'),
+    });
+    assert.deepEqual(lead.campaign, {});
   });
 
   await t.test('the contact page opened in a tab of its own from the page the visitor landed on: the tags arrive', async () => {

@@ -3,10 +3,23 @@
 // one or more offers, and the form carries them with the page's address. On a site that
 // asked for the cookie that recognises a returning visitor, it also carries the greeting
 // and "Not you?" (returning.js); on any other site, not a letter of them.
+//
+// On a site whose form function goes by the visitor's choice, the form also carries the field
+// that tells it (choice.js): a site that asked for that cookie, and a site that keeps campaign
+// tags unasked. The field comes empty where the site waits for the visitor's yes, and with the
+// word "unasked" where it does not; the form's script writes the visitor's "yes" or "no" over
+// it. So with scripts off, a site that waits sets no cookie, and a site that does not wait
+// goes by the browser's own signal alone. A form of any other site has no such field.
 import { html, attrs } from '../util.js';
 import { S } from '../strings.js';
 import { TRAP_FIELD } from './names.js';
 import { greets, greeting } from './returning.js';
+import { CHOICE_FIELD, UNASKED } from './choice.js';
+
+// Whether a site's forms tell the form function of the visitor's choice.
+export const tells = (site) => greets(site) || site?.campaignTags === 'unasked';
+// Whether what the form keeps about a visitor waits for their yes on this site.
+export const waitsForYes = (site) => site?.campaignTags === 'after_yes';
 
 export function leadForm(ctx, { offers = [], enquiry = false, button, cls = '' } = {}) {
   const { site, page } = ctx;
@@ -25,7 +38,8 @@ ${enquiry ? html`<p class="field field--wide"><label for="${id('message')}">${S.
 <p class="hp" aria-hidden="true"><label for="${id(TRAP_FIELD)}">${S.trap}</label><input${attrs({ id: id(TRAP_FIELD), name: TRAP_FIELD, type: 'text', tabindex: -1, autocomplete: 'off' })}></p>
 <input type="hidden" name="offers" value="${offers.join(',')}">
 <input type="hidden" name="page" value="${page.path}">
-<input type="hidden" name="thanks" value="${thanks}">
+<input type="hidden" name="thanks" value="${thanks}">${tells(site) ? html`
+<input type="hidden" name="${CHOICE_FIELD}" value="${waitsForYes(site) ? '' : UNASKED}">` : ''}
 <p class="field field--action"><button class="btn" type="submit">${button || first?.button || 'Send'}</button></p>
 ${site.forms.privacyNote ? html`<p class="lead-form__note">${site.forms.privacyNote} <a href="${site.urls.privacyPath}">Privacy</a></p>` : ''}${greets(site) ? html`
 ${greeting()}` : ''}
