@@ -61,7 +61,8 @@ CREATE INDEX IF NOT EXISTS leads_by_visitor ON leads (site_id, visitor, received
 CREATE INDEX IF NOT EXISTS leads_unannounced ON leads (site_id, received_at, id) WHERE announced_at IS NULL;
 
 -- What still has to go out for a lead: the notice to the client, a download to the
--- visitor, a hand-over to a CRM. A row names the lead and holds nothing of the person.
+-- visitor, a hand-over to a CRM. A row names the lead and holds no word of the person: of
+-- what they wrote, only how many letters it has (letters, below).
 CREATE TABLE IF NOT EXISTS deliveries (
   site_id TEXT NOT NULL,
   lead_id TEXT NOT NULL,

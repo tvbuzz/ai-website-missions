@@ -67,7 +67,8 @@ const settingRefused = (env) => {
 // Two hundred of each is a choice and was not measured: five runs' worth of rows. Among the
 // long ones it lets a run find a shorter one that fits behind longer ones that do not. A
 // row past the two hundred of its own kind is not read by this run, whatever it is. The
-// rows name a lead and hold nothing of it, and the database reads no lead to list them.
+// rows name a lead and hold no word of it, only the count of its letters, and the database
+// reads no lead to list them.
 const LOOK = 200;
 // The order of the line: by next time, and where two rows have the same, by their own key.
 // The index holds each of the two lists in this order, so the database sorts nothing.

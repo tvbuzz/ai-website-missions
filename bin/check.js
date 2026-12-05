@@ -271,7 +271,10 @@ try {
   // "after_yes" on a site with a consent gate, and "none" otherwise.
   const own = JSON.parse(fs.readFileSync(path.join(siteDir, 'site.json'), 'utf8'));
   const way = own.serves?.only_places_without_consent_rule === true ? 'unasked' : (own.analytics?.tags || []).length ? 'after_yes' : 'none';
-  // This row holds only the build's own record. What the pages do is held by the rows below.
+  // This row holds only the build's own record. What the pages do is held by the rows below,
+  // which need a form sent from a browser: with a full form address they are not tried, and a
+  // row says so.
+  if (formPage && formUrl) ok('Campaign tags: what the pages keep in a browser, read from it and send with a form is not tried, since the form\'s address is a full one', true, formAway ? 'only the build\'s record is held' : 'the build\'s record and the plain post with scripts off are still held');
   if (formPage) ok(`Campaign tags: the build's record names the way that the site's settings ask for ("${way}")`, manifest.campaign_tags === way, `the build recorded "${manifest.campaign_tags}"`);
   const none = (lead) => Boolean(lead) && Object.keys(lead.campaign || {}).length === 0;
   if (formPage && !formUrl) {

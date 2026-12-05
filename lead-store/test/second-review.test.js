@@ -330,6 +330,14 @@ const STATED = {
     done_at: /sending a download that was asked for, and telling the client/,
     reference: null, // the mail service's or the CRM's own number for what it made
     last_error: null, // our own words for why a send failed or was left out
+    // How many letters of the visitor's text a notice is built from: the lengths of the lead's
+    // message, name, address, page, campaign tags and offer keys, added up, and 0 on a row that
+    // builds no notice. No word that the visitor typed, but worked out from what they typed.
+    letters: /a count of the letters of its message, name, email address, page, campaign tags and offer keys, added up/,
+    // Whether that count is above 600. The database works it out from the count, and nothing
+    // writes it. The index deliveries_due_by_size orders the rows by it, and so holds a copy of
+    // this mark beside the row's status and next time, and nothing else.
+    long: /From it the database works out a mark for a count above 600/,
   },
 };
 

@@ -44,9 +44,9 @@ export async function startServer({ dir, port = 0, withLeadStore = true } = {}) 
   // so that a site served here behaves as its own settings say.
   let asked = {};
   try { asked = JSON.parse(fs.readFileSync(path.join(path.resolve(dir), 'wrangler.example.jsonc'), 'utf8').replace(/^\s*\/\/.*$/gm, '')).vars || {}; } catch { /* no sketch, or not one we wrote: nothing is asked for */ }
-  // And the form's path, where the site names another than the script's own default.
   // The same for reading campaign tags from the address of the page a plain form was sent
   // from: off unless the site's settings say that it serves only places with no consent rule.
+  // And the form's path is handed on, where the site names another than the script's own default.
   const plainSettings = {
     ...(asked.VISITOR_COOKIE === 'on' ? { VISITOR_COOKIE: 'on' } : {}),
     ...(typeof asked.LEAD_PATH === 'string' && asked.LEAD_PATH ? { LEAD_PATH: asked.LEAD_PATH } : {}),

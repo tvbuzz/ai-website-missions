@@ -21,9 +21,10 @@ import { S } from './foundation/strings.js';
 
 // Files a host reads and a folder on a disk has no use for.
 const FOR_A_HOST = new Set(['_headers', '_redirects']);
-// The scripts that send a form or ask before counting a visit: neither belongs in a folder of files.
-const SCRIPT = /<script\b[^>]*\bsrc="\/assets\/(?:forms|consent)\.[0-9a-f]+\.js"[^>]*><\/script>\n?/g;
-const SCRIPT_FILE = /^assets\/(?:forms|consent)\.[0-9a-f]+\.js$/;
+// The scripts that send a form, ask before counting a visit or keep a visitor's campaign tags:
+// none belongs in a folder of files.
+const SCRIPT = /<script\b[^>]*\bsrc="\/assets\/(?:forms|consent|campaign)\.[0-9a-f]+\.js"[^>]*><\/script>\n?/g;
+const SCRIPT_FILE = /^assets\/(?:forms|consent|campaign)\.[0-9a-f]+\.js$/;
 const CONSENT_DATA = /<script type="application\/json" id="consent-config">[\s\S]*?<\/script>\n?/g;
 
 // An address of the site, as the way from one of its files to another. `has` says whether
