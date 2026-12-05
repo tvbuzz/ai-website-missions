@@ -11,6 +11,7 @@ const REQUIRED = {
   Blog: ['name', 'url'],
   ItemList: ['itemListElement'],
   BlogPosting: ['headline', 'description', 'datePublished', 'dateModified', 'author', 'publisher', 'mainEntityOfPage', 'image'],
+  Article: ['headline', 'description', 'dateModified', 'author', 'publisher', 'mainEntityOfPage'],
   FAQPage: ['mainEntity'],
   Person: ['name'],
 };

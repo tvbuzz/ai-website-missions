@@ -12,7 +12,9 @@ export function leadForm(ctx, { offers = [], enquiry = false, button, cls = '' }
   const id = (f) => `f${n}-${f}`;
   const first = site.leadOffers.find((o) => o.key === offers[0]);
   const thanks = first?.thanks || site.forms.thanks;
-  return html`<form class="lead-form ${cls}" method="post" action="${site.forms.action}" data-lead-form data-success="${S.formSuccess}" data-error="${S.formError}">
+  // contact: a visitor can write a message. Otherwise the kind of the offer the form is for.
+  const kind = enquiry ? 'contact' : ['newsletter', 'download'].includes(first?.kind) ? first.kind : 'contact';
+  return html`<form class="lead-form ${cls}" method="post" action="${site.forms.action}" data-form="${kind}" data-lead-form data-success="${S.formSuccess}" data-error="${S.formError}">
 <div class="lead-form__fields" data-form-fields>
 <p class="field"><label for="${id('name')}">${S.name}</label><input${attrs({ id: id('name'), name: 'name', type: 'text', autocomplete: 'name', required: true, maxlength: 100 })}></p>
 <p class="field"><label for="${id('email')}">${S.email}</label><input${attrs({ id: id('email'), name: 'email', type: 'email', autocomplete: 'email', required: true, maxlength: 254 })}></p>

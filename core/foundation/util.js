@@ -78,6 +78,11 @@ export function absolutize(h, origin) {
     .replace(/\bsrcset="([^"]+)"/g, (m, set) => `srcset="${set.split(',').map((p) => p.trim().replace(/^\/(?!\/)/, `${origin}/`)).join(', ')}"`);
 }
 
+// XML allows a tab, a line feed and a carriage return, and no other control character. A
+// bell or a form feed pasted into an article leaves a feed that strict readers refuse whole.
+export const CONTROL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\uFFFE\uFFFF]/g;
+export const xmlSafe = (s) => String(s).replace(CONTROL, '');
+
 export class BuildError extends Error {
   constructor(problems) {
     const list = [].concat(problems);

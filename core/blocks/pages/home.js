@@ -1,19 +1,41 @@
 // The home page: the sections the brief (or the chosen direction) lists, in that order.
 import { html, BuildError } from '../../foundation/util.js';
 import { sections } from '../sections.js';
+import { quotation, quoteFor } from '../figures.js';
+
+// One site's words, and where a direction says something of its own. The copy's "directions"
+// may give any section other words for one direction (most often the first screen: its
+// headline, lead and figures). They are laid over the shared words field by field, so three
+// directions are one site's content with three openings, not three sites.
+export function copyFor(source, direction) {
+  const base = source.sections || {};
+  const own = direction ? source.directions?.[direction.id]?.sections || {} : {};
+  const out = { ...base };
+  for (const [type, { leave_out: without = [], ...fields }] of Object.entries(own)) {
+    out[type] = { ...(base[type] || {}), ...fields };
+    // A direction may also leave a shared field out (leave_out: [eyebrow]).
+    for (const field of without) if (!(field in fields)) delete out[type][field];
+  }
+  return out;
+}
 
 export function home(ctx) {
   const { theme, page, brief } = ctx;
-  const copy = page.source.sections || {};
+  const copy = copyFor(page.source, theme.direction);
   const order = theme.sectionOrder;
   if (order.filter((t) => t === 'hero').length !== 1) throw new BuildError('The home page needs exactly one hero section; the section order has ' + order.filter((t) => t === 'hero').length);
   if (!copy.hero?.headline) throw new BuildError('content/home.md: sections.hero.headline is missing');
   const shown = [], empty = [];
   const out = order.map((type) => {
     if (!sections[type]) throw new BuildError(`The section order names "${type}", which the building blocks do not have (they have: ${Object.keys(sections).join(', ')})`);
-    const part = sections[type](ctx, copy[type] || {});
+    const d = copy[type] || {};
+    const part = sections[type](ctx, d);
     (part ? shown : empty).push(type);
-    return part || '';
+    if (!part) return '';
+    // A customer's quotation that the copy places with this section (quote: p12). A section
+    // that shows quotations itself has shown it already, and it is not said twice.
+    const quote = d.quote != null && !ctx.shown.has(d.quote) ? quoteFor(ctx, d.quote) : null;
+    return quote ? html`${part}<div class="section section--quote section--tight"><div class="wrap">${quotation(ctx, quote)}</div></div>` : part;
   });
   const missing = brief.content.home_sections.filter((s) => s.required && !shown.includes(s.type)).map((s) => s.type);
   if (missing.length) throw new BuildError(`The brief requires these home sections, and the build could not show them (not in the section order, or no content for them): ${missing.join(', ')}`);

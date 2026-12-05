@@ -72,7 +72,9 @@ export function resolveTheme(brief, table, directionId) {
     const entry = table.settings[p];
     if (!entry) { problems.push(`The token table has no entry for ${p}`); continue; }
     if (p === '/taste/colour/palette' || p === '/taste/type/scale_ratio' || p === '/taste/type/heading_weight') continue;
-    if (!entry.values || typeof v === 'object') continue; // rule-only settings: brand colours, imagery kind, imagery avoid
+    if (!entry.values || p === '/taste/colour/brand_colours') continue; // rule-only settings: brand colours, imagery kind, imagery avoid
+    // One value from a list. A list or a group here would become a class name and a template choice.
+    if (v === null || typeof v === 'object') { problems.push(`${p} must be one of ${Object.keys(entry.values).join(', ')}, and is ${Array.isArray(v) ? 'a list' : 'a group of fields'}: ${JSON.stringify(v).slice(0, 80)}`); continue; }
     const hit = entry.values[String(v)];
     if (!hit) { problems.push(`${p} has the value ${JSON.stringify(v)}, which the token table does not know`); continue; }
     Object.assign(vars, hit.css || {});

@@ -1,11 +1,13 @@
-// Inside pages: service or product, about, contact, landing, legal, thank-you, not found.
+// Inside pages: service or product, about, contact, landing, legal, thank-you, a plain page,
+// a case study and the list of them, not found.
 import { html, raw } from '../../foundation/util.js';
 import { S } from '../../foundation/strings.js';
 import { leadForm } from '../../foundation/forms/lead-form.js';
 import { pageHero } from '../hero.js';
 import { breadcrumb, a } from '../frame.js';
 import { ctaBand, faq, people, offerBox } from '../sections.js';
-import { section, sectionHead, grid } from '../parts.js';
+import { section, sectionHead, grid, toConfirm } from '../parts.js';
+import { figures, statedFigure, sourceOf } from '../figures.js';
 
 const opening = (ctx, extra = {}) => {
   const s = ctx.page.source;
@@ -60,6 +62,42 @@ export function thanks(ctx) {
   const next = ctx.page.source.next || [];
   return html`${opening(ctx)}
 ${section('body', html`${prose(ctx)}${next.length ? html`<ul class="next" role="list">${next.map((l) => html`<li>${a(l, ctx.page, 'btn btn--ghost')}</li>`)}</ul>` : ''}`, { cls: 'section--narrow' })}`;
+}
+
+// A page of words and nothing else the other kinds add: a method, a history, a statement.
+export function page(ctx) {
+  return html`${opening(ctx)}
+${section('body', prose(ctx), { cls: 'section--narrow' })}
+${faqSection(ctx)}
+${ctaBand(ctx, ctx.page.source.cta)}`;
+}
+
+// One case study: what it was (facts), what came of it (results, each a figure with its
+// source), then the account. A result that names no source of its own takes the page's,
+// then the brief's for the proof line the page stands on; with none of those, the case
+// study itself is where the figure comes from, and the page says so.
+export function case_study(ctx) {
+  const s = ctx.page.source;
+  const item = ctx.page.caseStudy.item;
+  // The brief's source for the proof line can be this very page: a link from a page to itself says nothing.
+  const named = sourceOf(s.source, item);
+  const fallback = named && ![ctx.page.url, ctx.page.path].includes(named.href) ? named : { label: S.fromThisCaseStudy };
+  const results = figures(ctx, s.results, { cls: 'figures--row', fallback });
+  return html`${opening(ctx, { eyebrow: s.eyebrow || S.caseStudy })}
+${s.facts?.length || results ? section('results', html`${item?.may_show === 'confirm_first' ? html`<p class="case__state">${toConfirm(item, S)}</p>` : ''}
+${s.facts?.length ? html`<dl class="facts">${s.facts.map((f) => html`<div><dt>${f.label}</dt><dd>${f.value}</dd></div>`)}</dl>` : ''}
+${results}`, { cls: 'section--tight' }) : ''}
+${section('body', prose(ctx), { cls: 'section--narrow' })}
+${faqSection(ctx)}
+${ctaBand(ctx, s.cta)}`;
+}
+
+// Every case study of the site, each with its first result.
+export function case_studies(ctx) {
+  const list = ctx.page.items;
+  return html`${opening(ctx)}
+${section('posts', html`${prose(ctx)}${list.length ? grid(ctx, list, (p) => html`<h2 class="h3"><a href="${p.path}">${p.title}</a></h2><p>${p.description}</p>${p.caseStudy.headline ? statedFigure(ctx, p.caseStudy.headline, { item: p.caseStudy.item, source: { label: S.theCaseStudy, href: p.path }, tag: 'p', cls: 'item__result' }) : ''}`) : html`<p>${S.noArticles}</p>`}`)}
+${ctaBand(ctx, ctx.page.source.cta)}`;
 }
 
 export function notfound(ctx) {

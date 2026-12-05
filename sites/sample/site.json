@@ -13,7 +13,9 @@
       "region": "West Yorkshire",
       "country": "GB"
     },
-    "area_served": "Yorkshire and the North of England"
+    "area_served": "Yorkshire and the North of England",
+    "legal_name": "Larkfield Energy Audits Ltd",
+    "founding_date": "2012"
   },
   "people": [
     {
@@ -57,6 +59,10 @@
           "href": "/certificates/"
         }
       ]
+    },
+    {
+      "label": "Case studies",
+      "href": "/case-studies/"
     },
     {
       "label": "Insights",
