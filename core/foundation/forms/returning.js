@@ -55,6 +55,26 @@
 // to settle. Forgetting never waits for a choice: the mark is read for every visitor, so that
 // a page of an earlier visitor is emptied whatever the gate says now.
 //
+// A no also takes away a cookie that the browser already holds, at once and not only with the
+// next form: the page asks the function to forget the browser (the same DELETE as "Not you?",
+// but quietly: no form is emptied, no line is shown, and the tab keeps its campaign note as
+// it was). It asks when the choice turns to no while a page is open (a click on Decline, here
+// or in another tab), and on the first look of a page with a form when the choice is no and
+// this browser was known here before. That second way is for Global Privacy Control turned on
+// later, which no page sees turn: a page with a form notes in the browser's lasting storage
+// that the function knew this browser (KNOWN_KEY, the word "1", nothing of the person), and
+// takes the note away once the browser is forgotten. A visitor who never had the cookie is
+// not asked about on any later page. A form that was on its way when the visitor said no
+// comes back with a cookie, and is forgotten again at once. A page with no form hears a click
+// on Decline too, by the small campaign script (campaign.js), on every site that has a
+// consent gate. Each such DELETE outlives its page, should the visitor leave it at once.
+// Where no note could be written, a browser that turns Global Privacy Control on later keeps
+// the cookie until its next form: one that refuses its lasting storage, and one that got the
+// cookie by a plain post with scripts off and has not been on a page with a form since. The
+// function never reads it meanwhile. Not ordered either: a form sent from another tab while
+// the visitor declines here, and a decline and a yes in quick turn, where the DELETE may land
+// after the form that followed the yes.
+//
 // "Not you?" also cuts the tab off from its campaign tags, on a site that keeps any: what was
 // kept in the tab is taken away, and a note is left there (campaign.js, CUT_KEY), by which the
 // site's scripts keep and send nothing more from that tab. Nothing in the tab's storage, its
@@ -69,10 +89,13 @@
 import { html } from '../util.js';
 import { S } from '../strings.js';
 import { said } from './choice.js';
-import { KEY as TAGS_KEY, CUT_KEY } from './campaign.js';
+import { KEY as TAGS_KEY, CUT_KEY, KNOWN_KEY } from './campaign.js';
 
 // The key of the count in the browser's lasting storage.
 export const FORGOTTEN_KEY = 'lead-forgotten';
+// The key of the note that the function knew this browser, in the same storage. It is named
+// in campaign.js, whose script for a page with no form takes the note away too.
+export { KNOWN_KEY };
 
 // Whether a site's forms greet a returning visitor: its settings ask for the cookie, and its
 // form goes to the site's own host.
@@ -134,7 +157,10 @@ function onPage(words, KEY, said, way) {
     line(form).textContent = '';
     for (const button of form.querySelectorAll('button')) button.disabled = false;
   };
-  const forget = () => { turn += 1; known = false; greet(false); forms.forEach(empty); };
+  // The note that the function knew this browser (see the head of this file).
+  const noteKnown = (yes) => { try { if (yes) localStorage.setItem(way.known, '1'); else localStorage.removeItem(way.known); } catch { /* storage is off */ } };
+  const wasKnown = () => { try { return localStorage.getItem(way.known) === '1'; } catch { return false; } };
+  const forget = () => { turn += 1; known = false; greet(false); forms.forEach(empty); noteKnown(false); };
   // "Not you?" was pressed: the campaign tags kept in this tab go, and the note that keeps the
   // site's scripts from reading the tab again is left.
   const cut = () => { if (way.cut) try { sessionStorage.removeItem(way.cut[0]); sessionStorage.setItem(way.cut[1], '1'); } catch { /* storage is off */ } };
@@ -158,11 +184,30 @@ function onPage(words, KEY, said, way) {
   const catchUp = () => { if (pressed() === wentBy) return false; forget(); cut(); settle(); return true; };
 
   // Whether this visitor may be greeted, and the function asked about them.
-  const may = () => { const choice = said(); return way.waits ? choice === 'yes' : choice !== 'no'; };
+  const may = (choice) => (way.waits ? choice === 'yes' : choice !== 'no');
+  // A no takes away the cookie at once (see the head of this file). An ask after it waits for it.
+  let before = null; // the choice at this page's last ask; null before its first
+  let forgetting = null;
+  const drop = (choice) => {
+    const turned = before !== null && before !== 'no';
+    before = choice;
+    if (choice !== 'no' || !(turned || ((forgetting === null) && wasKnown()))) return;
+    forgetNow();
+  };
+  // The DELETE itself. It outlives the page, should the visitor leave it at once.
+  const forgetNow = () => {
+    forgetting = fetch(address, { method: 'DELETE', headers: { accept: 'application/json' }, keepalive: true })
+      .then(async (response) => { if (response.ok && (await response.json()).known === false) noteKnown(false); })
+      .catch(() => { /* not done: the next page with a form asks again, while the note stands */ });
+  };
   const ask = async () => {
     turn += 1;
     const mine = turn;
-    if (!may()) { known = false; greet(false); return; }
+    const choice = said();
+    drop(choice);
+    if (!may(choice)) { known = false; greet(false); return; }
+    if (forgetting) await forgetting;
+    if (mine !== turn) return;
     let answer = null;
     try {
       const response = await fetch(address, { headers: { accept: 'application/json' } });
@@ -172,6 +217,7 @@ function onPage(words, KEY, said, way) {
     // Known a moment ago and not now: the browser was forgotten by a way this page was not told of.
     if (known && answer.known !== true) { forget(); return; }
     known = answer.known === true;
+    noteKnown(known);
     greet(known);
   };
 
@@ -228,13 +274,21 @@ function onPage(words, KEY, said, way) {
   document.addEventListener('consent:change', ask);
   // A form that was sent keeps nothing of its sender for the browser to fill in again, and the
   // function is asked anew: this browser is known from now on.
-  document.addEventListener('lead:submitted', (event) => { if (forms.includes(event.target)) event.target.reset(); ask(); });
+  // A form that was on its way when the visitor said no comes back with a cookie: it is
+  // forgotten again at once. A form sent while the visitor may be greeted is noted at once,
+  // also should the function's answer to the next ask not come.
+  document.addEventListener('lead:submitted', (event) => {
+    if (forms.includes(event.target)) event.target.reset();
+    const choice = said();
+    if (choice === 'no') forgetNow(); else if (may(choice)) noteKnown(true);
+    ask();
+  });
 }
 
 // `waits`: the site waits for the visitor's yes (a site as it comes, with a consent gate).
 // `tags`: the site keeps campaign tags, so "Not you?" has a tab to cut off from them.
 export function returningScript({ waits = false, tags = false } = {}) {
-  const way = { waits: waits === true, cut: tags === true ? [TAGS_KEY, CUT_KEY] : null };
+  const way = { waits: waits === true, cut: tags === true ? [TAGS_KEY, CUT_KEY] : null, known: KNOWN_KEY };
   return `// On a page with a lead form, on a site that asked for the cookie that recognises a returning visitor: the greeting and "Not you?". Built from core/foundation/forms/returning.js.
 (${onPage.toString()})(${JSON.stringify({ forgotten: S.forgotten, notForgotten: S.notForgotten })}, ${JSON.stringify(FORGOTTEN_KEY)}, ${said.toString()}, ${JSON.stringify(way)});
 `;

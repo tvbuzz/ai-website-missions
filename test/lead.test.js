@@ -570,6 +570,34 @@ test('the address of the posting page is read only where the form says nothing o
   assert.deepEqual(s.calls.at(-1).body.campaign, { utm_source: 'earlier-visitor' });
 });
 
+test('a site built to keep no campaign tags keeps none, whoever sent the post: a campaign field, or a tag among a plain post\'s fields, reaches the store with none; only the word "none" does it', async () => {
+  const tagged = `${ORIGIN}/contact/?utm_source=newsletter&utm_campaign=spring`;
+  const plain = { name: 'Ada Reader', email: 'ada@example.org', page: '/contact/' };
+  const sent = { utm_source: 'hand-made', utm_medium: 'email' };
+  const posts = () => [
+    json({ ...good, campaign: sent }, { referer: tagged }),
+    json({ ...good, [CHOICE_FIELD]: 'yes', campaign: sent }),
+    json({ ...good, utm_source: 'flat', utm_term: 'top-level' }),
+    form({ ...plain, utm_source: 'flat', utm_campaign: 'plain-post' }, { referer: tagged }),
+  ];
+  // The site's way as its build names it, also written loosely; and with the address read as well, should both be set.
+  for (const way of ['none', ' None ', 'NONE']) {
+    for (const site of [{ ...env, CAMPAIGN_TAGS: way }, { ...plainEnv, CAMPAIGN_TAGS: way }, { ...env, CAMPAIGN_TAGS: way, CAMPAIGN_FROM_ADDRESS: 'on' }]) {
+      const s = store();
+      for (const request of posts()) assert.ok([200, 303].includes((await handleLead(request, site, { fetch: s.fetch })).status));
+      assert.equal(s.calls.length, 4, 'every form was kept');
+      for (const [i, c] of s.calls.entries()) assert.deepEqual(c.body.campaign, {}, `post ${i + 1} to a site that keeps no campaign tags carried one into the store (${JSON.stringify(way)})`);
+    }
+  }
+  // Every other way, or none named: the tags arrive as before. A site with a consent gate takes the page's tags after a yes.
+  for (const way of ['after_yes', 'unasked', '', undefined, 'off']) {
+    const s = store();
+    const site = way === undefined ? env : { ...env, CAMPAIGN_TAGS: way };
+    for (const request of posts()) await handleLead(request, site, { fetch: s.fetch });
+    assert.deepEqual(s.calls.map((c) => c.body.campaign), [sent, sent, { utm_source: 'flat', utm_term: 'top-level' }, { utm_source: 'flat', utm_campaign: 'plain-post' }], `the way ${JSON.stringify(way)}`);
+  }
+});
+
 test('an older cookie is taken away with every kind of answer the function builds, also on another host than the pages', async () => {
   const s = store();
   const cookie = cookieOf(await handleLead(json(good), env, { fetch: s.fetch }));

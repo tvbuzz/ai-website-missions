@@ -40,6 +40,9 @@ import { CHOICE_FIELD, said } from './choice.js';
 
 export const KEY = 'lead-campaign';
 export const CUT_KEY = 'lead-campaign-cut';
+// The note that the form function knew this browser, kept by the form's page (returning.js).
+// The script of a page with no form takes it away when it asks for the browser to be forgotten.
+export const KNOWN_KEY = 'lead-known';
 export const TAGS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content'];
 export const MODES = ['none', 'after_yes', 'unasked'];
 const NAMES = TAGS.map((t) => `'${t}'`).join(', ');
@@ -51,7 +54,14 @@ export const campaignMode = ({ unasked = false, gate = false } = {}) => (unasked
 
 // The script of a page with no form. A site that keeps no tags has none. `forgets`: the
 // site's forms carry "Not you?", so its scripts go by the note that a press leaves.
-export function pageScript(mode, { forgets = false } = {}) {
+// `forgetAt`: the address of the site's form function, on a site that sets the cookie that
+// recognises a returning visitor. A click on Decline on a page with no form then asks the
+// function to forget the browser at once, as a page with a form does (returning.js), so that
+// the cookie does not stay until the next form. Every site with a consent gate keeps tags in
+// one way or the other, so every page where Decline can be clicked has this script or the
+// form's. It adds some 340 bytes to this script before compression, some 130 after; the
+// script is one file for the whole site, which the browser keeps after the first page.
+export function pageScript(mode, { forgets = false, forgetAt = '' } = {}) {
   if (mode !== 'unasked' && mode !== 'after_yes') return null;
   const first = mode === 'unasked'
     ? '// On a page with no form: keeps the campaign tags of the link a visitor came by, for the form they may send later. Not after a no (a decline in the consent gate, or Global Privacy Control): then it reads and keeps nothing, and takes away what was kept.'
@@ -72,7 +82,14 @@ ${mode === 'after_yes' ? `      if (choice !== 'yes') return;
   };
   keep();
   document.addEventListener('consent:change', keep); // a click in the gate, a choice in another tab, or this page brought back by Back as it was
-})();
+${forgetAt ? `  // A no: the form function forgets this browser now.
+  let was = said();
+  document.addEventListener('consent:change', () => {
+    const now = said();
+    if (now === 'no' && was !== 'no') fetch(${JSON.stringify(String(forgetAt))}, { method: 'DELETE', keepalive: true }).then((r) => { if (r.ok) localStorage.removeItem('${KNOWN_KEY}'); }).catch(() => {});
+    was = now;
+  });
+` : ''}})();
 `;
 }
 

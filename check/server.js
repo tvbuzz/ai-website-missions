@@ -46,7 +46,8 @@ export async function startServer({ dir, port = 0, withLeadStore = true } = {}) 
   try { asked = JSON.parse(fs.readFileSync(path.join(path.resolve(dir), 'wrangler.example.jsonc'), 'utf8').replace(/^\s*\/\/.*$/gm, '')).vars || {}; } catch { /* no sketch, or not one we wrote: nothing is asked for */ }
   // The same for reading campaign tags from the address of the page a plain form was sent
   // from: off unless the site's settings say that it serves only places with no consent rule.
-  const plainSettings = { ...(asked.VISITOR_COOKIE === 'on' ? { VISITOR_COOKIE: 'on' } : {}), ...(asked.CAMPAIGN_FROM_ADDRESS === 'on' ? { CAMPAIGN_FROM_ADDRESS: 'on' } : {}) };
+  // And the site's way with campaign tags, as written: the function itself says which word drops the tags that a post carries.
+  const plainSettings = { ...(asked.VISITOR_COOKIE === 'on' ? { VISITOR_COOKIE: 'on' } : {}), ...(asked.CAMPAIGN_FROM_ADDRESS === 'on' ? { CAMPAIGN_FROM_ADDRESS: 'on' } : {}), ...(typeof asked.CAMPAIGN_TAGS === 'string' ? { CAMPAIGN_TAGS: asked.CAMPAIGN_TAGS } : {}) };
 
   const assets = {
     async fetch(request) {

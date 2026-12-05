@@ -35,11 +35,21 @@
 //                     serves only places with no consent rule: the function cannot know
 //                     whether a visitor accepted in the site's consent gate, so on a site as
 //                     it comes it takes only the tags that the page's own script sent
+//   CAMPAIGN_TAGS     the site's way with campaign tags, as its build chose it (campaign.js):
+//                     "none", "after_yes" or "unasked". Only "none" changes anything here:
+//                     a site built to keep no campaign tags has no page that sends them, so
+//                     a campaign field in a post, or a tag in a plain post's own fields, is
+//                     dropped before the lead goes to the store, whoever sent it. No setting,
+//                     or any other word, keeps them as before: a site with a consent gate
+//                     takes the page's tags after a yes, and the function cannot know of it
 //
 // The form's address answers three methods:
 //   POST    takes a form (JSON from the page's script, or a plain form post)
 //   GET     says whether this browser has handed in a form before: { known }
-//   DELETE  forgets this browser (so does a plain post with a field "forget")
+//   DELETE  forgets this browser (so does a plain post with a field "forget"). The page asks
+//           for it at "Not you?", and also when the visitor says no: at a click on Decline,
+//           and on the next page with a form after Global Privacy Control was turned on
+//           (returning.js), so that a cookie goes at once and not with the next form
 //
 // A visitor's no holds for all that a form keeps about them, on every site. A form tells the
 // function of the visitor's choice in its field "consent" (choice.js, lead-form.js), and the
@@ -307,16 +317,19 @@ export async function handleLead(request, env = {}, deps = {}) {
   const told = typeof input[CHOICE_FIELD] === 'string' ? input[CHOICE_FIELD] : '';
   const saidNo = optedOut || told === 'no';
 
-  // After a no the lead carries no campaign tag, whatever the form sent.
-  if (saidNo) checked.lead.campaign = {};
+  // A site built to keep no campaign tags keeps none, whoever sent the post. Only the word
+  // "none" drops them: a site with a consent gate takes the page's tags after a yes.
+  const keepsNone = String(env.CAMPAIGN_TAGS || '').trim().toLowerCase() === 'none';
+  // After a no the lead carries no campaign tag, whatever the form sent; nor on such a site.
+  if (saidNo || keepsNone) checked.lead.campaign = {};
   // A plain form carries no campaign tags of its own. If the page it was sent from still has
   // them in its address, they are read from there: the browser names that page to its own site.
   // Only on a site that asked for it. Only the word "on" switches it on, as for the cookie.
-  // Never after a no. And only where the form says nothing of campaign tags: the page's script
+  // Never after a no, nor on a site that keeps none. And only where the form says nothing of campaign tags: the page's script
   // always says what it found, and when it found none, or was told to send none, the address
   // of its page is not read behind its back.
   const fromAddress = String(env.CAMPAIGN_FROM_ADDRESS || '').trim().toLowerCase() === 'on';
-  if (fromAddress && !saidNo && input.campaign === undefined && !Object.keys(checked.lead.campaign).length) {
+  if (fromAddress && !saidNo && !keepsNone && input.campaign === undefined && !Object.keys(checked.lead.campaign).length) {
     try {
       const from = new URL(request.headers.get('referer') || '');
       if (from.origin === siteOrigin) for (const k of CAMPAIGN) { const v = text(from.searchParams.get(k), 100); if (v) checked.lead.campaign[k] = v; }

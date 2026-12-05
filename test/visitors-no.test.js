@@ -1,7 +1,7 @@
 // A visitor's no holds for all that a lead form keeps about them: the campaign tags of the
-// link that brought them, and the cookie that recognises a returning visitor. Four rules,
-// one test each, tried on built sites in a real browser against this repository's stand-in
-// for the host (check/server.js), which runs the built form function:
+// link that brought them, and the cookie that recognises a returning visitor. Six rules,
+// one test each, tried on built sites against this repository's stand-in for the host
+// (check/server.js), which runs the built form function; all but the sixth in a real browser:
 //
 //   1  campaign tags, on a site set as serving no place with a consent rule: none kept, what
 //      was kept taken away and none sent for a visitor who declined or whose browser sends
@@ -13,6 +13,11 @@
 //      but a visitor who said no
 //   4  "Not you?": the next person's form from that tab carries none of the earlier
 //      visitor's campaign tags
+//   5  a no takes away a visitor cookie that the browser already holds, at once and before
+//      any form is sent: a click on Decline, on a page with a form or without, here or in
+//      another tab, and Global Privacy Control turned on later, on the next page with a form
+//   6  a site built to keep no campaign tags keeps none, whoever sent the post: a hand-made
+//      post with a campaign field reaches the store with none
 //
 // The sites differ in two settings only (site.json): forms.visitor_cookie, which asks for the
 // cookie, and serves.only_places_without_consent_rule. Every name and address is made up.
@@ -21,7 +26,12 @@ import assert from 'node:assert/strict';
 import { buildSite } from '../core/index.js';
 import { startServer } from '../check/server.js';
 import { VISITOR_COOKIE } from '../core/foundation/forms/names.js';
+import fs from 'node:fs';
+import path from 'node:path';
 import { browserTests, copyOf, minimal, sample, tmp } from './helpers.js';
+
+// The sketch of the deploy settings that a build writes beside the site.
+const sketch = (out) => JSON.parse(fs.readFileSync(path.join(out, 'wrangler.example.jsonc'), 'utf8').replace(/^\s*\/\/.*$/gm, ''));
 
 const ADDRESS = '/api/lead';
 const TAGGED = '?utm_source=spring-letter&utm_medium=email&utm_campaign=retrofit';
@@ -39,12 +49,14 @@ const SITES = {
   unasked: () => copyOf(sample, settings({ cookie: true, unasked: true })),
   unaskedNoPanel: () => copyOf(minimal, settings({ cookie: true, unasked: true })),
   noPanel: () => copyOf(minimal, settings({ cookie: true })),
+  // The small fixture as it comes: no consent panel, so it keeps no campaign tags.
+  keepsNone: () => copyOf(minimal, () => {}),
 };
 
 const browser = browserTests();
 let chrome = null;
 const servers = new Map();
-// Each site is built and served once, for all four tests.
+// Each site is built and served once, for all the tests.
 async function serving(name) {
   if (!servers.has(name)) {
     servers.set(name, (async () => {
@@ -53,7 +65,7 @@ async function serving(name) {
       const page = (kind) => b.manifest.pages.find((p) => p.kind === kind);
       const [study, about, contact] = [page('case_study') || page('service'), page('about'), page('contact')];
       assert.ok(study && !study.forms && about && !about.forms && contact?.forms, 'two pages with no form, and the contact page with one');
-      return { name, server, leads: server.leads, study: study.path, about: about.path, contact: contact.path };
+      return { name, server, leads: server.leads, study: study.path, about: about.path, contact: contact.path, way: b.manifest.campaign_tags, vars: sketch(b.out).vars };
     })());
   }
   return servers.get(name);
@@ -132,6 +144,19 @@ async function comes(site, { zone = 'Europe/London', choice, gpc = false, script
     greeted: async (page) => {
       await page.waitForTimeout(500);
       return page.evaluate(() => document.querySelector('form[data-lead-form] .lead-form__known').hidden === false);
+    },
+    // Waits for the page to ask the form function to forget this browser, while `act` runs.
+    forgotten: async (page, act, said) => {
+      const done = page.waitForResponse((r) => new URL(r.url()).pathname === ADDRESS && r.request().method() === 'DELETE', { timeout: 5000 }).catch(() => null);
+      await act();
+      const response = await done;
+      assert.ok(response, `${said}: the page did not ask the form function to forget the browser`);
+      assert.equal(response.status(), 200, `${said}: the function did not forget the browser`);
+    },
+    // Turns Global Privacy Control on in this browser, for every page opened from now on.
+    signals: async () => {
+      await context.setExtraHTTPHeaders({ 'Sec-GPC': '1' });
+      await context.addInitScript(() => Object.defineProperty(Navigator.prototype, 'globalPrivacyControl', { configurable: true, get: () => true }));
     },
     notYou: async (page) => {
       const done = page.waitForResponse((r) => new URL(r.url()).pathname === ADDRESS && r.request().method() === 'DELETE');
@@ -398,4 +423,160 @@ test('4. "Not you?": the next person\'s form from that tab carries none of the e
       }],
     ]);
   }
+});
+
+// ---------------------------------------------------------------------------
+// 5
+// ---------------------------------------------------------------------------
+
+test('5. a no takes away a visitor cookie that the browser already holds, at once: a click on Decline, on a page with a form or without, here or in another tab, and Global Privacy Control turned on later, on the next page with a form', { skip: browser.skip }, async () => {
+  // A visitor who may have the cookie sends a form and has it.
+  const hasCookie = async (v, site, page) => {
+    await v.goes(page, site.contact);
+    const lead = await v.sends(page);
+    assert.ok(await v.cookie() && lead.visitor, `${site.name}: the visitor has the cookie`);
+    // After a form the page asks the function anew, and notes that it knew this browser.
+    await page.waitForFunction(() => localStorage.getItem('lead-known') === '1', null, { timeout: 5000 }).catch(() => {});
+    assert.equal(await page.evaluate(() => localStorage.getItem('lead-known')), '1', `${site.name}: the page noted that the function knew this browser`);
+  };
+  for (const [name, options] of [['panel', { choice: 'yes' }], ['unasked', {}]]) {
+    const site = await serving(name);
+    await each(site, [
+      ['declined on the page with the form', options, async (v, how) => {
+        const page = await v.open();
+        await hasCookie(v, site, page);
+        await v.goes(page, site.contact);
+        assert.equal(await v.greeted(page), true, `${name}, ${how}: greeted on the return`);
+        const sent = site.leads.length;
+        await v.forgotten(page, () => v.declines(page), `${name}, ${how}`);
+        assert.equal(await v.cookie(), undefined, `${name}, ${how}: the browser still holds the cookie after the click on Decline`);
+        assert.equal(site.leads.length, sent, `${name}, ${how}: and no form was sent for it`);
+        assert.equal(await v.greeted(page), false, `${name}, ${how}`);
+        // The page is not emptied, and says nothing: a decline is no "Not you?".
+        assert.equal(await page.evaluate(() => document.querySelector('form[data-lead-form] [data-form-status]').hidden), true, `${name}, ${how}: the page told of a forgetting`);
+        // Coming back after the decline: the function is not asked again.
+        v.asked.length = 0;
+        await v.goes(page, site.contact);
+        await v.goes(page, site.about);
+        assert.deepEqual(v.asked, [], `${name}, ${how}: a later page asked the function about a visitor who declined`);
+      }],
+      ['declined on a page with no form', options, async (v, how) => {
+        const page = await v.open();
+        await hasCookie(v, site, page);
+        await v.goes(page, site.about);
+        await v.forgotten(page, () => v.declines(page), `${name}, ${how}`);
+        assert.equal(await v.cookie(), undefined, `${name}, ${how}: the browser still holds the cookie after the click on Decline`);
+        v.asked.length = 0;
+        await v.follows(page, site.contact);
+        assert.equal(await v.greeted(page), false, `${name}, ${how}`);
+        assert.deepEqual(v.asked, [], `${name}, ${how}: the page with the form asked the function again`);
+        assert.equal(await page.evaluate(() => localStorage.getItem('lead-known')), null, `${name}, ${how}: the note that the browser was known is gone`);
+      }],
+      ['declined in another tab, while a greeted page stood open', options, async (v, how) => {
+        const [here, there] = [await v.open(), await v.open()];
+        await hasCookie(v, site, here);
+        await v.goes(here, site.contact);
+        assert.equal(await v.greeted(here), true);
+        await v.goes(there, site.about);
+        await v.forgotten(there, () => v.declines(there), `${name}, ${how}`);
+        assert.equal(await v.cookie(), undefined, `${name}, ${how}`);
+        await here.waitForFunction(() => document.querySelector('form[data-lead-form] .lead-form__known').hidden, null, { timeout: 5000 }).catch(() => {});
+        assert.equal(await v.greeted(here), false, `${name}, ${how}: the open page still greets`);
+      }],
+      ['declined while a form was on its way', options, async (v, how) => {
+        const page = await v.open();
+        await v.goes(page, site.contact);
+        // The form takes its time to arrive, and the visitor declines meanwhile.
+        await page.route((u) => new URL(u).pathname === ADDRESS, async (route) => {
+          if (route.request().method() === 'POST') await new Promise((done) => setTimeout(done, 2000));
+          await route.continue();
+        });
+        const form = page.locator('form[data-lead-form]').first();
+        await form.locator('input[name="name"]').fill('Ines Varga');
+        await form.locator('input[name="email"]').fill(`visitor.${n += 1}@visitor.example`);
+        await page.waitForTimeout(1600);
+        const arrived = page.waitForResponse((r) => new URL(r.url()).pathname === ADDRESS && r.request().method() === 'POST');
+        await form.locator('button[type="submit"]').first().click();
+        await v.declines(page);
+        await arrived;
+        await form.locator('[data-form-status]').waitFor({ state: 'visible', timeout: 8000 });
+        // The form came back with a cookie, set for the yes it was sent with: it goes again at once.
+        for (let i = 0; i < 25 && await v.cookie(); i += 1) await page.waitForTimeout(200);
+        assert.equal(await v.cookie(), undefined, `${name}, ${how}: the cookie that the form brought back stayed after the decline`);
+        assert.equal(await v.greeted(page), false, `${name}, ${how}`);
+      }],
+      ['Global Privacy Control turned on later', options, async (v, how) => {
+        const page = await v.open();
+        await hasCookie(v, site, page);
+        await v.signals();
+        const sent = site.leads.length;
+        v.asked.length = 0;
+        await v.forgotten(page, () => v.goes(page, site.contact), `${name}, ${how}`);
+        assert.equal(await v.cookie(), undefined, `${name}, ${how}: the next page with a form did not take the cookie away`);
+        assert.equal(site.leads.length, sent, `${name}, ${how}: and no form was sent for it`);
+        assert.deepEqual(v.asked, ['DELETE'], `${name}, ${how}: the page asked once, to forget, and nothing else`);
+        assert.equal(await v.greeted(page), false, `${name}, ${how}`);
+        v.asked.length = 0;
+        await v.goes(page, site.contact);
+        assert.deepEqual(v.asked, [], `${name}, ${how}: the next page asked again`);
+      }],
+    ]);
+  }
+  // A site with no panel and no campaign tags: there only the browser's signal is a no, and its pages with no form load no script.
+  const bare = await serving('noPanel');
+  await each(bare, [
+    ['no panel, Global Privacy Control turned on later', {}, async (v, how) => {
+      const page = await v.open();
+      await hasCookie(v, bare, page);
+      await v.signals();
+      await v.forgotten(page, () => v.goes(page, bare.contact), how);
+      assert.equal(await v.cookie(), undefined, how);
+    }],
+  ]);
+  // A visitor who never had the cookie and declines: the click asks the function to forget,
+  // which takes nothing away; no later page asks about them.
+  const panel = await serving('panel');
+  await each(panel, [
+    ['never had the cookie, declined', {}, async (v, how) => {
+      const page = await v.open();
+      await v.goes(page, panel.contact);
+      await v.forgotten(page, () => v.declines(page), how);
+      v.asked.length = 0;
+      await v.goes(page, panel.about);
+      await v.goes(page, panel.contact);
+      assert.deepEqual(v.asked, [], how);
+    }],
+  ]);
+});
+
+// ---------------------------------------------------------------------------
+// 6
+// ---------------------------------------------------------------------------
+
+test('6. a site built to keep no campaign tags keeps none, whoever sent the post: a hand-made post with a campaign field reaches the store with none, and only that way drops them', async () => {
+  // Posts as a page of the site would, but by hand: the site's own origin, a filled-in form and campaign tags of its own.
+  const post = async (site, body) => {
+    const email = `hand.${n += 1}@visitor.example`;
+    const response = await fetch(site.server.url + ADDRESS, {
+      method: 'POST',
+      headers: { origin: site.server.url, 'content-type': 'application/json', accept: 'application/json', referer: site.server.url + site.contact + TAGGED },
+      body: JSON.stringify({ name: 'Ines Varga', email, message: '', page: site.contact, thanks: '/thanks/', hold_blank: '', elapsed_ms: 4000, ...body }),
+    });
+    assert.equal(response.status, 200, await response.clone().text());
+    const lead = site.leads.find((l) => l.email === email);
+    assert.ok(lead, 'the lead reached the store');
+    return lead;
+  };
+  const none = await serving('keepsNone');
+  assert.equal(none.way, 'none', 'the small fixture as it comes keeps no campaign tags');
+  assert.equal(none.vars.CAMPAIGN_TAGS, 'none', 'and its build tells the form function so');
+  assert.deepEqual((await post(none, { campaign: TAGS, consent: 'yes' })).campaign, {}, 'a campaign field reached the store');
+  assert.deepEqual((await post(none, { utm_source: 'flat', utm_campaign: 'hand' })).campaign, {}, 'a tag among the post\'s own fields reached the store');
+  // A site with a consent panel takes the page's tags after a yes, and one set as serving no place with a consent rule without asking.
+  const panel = await serving('panel');
+  assert.equal(panel.vars.CAMPAIGN_TAGS, 'after_yes');
+  assert.deepEqual((await post(panel, { campaign: TAGS, consent: 'yes' })).campaign, TAGS, 'after a yes the page\'s tags arrive');
+  const unasked = await serving('unasked');
+  assert.equal(unasked.vars.CAMPAIGN_TAGS, 'unasked');
+  assert.deepEqual((await post(unasked, { campaign: TAGS, consent: 'unasked' })).campaign, TAGS);
 });

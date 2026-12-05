@@ -345,7 +345,9 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
   // Where the form function goes by the visitor's choice, the form's script tells it
   // (foundation/forms/choice.js); where the forms carry "Not you?", the scripts go by its note.
   const formsScript = assets.generated('forms.js', formScript(read('foundation/forms/client.js'), site.campaignTags, { tells: tells(site), forgets: greets(site) }));
-  const campaignScript = site.campaignTags === 'none' ? null : assets.generated('campaign.js', pageScript(site.campaignTags, { forgets: greets(site) }));
+  // Where the forms carry "Not you?", a click on Decline on a page with no form also asks the
+  // form function to forget the browser, so that the visitor cookie goes at once.
+  const campaignScript = site.campaignTags === 'none' ? null : assets.generated('campaign.js', pageScript(site.campaignTags, { forgets: greets(site), forgetAt: greets(site) ? site.forms.action : '' }));
   // Only a site that asked for the cookie that recognises a returning visitor: the greeting
   // and "Not you?" of its forms (foundation/forms/returning.js). No other site gets the file.
   const returningFile = greets(site) ? assets.generated('returning.js', returningScript({ waits: waitsForYes(site), tags: site.campaignTags !== 'none' })) : null;
@@ -479,7 +481,9 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
     // it, and is not asked for where the form goes to another host, which never sets it.
     // The same for reading campaign tags from the address of the page a plain form was sent from:
     // off unless the site's settings say that it serves only places with no consent rule.
-    vars: { LEAD_PATH: leadPath || '', THANKS_PATH: site.forms.thanks, ...(site.forms.visitorCookie && !formAway ? { VISITOR_COOKIE: 'on' } : {}), ...(site.campaignTags === 'unasked' && !formAway ? { CAMPAIGN_FROM_ADDRESS: 'on' } : {}) },
+    // The site's way with campaign tags is always named: where it is "none", the function
+    // drops any that a post carries (foundation/forms/lead-handler.js).
+    vars: { LEAD_PATH: leadPath || '', THANKS_PATH: site.forms.thanks, CAMPAIGN_TAGS: site.campaignTags, ...(site.forms.visitorCookie && !formAway ? { VISITOR_COOKIE: 'on' } : {}), ...(site.campaignTags === 'unasked' && !formAway ? { CAMPAIGN_FROM_ADDRESS: 'on' } : {}) },
   }, null, 2)}\n`, out);
 
   const manifest = {
