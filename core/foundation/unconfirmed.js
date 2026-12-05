@@ -460,6 +460,7 @@ function readHtml(src, ctx) {
   let run = { name: '#text', marked: false };
   const clocks = []; // every time element: its own date, its text, and the tag that closes it
   const inside = (el, test) => { for (let a = el; a && a !== root; a = a.parent) if (test(a)) return a; return null; };
+  const pieceOf = (el) => inside(el, (a) => a.apart || (a.own && !INLINE.has(a.name))) || inside(el, (a) => BLOCKS.has(a.name)) || inside(el, (a) => !INLINE.has(a.name));
   for (const part of parts) {
     if (part.script) {
       // Schema data and settings for a script: read as their strings. Styles and code are the core's own.
@@ -513,6 +514,10 @@ function readHtml(src, ctx) {
       }
       // Words kept for a screen reader alone (class sr-only) are read like the rest, and take the mark last.
       const el = { name, parent: top, marked: false, own: attrs.some((a) => a.name === 'data-stat') || get('data-part') === 'quote', unseen: /(^|\s)sr-only(\s|$)/.test(get('class') || '') };
+      // What names a figure's source (data-source) is the build's own label and another line's
+      // words: a piece of its own, so that it never stands between a figure and the rest of its
+      // sentence. It is covered by a mark of the piece it stands in.
+      if (attrs.some((a) => a.name === 'data-source')) { el.apart = true; el.holder = pieceOf(top); }
       if (name === 'time') { el.clock = { date: get('datetime'), parts: [], close: null }; clocks.push(el.clock); }
       if (/(^|\s)to-confirm(\s|$)/.test(get('class') || '')) for (let a = top; a && a !== root; a = a.parent) a.marked = true;
       if (!VOID.has(name) && !t.endsWith('/>')) top = el;
@@ -526,7 +531,9 @@ function readHtml(src, ctx) {
     // A figure with its label, or a quotation with its signature, is one piece; else the nearest
     // paragraph, heading or list item; else the nearest element that is more than a few words in a
     // sentence. Text that stands in no element at all is one piece up to the next such element.
-    const holder = inside(top, (a) => a.own) || inside(top, (a) => BLOCKS.has(a.name)) || inside(top, (a) => !INLINE.has(a.name));
+    // A figure inside a sentence (a span marked data-stat, as a headline or a lead shows a
+    // number) is a word of that sentence, and is read with it; its source is read apart.
+    const holder = pieceOf(top);
     if (!holder && !tight) run = { name: '#text', marked: false };
     const scope = holder || run;
     part.glue = tight;
@@ -534,6 +541,8 @@ function readHtml(src, ctx) {
     tight = true;
     scopes.set(scope, [...(scopes.get(scope) || []), part]);
   }
+  // A source stands after the words of its figure, so the piece it stands in is read, and
+  // marked, before it.
   for (const [scope, list] of scopes) {
     // The piece is read as one text, so that a name with a word of it in italics, or a
     // sentence with a link in it, is still the name and the sentence.
@@ -566,7 +575,7 @@ function readHtml(src, ctx) {
     // its words, as a draft's build sets them. A build to publish takes no typed words for a mark
     // in a title: it stops there as it always did.
     // What may not be shown at all is covered by no such words: a draft stops on it there, as before.
-    const has = scope.marked || (ctx.draftMarks && PLAIN.has(scope.name) && whole.includes(MARK.trim()) && hits.every((h) => h.fact.state !== 'no'));
+    const has = scope.marked || Boolean(scope.holder?.marked) || (ctx.draftMarks && PLAIN.has(scope.name) && whole.includes(MARK.trim()) && hits.every((h) => h.fact.state !== 'no'));
     const markable = !has && hits.every((h) => can(h.fact));
     for (const h of hits) say({ fact: h.fact, words: h.words, end: h.end, place, around: around(whole, h.end), marked: has || markable, dated: Boolean(h.dated) });
     if (!markable) continue;
