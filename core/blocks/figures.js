@@ -10,7 +10,7 @@ import { html, raw, BuildError } from '../foundation/util.js';
 import { S } from '../foundation/strings.js';
 import { isExternal } from '../foundation/urls.js';
 import { inlineMarkdown } from '../foundation/markdown.js';
-import { numbersOf } from '../foundation/unconfirmed.js';
+import { numbersOf, folded } from '../foundation/unconfirmed.js';
 
 // The mark beside what waits to be confirmed, in a draft.
 export const toConfirm = (p, S0 = S) => (p.may_show === 'confirm_first' ? html` <span class="to-confirm">${S0.toConfirm}</span>` : '');
@@ -62,12 +62,94 @@ export function figures(ctx, stats, { cls = '', fallback, max } = {}) {
 }
 
 // A short line of the copy: a headline, a lead, a heading, an item's sentence. It may carry
-// *emphasis* and a link. A number in it that a line of the brief's proof holds is a figure like
-// any other: it is marked data-stat and carries that line's source, and in a draft the mark of a
-// line that waits. (In a build to publish a line that waits is not among ctx.proof: the number
-// stays plain text, and the gate at the build's exit stops on it.) A number is the proof
-// line's when it is the same number, with its unit where the line gives one: the gate's rule.
+// *emphasis* and a link. A number in it that states what a line of the brief's proof states is a
+// figure like any other: it is marked data-stat and carries that line's source, and in a draft the
+// mark of a line that waits. (In a build to publish a line that waits is not among ctx.proof: the
+// number stays plain text, and the gate at the build's exit reads it with its sentence.)
+//
+// The same number is not enough: "38% of owners never read their meter" says nothing of a case
+// whose heating hours were cut 38%, and a street number or a telephone number that ends in 2012
+// is not the year since when the company has worked. A visitor who follows the link must find a
+// source that says what the sentence says. So the number must also be said the same way:
+//   - with the same unit ("38%" is not "38 minutes", "£2012" is not the year 2012), and
+//   - with the line's own words about it, two at least. They are counted in the statement that holds
+//     the number on each side: up to a full stop or a semicolon, and in the line also up to a colon,
+//     which the intake puts after the name of a case. Each word of the line's statement that the
+//     sentence's statement also holds counts one, a small word ("since", "of") none. The word right
+//     after the number, the same in both, counts one more: it most often says what is counted ("400
+//     buildings"). The word right before it, where it is a small word and the same in both, counts
+//     one ("since 2012", "from 240"). Another figure of the same line in the sentence counts two
+//     ("from 240 to 60").
+//   - A sentence that says the number went the other way ("up 27%" where the line says "down
+//     27%": the word of a direction nearest the number) states another fact, whatever words it
+//     shares. So does one that says what the number is a share of where the line says another
+//     thing, or nothing ("38% of owners" against "heating hours cut 38%").
+// Where two lines hold the same number, the one the sentence states best gives the source. A
+// number that states no line stays plain text, and is still read by the rule on unconfirmed facts.
+// This reads words, not meaning: a sentence that repeats two of a line's words about the same
+// number may still mean something else, and leaving a number plain is the safe side of a doubt.
 const telling = (n) => n.core.replace(/\D/g, '').length >= 2 || n.unit;
+// What a number counts in, as one word: "%", a currency's sign, "x" (times, -fold), "k", "m", "bn".
+const unitOf = (n) => {
+  const w = n.words.trim().toLowerCase();
+  const sign = /[£$€]/.exec(w)?.[0] || '';
+  const tail = /%|per ?cent/.test(w) ? '%' : /(?:x|×|times|fold)$/.test(w) ? 'x' : /\d\s?(k|m|bn)$/.exec(w)?.[1] || '';
+  return sign + tail;
+};
+const figureKey = (n) => `${n.core}|${unitOf(n)}`;
+// Words that say nothing of what a number counts: they are no evidence that two sentences say the same thing.
+const SMALL = new Set('a an the and or but nor of in on at by for from to with without into onto over under about around after before since until than then as per via is are was were be been being has have had do does did it its our we us you your their they them this that these those there here which who what when where how all each every some any no not only also just still more less most least up down out off very so such one'.split(' '));
+const ARTICLES = new Set(['a', 'an', 'the']);
+// Words that say which way a number went.
+const UP = new Set('up rise rises rose risen rising grew grow grows grown growth increase increased increases gain gained gains higher more lift lifted raise raised boost boosted'.split(' '));
+const DOWN = new Set('down cut cuts fell fall falls fallen drop dropped drops decrease decreased decreases reduce reduced reduction lower less fewer smaller shrank saved'.split(' '));
+const stem = (w) => (w.length > 4 && w.endsWith('ies') ? `${w.slice(0, -3)}y` : w.length > 3 && w.endsWith('s') && !w.endsWith('ss') ? w.slice(0, -1) : w);
+// Where a statement ends: in the copy, at a full stop, a question, an exclamation or a semicolon;
+// in a line of the proof, also at a colon.
+const ENDS_COPY = /;|[.!?](?=\s|$)/g;
+const ENDS_LINE = /[;:]|[.!?](?=\s|$)/g;
+// What a text says about the number that stands in it from `start` to `end`.
+function saidAbout(text, start, end, ends) {
+  let from = 0, to = text.length;
+  for (const m of text.matchAll(ends)) {
+    if (m.index < start) from = m.index + 1;
+    else if (m.index >= end) { to = m.index; break; }
+  }
+  const before = folded(text.slice(from, start)).split(' ').filter(Boolean);
+  const after = folded(text.slice(end, to)).split(' ').filter(Boolean);
+  const all = [...before, ...after];
+  const figures = numbersOf(text.slice(from, to)).filter((n) => from + n.end - n.words.length !== start && telling(n)).map(figureKey);
+  // The way the number went: the word of a direction nearest it, on either side. None where two
+  // words that disagree stand as near.
+  const way = (w) => (UP.has(w) ? 'up' : DOWN.has(w) ? 'down' : null);
+  let went = null;
+  for (let i = 0; i < Math.max(before.length, after.length) && !went; i++) {
+    const a = way(before[before.length - 1 - i]), b = way(after[i]);
+    went = a && b && a !== b ? 'both' : a || b;
+  }
+  // What a share is of: "38% of owners".
+  const of = after[0] === 'of' ? after.slice(1).find((w) => /\p{L}/u.test(w) && !SMALL.has(w)) : null;
+  return {
+    words: new Set(all.filter((w) => /\p{L}/u.test(w) && !SMALL.has(w)).map(stem)),
+    // The word right before the number where it is a small word, and the word right after it where it is not.
+    before: SMALL.has(before.at(-1)) && !ARTICLES.has(before.at(-1)) ? before.at(-1) : null,
+    after: after[0] && /\p{L}/u.test(after[0]) && !SMALL.has(after[0]) ? stem(after[0]) : null,
+    figures: new Set(figures),
+    went: went === 'both' ? null : went,
+    of: of ? stem(of) : null,
+  };
+}
+// How well what the copy says about a number states what a line of the proof says about it; 0 for not at all.
+function weight(copy, line) {
+  if ((line.went && copy.went && line.went !== copy.went) || line.of !== copy.of) return 0;
+  let n = 0;
+  for (const w of line.words) if (copy.words.has(w)) n += 1;
+  if (line.before && line.before === copy.before) n += 1;
+  if (line.after && line.after === copy.after) n += 1;
+  for (const f of line.figures) if (copy.figures.has(f)) n += 2;
+  return n;
+}
+const ENOUGH = 2;
 function knownFigures(ctx) {
   if (ctx.known) return ctx.known;
   const known = new Map();
@@ -75,7 +157,10 @@ function knownFigures(ctx) {
     const source = sourceOf(null, item);
     // A source that is this very page says nothing: the number is left as it is.
     if (!source || [ctx.page.url, ctx.page.path].includes(source.href)) continue;
-    for (const n of numbersOf(item.text)) if (telling(n)) known.set(n.core, [...(known.get(n.core) || []), { item, unit: n.unit, source }]);
+    for (const n of numbersOf(item.text)) {
+      if (!telling(n)) continue;
+      known.set(n.core, [...(known.get(n.core) || []), { item, unit: unitOf(n), source, said: saidAbout(item.text, n.end - n.words.length, n.end, ENDS_LINE) }]);
+    }
   }
   return (ctx.known = known);
 }
@@ -84,19 +169,32 @@ export function line(ctx, text) {
   if (!ctx?.proof || !/\d/.test(markup)) return raw(markup);
   const known = knownFigures(ctx);
   if (!known.size) return raw(markup);
+  const PIECE = /<[^>]*>|&[a-z0-9#]+;|[^<&]+/gi;
+  // The line as a reader reads it, without its markup, and where each run of its words starts there.
+  let plain = '';
+  const at = new Map();
+  for (const m of markup.matchAll(PIECE)) {
+    if (m[0].startsWith('<')) continue;
+    at.set(m.index, plain.length);
+    plain += m[0].startsWith('&') ? ' ' : m[0];
+  }
   const sourced = new Set(); // a proof line's source is given once in a line, at its first number
   let inLink = 0;
   // Only the words between tags are read; an entity (&#39;) is no number, and a number that is
   // already the text of a link keeps its link.
-  return raw(markup.replace(/<[^>]*>|&[a-z0-9#]+;|[^<&]+/gi, (part) => {
+  return raw(markup.replace(PIECE, (part, offset) => {
     if (part.startsWith('<')) { if (/^<a\b/i.test(part)) inLink += 1; else if (/^<\/a/i.test(part)) inLink -= 1; return part; }
     if (part.startsWith('&') || inLink > 0) return part;
     let out = '', last = 0;
     for (const n of numbersOf(part)) {
-      const hit = (known.get(n.core) || []).find((k) => !k.unit || n.unit);
-      if (!hit) continue;
+      const candidates = (known.get(n.core) || []).filter((k) => k.unit === unitOf(n));
+      if (!candidates.length) continue;
       const words = n.words.trim();
       const start = n.end - n.words.length + n.words.indexOf(words);
+      const copy = saidAbout(plain, at.get(offset) + start, at.get(offset) + start + words.length, ENDS_COPY);
+      let hit = null, best = ENOUGH - 1;
+      for (const k of candidates) { const w = weight(copy, k.said); if (w > best) { hit = k; best = w; } }
+      if (!hit) continue;
       const first = !sourced.has(hit.item.id);
       sourced.add(hit.item.id);
       out += part.slice(last, start) + (first

@@ -501,7 +501,7 @@ test('a number in a sentence that the brief\'s proof holds is a figure with its 
   const page = 'content/pages/how-we-survey.md';
   const dir = copyOf(sample, (edit) => {
     // In a headline, with emphasis; twice in one line; inside a link; a number the proof does not hold; a year.
-    edit(page, (t) => t.replace(/^headline: .*$/m, 'headline: "Heating hours cut *38%*, gas down 21%"').replace('cta:\n  heading: Ask us about your building', 'cta:\n  heading: Ask us about your building\n  text: "It took 3 weeks and 2 visits. See [the 38% case](/case-studies/business-park-heating/). Since 2012."'));
+    edit(page, (t) => t.replace(/^headline: .*$/m, 'headline: "Heating hours cut *38%*, gas down 21%"').replace('cta:\n  heading: Ask us about your building', 'cta:\n  heading: Ask us about your building\n  text: "It took 3 weeks and 2 visits. See [the 38% case](/case-studies/business-park-heating/). Surveying since 2012."'));
   });
   const b = await build(dir, { direction: 'd1' });
   const t = read(b, 'how-we-survey/index.html');
@@ -510,7 +510,8 @@ test('a number in a sentence that the brief\'s proof holds is a figure with its 
   const band = section(t, 'cta_band');
   assert.match(band, /It took 3 weeks and 2 visits\./, 'a number no line of the proof holds is left as it is');
   assert.match(band, /<a href="\/case-studies\/business-park-heating\/">the 38% case<\/a>/, 'a number that is the text of a link keeps its link');
-  assert.match(band, /Since <span class="fig" data-stat>2012<a class="source" data-source href="https:\/\/larkfield\.example\/about\/"/);
+  // A year said with the line's own words ("surveying since"); "Since 2012." alone says no fact, and stays plain (figure-source-own-fact.test.js).
+  assert.match(band, /Surveying since <span class="fig" data-stat>2012<a class="source" data-source href="https:\/\/larkfield\.example\/about\/"/);
   // The tab's title and the schema data hold the words without the markup.
   assert.doesNotMatch(t.match(/<head>[\s\S]*<\/head>/)[0].replace(/<style>[\s\S]*?<\/style>/, ''), /class="fig"/);
   // On the page that is itself the source, the number is left as it is: a link to oneself says nothing.

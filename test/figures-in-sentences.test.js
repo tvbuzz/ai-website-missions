@@ -10,7 +10,10 @@
 //
 // The sample's confirmed, sourced lines hold "38%" (a case study) and "2012" (since when the
 // company surveys). Each test adds a waiting quote whose words hold one of them, types the
-// same words into one place, and builds. Every company, person and figure here is made up.
+// same words into one place, and builds. The words state what the confirmed line states about
+// its number, so that the number is shown as a figure with that line's source: a sentence that
+// says something else keeps its number plain (figure-source-own-fact.test.js holds that, and
+// that the rule reads such a sentence as well). Every company, person and figure here is made up.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -25,7 +28,7 @@ const stopped = async (dir, options = {}) => {
   return null;
 };
 const SPAN = '<span class="to-confirm">to confirm</span>';
-const WORDS = 'Our heating bill fell 38% in a year';
+const WORDS = 'Heating hours cut 38% at our works in a year';
 const waiting = (words) => ({ id: 'p99', type: 'testimonial', text: `"${words}." Works manager, a made-up printer`, may_show: 'confirm_first' });
 const home = 'content/home.md';
 const how = 'content/pages/how-we-survey.md';
@@ -51,7 +54,7 @@ const holding = (page, tag) => {
   const name = tag.split(' ')[0];
   const body = page.slice(page.indexOf('<body'));
   const all = [...body.matchAll(new RegExp(`<${tag}>[\\s\\S]*?</${name}>`, 'g'))].map((m) => m[0]);
-  return all.find((el) => el.includes('Our heating bill fell') && el.includes('in a year'));
+  return all.find((el) => el.includes('Heating hours cut') && el.includes('in a year'));
 };
 const seen = (el) => el.replace(/<span class="sr-only">[\s\S]*?<\/span>/g, '').replace(/<a class="source"[^>]*>[\s\S]*?<\/a>/g, '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ');
 
@@ -61,7 +64,7 @@ for (const [place, direction, change] of PLACES) {
     const message = await stopped(dir, { direction });
     assert.ok(message, 'the build to publish stopped');
     assert.match(message, /line p99 of the brief's proof/);
-    assert.match(message, /Our heating bill fell 38% in a year/, 'the stop names the words a reader sees, the figure among them');
+    assert.match(message, /Heating hours cut 38% at our works in a year/, 'the stop names the words a reader sees, the figure among them');
     assert.doesNotMatch(message.split('\n').find((l) => /p99/.test(l)), /Source/, 'the source link\'s words are not read into the sentence');
   });
 }
@@ -101,7 +104,7 @@ test('the figure keeps its source, and the source link\'s words are read apart',
   const dir = copyOf(sample, PLACES[0][2]);
   const b = await build(dir, { direction: 'd1' });
   const h1 = /<h1>([\s\S]*?)<\/h1>/.exec(fs.readFileSync(path.join(b.pub, 'index.html'), 'utf8'))[1];
-  assert.match(h1, /^Our heating bill fell <span class="fig" data-stat>38%<a class="source" data-source href="[^"]+"[^>]*>[^<]*<span class="sr-only">: [^<]*38%[^<]*<\/span><\/a><\/span> in a year$/);
+  assert.match(h1, /^Heating hours cut <span class="fig" data-stat>38%<a class="source" data-source href="[^"]+"[^>]*>[^<]*<span class="sr-only">: [^<]*38%[^<]*<\/span><\/a><\/span> at our works in a year$/);
 });
 
 test('a year in a sentence that a confirmed line holds: the same, for "since 2012"', async () => {
