@@ -24,6 +24,7 @@ test('the generator\'s check, run in a browser, lets a sound change through and 
     const good = await tool(S, T, 'preview');
     assert.equal(good.data.check.passed, true, JSON.stringify(good.data.check));
     assert.match(good.data.check.summary, /\d+ pages and \d+ site checks met every target/);
+    assert.deepEqual(good.data.check.for_a_person.rules, ['No stock photographs of handshakes'], 'the rule that only a person can judge is named, not just counted');
     assert.equal(w.stores.north.preview(2).check.kind, 'full');
     assert.equal((await tool(S, T, 'publish', { version: 2 })).data.live_version, 2);
     const liveBefore = sha256(liveFile(w, 'north', 'contact/index.html'));

@@ -100,7 +100,10 @@ export function runCheck(store, n, { timeoutMs = 180000 } = {}) {
     const result = /^## Result: (.*)$/m.exec(r.out)?.[1] || '';
     const built = fs.existsSync(path.join(outDir, 'build.json'));
     const manifest = built ? JSON.parse(fs.readFileSync(path.join(outDir, 'build.json'), 'utf8')) : null;
-    const base = { dir, outDir: built ? outDir : null, manifest, seconds, kind: 'full' };
+    // Rules of the site's brief that the check leaves to a person. They never
+    // stop a publish; the assistant is told which they are.
+    const forAPerson = [...r.out.matchAll(/^\|\s*Brief rule [^:|]+:\s*(.*?)\s*\|\s*person\s*\|/gm)].map((m) => m[1]).slice(0, 20);
+    const base = { dir, outDir: built ? outDir : null, manifest, seconds, kind: 'full', forAPerson };
     if (r.code === 0 && /^pass\b/.test(result)) return { ...base, ran: true, passed: true, summary: result.replace(/^pass\.\s*/, ''), problems: [] };
     if (r.code === 1) {
       const misses = r.out.split(/^## Result: .*$/m)[1]?.split('\n').filter((l) => l.startsWith('- ')).map((l) => l.slice(2)) || [];

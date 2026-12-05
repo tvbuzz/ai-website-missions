@@ -367,3 +367,41 @@ test('arguments a tool does not take are refused, with words that help', async (
     assert.equal(w.stores.north.head(), 1);
   } finally { await w.close(); }
 });
+
+test('find_text also sees the words the studio set, and says that no tool changes them', async () => {
+  const w = await world();
+  try {
+    // The home page's list of services comes from the site's brief, not from a page.
+    let r = await tool(w.server, w.north, 'find_text', { text: 'reports a landlord or lender asks for' });
+    assert.equal(r.data.places, 1, JSON.stringify(r.data));
+    assert.equal(r.data.found_in[0].where, 'the words the studio set for the site');
+    assert.match(r.data.note, /No tool here changes those/);
+    // Proof the client has not agreed to show is not on the site, and is not searched.
+    r = await tool(w.server, w.north, 'find_text', { text: 'Calder Mills' });
+    assert.equal(r.data.places, 0);
+    // Words of the client's own are found without that note.
+    r = await tool(w.server, w.north, 'find_text', { text: 'thermal camera' });
+    assert.equal(r.data.places > 0, true);
+    assert.equal(r.data.note, undefined);
+    // One character is enough: a currency sign, for example.
+    r = await tool(w.server, w.north, 'find_text', { text: '%' });
+    assert.equal(r.isError, false, r.said);
+    r = await tool(w.server, w.north, 'find_text', { text: '   ' });
+    assert.equal(r.isError, true);
+  } finally { await w.close(); }
+});
+
+test('preview names the rules that only a person can judge', async () => {
+  const check = async (store, n) => ({ ...(await buildOnlyCheck(store, n)), forAPerson: ['No stock photographs of handshakes'] });
+  const w = await world({ check });
+  try {
+    await tool(w.server, w.north, 'edit_page', { path: '/about/', headline: 'Who walks round your building' });
+    const first = await tool(w.server, w.north, 'preview');
+    assert.deepEqual(first.data.check.for_a_person.rules, ['No stock photographs of handshakes']);
+    assert.match(first.data.check.for_a_person.note, /do not stop a publish/);
+    // The same version asked for again keeps them.
+    const again = await tool(w.server, w.north, 'preview');
+    assert.deepEqual(again.data.check.for_a_person.rules, ['No stock photographs of handshakes']);
+    assert.equal((await tool(w.server, w.north, 'publish', { version: 2 })).data.live_version, 2);
+  } finally { await w.close(); }
+});

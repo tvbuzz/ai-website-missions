@@ -147,9 +147,10 @@ function listImages({ store }) {
   };
 }
 
+const FIXED_WORDS = 'the words the studio set for the site';
 function findText({ store }, args) {
   const want = String(args.text || '').trim();
-  if (want.length < 2) throw new InputError('"text" must be at least 2 characters.');
+  if (!want) throw new InputError('"text" is empty.');
   const site = readSite(store, store.head());
   const low = want.toLowerCase();
   const hits = [];
@@ -163,7 +164,14 @@ function findText({ store }, args) {
   for (const p of site.posts) { scan(p.meta, `the post ${p.slug}`, ''); scan(p.body, `the post ${p.slug}`, 'main text'); }
   const s = site.settings;
   scan({ contact: s.organization, people: s.people, menu: s.navigation, footer_columns: s.footer?.columns, topics: s.topics, form_offers: s.lead_offers, notice: s.notice, posts_section: s.articles, editorial_team: s.editorial_team }, 'the settings', '');
-  return { text: want, found_in: hits.slice(0, 40), places: hits.length, ...(hits.length ? {} : { note: 'Not found in the draft. The search ignores capitals but otherwise needs the exact characters.' }) };
+  // Words the pages take from the site's brief: the studio set them, and no tool here changes them.
+  const own = hits.length;
+  const b = site.brief || {};
+  scan({ services: (b.offers || []).map((o) => ({ name: o.name, one_liner: o.one_liner })), proof: (b.proof || []).filter((x) => x.may_show === 'yes').map((x) => x.text), key_messages: b.content?.key_messages }, FIXED_WORDS, '');
+  const fixed = hits.length - own;
+  const note = !hits.length ? 'Not found in the draft. The search ignores capitals but otherwise needs the exact characters.'
+    : fixed ? `${fixed} of these ${hits.length === 1 ? 'is' : 'are'} in ${FIXED_WORDS}: the home page's list of services and the like. No tool here changes those; the client asks the studio.` : null;
+  return { text: want, found_in: hits.slice(0, 40), places: hits.length, ...(note ? { note } : {}) };
 }
 
 function getHistory({ store }, args) {
@@ -255,7 +263,7 @@ async function preview(ctx) {
         if (r.outDir) ({ url: address } = await env.publisher.preview(store.site.id, n, r.outDir));
         rec = store.recordPreview(n, {
           by: ctx.by, preview_address: address,
-          check: { ran: r.ran, passed: r.passed === true && r.ran === true, kind: r.kind, summary: r.summary, problems: (r.problems || []).slice(0, 30), seconds: r.seconds ?? null },
+          check: { ran: r.ran, passed: r.passed === true && r.ran === true, kind: r.kind, summary: r.summary, problems: (r.problems || []).slice(0, 30), seconds: r.seconds ?? null, ...(r.forAPerson?.length ? { for_a_person: r.forAPerson } : {}) },
           pages: r.manifest ? r.manifest.pages.map((p) => ({ path: p.path, sha: p.sha })) : null,
         });
         fresh = true;
@@ -269,7 +277,12 @@ async function preview(ctx) {
     return {
       version: n,
       preview_address: rec.preview_address,
-      check: { passed, summary: rec.check.summary, ...(rec.check.problems.length ? { problems: rec.check.problems } : {}), ...(fresh ? {} : { note: 'This version was checked before; its result still stands because the content has not changed.' }) },
+      check: {
+        passed, summary: rec.check.summary,
+        ...(rec.check.problems.length ? { problems: rec.check.problems } : {}),
+        ...(rec.check.for_a_person?.length ? { for_a_person: { rules: rec.check.for_a_person, note: 'Rules the site was designed to, which no machine can judge. They do not stop a publish. If this change could touch one of them (a new photo, for example), tell the client which.' } } : {}),
+        ...(fresh ? {} : { note: 'This version was checked before; its result still stands because the content has not changed.' }),
+      },
       compared_with_live: state.live_version == null ? 'Nothing is live yet.' : !state.draft_differs_from_live ? 'This version has the same content as the live site.' : diff ? { pages_added: diff.added, pages_removed: diff.removed, pages_changed: diff.changed } : 'The live build is not on record, so pages cannot be compared.',
       changes_not_yet_public: state.not_yet_public,
       live_version: state.live_version,
@@ -378,8 +391,8 @@ export const TOOLS = [
   },
   {
     name: 'find_text', title: 'Find words on the site', scope: SCOPES.read, annotations: READ,
-    description: 'Searches the whole draft (pages, posts, home page sections and settings) for a word or phrase and says where it appears. Use it to find which page says something, or to make sure an old phone number, price or name is gone everywhere.',
-    inputSchema: { type: 'object', properties: { text: str('The word or phrase to look for. Capitals are ignored.', { minLength: 2, maxLength: 200 }) }, required: ['text'], additionalProperties: false },
+    description: 'Searches the whole draft (pages, posts, home page sections and settings) for a word or phrase and says where it appears. Use it to find which page says something, or to make sure an old phone number, price or name is gone everywhere. It reads the draft, not the live site (get_site says whether the two differ). It also searches the few words the studio set for the site (the home page\'s list of services, for example) and marks them: no tool here changes those. Capitals are ignored; otherwise it needs the exact characters, so try a phone number in each way it may be written.',
+    inputSchema: { type: 'object', properties: { text: str('The word or phrase to look for. Capitals are ignored.', { minLength: 1, maxLength: 200 }) }, required: ['text'], additionalProperties: false },
     run: findText,
   },
   {
@@ -486,7 +499,7 @@ export const TOOLS = [
   },
   {
     name: 'preview', title: 'Build and check the draft', scope: SCOPES.write, annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    description: 'Builds the current draft into a complete site, runs the quality check on every page (speed, links, search data, feeds) and returns: the version number, a private address where the built pages can be looked at, what differs from the live site, and whether the check passed. It changes nothing a visitor sees. Call it when the client\'s request is complete; the version number it returns is the only thing publish accepts. It can take up to a minute.',
+    description: 'Builds the current draft into a complete site, runs the quality check on every page (speed, links, search data, feeds) and returns: the version number, a private address where the built pages can be looked at, what differs from the live site, and whether the check passed. It changes nothing a visitor sees. Call it when the client\'s request is complete; the version number it returns is the only thing publish accepts. It can take up to a minute. The check may also name rules that only a person can judge (check.for_a_person): they do not stop a publish, but tell the client when the change could touch one.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     run: preview,
   },
@@ -561,4 +574,5 @@ export const INSTRUCTIONS = [
   'This server lets a client change their own website by asking: one site, the one their sign-in belongs to.',
   'Start with get_site. Changes (edit_page, save_post, swap_image, update_settings) go to a draft that visitors do not see. preview builds and checks the draft and returns a version number; publish makes that version public. undo returns to an earlier version; nothing is ever deleted.',
   'When the client asks for a change to "the site" or to "post" something, finish with preview and publish, and say what went live. Text is plain words or Markdown: HTML and script are refused. A new photo must come as an https:// address or from the site\'s library, with a description of what it shows.',
+  'Of the addresses in the answers, public_address is the site\'s own and the one to give the client; preview_address and live_copy_address are where this server shows the built pages.',
 ].join(' ');

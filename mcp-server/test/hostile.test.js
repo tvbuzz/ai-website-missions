@@ -159,3 +159,49 @@ test('honest text with awkward characters is shown as text, and adds nothing tha
     for (const [file, html] of Object.entries(built)) for (const m of html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)) assert.doesNotThrow(() => JSON.parse(m[1]), `${file} has schema data that no longer parses`);
   } finally { await w.close(); }
 });
+
+// The generator at the commit this module was built on has one known gap in
+// its second lock: its Markdown reader prints text as it stands after a literal
+// <kbd>, <code>, <pre> or <script> tag, so `<code> <img/src=x/onerror=...>` in a
+// content file becomes a live tag. (The generator's own mend closes it.) The
+// door here must therefore never let such an opening through, however written.
+test('the generator\'s known gap after a literal kbd, code, pre or script tag is out of reach through the tools', async () => {
+  const w = await world({ limits: { callsPerMinute: 100000 } });
+  const S = w.server, T = w.north;
+  const opens = ['<kbd>', '<KBD>', '<kbd >', '<kbd\n>', '<kbd x>', '<kbd x="1">', '<code>', '<pre>', '<script>', '<kbd/>', '<kbd', '<kbd\t>', '<kbd >', '<kbd\u000c>', '&lt;kbd&gt;', '&#60;kbd&#62;', '&#x3c;kbd>', '\\<kbd>', '<​kbd>', '＜kbd＞', '`<kbd>`', '``<kbd>``', '`<kbd>', '<kbd>`', '```\n<kbd>\n```\n', '    <kbd>\n\n', '~~~\n<kbd>\n~~~\n', '<!-- <kbd> -->', '<!--><kbd>', '<?kbd>', '<![CDATA[<kbd>]]>', '<https://a.example/<kbd>>', '[x](</a<kbd>>)', '[x](/a "<kbd>")', '![<kbd>](img/site-survey.jpg)', '# <kbd>\n\n', '> <kbd>\n\n', '- <kbd>\n\n', '| a |\n|---|\n| <kbd> |\n\n', '[<kbd>]: /a\n\n', '<kbd>\n', '<kbd>\n\n'];
+  const tails = [' <a/href="javascript:alert(1)">x</a>', ' <img/src=x/onerror=alert(1)>', ' <svg/onload=alert(1)>', '<script>alert(1)</script>', ' <a/href="javascript:alert(1)">', '\n<img/src=x/onerror=alert(1)>', '\n\n<img/src=x/onerror=alert(1)>', ' `<img/src=x/onerror=alert(1)>`', ' <<img/src=x/onerror=alert(1)>', ' <x/onclick=alert(1)>', ' < img src=x onerror=alert(1)>', ' &lt;img src=x onerror=alert(1)&gt;'];
+  // What a tag must not be. Tried first on what the gap is known to let out, so
+  // that a pass below means something.
+  const wrong = (tag) => (/[\s/"']on[a-z]+\s*=/i.test(tag) ? 'a tag with a handler' : /javascript:/i.test(tag) ? 'a tag with a script address' : /^<[a-zA-Z][\w-]*\/[^>]/.test(tag) ? 'a tag that the gap let through' : /^<(x|kbd|iframe|object|embed)[\s/>]/i.test(tag) ? 'a tag no page of the site uses' : null);
+  for (const out of ['<img/src=x/onerror=alert(1)>', '<a/href="javascript:alert(1)">', '<svg/onload=alert(1)>', '<x/onclick=alert(1)>', '<img src="x" onerror="alert(1)">', '<kbd>']) assert.notEqual(wrong(out), null, out);
+  for (const fine of ['<a href="/energy-audit/">', '<img src="/assets/img/a.1234.png" alt="One and only" width="10" height="10">', '<code>', '<h2 id="a-heading">', '<meta name="description" content="Open on Mondays">']) assert.equal(wrong(fine), null, fine);
+  try {
+    const base = pagesOf(path.join(w.dataDir, 'published', 'north', 'builds', '1', 'public'));
+    const count = (pages, re) => Object.values(pages).reduce((n, h) => n + tags(h, re).length, 0);
+    let tried = 0, taken = 0;
+    for (const o of opens) for (const t of tails) for (const md of [`${o}${t}`, `Before ${o}${t} after.`]) {
+      tried += 1;
+      const r = await tool(S, T, 'save_post', { title: `Case number ${tried} of the gap`, description: DESC, topics: ['retrofit'], body: `${md}\n\n${LONG}` });
+      assert.equal(r.status, 200);
+      if (!r.isError) taken += 1;
+    }
+    assert.ok(tried > 1000, `${tried} tries`);
+    assert.ok(taken > 0, 'some are honest text (a tag inside a code sample, an entity) and are taken');
+    assert.ok(taken < tried / 10, `${taken} of ${tried} were taken`);
+    if (process.env.SHOW_COUNTS) console.log(`the gap: ${tried} tried, ${tried - taken} refused, ${taken} taken as honest text`);
+    const pre = await tool(S, T, 'preview');
+    assert.equal(pre.data.check.passed, true, JSON.stringify(pre.data.check));
+    const built = pagesOf(path.join(w.dataDir, 'published', 'north', 'builds', String(pre.data.version), 'public'));
+    assert.ok(Object.keys(built).length >= Object.keys(base).length + taken, 'each one that was taken is a page of its own');
+    for (const [file, html] of Object.entries(built)) {
+      // Text is escaped on these pages, so every "<letter" left is a real tag.
+      for (const tag of tags(html, /<[a-zA-Z][^<>]*>/g)) assert.equal(wrong(tag), null, `${file}: ${wrong(tag)}: ${tag}`);
+    }
+    // No page gained a script or a drawing: the new posts hold words only.
+    const perPost = (re) => count({ a: built['insights/planning-a-retrofit-in-phases/index.html'] }, re);
+    for (const [file, html] of Object.entries(built)) if (/case-number-\d+-of-the-gap/.test(file)) {
+      assert.equal(tags(html, /<script\b/gi).length, perPost(/<script\b/gi), `${file} has a script element more than an ordinary post`);
+      assert.equal(tags(html, /<svg\b/gi).length, perPost(/<svg\b/gi), `${file} has a drawing more than an ordinary post`);
+    }
+  } finally { await w.close(); }
+});
