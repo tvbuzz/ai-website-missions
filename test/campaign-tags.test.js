@@ -345,7 +345,11 @@ test('the check command exits 0 on a site set as unasked, and holds that its tag
   assert.match(run.stdout, /Lead form: the campaign tags of a page with no form reach the form sent later from another page\s+\| pass\s+\| landed on [^;]+, sent from \/contact\/; tags \{"utm_source":"check","utm_campaign":"landing"\}/);
   // The stand-in server gives the form function the setting as the build wrote it.
   assert.match(run.stdout, /Campaign tags: with scripts off they are read from the address of the page the form was sent from\s+\| pass\s+\| tags \{"utm_source":"check","utm_campaign":"plain"\}/);
-  assert.doesNotMatch(run.stdout, /before a visitor accepts|after a yes in the consent gate|after a no,/);
+  // Nobody is asked on such a site, so the rows on waiting for a yes are not its matter. A visitor's no is:
+  // the sample has a consent gate to decline in, and any browser may send Global Privacy Control.
+  assert.doesNotMatch(run.stdout, /before a visitor accepts|after a yes in the consent gate/);
+  assert.match(run.stdout, /Campaign tags: after a no, what was kept is taken away and a form carries none\s+\| pass\s+\| tags \{\}; kept before the no \["lead-campaign"\], after it \{\}/);
+  assert.match(run.stdout, /Campaign tags: for a browser that sends Global Privacy Control none is kept or sent, with scripts off too\s+\| pass\s+\| landed on [^;]+, sent from \/contact\/; tags \{\}; kept in the browser \{\}; with scripts off: tags \{\}/);
   assert.match(run.stdout, /## Result: pass/);
   assert.equal(run.status, 0, run.stdout.slice(-800) + run.stderr.slice(-600));
 });

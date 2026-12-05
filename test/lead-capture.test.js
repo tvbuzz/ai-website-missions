@@ -144,6 +144,8 @@ test('lead capture, end to end in Cloudflare\'s local runtime', { skip, timeout:
     assert.equal(/action="([^"]+)"/.exec(form)[1], '/api/lead');
     const hidden = Object.fromEntries([...form.matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)">/g)].map((m) => [m[1], m[2]]));
     assert.equal(hidden.page, '/contact/');
+    // This site does not wait for a visitor's yes, and its form says so to the function.
+    assert.equal(hidden.consent, 'unasked');
     assert.ok(new RegExp(`name="${TRAP_FIELD}"`).test(form));
 
     // Exactly what a browser sends for this form with scripts off: its fields, and the address
@@ -294,7 +296,8 @@ test('lead capture, end to end in Cloudflare\'s local runtime', { skip, timeout:
     assert.deepEqual(await known.json(), { ok: true, known: true });
     assert.deepEqual(await (await get(A, '/api/lead')).json(), { ok: true, known: false });
     assert.deepEqual(await (await get(A, '/api/lead', { cookie: `${firstCookie.slice(0, -3)}AAA` })).json(), { ok: true, known: false });
-    const res = await postJson(A, { ...mira, message: 'One more thing: we also have a warehouse.', page: '/energy-audit/', [TRAP_FIELD]: '', elapsed_ms: 9000 }, { ...from('203.0.113.10'), cookie: firstCookie });
+    // The page's script tells the function of the visitor's choice with every form: on this site, that nobody was asked.
+    const res = await postJson(A, { ...mira, message: 'One more thing: we also have a warehouse.', page: '/energy-audit/', [TRAP_FIELD]: '', elapsed_ms: 9000, consent: 'unasked' }, { ...from('203.0.113.10'), cookie: firstCookie });
     assert.equal(res.status, 200);
     const notice = await until(() => mails.find((m) => m.text.includes('we also have a warehouse')), 'the second notice');
     assert.match(notice.text, /Returning: this browser has sent a form on the site before/);
