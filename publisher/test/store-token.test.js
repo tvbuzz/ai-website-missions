@@ -84,7 +84,7 @@ test('a new site goes from its first publish to a form that keeps an enquiry, wi
   // In the record: the token's id at the store and the version, never the
   // token. Nothing is left open.
   const note = await noted();
-  assert.deepEqual(note, { set: { run: runName, label: token.label, tokenId: set.tokenId, at: note.set.at, uploads: 1, cloudflareVersionId: set.cloudflareVersionId, shown: true } });
+  assert.deepEqual(note, { set: { run: runName, label: token.label, tokenId: set.tokenId, at: note.set.at, uploads: 1, cloudflareVersionId: set.cloudflareVersionId, shown: true, store: ctx.storeMark } });
   assert.deepEqual(logs, [
     `Added site "${SITE}" to the lead store.`,
     `The lead store's token for site "${SITE}" is set at Cloudflare, as the secret LEAD_STORE_TOKEN of the Worker "${NAME}", in a new version that is not live. It was shown to nobody and is written nowhere; the store lists it as ${set.tokenId}. Run "live 1": the version goes up once more, carries the token, and goes live.`,
@@ -128,7 +128,7 @@ test('run a second time, the step changes nothing: no second token, and no call 
   assert.deepEqual(await noted(), note);
   assert.equal(fake.inspect(NAME).versions.length, 2);
   assert.deepEqual(logs, [
-    `The lead store's token for site "${SITE}" is set at Cloudflare already, as the secret LEAD_STORE_TOKEN of the Worker "${NAME}" (the store lists it as ${first.tokenId}). Nothing was changed, and no new token was made. Run "live 1": the version goes up once more, carries the token, and goes live.`,
+    `The lead store's token for site "${SITE}" is set at Cloudflare already, as the secret LEAD_STORE_TOKEN of the Worker "${NAME}" (the store lists it as ${first.tokenId}). Nothing was changed, and no new token was made. Run "live 1": the version goes up once more, carries the token, and goes live. If "live 1" stops and says that there is no token to carry, the secret is no longer at Cloudflare, which this step cannot see and does not put back: the readme says what is left to do by hand ("Not built").`,
   ]);
 
   // Once the version is live with the token, the step says that instead.
@@ -487,6 +487,31 @@ test('a copy that went up after the token was set went up without it: the step s
   assert.deepEqual((await publisher.makeLive(1)).leadStore, { service: STORE, token: 'carried' });
   assert.equal((await run()).token, 'already set');
   assert.equal((await submit()).status, 200);
+  await searched();
+});
+
+test('a version that names no lead store went up after the token was set: the step does not answer "already set" to the "live" that it stops', async (t) => {
+  const { publisher, fake, store, run, failing, connect, noted, searched } = await setUpStep(t);
+  await publisher.publish(SAMPLE_SITE);
+  const set = await run();
+  const note = await noted();
+  // The site's settings name no lead store for one publish. That upload asks
+  // Cloudflare for no token, so the token is not in it, and the record has no
+  // note of a token for its copy.
+  const without = await storeSettings({ leadStore: undefined });
+  const two = await connect({ settings: without }).publish(SAMPLE_SITE);
+  assert.equal(two.version, 2);
+  assert.equal(two.leadStore, undefined);
+  assert.deepEqual(fake.inspect(NAME).versions.at(-1).bindings.filter((binding) => binding.name === SECRET.name), []);
+  // "live" of the version with the store asks for the token, is told that
+  // there is none to carry, records no copy, and says to set the token.
+  await assert.rejects(publisher.makeLive(1), /Version 1 was not made live: its form could keep no enquiry/);
+  const from = fake.calls.length;
+  await failing(run(), new RegExp(`^The token that this step set for site "sample-site" is in use at the lead store \\(${set.tokenId}\\), and yet the copy that went up last, of version 2, went up without it\\.`));
+  assert.deepEqual(callLines(fake, from), [`GET /workers/${NAME} 200`]);
+  assert.deepEqual(store.inUse(SITE), [set.tokenId]);
+  assert.equal(store.given().length, 1);
+  assert.deepEqual(await noted(), note);
   await searched();
 });
 

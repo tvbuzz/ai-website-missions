@@ -50,7 +50,12 @@
 // Only then, and only with no token in use at the store, a new one is made.
 // So at most one token of this step is ever valid at a time, and none is made
 // while the fate of an earlier one is open. A run that cannot settle a note
-// (Cloudflare or the store cannot be asked) stops and changes nothing.
+// (Cloudflare or the store cannot be asked) stops and changes nothing. So
+// does a run that is given another store's address than the one the note
+// was made at, and one whose list of versions does not show the site's own
+// newest copies: "not there" is read from a whole list only. And once
+// Cloudflare has made a version for the secret, the token is kept whatever
+// the answer lists: whether a form works with it is for "live" to see.
 //
 // The step runs under the site's own lock, like "publish" and "live": two
 // runs at once, or a run beside a publish, are refused. It holds the Worker
@@ -91,6 +96,9 @@ export function createStoreTokenStep({ settings, stateDir, client, store, clock 
   const site = settings.site;
   const workerName = settings.workerName;
   const NAME = LEAD_STORE_TOKEN_BINDING;
+  // Which store this run asks, as a mark that can be compared and from which
+  // the address cannot be had (lead-store-admin.js). A note keeps it.
+  const storeMark = typeof store.mark === 'string' ? store.mark : null;
 
   async function run({ siteSettings = null } = {}) {
     if (!settings.leadStore) {
@@ -132,6 +140,14 @@ export function createStoreTokenStep({ settings, stateDir, client, store, clock 
       // Every copy this record sent up, by Cloudflare's id, with the tag it
       // went up under ("build-<n>", publisher.js).
       const ownTags = new Map(data.versions.flatMap((version) => version.cloudflare.map((copy) => [copy.versionId, `build-${version.number}`])));
+      // Whether Cloudflare's list of versions can be taken to show a version
+      // that was made after a given count of uploads: it shows the copy that
+      // was the newest then, and every copy since, each under its own tag.
+      const listShows = (versions, count) => {
+        const underTag = new Set(versions.filter((version) => version.id !== null && version.tag !== null && ownTags.get(version.id) === version.tag).map((version) => version.id));
+        const latest = data.versions.flatMap((version) => version.cloudflare).filter((copy) => (copy.order ?? 0) >= count);
+        return underTag.size > 0 && latest.length > 0 && latest.every((copy) => underTag.has(copy.versionId));
+      };
       const answer = (more) => ({ site, worker: workerName, leadStore: storeName, ...more });
 
       // The store's list of the site's tokens, read when it is first needed
@@ -151,8 +167,18 @@ export function createStoreTokenStep({ settings, stateDir, client, store, clock 
       // in between leaves a note that the next run settles by withdrawing,
       // and never one that it could read as "sent, and perhaps taken".
       const takeBackToken = async (id) => {
+        const before = state.open;
         state.open = { ...state.open, step: 'refused', tokenId: id };
-        await save();
+        try {
+          await save();
+        } catch (error) {
+          // The note could not be written, so nothing is done on it: the
+          // record still says "sending", the token stays valid, and the next
+          // run settles it from Cloudflare's list. What Cloudflare said is
+          // not lost behind the failure of a file.
+          state.open = before;
+          return `it should be withdrawn at the lead store, and the site's record could not be written first (${error.message}): the token (${id}) stays valid until this step runs again, which settles it first.`;
+        }
         try {
           await withdraw(id);
         } catch (error) {
@@ -167,6 +193,23 @@ export function createStoreTokenStep({ settings, stateDir, client, store, clock 
       // A note that only the store can settle is settled before the Worker
       // is looked at: a token that reached nobody, or that Cloudflare
       // refused, is withdrawn also when the Worker has gone since.
+      // A note is settled at the store that it was made at. A run that is
+      // given another address would find none of that note's tokens there,
+      // take the note for settled, and leave its token valid where it is.
+      if (state.open && state.open.store !== undefined && storeMark !== null && state.open.store !== storeMark) {
+        throw new Error(
+          `An earlier run of this step for site "${site}" was cut off, and it had asked a lead store at another address than the one given now. What it left open can be settled at that store only: ` +
+            'run this again with the address of that store. Nothing was asked of the store given now, and nothing was changed.',
+        );
+      }
+      if (state.open && state.open.step === 'sending' && !(await inUse(state.open.tokenId))) {
+        // Somebody withdrew it since, or the site was removed at the store:
+        // that, too, the store alone says.
+        const gone = state.open.tokenId;
+        delete state.open;
+        await save();
+        log(`An earlier run of this step was cut off after the lead store had made a token (${gone}). That token is no longer in use at the store, so there is nothing of it to settle.`);
+      }
       if (state.open && (state.open.step === 'minting' || state.open.step === 'refused')) {
         const open = state.open;
         if (open.step === 'minting') {
@@ -201,9 +244,10 @@ export function createStoreTokenStep({ settings, stateDir, client, store, clock 
         await sameWorkerAgain({ client, settings, recorded: data.worker });
       } catch (error) {
         if (state.open) {
+          // The store was asked just now: the token is in use there.
           log(
             `An earlier run of this step for site "${site}" left a token valid at the lead store (${state.open.tokenId}) after sending it to the Worker that the site's record holds, and this run did not get as far as asking Cloudflare about it. ` +
-              'If that Worker is gone for good, the token is set nowhere: withdraw it at the lead store.',
+              'If that Worker is gone for good, the token is set nowhere: withdraw it at the lead store, and the next run of this step clears its note.',
           );
         }
         throw error;
@@ -212,12 +256,7 @@ export function createStoreTokenStep({ settings, stateDir, client, store, clock 
 
       if (state.open) {
         const open = state.open;
-        if (!(await inUse(open.tokenId))) {
-          // Somebody withdrew it since, or the site was removed at the store.
-          delete state.open;
-          await save();
-          log(`An earlier run of this step was cut off after the lead store had made a token (${open.tokenId}). That token is no longer in use at the store, so there is nothing of it to settle.`);
-        } else {
+        {
           // A token is valid at the store, and nobody noted whether
           // Cloudflare took it. The call that sets the secret tags the
           // version it makes with the run's name, so the Worker's own list of
@@ -229,18 +268,20 @@ export function createStoreTokenStep({ settings, stateDir, client, store, clock 
             .filter((version) => version.tag === `${TAG_PREFIX}${open.run}`)
             .sort((a, b) => Number(a.id === null) - Number(b.id === null) || (b.number ?? 0) - (a.number ?? 0))[0];
           if (mark) {
-            state.set = { run: open.run, label: open.label, tokenId: open.tokenId, at: open.at, uploads: open.uploads ?? 0, cloudflareVersionId: mark.id, shown: null, foundAfterCut: true };
+            state.set = { run: open.run, label: open.label, tokenId: open.tokenId, at: open.at, uploads: open.uploads ?? 0, cloudflareVersionId: mark.id, shown: null, foundAfterCut: true, ...(open.store === undefined ? {} : { store: open.store }) };
             delete state.open;
             await save();
             log(`An earlier run of this step was cut off after it had sent the token to Cloudflare. Cloudflare had taken it: the version that run made is among the Worker's versions. The token is kept (${open.tokenId}), and no new one was made.`);
-          } else if (!versions.some((version) => version.id !== null && version.tag !== null && ownTags.get(version.id) === version.tag)) {
-            // "Not there" counts only from a list that shows tags at all. The
-            // publisher tags every copy it sends: if the list shows none of
-            // this record's copies under its tag, it cannot say whether the
-            // run's version is there, and a token that Cloudflare may hold is
-            // not withdrawn on that.
+          } else if (!listShows(versions, open.uploads ?? 0)) {
+            // "Not there" counts only from a list that shows tags at all, and
+            // that reaches as far as the run's version would lie. The
+            // publisher tags every copy it sends: the copy that was the newest
+            // when the token was sent, and every copy since, must be in the
+            // list under its tag. A list that is cut short, or shows no tags,
+            // cannot say whether the run's version is there, and a token that
+            // Cloudflare may hold is not withdrawn on that.
             throw new Error(
-              `An earlier run of this step for site "${site}" was cut off after the lead store had made a token (${open.tokenId}), and whether Cloudflare took it cannot be told: its list of the Worker's versions shows none of the copies in this site's record under the tag it went up with, so the list cannot show the run's version either. ` +
+              `An earlier run of this step for site "${site}" was cut off after the lead store had made a token (${open.tokenId}), and whether Cloudflare took it cannot be told: its list of the Worker's versions does not show the copies in this site's record that went up last, each under the tag it went up with, so the list cannot be taken to show the run's version either. ` +
                 'The token was left valid, since Cloudflare may hold it, and nothing was changed. Look at the Worker\'s versions and at the site\'s tokens at the lead store.',
             );
           } else if (carriedSince(open.uploads)) {
@@ -272,7 +313,9 @@ export function createStoreTokenStep({ settings, stateDir, client, store, clock 
             .flatMap((version) => version.cloudflare.map((copy) => ({ number: version.number, order: copy.order ?? 0, token: copy.leadStoreToken })))
             .filter((copy) => state.set.uploads !== undefined && copy.order > state.set.uploads)
             .sort((a, b) => b.order - a.order)[0];
-          if (since?.token === TOKEN_NOT_SET) {
+          // A copy of a version that names no lead store has no note of a
+          // token at all, and went up without one just the same.
+          if (since && (since.token === TOKEN_NOT_SET || since.token === undefined)) {
             throw new Error(
               `The token that this step set for site "${site}" is in use at the lead store (${state.set.tokenId}), and yet the copy that went up last, of version ${since.number}, went up without it. ` +
                 'Cloudflare carries a secret from the most recent upload only: an upload in between named no lead store, or the version that should hold the secret does not hold it. ' +
@@ -282,6 +325,13 @@ export function createStoreTokenStep({ settings, stateDir, client, store, clock 
           const others = (await tokens()).filter((token) => token.scope === 'write' && !token.revoked && token.id !== state.set.tokenId);
           log(
             `The lead store's token for site "${site}" is set at Cloudflare already, as the secret ${NAME} of the Worker "${workerName}" (the store lists it as ${state.set.tokenId}). Nothing was changed, and no new token was made. ${whatNext}` +
+              // "live" says to run this step when Cloudflare has no token to
+              // carry. If it says so after this answer, the two would point
+              // at each other for ever: the record does not show a refusal
+              // of "live", so the way out is said here, each time.
+              (served?.leadStoreToken === TOKEN_CARRIED || nextLive === null
+                ? ''
+                : ` If "live ${nextLive}" stops and says that there is no token to carry, the secret is no longer at Cloudflare, which this step cannot see and does not put back: the readme says what is left to do by hand ("Not built").`) +
               (others.length > 0 ? ` The store has ${others.length} more write token${others.length === 1 ? '' : 's'} in use for this site that this step did not set (${others.map((token) => token.id).join(', ')}).` : ''),
           );
           return answer({
@@ -292,6 +342,12 @@ export function createStoreTokenStep({ settings, stateDir, client, store, clock 
             ...(others.length > 0 ? { otherWriteTokensInUse: others.map((token) => token.id) } : {}),
             nextLive,
           });
+        }
+        if (state.set.store !== undefined && storeMark !== null && state.set.store !== storeMark) {
+          throw new Error(
+            `The token that this step set for site "${site}" (${state.set.tokenId}) is not in use at the lead store whose address was given, and that address is not the one the token was made at. ` +
+              'Run this with the address of that store. Nothing was changed at the store given now or at Cloudflare.',
+          );
         }
         throw new Error(
           `The token that this step set for site "${site}" (the lead store listed it as ${state.set.tokenId}) is no longer in use at the store: it was withdrawn there, or the site was removed. ` +
@@ -345,7 +401,7 @@ export function createStoreTokenStep({ settings, stateDir, client, store, clock 
       // that both keep as it is will do.
       if (typeof runName !== 'string' || !/^[a-z0-9-]{1,40}$/.test(runName)) throw new Error('A run of "store-token" needs a name of lower-case letters, digits and "-", 40 at most. Nothing was changed.');
       const label = `${LABEL_PREFIX}${runName}`;
-      state.open = { run: runName, label, step: 'minting', at: record.now(), uploads: data.uploads ?? 0 };
+      state.open = { run: runName, label, step: 'minting', at: record.now(), uploads: data.uploads ?? 0, ...(storeMark === null ? {} : { store: storeMark }) };
       await save();
       let minted;
       try {
@@ -392,24 +448,23 @@ export function createStoreTokenStep({ settings, stateDir, client, store, clock 
       // The token is at Cloudflare. Nothing below this line needs it.
       minted = null;
 
+      // Cloudflare said yes and made a version. Whatever its answer lists of
+      // that version's bindings, the token is kept: Cloudflare may hold it,
+      // and a token that Cloudflare may hold is not withdrawn. A run that was
+      // cut off here would find the version under its tag and keep the token
+      // too. If the answer does not show the secret, "live" is the proof: it
+      // reads the bindings of its own copy, and stops without the token.
       const shown = tokenShownIn(made.bindings);
-      if (shown === TOKEN_NOT_SET) {
-        // Cloudflare said yes, and lists the new version's bindings without
-        // the secret. A token that is not in the version is set nowhere.
-        const withdrawn = await takeBackToken(tokenId);
-        throw new Error(
-          `Cloudflare answered yes to the secret and made a version (${made.id}), and the bindings that its answer lists for that version do not hold ${NAME}. A token that is in no version is set nowhere, so ${withdrawn} ` +
-            'Nothing was made live. This is not what Cloudflare\'s own tool expects of the call: the readme lists it under "what only a real run can show".',
-        );
-      }
-      state.set = { run: runName, label, tokenId, at: record.now(), uploads: data.uploads ?? 0, cloudflareVersionId: made.id, shown: shown === TOKEN_CARRIED };
+      state.set = { run: runName, label, tokenId, at: record.now(), uploads: data.uploads ?? 0, cloudflareVersionId: made.id, shown: shown === TOKEN_CARRIED, ...(storeMark === null ? {} : { store: storeMark }) };
       delete state.open;
       await save();
       log(
         `The lead store's token for site "${site}" is set at Cloudflare, as the secret ${NAME} of the Worker "${workerName}", in a new version that is not live. It was shown to nobody and is written nowhere; the store lists it as ${tokenId}. ` +
           (shown === TOKEN_CARRIED
             ? ''
-            : `Cloudflare's answer does not show the secret among the new version's bindings in a way that this step can read (no list of bindings, or the name under another type), so the secret was not seen there: "live" asks for it, and stops if a copy does not show it. `) +
+            : shown === TOKEN_NOT_SET
+              ? `Cloudflare made the version (${made.id}), and the bindings that its answer lists for it do not hold ${NAME}. That is not what Cloudflare's own tool expects of the call. The token was kept, since the version may hold it all the same: "live" asks for it, and stops if there is none to carry. If it stops so, the secret is not at Cloudflare, and the readme says what is left to do by hand ("Not built"). `
+              : `Cloudflare's answer does not show the secret among the new version's bindings in a way that this step can read (no list of bindings, or the name under another type), so the secret was not seen there: "live" asks for it, and stops if a copy does not show it. `) +
           whatNext,
       );
       return answer({

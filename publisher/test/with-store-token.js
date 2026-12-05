@@ -13,7 +13,7 @@ import { inspect } from 'node:util';
 import { setUp, localOnlyFetch, noWait, SAMPLE_SITE, DOMAIN } from './helpers.js';
 import { storeSettings, STORE, NAME } from './with-store.js';
 import { startFakeLeadStore } from './fake-lead-store.js';
-import { connectStoreToken } from '../src/index.js';
+import { connectStoreToken, createLeadStoreAdmin } from '../src/index.js';
 
 export { STORE, NAME };
 export const SITE = 'sample-site';
@@ -255,5 +255,8 @@ export async function setUpStep(t, { settings: overrides = {} } = {}) {
     return { tokens: tokens.length, texts: texts.length, wire: wire.length, files: files.length };
   }
 
-  return { ...made, env, settings, store, wire, said, watch: watched, connect, publisher, step, run, failing, submit, versions, record, noted, searched };
+  // The mark that a note keeps of the store it was made at.
+  const storeMark = createLeadStoreAdmin({ baseUrl: store.url, env: {} }).mark;
+
+  return { ...made, env, settings, store, storeMark, wire, said, watch: watched, connect, publisher, step, run, failing, submit, versions, record, noted, searched };
 }

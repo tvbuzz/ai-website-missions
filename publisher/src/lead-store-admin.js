@@ -41,9 +41,13 @@ export const STORE_SITE_ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
 // whatever address the step is given for the store.
 const CLOUDFLARE_HOSTS = /(^|\.)api\.cloudflare\.com\.?$/i;
 
+// A host and its port, for comparing two addresses. The names of this
+// machine are one host: "localhost" beside "127.0.0.1" is the same place.
+const LOOPBACK = ['127.0.0.1', 'localhost', '[::1]'];
+const hostKey = (parsed) => `${LOOPBACK.includes(parsed.hostname) ? 'this machine' : parsed.hostname.toLowerCase()}:${parsed.port}`;
 const hostOf = (url) => {
   try {
-    return new URL(url).host.toLowerCase();
+    return hostKey(new URL(url));
   } catch {
     return null;
   }
@@ -66,9 +70,9 @@ export function adminMayGoTo(url, { not = [] } = {}) {
   }
   if (parsed.username || parsed.password || parsed.search || parsed.hash) return false;
   if (CLOUDFLARE_HOSTS.test(parsed.hostname)) return false;
-  if (not.some((other) => hostOf(other) === parsed.host.toLowerCase())) return false;
+  if (not.some((other) => hostOf(other) === hostKey(parsed))) return false;
   if (parsed.protocol === 'https:') return true;
-  return parsed.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname);
+  return parsed.protocol === 'http:' && LOOPBACK.includes(parsed.hostname);
 }
 
 export class LeadStoreError extends Error {
@@ -110,12 +114,22 @@ const sha256Hex = (text) => createHash('sha256').update(text).digest('hex');
 
 // The short words that the store answers a refusal with (lead-store/src/
 // app.js).
-const STORE_WORDS = ['bad_format', 'bad_request', 'bad_site', 'failed', 'forbidden', 'invalid', 'no_site', 'not_configured', 'not_found', 'rate_limited', 'too_large', 'unauthorized'];
+const STORE_WORDS = ['bad_format', 'bad_request', 'bad_site', 'confirm', 'failed', 'forbidden', 'invalid', 'no_site', 'not_configured', 'not_found', 'rate_limited', 'too_large', 'unauthorized'];
 
 // notAt: addresses that the admin token must not go to, whatever baseUrl
 // says: where this run's calls to Cloudflare go.
 export function createLeadStoreAdmin({ baseUrl, env = process.env, fetch: fetcher = globalThis.fetch, timeoutMs = 30_000, notAt = [] }) {
   const base = String(baseUrl ?? '').replace(/\/+$/, '');
+  // A mark of the store's address, for a note of which store was asked: it
+  // can be compared with the mark of another run, and the address cannot be
+  // had from it. Null for an address that is none.
+  let mark = null;
+  try {
+    const parsed = new URL(base);
+    mark = sha256Hex(`${parsed.protocol}//${parsed.host.toLowerCase()}${parsed.pathname.replace(/\/+$/, '')}`).slice(0, 12);
+  } catch {
+    mark = null;
+  }
   const siteUrl = (site) => `${base}/v1/admin/sites/${encodeURIComponent(site)}`;
 
   // quiet: nothing of the answer's body goes into a message, not even on a
@@ -173,6 +187,7 @@ export function createLeadStoreAdmin({ baseUrl, env = process.env, fetch: fetche
   }
 
   return {
+    mark,
     // Whether the store knows the site. Nothing of its settings is kept.
     async getSite(site) {
       const { status, data } = await call({ step: 'look the site up at the lead store', method: 'GET', url: siteUrl(site), allow: [404] });

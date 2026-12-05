@@ -350,11 +350,13 @@ export function createCloudflareClient({ accountId, apiBase = REAL_API_BASE, tra
     // Worker". READ, SDK types (npm package "cloudflare" 7.5.0): "In a patch,
     // env entries merge one binding at a time", so every other binding of the
     // latest version stays; a request that sends both env and bindings fails;
-    // "Reads omit secret values".
+    // "Reads omit secret values". READ, the tool's words after the call:
+    // "Created version ... To deploy this version with secret ... to
+    // production traffic use the command": nothing is made live by it.
     // ASSUMED: that the call takes the Worker's id where the tool sends its
     // name (the types say "ID or name" for the other calls on a version);
-    // that its answer is the new version as a read gives it, with its
-    // bindings listed by name and type; and that nothing is made live.
+    // and that its answer is the new version as a read gives it, with its
+    // bindings listed by name and type.
     //
     // The secret's text is in the body of this one call and nowhere else: it
     // is in no description that is shown or kept ("show" holds a placeholder),
@@ -417,10 +419,15 @@ export function createCloudflareClient({ accountId, apiBase = REAL_API_BASE, tra
           // A tag is compared with the one a run left: it is of use only whole.
           if (tag !== null) whole(tag, "a version's tag", step);
           const id = typeof entry?.id === 'string' ? entry.id : null;
-          // A version that an earlier page listed already is not listed twice.
-          if (id !== null && seen.has(id)) continue;
-          if (id !== null) seen.add(id);
-          found.push({ id, number: Number.isInteger(entry?.number) ? entry.number : null, tag });
+          const number = Number.isInteger(entry?.number) ? entry.number : null;
+          // A version that an earlier page listed already is not listed
+          // twice: known by its id, or, where the id cannot be read, by its
+          // number and tag, so that a list whose pages repeat ends all the
+          // same.
+          const key = id !== null ? `id ${id}` : `no id ${number} ${tag}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          found.push({ id, number, tag });
           added += 1;
         }
         // The end of the list is a page that adds nothing: an empty one, or

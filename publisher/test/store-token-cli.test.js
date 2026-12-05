@@ -12,7 +12,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { callLines, localOnlyFetch, noWait, madeUpKey, SAMPLE_SITE } from './helpers.js';
 import { WITH_STORE } from './with-store.js';
-import { setUpStep, cutWhere, cloudflareSays, holds, isSetSecret, isVersionList, isMint, AT_STORE, SITE, STORE, NAME } from './with-store-token.js';
+import { setUpStep, cutWhere, withResult, cloudflareSays, holds, isSetSecret, isVersionList, isMint, AT_STORE, SITE, STORE, NAME } from './with-store-token.js';
 import { madeUpAdminToken } from './fake-lead-store.js';
 import { run } from '../src/cli.js';
 import { createLeadStoreAdmin, LeadStoreError, adminMayGoTo, ADMIN_TOKEN_VARIABLE, createCloudflareClient, createFetchTransport, CloudflareError } from '../src/index.js';
@@ -183,6 +183,9 @@ test('where the admin token may go', () => {
   assert.equal(adminMayGoTo('https://store.example/admin', { not: ['https://store.example/client/v4'] }), false);
   assert.equal(adminMayGoTo('http://127.0.0.1:8787', { not: ['http://127.0.0.1:8787/client/v4'] }), false);
   assert.equal(adminMayGoTo('http://127.0.0.1:8787', { not: ['http://127.0.0.1:8788/client/v4', 'not an address', undefined] }), true);
+  // The names of this machine are one place.
+  for (const alias of ['http://localhost:8787', 'http://[::1]:8787', 'http://LOCALHOST:8787/admin']) assert.equal(adminMayGoTo(alias, { not: ['http://127.0.0.1:8787/client/v4'] }), false, alias);
+  assert.equal(adminMayGoTo('http://localhost:8788', { not: ['http://127.0.0.1:8787/client/v4'] }), true);
 });
 
 test('the store\'s client sends nothing to an address the admin token may not go to, and nothing without the token', async () => {
@@ -325,6 +328,12 @@ test('set a secret, list the versions: the calls as they are sent, and what the 
   assert.deepEqual(await same.listVersions(id, { perPage: 2 }), listed);
   assert.equal(deaf.hits(), 2);
   assert.equal(holds(JSON.stringify(listed), value), false);
+  // The same, with a version whose id cannot be read: it is known again by
+  // its number and tag, so the list still ends at the page that repeats.
+  const idGone = cutWhere(isVersionList, withResult((list) => list.map((version, i) => (i === 0 ? { ...version, id: 7 } : version))), { inner: deaf.fetch });
+  const blurred = createCloudflareClient({ accountId: ctx.settings.accountId, apiBase: fake.apiBase, transport: createFetchTransport({ env: { CLOUDFLARE_API_TOKEN: key }, fetch: idGone.fetch, sleep: noWait }) });
+  assert.deepEqual(await blurred.listVersions(id, { perPage: 2 }), [{ ...listed[0], id: null }, listed[1], listed[2]]);
+  assert.equal(idGone.hits(), 2);
 
   // A refusal that quotes the request does not show the value, and the call
   // is never sent a second time by itself.
