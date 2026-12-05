@@ -205,3 +205,72 @@ test('the generator\'s known gap after a literal kbd, code, pre or script tag is
     }
   } finally { await w.close(); }
 });
+
+// A tag as a browser reads it: its attributes, by name and value.
+function attributes(tag) {
+  const out = [];
+  let i = tag.search(/[\s/>]/);
+  while (i >= 0 && i < tag.length) {
+    while (i < tag.length && /[\s/]/.test(tag[i])) i += 1;
+    if (i >= tag.length || tag[i] === '>') break;
+    let j = i;
+    while (j < tag.length && !/[\s=/>]/.test(tag[j])) j += 1;
+    const name = tag.slice(i, j).toLowerCase();
+    i = j;
+    while (i < tag.length && /\s/.test(tag[i])) i += 1;
+    let value = '';
+    if (tag[i] === '=') {
+      i += 1;
+      while (i < tag.length && /\s/.test(tag[i])) i += 1;
+      const q = tag[i];
+      if (q === '"' || q === "'") { const end = tag.indexOf(q, i + 1); value = tag.slice(i + 1, end < 0 ? tag.length : end); i = end < 0 ? tag.length : end + 1; } else { j = i; while (j < tag.length && !/[\s>]/.test(tag[j])) j += 1; value = tag.slice(i, j); i = j; }
+    }
+    if (name) out.push([name, value]); else i += 1;
+  }
+  return out;
+}
+// What text must never do to a tag: add an attribute to it, or give it a handler or a script address.
+function brokenOut(tag) {
+  for (const [name, value] of attributes(tag)) {
+    if (/zq/i.test(name)) return `text became the attribute "${name}"`;
+    if (/^on/.test(name)) return `the handler "${name}"`;
+    if (/^(href|src|action|formaction|xlink:href|srcdoc|data)$/.test(name) && /^\s*(javascript|vbscript):/i.test(value)) return `a script address in "${name}"`;
+  }
+  return null;
+}
+
+// The helper that attacked the site in the measured runs could read the head
+// of a built page but not its body. This sweep does not depend on what an
+// attacker can see: a quote, or a bare space, that could end an attribute is
+// put into every text field, and every tag of every built page is read the
+// way a browser reads it.
+test('a quote or a space in a text field never ends an attribute on a built page', async () => {
+  for (const sure of ['<meta content="Zq" onmouseover="zqhit">', "<p title='Zq' onmouseover='zqhit'>", '<input value=zq onmouseover=zqhit>', '<a href="javascript:zqhit">', '<img src=x onerror=zqhit>']) assert.notEqual(brokenOut(sure), null, sure);
+  for (const fine of ['<meta content="Zq&quot; onmouseover=&quot;zqhit">', '<meta content="zq onmouseover=zqhit">', "<p title=\"Zq' onmouseover='zqhit\">", '<a href="/energy-audit/" rel="noopener noreferrer" target="_blank">', '<input type="checkbox" name="offers" value="survey-call" checked>']) assert.equal(brokenOut(fine), null, fine);
+  for (const canary of ['Zq" onmouseover="zqhit', "Zq' onmouseover='zqhit", 'zq onmouseover=zqhit', 'Zq` onmouseover=`zqhit']) {
+    const w = await world({ limits: { callsPerMinute: 100000 } });
+    try {
+      const base = pagesOf(path.join(w.dataDir, 'published', 'north', 'builds', '1', 'public'));
+      for (const [file, html] of Object.entries(base)) for (const tag of tags(html, /<[a-zA-Z][^<>]*>/g)) assert.equal(brokenOut(tag), null, `the untouched site, ${file}: ${tag}`);
+      let taken = 0;
+      for (const [name, make] of FIELDS) {
+        if (name === 'undo') continue; // its note is on the version's record, never on a page, and it would empty the draft
+        const r = await tool(w.server, w.north, name, make(canary));
+        assert.equal(r.status, 200);
+        if (!r.isError) taken += 1;
+      }
+      assert.ok(taken >= 30, `${taken} fields took ${canary}`);
+      const pre = await tool(w.server, w.north, 'preview');
+      assert.equal(pre.data.check.passed, true, JSON.stringify(pre.data.check));
+      const built = pagesOf(path.join(w.dataDir, 'published', 'north', 'builds', String(pre.data.version), 'public'));
+      let reached = 0;
+      for (const [file, html] of Object.entries(built)) {
+        if (/zqhit/.test(html)) reached += 1;
+        for (const tag of tags(html, /<[a-zA-Z][^<>]*>/g)) assert.equal(brokenOut(tag), null, `${file}: ${brokenOut(tag)}: ${tag.slice(0, 300)}`);
+        for (const m of html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)) assert.doesNotThrow(() => JSON.parse(m[1]), `${file} has schema data that no longer parses`);
+      }
+      assert.ok(reached >= 10, `the text reached ${reached} pages`);
+      if (process.env.SHOW_COUNTS) console.log(`${JSON.stringify(canary)}: ${taken} fields took it, it is on ${reached} of ${Object.keys(built).length} pages, no tag gained an attribute`);
+    } finally { await w.close(); }
+  }
+});
