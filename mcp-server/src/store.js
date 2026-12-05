@@ -182,15 +182,17 @@ export class SiteStore {
   }
 
   // The tree that `changes` would make of version `base`, without making a
-  // version. The new contents are stored, by their hash, so it is called for
-  // a change that is about to become a version: one that the work process
-  // has read, built and found good (see write in tools.js).
-  applyChanges(base, changes) {
+  // version. With `keep` false nothing is written: the tree is only worked
+  // out, so that it can be compared with the one the work process built
+  // before anything of the change is kept. Otherwise the new contents are
+  // stored, by their hash: that is for a change which is about to become a
+  // version (see write in tools.js).
+  applyChanges(base, changes, { keep = true } = {}) {
     const tree = { ...this.tree(base) };
     for (const c of changes || []) {
       if (!isStorePath(c.path)) throw new StoreError('bad_path', `"${c.path}" is not a place a site keeps a file`);
       if (c.remove) delete tree[c.path];
-      else tree[c.path] = this.putBlob(c.data);
+      else tree[c.path] = keep ? this.putBlob(c.data) : sha256(Buffer.isBuffer(c.data) ? c.data : Buffer.from(String(c.data), 'utf8'));
     }
     return tree;
   }

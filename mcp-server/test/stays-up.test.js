@@ -356,6 +356,43 @@ test('when no work process can be started, or one ends without an answer, a requ
   } finally { await s.stop(); }
 });
 
+// The server keeps a change only when the files a work process left are the
+// ones it built and measured. It compares them before it keeps any of them.
+test('a work process whose files are not the ones it built: the change is a fault of the server, and nothing of it is stored', async () => {
+  const s = await serverProcess({ fixture: 'work-faults.mjs' });
+  try {
+    const before = stored(s);
+    const r = await answered(tool(s, s.token, 'save_post', article('Other files', `${WORDS}\n\n[test: other files]`)));
+    assert.equal(r.isError, true, r.failed);
+    assert.match(r.said, /^Something went wrong on the server while doing that, and nothing was changed\./);
+    assert.match(fs.readFileSync(path.join(s.dataDir, 'server.log'), 'utf8'), /"level":"error","tool":"save_post","site":"north","error":"Error: the files the work process left are not the ones it built/);
+    await stillServing(s);
+    nothingStoredOrLeft(s, before);
+    assert.equal((await tool(s, s.token, 'edit_page', { path: '/about/', eyebrow: 'A small change' })).isError, false);
+  } finally { await s.stop(); }
+});
+
+// The check's own child process. A process that has ended is waited for until
+// its output is read to the end, and that end does not come while something
+// the check started still holds the output open. Checks run one at a time for
+// all sites, so the server does not wait for it longer than a moment.
+test('a check that has ended is over, also while something it started holds its output open: its preview is answered, and the next one runs', async () => {
+  const s = await serverProcess({ fixture: 'check-leaves-a-child.mjs', check: 'full' });
+  try {
+    for (const turn of ['first', 'second']) {
+      assert.equal((await tool(s, s.token, 'edit_page', { path: '/about/', eyebrow: `The ${turn} change` })).isError, false);
+      const p = await Promise.race([
+        answered(tool(s, s.token, 'preview', {})),
+        new Promise((r) => { setTimeout(() => r({ waiting: true }), 15000).unref(); }),
+      ]);
+      assert.equal(p.waiting, undefined, `after 15 seconds the ${turn} preview still waits for a check whose process has ended`);
+      assert.match(String(p.said), /A problem that the test made up/, p.failed);
+    }
+    assert.equal(s.errors().split('check-leaves-a-child: a check ends').length - 1, 2, 'the server did not start a check for each preview');
+    await stillServing(s);
+  } finally { await s.stop(); }
+});
+
 // And for the path nobody thought of: the start command's last guard. It
 // writes the fault down, takes no new request, lets the answer under way go
 // out, and ends the process with a code of its own.

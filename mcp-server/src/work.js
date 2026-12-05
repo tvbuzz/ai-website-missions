@@ -81,7 +81,10 @@ export function createWork({ root, limits = {}, log = () => {} } = {}) {
   const L = allLimits(limits);
   const own = !root;
   const base = root ? path.resolve(root) : fs.mkdtempSync(path.join(os.tmpdir(), 'site-work-'));
-  if (root) { fs.rmSync(base, { recursive: true, force: true }); fs.mkdirSync(base, { recursive: true }); }
+  // A work process of a server that was killed lives a moment longer (it ends
+  // itself within a quarter of a second) and may still write here, so the
+  // removal is tried again for a while before it fails the start.
+  if (root) { fs.rmSync(base, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 }); fs.mkdirSync(base, { recursive: true }); }
   // The young part of the heap comes on top of work-memory; it is kept small.
   const semi = Math.max(2, Math.min(16, Math.floor(L.workMemoryMb / 16)));
   const flags = [`--max-old-space-size=${L.workMemoryMb}`, `--max-semi-space-size=${semi}`, `--stack-size=${L.workStackKb}`];
@@ -135,6 +138,9 @@ export function createWork({ root, limits = {}, log = () => {} } = {}) {
     if (a?.ok === true) return a;
     if (typeof a?.refuse === 'string') throw new InputError(a.refuse);
     if (a?.store) throw new StoreError(a.store.code, a.store.message);
+    // A work process that the server ended itself, because it is closing, ran
+    // out of nothing: its request is told so, and no limit is written down.
+    if (closed && end.signal === 'SIGKILL') throw new Error('the server is closing');
     // The heap limit ends the process with a line that says so. A kill that was
     // not the server's is the kernel's, for memory outside the heap.
     if (a?.out_of === 'memory' || /out of memory|Allocation failed/i.test(end.err) || end.signal === 'SIGKILL') {

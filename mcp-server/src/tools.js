@@ -161,10 +161,16 @@ function oneAtATime(key, fn, most = 8) {
 // into the store and the version made, here. A change that is refused, by its
 // own words or because the work ran out of memory or time, leaves the store
 // exactly as it was.
-async function write(ctx, tool, args, fetched) {
+//
+// `fetchPhoto`, for a photo that comes by its address, is called here, inside the
+// site's line, and not before it. A site so has one fetched photo at a time in
+// the server's memory, however many requests it sends at once, and a request
+// that the line has no room for is refused before anything is fetched.
+async function write(ctx, tool, args, fetchPhoto) {
   const { store, env } = ctx;
   const waiting = env.work.limits.workWaiting;
   return oneAtATime(store.site.id, async () => {
+    const fetched = fetchPhoto ? await fetchPhoto() : null;
     const base = store.head();
     const { bytes, ...about } = fetched || {};
     const job = { kind: 'change', tool, store: store.dir, base, args, today: todayIn(store.site.timezone), by: ctx.by, ...(fetched ? { fetched: about } : {}) };
@@ -172,9 +178,11 @@ async function write(ctx, tool, args, fetched) {
       ...(fetched ? { files: { fetched: bytes } } : {}),
       then: (a, dir) => {
         const changes = a.changes.map((c) => (c.remove ? { path: c.path, remove: true } : { path: c.path, data: readBack(path.join(dir, 'changes', String(Number(c.file)))) }));
+        // What is stored is what was built and measured, or nothing: the
+        // files that came back are compared, by their hashes, before any of
+        // them is kept.
+        if (treeHash(store.applyChanges(base, changes, { keep: false })) !== a.tree_hash) throw new Error('the files the work process left are not the ones it built');
         const tree = store.applyChanges(base, changes);
-        // What is stored is what was built and measured, or nothing.
-        if (treeHash(tree) !== a.tree_hash) throw new Error('the files the work process left are not the ones it built');
         const record = store.commit({ base, tree, by: ctx.by, tool, summary: a.summary, reason: a.reason });
         return { saved: true, draft_version: record.version, what: a.summary, ...a.result, live_version: store.live()?.version ?? null, next: next(record.version) };
       },
@@ -183,12 +191,12 @@ async function write(ctx, tool, args, fetched) {
 }
 
 async function doSwapImage(ctx, args) {
-  let fetched = null;
-  if (args.from_url != null && args.from_library == null) {
-    fetched = await fetchImage(args.from_url, { allowOrigins: ctx.env.fetchAllowOrigins || [] });
+  const byAddress = args.from_url != null && args.from_library == null;
+  return write(ctx, 'swap_image', args, byAddress ? async () => {
+    const fetched = await fetchImage(args.from_url, { allowOrigins: ctx.env.fetchAllowOrigins || [] });
     fetched.hash = crypto.createHash('sha256').update(fetched.bytes).digest('hex');
-  }
-  return write(ctx, 'swap_image', args, fetched);
+    return fetched;
+  } : null);
 }
 
 // ---- preview, publish, undo ---------------------------------------------------

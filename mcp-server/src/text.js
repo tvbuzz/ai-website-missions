@@ -120,17 +120,24 @@ const TABLE_RULE = /^[|:\- \t]+$/;
 // over many short rows is therefore built into columns times rows cells, from
 // a text of a few thousand characters. The cells of all tables of a text,
 // empty ones included, may come to no more than a set number.
+//
+// The count: from a line that can be a table's second line, every line down
+// to the next empty one is taken as a row of that width; where such lines
+// come again before an empty one, the widest so far counts. That is never
+// less than the library makes, and it counts a line once: a table written
+// with a line of dashes under every row is counted as twice its rows, not as
+// its rows squared.
 function tableCells(lines, most = Infinity, over = () => {}) {
-  // For every line, the number of lines from it to the next empty one.
-  const run = new Array(lines.length);
-  for (let i = lines.length - 1; i >= 0; i--) run[i] = inner(lines[i]) === '' ? 0 : 1 + (i + 1 < lines.length ? run[i + 1] : 0);
-  let cells = 0;
-  for (let i = 1; i < lines.length; i++) {
-    const rule = inner(lines[i]);
-    if (!rule.includes('-') || !/[|:]/.test(rule) || !TABLE_RULE.test(rule)) continue;
-    const columns = rule.replace(/^\|/, '').replace(/\|[ \t]*$/, '').split('|').length;
-    cells += columns * run[i];
-    if (cells > most) over(i);
+  let cells = 0, width = 0, from = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const line = inner(lines[i]);
+    if (line === '') { width = 0; continue; }
+    if (i > 0 && line.includes('-') && /[|:]/.test(line) && TABLE_RULE.test(line)) {
+      const columns = line.replace(/^\|/, '').replace(/\|[ \t]*$/, '').split('|').length;
+      if (columns > width) { width = columns; from = i; }
+    }
+    cells += width;
+    if (cells > most) over(from);
   }
   return cells;
 }
@@ -141,13 +148,19 @@ function refuseWideTables(lines, subject) {
 }
 
 // What the start of one line nests: its quote marks (>) and list marks (-, +,
-// *, 1.), each with the one space that belongs to it, and its indentation
-// besides, of which two columns can open one more level of a list.
-// A rule across the page (- - - or * * *) looks like list marks and nests nothing.
+// *, 1.), each with the one space that belongs to it, and the indentation in
+// front of a mark besides, of which two columns can open one more level of a
+// list. Indentation behind the last mark opens nothing. Four spaces or more
+// behind a list mark's own space make the rest of the line a code sample, in
+// which nothing nests. (Not so behind a quote mark: there they can be the
+// indentation of a list that an earlier line of the quote began.) A rule
+// across the page (- - - or * * *) looks like list marks and nests nothing.
 function nestingOf(line) {
-  let marks = 0, columns = 0, i = 0;
+  let marks = 0, columns = 0, indent = 0, i = 0;
   const gap = (at) => at >= line.length || line[at] === ' ' || line[at] === '\t';
-  const mark = (next) => { marks += 1; i = line[next] === ' ' ? next + 1 : next; };
+  // Counts a mark with the indentation in front of it. For a list mark it
+  // says whether a code sample follows.
+  const mark = (next) => { marks += 1; columns += indent; indent = 0; i = line[next] === ' ' ? next + 1 : next; return line.startsWith('    ', i); };
   // Whether the line from here on is such a rule: nothing but its mark and
   // spaces, three marks or more. Each look goes on to the first other
   // character and remembers where that was, so that a line of thirty thousand
@@ -162,13 +175,12 @@ function nestingOf(line) {
   };
   for (;;) {
     const c = line[i];
-    if (c === ' ') { columns += 1; i += 1; } else if (c === '\t') { columns += 4; i += 1; } else if (c === '>') mark(i + 1);
+    if (c === ' ') { indent += 1; i += 1; } else if (c === '\t') { indent += 4; i += 1; } else if (c === '>') mark(i + 1);
     else if ((c === '-' || c === '*') && rule(c)) break;
-    else if ((c === '-' || c === '+' || c === '*') && gap(i + 1)) mark(i + 1);
-    else if (c >= '0' && c <= '9') {
+    else if ((c === '-' || c === '+' || c === '*') && gap(i + 1)) { if (mark(i + 1)) break; } else if (c >= '0' && c <= '9') {
       let j = i;
       while (j < line.length && j - i < 9 && line[j] >= '0' && line[j] <= '9') j += 1;
-      if ((line[j] === '.' || line[j] === ')') && gap(j + 1)) mark(j + 1); else break;
+      if (!(line[j] === '.' || line[j] === ')') || !gap(j + 1) || mark(j + 1)) break;
     } else break;
   }
   return marks ? marks + Math.floor(columns / 2) : 0;

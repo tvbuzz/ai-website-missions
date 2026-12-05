@@ -7,6 +7,8 @@
 //   [test: never leave]     does the job, and then never ends
 //   [test: fill the heap]   takes memory on the heap until 400 MB are held
 //   [test: no answer]       ends at once, without an answer
+//   [test: other files]     does the job, but the changed files it leaves for
+//                           the server are not the ones it built
 //
 // A job without such words is not touched.
 import fs from 'node:fs';
@@ -16,6 +18,11 @@ let job = '';
 try { job = fs.readFileSync(path.join(process.argv[2], 'job.json'), 'utf8'); } catch { /* the process will say so itself */ }
 
 if (job.includes('[test: no answer]')) process.exit(3);
+if (job.includes('[test: other files]')) {
+  const write = fs.writeFileSync;
+  const changed = `${path.sep}changes${path.sep}`;
+  fs.writeFileSync = (file, data, ...rest) => write(file, String(file).includes(changed) ? Buffer.concat([Buffer.from(data), Buffer.from('\nnot what was built\n')]) : data, ...rest);
+}
 if (job.includes('[test: never leave]')) process.exit = () => { for (;;) { /* until something ends the process */ } };
 if (job.includes('[test: fill the heap]')) {
   const held = [];

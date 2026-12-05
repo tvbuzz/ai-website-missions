@@ -26,6 +26,8 @@ const CHECK = path.join(REPO, 'bin', 'check.js');
 
 const scratch = (prefix) => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 const rm = (dir) => fs.rmSync(dir, { recursive: true, force: true });
+// How long the output of a check that has ended may stay open before the check counts as over.
+const STILL_OPEN = 3000;
 
 // What the generator said, in words an assistant can act on: without the
 // temporary folder names, and with file names turned into what a client calls them.
@@ -47,16 +49,28 @@ function run(cmd, args, { timeoutMs, cwd }) {
     // to go, at once, and the mark passes to everything it starts. Linux only;
     // elsewhere the write fails and nothing is lost by it.
     if (child.pid) { try { fs.writeFileSync(`/proc/${child.pid}/oom_score_adj`, '1000'); } catch { /* no such mark on this system */ } }
-    let out = '', err = '', timer = null, late = false;
+    let out = '', err = '', timer = null, gone = null, late = false, done = false;
     const cap = (s, chunk) => (s.length < 400000 ? s + chunk : s);
+    const finish = (r) => { if (done) return; done = true; clearTimeout(timer); clearTimeout(gone); resolve(r); };
     // The listener for a failed start comes first, and the pipes are not taken
     // for granted: when the machine can start no process (no descriptor left),
     // the child has no pipes and reports its error a moment later, and an
     // error with no listener would end the server.
-    child.on('error', (e) => { clearTimeout(timer); resolve({ code: null, out, err: `${err}\n${e.message}`, failed: true }); });
-    child.on('close', (code, signal) => { clearTimeout(timer); resolve({ code, signal, out, err, late }); });
+    child.on('error', (e) => finish({ code: null, out, err: `${err}\n${e.message}`, failed: true }));
+    child.on('close', (code, signal) => finish({ code, signal, out, err, late }));
+    // A process that has ended says so twice: once at its end, and once more
+    // when its output has been read to the last byte. The second never comes
+    // while something the check started still holds that output open, as a
+    // browser may that outlives a check which was ended. The check is over
+    // all the same, a moment after its process is: checks run one at a time,
+    // and every site's next one waits behind this one.
+    child.on('exit', (code, signal) => {
+      gone = setTimeout(() => { child.stdout?.destroy(); child.stderr?.destroy(); finish({ code, signal, out, err, late }); }, STILL_OPEN);
+    });
     child.stdout?.on('data', (c) => { out = cap(out, c); });
     child.stderr?.on('data', (c) => { err = cap(err, c); });
+    child.stdout?.on('error', () => {});
+    child.stderr?.on('error', () => {});
     timer = setTimeout(() => { late = true; child.kill('SIGKILL'); }, timeoutMs);
   });
 }
@@ -111,10 +125,17 @@ export async function buildOnlyCheck(store, n, { work = sharedWork() } = {}) {
     if (e instanceof InputError) return { ...none, ran: false, passed: false, summary: `The check could not run: the build did not finish. ${e.message}` };
     throw e;
   }
-  if (!b.built) { rm(b.dir); return { ...none, ran: true, passed: false, summary: 'The site does not build.', problems: b.problems }; }
-  const outDir = path.join(b.dir, 'out');
-  const manifest = JSON.parse(readBack(path.join(outDir, 'build.json')).toString('utf8'));
-  return { ran: true, passed: true, kind: 'build-only', summary: `${manifest.pages.length} pages built. (Build only: the browser check was not run.)`, problems: [], dir: b.dir, outDir, manifest };
+  // The build's folder was kept for the publisher. Whoever gets it removes it
+  // (cleanup); on every way out of here that hands it to nobody, it goes now.
+  let handed = false;
+  try {
+    if (!b.built) return { ...none, ran: true, passed: false, summary: 'The site does not build.', problems: b.problems };
+    const outDir = path.join(b.dir, 'out');
+    const manifest = JSON.parse(readBack(path.join(outDir, 'build.json')).toString('utf8'));
+    const summary = `${manifest.pages.length} pages built. (Build only: the browser check was not run.)`;
+    handed = true;
+    return { ran: true, passed: true, kind: 'build-only', summary, problems: [], dir: b.dir, outDir, manifest };
+  } finally { if (!handed) { try { rm(b.dir); } catch { /* cleared at the next start */ } } }
 }
 
 export const cleanup = (dir) => { if (dir) rm(dir); };

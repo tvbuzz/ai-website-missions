@@ -181,7 +181,8 @@ test('several sites are worked on at the same time, up to the set number of proc
 });
 
 test('closing ends what runs, refuses what waits, and leaves no process and no folder', async () => {
-  const work = createWork({ limits: { workSeconds: 60 } }); // a folder of its own in the temporary folder
+  const lines = [];
+  const work = createWork({ limits: { workSeconds: 60 }, log: (l) => lines.push(l) }); // a folder of its own in the temporary folder
   const under = failed(work.run('north', note('[test: spin]')));
   const waiting = failed(work.run('north', note('Behind it')));
   await until('the work process', () => childrenOf(process.pid).length === 1);
@@ -189,7 +190,11 @@ test('closing ends what runs, refuses what waits, and leaves no process and no f
   await work.close();
   assert.ok(Date.now() - started < 3000, 'closing waited for the reading to run out its time');
   assert.match((await waiting).message, /the server is closing/);
-  await under;
+  // The one that was ended is told the same, and not that it ran out of memory: no limit ran out.
+  const ended = await under;
+  assert.match(ended.message, /the server is closing/);
+  assert.ok(!(ended instanceof InputError), 'a job that the closing server ended was answered as a refusal of its text');
+  assert.deepEqual(lines.filter((l) => l.level === 'limit'), [], 'a limit was written down for a job that the closing server ended');
   assert.deepEqual(childrenOf(process.pid), []);
   assert.equal(fs.existsSync(work.root), false, 'the runner\'s own folder is still there');
   await assert.rejects(work.run('north', note('After the close')), /the server is closing/);

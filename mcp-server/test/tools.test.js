@@ -7,7 +7,8 @@ import path from 'node:path';
 import { buildOnlyCheck } from '../src/build.js';
 import { tryBuild } from '../src/jobs.js';
 import { toolList, TOOLS } from '../src/tools.js';
-import { world, tool, mcp, localGet, makePng, webHost, builtPage, liveFile, sha256 } from './helpers.js';
+import http from 'node:http';
+import { world, tool, mcp, localGet, makePng, webHost, builtPage, liveFile, sha256, tmp } from './helpers.js';
 
 const live = (w, site, rel = 'index.html') => liveFile(w, site, rel)?.toString('utf8') ?? null;
 const OLD_H1 = '<h1>Find out where your building <em>loses its energy</em></h1>';
@@ -345,6 +346,50 @@ test('a burst of requests for one site: as many wait as the line holds, the rest
     assert.equal((await tool(S, w.north, 'edit_page', { path: '/about/', eyebrow: 'Afterwards' })).isError, false);
     assert.deepEqual(S.env.work.state(), { processes: 0, running: 0, waiting: 0 });
   } finally { await w.close(); }
+});
+
+// A photo may be 8 MB, and it is held in the server's own memory while it is
+// fetched and until its job has it. So it is fetched inside its site's line.
+test('photo swaps at the same moment for one site: one photo is fetched at a time, and a swap the line has no room for fetches nothing', async () => {
+  const van = makePng(640, 400, [30, 90, 160]);
+  let open = 0, most = 0, hits = 0;
+  const host = http.createServer((req, res) => {
+    hits += 1; open += 1; most = Math.max(most, open);
+    setTimeout(() => { open -= 1; res.writeHead(200, { 'content-type': 'image/png' }).end(van); }, 150);
+  });
+  await new Promise((resolve) => host.listen(0, '127.0.0.1', resolve));
+  const origin = `http://127.0.0.1:${host.address().port}`;
+  const w = await world({ live: false, limits: { workWaiting: 2 }, fetchAllowOrigins: [origin] });
+  try {
+    const swaps = await Promise.all(Array.from({ length: 6 }, (_, i) => tool(w.server, w.north, 'swap_image', { current: 'img/site-survey.jpg', page: '/about/', from_url: `${origin}/van-${i}.png`, description: 'Our survey van outside a warehouse' })));
+    const refused = swaps.filter((r) => /still working through earlier requests for this site/.test(r.said));
+    assert.equal(refused.length, 3, swaps.map((r) => r.said.slice(0, 60)).join(' | '));
+    assert.equal(swaps.filter((r) => !r.isError).length >= 1, true, 'no swap was saved');
+    assert.equal(hits, 3, 'a swap that was refused for want of room in the line fetched its photo first');
+    assert.equal(most, 1, `${most} photos of one site were being fetched at the same moment`);
+  } finally { await w.close(); await new Promise((resolve) => { host.closeAllConnections?.(); host.close(resolve); }); }
+});
+
+// The build-only check keeps the folder of its build for the publisher.
+test('a build-only check that cannot hand its build on leaves no folder of it behind', async () => {
+  const store = { site: { id: 'north' }, dir: tmp('no-store-') };
+  const kept = (file) => { const dir = tmp('kept-'); fs.mkdirSync(path.join(dir, 'out')); if (file != null) fs.writeFileSync(path.join(dir, 'out', 'build.json'), file); return dir; };
+  try {
+    for (const file of ['not JSON', '{}', null]) {
+      const dir = kept(file);
+      await assert.rejects(buildOnlyCheck(store, 1, { work: { run: async () => ({ built: true, dir }) } }));
+      assert.equal(fs.existsSync(dir), false, `the folder stayed behind (build.json: ${file})`);
+    }
+    const unbuilt = kept(null);
+    const r = await buildOnlyCheck(store, 1, { work: { run: async () => ({ built: false, problems: ['It does not build'], dir: unbuilt }) } });
+    assert.deepEqual([r.ran, r.passed, r.dir], [true, false, null]);
+    assert.equal(fs.existsSync(unbuilt), false, 'the folder of a build that failed stayed behind');
+    // A build that is handed on keeps its folder: the publisher needs it.
+    const good = kept(JSON.stringify({ pages: [{ path: '/' }] }));
+    const ok = await buildOnlyCheck(store, 1, { work: { run: async () => ({ built: true, dir: good }) } });
+    assert.deepEqual([ok.passed, ok.dir, fs.existsSync(good)], [true, good, true]);
+    fs.rmSync(good, { recursive: true, force: true });
+  } finally { fs.rmSync(store.dir, { recursive: true, force: true }); }
 });
 
 test('a photo comes by address or from the library, always with a description', async () => {
