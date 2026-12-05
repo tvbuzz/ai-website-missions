@@ -3,11 +3,16 @@
 //
 //   node bin/serve.js --data <folder> [--port 8787] [--check full|build-only]
 //                     [--allow-photo-origin <origin>]... [--allow-client-origin <origin>]...
+//                     [--grace <seconds>]
 //
 // --check build-only skips the browser check (for trying things out; a version
 //   "passes" as soon as it builds). The default is the generator's full check.
 // --allow-photo-origin lets swap_image fetch from one more origin without the
 //   public-address rules, for a test host on this machine.
+// --grace is how long the answers under way get to go out once the last guard
+//   (below) has fired, before the process ends. The default is 5 seconds.
+//
+// Exit codes: 2 for a wrong command line, 70 after the last guard fired.
 import { parseArgs } from 'node:util';
 import { startServer } from '../src/server.js';
 import { runCheck, buildOnlyCheck } from '../src/build.js';
@@ -15,8 +20,10 @@ import { runCheck, buildOnlyCheck } from '../src/build.js';
 const { values } = parseArgs({ options: {
   data: { type: 'string' }, port: { type: 'string', default: '8787' }, check: { type: 'string', default: 'full' },
   'allow-photo-origin': { type: 'string', multiple: true, default: [] }, 'allow-client-origin': { type: 'string', multiple: true, default: [] },
+  grace: { type: 'string', default: '5' },
 } });
-if (!values.data) { console.error('Usage: node bin/serve.js --data <folder> [--port 8787] [--check full|build-only]'); process.exit(2); }
+const graceMs = Number(values.grace) * 1000;
+if (!values.data || !(graceMs >= 0)) { console.error('Usage: node bin/serve.js --data <folder> [--port 8787] [--check full|build-only] [--grace <seconds>]'); process.exit(2); }
 const server = await startServer({ dataDir: values.data, port: Number(values.port), check: values.check === 'build-only' ? buildOnlyCheck : runCheck, fetchAllowOrigins: values['allow-photo-origin'], clientDocumentOrigins: values['allow-client-origin'] });
 console.log(`Website control server: ${server.mcpUrl}`);
 console.log(`Sites in ${values.data}: ${server.sites.ids().join(', ') || '(none; add one with bin/seed.js)'}`);
@@ -24,16 +31,35 @@ for (const id of server.sites.ids()) if (server.publisher.liveVersion(id)) conso
 
 // The last guard. Every path a request takes has its own handling; this is for
 // the path nobody thought of. An error that nothing listens for, or a promise
-// that nothing handles, would end this process, and with it every client's
-// site, for one request. Here it is written down and the server goes on
-// answering. A line that starts "last guard" is a fault to find and mend, not
-// a state to run in: the tests fail when a known path reaches it.
-const lastGuard = (kind) => (fault) => {
-  const line = `last guard: ${kind}: ${fault?.stack || fault}`;
+// that nothing handles, ends a Node process at once, and with it the answers
+// that every other client's request was waiting for.
+//
+// Here the fault is written down, to the log and to the output. The server
+// then takes no new request, lets the answers under way go out for --grace
+// seconds at most, and ends with exit code 70. It does not go on: after a
+// fault that nothing handled, a piece of work may never finish, and what waits
+// behind it (the next check, the next change to that site) would wait for
+// ever in a process that still looks alive. Whatever runs this command should
+// start it again on a non-zero exit; it comes back clean, on the same data.
+// A line that starts "last guard" is a fault to find and mend: the tests fail
+// when a known path reaches it.
+const GUARD_EXIT = 70;
+let ending = false;
+const say = (line) => {
   server.env.log({ level: 'fault', error: line });
   try { process.stderr.write(`${line}\n`); } catch { /* the log has it */ }
 };
+const lastGuard = (kind) => (fault) => {
+  say(`last guard: ${kind}: ${fault?.stack || fault}`);
+  if (ending) return;
+  ending = true;
+  say(`last guard: no new request is taken; the process ends with code ${GUARD_EXIT} when the answers under way have gone out, or after ${graceMs / 1000} seconds`);
+  const end = () => process.exit(GUARD_EXIT);
+  // Whatever happens to the orderly way out, the process ends.
+  setTimeout(end, graceMs + 2000).unref();
+  server.finish(graceMs).then(end, end);
+};
 process.on('uncaughtException', lastGuard('an error that nothing listened for'));
 process.on('unhandledRejection', lastGuard('a promise that nothing handled'));
-// A terminal that has gone away is no reason to stop either.
+// A terminal that has gone away is no reason to stop.
 for (const stream of [process.stdout, process.stderr]) stream.on('error', () => {});

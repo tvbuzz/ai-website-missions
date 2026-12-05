@@ -156,5 +156,12 @@ export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check
   return {
     url, port: actual, mcpUrl: `${url}/mcp`, sites, auth, publisher, env, handle,
     close: () => new Promise((resolve) => { server.closeAllConnections?.(); server.close(() => resolve()); }),
+    // Takes no new request, lets the answers under way go out, and comes back
+    // when the last one has gone, or after graceMs with the rest cut off.
+    finish: (graceMs) => new Promise((resolve) => {
+      const idle = setInterval(() => server.closeIdleConnections?.(), 50);
+      const late = setTimeout(() => server.closeAllConnections?.(), graceMs);
+      server.close(() => { clearInterval(idle); clearTimeout(late); resolve(); });
+    }),
   };
 }

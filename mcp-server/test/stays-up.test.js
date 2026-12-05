@@ -3,8 +3,10 @@
 // The server runs here as a process of its own, started the way it is started
 // for real (bin/serve.js), so that "the process ended" can be seen from outside.
 // A Node process ends on an error that nothing listens for, on a promise that
-// nothing handles, and when its memory is used up. Each test here is one way a
-// single request once brought that about.
+// nothing handles, and when its memory is used up. Each test here but the last
+// two is one way a single request once brought that about. The last two are
+// for the fault nobody has found yet: the start command's last guard, which
+// ends the process in an orderly way where it once went on half alive.
 //
 // The first two are the fault a review found. The server looks a host name up,
 // checks the address, and connects to exactly that address. When the machine
@@ -15,11 +17,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { openData, seedSite } from '../src/admin.js';
-import { SAMPLE, tmp, rm, tool, pkce } from './helpers.js';
+import { SAMPLE, tmp, rm, tool, pkce, makePng } from './helpers.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SERVE = path.join(here, '..', 'bin', 'serve.js');
@@ -172,18 +175,66 @@ test('an article that names one link and uses it thousands of times is refused a
   } finally { await s.stop(); }
 });
 
-// And for the path nobody thought of: the start command's last guard.
-test('an error that nothing listens for, anywhere in the process, is written down and the server goes on', async () => {
-  const s = await serverProcess({ fixture: 'stray-faults.mjs' });
+// And for the path nobody thought of: the start command's last guard. It
+// writes the fault down, takes no new request, lets the answer under way go
+// out, and ends the process with a code of its own.
+test('an error that nothing listens for, anywhere in the process, is written down, the answer under way still goes out, and the process ends', async () => {
+  // A photo host that holds its answer until it is told to give it.
+  let seen, release;
+  const asked = new Promise((r) => { seen = r; });
+  const go = new Promise((r) => { release = r; });
+  const photo = makePng(1200, 800, [30, 90, 160]);
+  const host = http.createServer(async (req, res) => { seen(); await go; res.writeHead(200, { 'content-type': 'image/png' }).end(photo); });
+  await new Promise((r) => host.listen(0, '127.0.0.1', r));
+  const origin = `http://127.0.0.1:${host.address().port}`;
+  const s = await serverProcess({ fixture: 'stray-faults.mjs', args: ['--allow-photo-origin', origin, '--grace', '30'] });
   try {
+    const swap = tool(s, s.token, 'swap_image', { current: 'img/site-survey.jpg', page: '/about/', from_url: `${origin}/van.png`, description: 'Our survey van outside a warehouse' }).catch((e) => ({ failed: e.cause?.code || e.message }));
+    await asked; // that request is now under way inside the server
     s.child.kill('SIGUSR2');
-    const started = Date.now();
-    while (!(/last guard: an error that nothing listened for/.test(s.errors()) && /last guard: a promise that nothing handled/.test(s.errors()))) {
-      assert.ok(s.running() && Date.now() - started < 10000, `the last guard did not hold:\n${s.errors()}`);
+    const fired = Date.now();
+    while (!(/last guard: an error that nothing listened for/.test(s.errors()) && /last guard: a promise that nothing handled/.test(s.errors()) && /last guard: no new request is taken/.test(s.errors()))) {
+      assert.ok(s.running() && Date.now() - fired < 10000, `the last guard did not fire, or did not begin to end the process:\n${s.errors()}`);
       await new Promise((r) => setTimeout(r, 25));
     }
-    const again = await tool(s, s.token, 'get_site', {});
-    assert.equal(again.data?.name, 'Larkfield Energy Audits');
-    assert.ok(s.running());
-  } finally { await s.stop(); }
+    const late = await tool(s, s.token, 'get_site', {}).catch((e) => ({ failed: e.cause?.code || e.message }));
+    assert.ok(late.failed, 'a new request was still taken after the guard had fired');
+    release();
+    const r = await swap;
+    assert.equal(r.failed, undefined, `the request under way got no answer (${r.failed})`);
+    assert.equal(r.isError, false, r.said);
+    assert.deepEqual(r.data.swapped_on, ['/about/']);
+    assert.deepEqual(await s.ended, { code: 70, signal: null });
+    assert.ok(Date.now() - fired < 20000, 'the process waited out its whole grace, though no answer was under way any more');
+    assert.equal(s.errors().match(/last guard: no new request is taken/g).length, 1, 'the second fault did not start a second way out');
+  } finally { release(); host.closeAllConnections(); host.close(); await s.stop(); }
+});
+
+// The fault a review brought about: an error in the middle of a check. The
+// guard once wrote it down and the server went on, but the check never ended,
+// and checks run one at a time: no site's preview answered again until someone
+// started the server anew, and nothing showed that it had to be.
+test('a fault in the middle of a check ends the process, where it once left every preview waiting; started again, previews answer', async () => {
+  const s = await serverProcess({ fixture: 'fault-in-check.mjs', check: 'full', args: ['--grace', '1'] });
+  let again = null;
+  try {
+    assert.equal((await tool(s, s.token, 'edit_page', { path: '/about/', eyebrow: 'A small change' })).isError, false);
+    const preview = await Promise.race([
+      tool(s, s.token, 'preview', {}).catch((e) => ({ failed: e.cause?.code || e.message })),
+      new Promise((r) => { setTimeout(() => r({ waiting: true }), 20000).unref(); }),
+    ]);
+    assert.ok(s.errors().includes('fault-in-check: a check began and will never end'), 'the server never started the check');
+    assert.equal(preview.waiting, undefined, 'after 20 seconds the preview still waits, and the process still runs');
+    // That check never ends, so its preview has no answer to give; it is cut off when the grace is over.
+    assert.ok(preview.failed, `the preview answered: ${preview.said}`);
+    assert.deepEqual(await s.ended, { code: 70, signal: null });
+    assert.match(s.errors(), /last guard: an error that nothing listened for: Error: a fault in the middle of a check, made by the test/);
+    assert.match(fs.readFileSync(path.join(s.dataDir, 'server.log'), 'utf8'), /"level":"fault","error":"last guard: no new request is taken/);
+    // Whatever runs the server starts it again, on the same data.
+    again = await serverProcess({ dataDir: s.dataDir });
+    const p = await tool(again, again.token, 'preview', {});
+    assert.equal(p.data?.version, 2, p.said);
+    assert.equal(p.data.check.passed, true, p.said);
+    await stillServing(again);
+  } finally { if (again) await again.stop(); await s.stop(); }
 });
