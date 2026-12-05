@@ -5,6 +5,9 @@
 // that was changed by hand after its build. This reads one as it stands, by the build's own
 // rule (core/foundation/unconfirmed.js), and changes nothing. A fact that carries a draft's
 // mark passes; one the brief says may not be shown never does. Exit 1 on a find.
+// A date that waits takes no mark where a program reads it (schema data, the head, a feed).
+// In a file whose title says "Draft" such a date is listed and is no find; in any other file
+// it is one.
 import fs from 'node:fs';
 import path from 'node:path';
 import { loadSite } from '../core/foundation/load.js';
@@ -35,14 +38,23 @@ try {
     }
   };
   walk(root);
-  const finds = readAgain(files, waiting.facts);
+  const report = {};
+  const finds = readAgain(files, waiting.facts, report);
   const read = Object.keys(files).filter((f) => !(f in NOT_READ)).length;
+  const datesSaid = () => {
+    if (!report.dates.length) return;
+    console.log(`${report.dates.length} date${report.dates.length === 1 ? '' : 's'} that wait${report.dates.length === 1 ? 's' : ''} stand${report.dates.length === 1 ? 's' : ''} in a draft where a program reads a date and no mark can stand (schema data, the head, a feed). A build to publish stops on each:`);
+    for (const line of sayFinds(report.dates)) console.log(`- ${line}`);
+  };
   if (finds.length) {
     console.error(`${path.relative(process.cwd(), root) || root}: ${read} files read for ${waiting.facts.length} waiting fact${waiting.facts.length === 1 ? '' : 's'}.`);
     for (const line of sayFinds(finds)) console.error(`- ${line}`);
+    datesSaid();
     process.exit(1);
   }
-  console.log(`${path.relative(process.cwd(), root) || root}: ${read} files read for ${waiting.facts.length} waiting fact${waiting.facts.length === 1 ? '' : 's'}. None of them states one without its mark.`);
+  // The dates first: the last line stays the one that says how the reading ended.
+  datesSaid();
+  console.log(`${path.relative(process.cwd(), root) || root}: ${read} files read for ${waiting.facts.length} waiting fact${waiting.facts.length === 1 ? '' : 's'}. None of them states one without its mark.${report.dates.length ? ` The date${report.dates.length === 1 ? '' : 's'} listed above stand${report.dates.length === 1 ? 's' : ''} where no mark can.` : ''}`);
 } catch (e) {
   if (!(e instanceof BuildError)) throw e;
   console.error(e.message);

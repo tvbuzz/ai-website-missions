@@ -9,7 +9,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { buildSite } from '../core/index.js';
-import { waitingFacts, watcher, exitGate, readAgain, MARK, unmarked, NOT_READ } from '../core/foundation/unconfirmed.js';
+import { waitingFacts, watcher, watchList, exitGate, readAgain, saysDraft, datesOf, MARK, unmarked, NOT_READ } from '../core/foundation/unconfirmed.js';
 import { DESCRIPTION } from '../core/foundation/head-rules.js';
 import { validateGraph } from '../core/foundation/jsonld/validate.js';
 import { pageMisses } from '../check/score.js';
@@ -700,4 +700,433 @@ test('the build\'s record says what was looked for, and where a draft carries a 
   assert.deepEqual(u.watched.find((w) => w.id === 'p5').words, ['Calder Mills Business Park']);
   assert.ok(u.marked.some((m) => m.file === 'llms.txt' && m.fact === 'p7' && m.words.includes('400')));
   assert.deepEqual(u.not_marked, []);
+});
+
+// ---------------------------------------------------------------------------
+// A tab title's mark, a date that waits, and a picture's spans.
+// ---------------------------------------------------------------------------
+
+test('a tab title that carries the build\'s own mark passes the reading; one without it does not', async () => {
+  // A title takes no element, so its mark is the words "(to confirm)". The reading takes them for the mark.
+  const page = (title) => ({ 'index.html': `<!doctype html><html><head><title>${title}</title></head><body><p>x</p></body></html>` });
+  assert.deepEqual(readAgain(page('Draft · Over 900 kitchens fitted (to confirm) | Example'), facts(waits)), []);
+  assert.deepEqual(readAgain(page('Draft · Over 900 kitchens fitted | Example'), facts(waits)).map((f) => f.place), ['index.html, the title', 'index.html, the title']);
+  // The words stand in the title itself: a mark elsewhere on the page is not the title's.
+  assert.equal(readAgain({ 'index.html': '<!doctype html><html><head><title>900 kitchens</title></head><body><p>Fitted (to confirm)</p></body></html>' }, facts(waits)).length, 1);
+  // The build sets that mark once, and leaves a title alone that has it.
+  const built1 = { path: '/', file: 'index.html', html: page('Over 900 kitchens fitted | Example')['index.html'] };
+  exitGate({ pages: [built1], files: {}, facts: facts(waits), draft: true });
+  assert.match(built1.html, /<title>Over 900 kitchens fitted \(to confirm\) \| Example<\/title>/);
+  const again = { path: '/', file: 'index.html', html: built1.html };
+  assert.deepEqual(exitGate({ pages: [again], files: {}, facts: facts(waits), draft: true }).unmarked, []);
+  assert.equal(again.html, built1.html);
+  // A build to publish takes no typed words for a mark in a title: it stops there, as before.
+  const typed = exitGate({ pages: [{ path: '/', file: 'index.html', html: page('Over 900 kitchens fitted (to confirm) | Example')['index.html'] }], files: {}, facts: facts(waits), draft: false });
+  assert.deepEqual(typed.stops.map((f) => f.place), ['index.html, the title', 'index.html, the title']);
+  // What may not be shown at all is covered by no typed words: a draft stops on it in a title, as before.
+  const never = facts([{ id: 'never', type: 'press', text: 'Closed by the council for a week', may_show: 'no' }]);
+  const shut = exitGate({ pages: [{ path: '/', file: 'index.html', html: page('Closed by the council for a week (to confirm) | Example')['index.html'] }], files: {}, facts: never, draft: true });
+  assert.deepEqual(shut.stops.map((f) => f.place), ['index.html, the title']);
+  assert.equal(readAgain(page('Draft · Closed by the council for a week (to confirm) | Example'), never).length, 1);
+  // A whole draft with a waiting figure in an article's title: the folder passes the command as built.
+  const dir = copyOf(sample, (edit) => edit(anArticle, (t) => t.replace(/^title: .*$/m, 'title: What 400 energy audits of commercial buildings taught us')));
+  const draft = await build(dir, { draft: true });
+  assert.match(read(draft, 'insights/what-an-energy-audit-covers/index.html'), /<title>Draft · What 400 \(to confirm\) energy audits/);
+  const run = spawnSync(process.execPath, [path.join(root, 'bin', 'read-again.js'), dir, draft.out], { encoding: 'utf8', timeout: 60000 });
+  assert.equal(run.status, 0, run.stderr);
+  // With the mark typed out of the title again, the command names the title.
+  const file = path.join(draft.pub, 'insights/what-an-energy-audit-covers/index.html');
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('<title>Draft · What 400 (to confirm) energy', '<title>Draft · What 400 energy'));
+  const bare = spawnSync(process.execPath, [path.join(root, 'bin', 'read-again.js'), dir, draft.out], { encoding: 'utf8', timeout: 60000 });
+  assert.equal(bare.status, 1);
+  assert.match(bare.stderr, /what-an-energy-audit-covers\/index\.html states what line p7[^\n]*"400" in the title/);
+});
+
+test('a date is read in the forms a date is written in', () => {
+  const read = (t) => datesOf(t).map((d) => [d.y, d.m, d.d, d.words]);
+  assert.deepEqual(read('2021-03-09'), [[2021, 3, 9, '2021-03-09']]);
+  assert.deepEqual(read('at 2021-03-09T08:30:00Z, and 2021-03-09T08:30:00.000+01:00'), [[2021, 3, 9, '2021-03-09T08:30:00Z'], [2021, 3, 9, '2021-03-09T08:30:00.000+01:00']]);
+  assert.deepEqual(read('On 9 March 2021, the 9th of March, 2021, 09 Mar 2021 and 9 Mar. 2021'), [[2021, 3, 9, '9 March 2021'], [2021, 3, 9, '9th of March, 2021'], [2021, 3, 9, '09 Mar 2021'], [2021, 3, 9, '9 Mar. 2021']]);
+  assert.deepEqual(read('March 9, 2021 or March 9th 2021 or Mar 9 2021'), [[2021, 3, 9, 'March 9, 2021'], [2021, 3, 9, 'March 9th 2021'], [2021, 3, 9, 'Mar 9 2021']]);
+  assert.deepEqual(read('In March 2021, in Sept 2021 and in December, 2021'), [[2021, 3, null, 'March 2021'], [2021, 9, null, 'Sept 2021'], [2021, 12, null, 'December, 2021']]);
+  assert.deepEqual(read('Tue, 09 Mar 2021 08:30:00 +0000'), [[2021, 3, 9, '09 Mar 2021']]);
+  assert.deepEqual(datesOf('On 9 March 2021.').map((d) => d.end), [15]);
+  // No date: a range of years, a thirteenth month, a thirty-second day, a code, a date in figures alone.
+  for (const t of ['2011-12', 'the years 2020-21', '2021-13-09', '2021-03-32', '32 March 2021', 'part 2021-03-09x', 'ref-2021-03-09', '09/03/2021', '9.3.2021', 'Marchand 2021', 'in 2021', 'March 20211']) assert.deepEqual(read(t), [], t);
+});
+
+test('which dates wait: a date typed alone in the settings\' list, and a day a waiting line gives', () => {
+  const proof = [
+    { id: 'press', type: 'press', text: 'The Harbour Courier, 9 March 2021: "A bakery that opens at four"', may_show: 'confirm_first' },
+    { id: 'count', type: 'statistic', text: 'Some 620 loaves a day as of November 2026', may_show: 'confirm_first' },
+    { id: 'prize', type: 'award', text: 'Baker of the year, awarded 14 June 2022', may_show: 'yes' },
+    { id: 'second', type: 'press', text: 'Named again on 14 June 2022 and on 2 July 2023', may_show: 'confirm_first' },
+    { id: 'never', type: 'press', text: 'Closed by the council on 5 May 2020', may_show: 'no' },
+  ];
+  const settings = { unconfirmed: [
+    { id: 'first-loaf', words: ['June 2016', 'the first loaf', '2018-11-30', '2017-04', '48'] },
+    { proof: 'count', words: ['1 October 2026'] },
+  ] };
+  const by = Object.fromEntries(facts(proof, settings).map((f) => [f.id, f.dates.map((d) => [d.y, d.m, d.d])]));
+  // A day the line gives. A month it names is no date of the build's: every page updated in it would be a find.
+  assert.deepEqual(by.press, [[2021, 3, 9]]);
+  assert.deepEqual(by.count, [[2026, 10, 1]]);
+  // A day a confirmed line also gives is confirmed.
+  assert.deepEqual(by.second, [[2023, 7, 2]]);
+  assert.deepEqual(by.never, [[2020, 5, 5]]);
+  // In the settings: a word that is a date and nothing else, to the day or to the month. A figure and a sentence are neither.
+  assert.deepEqual(by['first-loaf'], [[2016, 6, null], [2018, 11, 30], [2017, 4, null]]);
+  // The way out where a page's date is another matter: more words than the date alone are words, and no date.
+  const worded = facts([], { unconfirmed: [{ id: 'move', words: ['the move of June 2016'] }] });
+  assert.deepEqual(worded[0].dates, []);
+  assert.deepEqual(watcher(worded).dates('2016-06-03T00:00:00Z'), []);
+  assert.deepEqual(watcher(worded)('After the move of June 2016 we baked more.').map((h) => h.words), ['the move of June 2016']);
+  // The same date typed twice waits once.
+  assert.deepEqual(facts([], { unconfirmed: [{ id: 'twice', words: ['June 2016', 'Jun 2016', '2016-06'] }] })[0].dates.map((d) => d.text), ['2016-06']);
+  // With "instead", the line's own day is no longer looked for; the entry's is.
+  const narrowed = facts(proof, { unconfirmed: [{ proof: 'press', words: ['12 March 2021'], instead: true }] }).find((f) => f.id === 'press');
+  assert.deepEqual(narrowed.dates.map((d) => [d.y, d.m, d.d]), [[2021, 3, 12]]);
+  // A date typed in the settings is still looked for as words, as before.
+  const look = watcher(facts(proof, settings));
+  assert.deepEqual(look('We baked the first loaf in June 2016.').map((h) => [h.fact.id, h.words]), [['first-loaf', 'the first loaf'], ['first-loaf', 'June 2016']]);
+  assert.deepEqual(watcher(facts([], { unconfirmed: [{ id: 'd', words: ['2018-11-30'] }] }))('Ref 2018 11 30.').map((h) => h.words), ['2018 11 30']);
+  // The record of what was looked for names the dates; a fact with none says nothing of dates.
+  const watched = Object.fromEntries(watchList(facts(proof, settings)).map((w) => [w.id, w.dates]));
+  assert.deepEqual(watched, { press: ['9 March 2021'], count: ['1 October 2026'], second: ['2 July 2023'], never: ['5 May 2020'], 'first-loaf': ['June 2016', '2018-11-30', '2017-04'] });
+  assert.equal('dates' in watchList(facts(waits))[0], false);
+});
+
+// A bakery's settings: its first loaf's month waits, and so does the day a paper wrote of it.
+const bakery = () => facts([
+  { id: 'press', type: 'press', text: 'The Harbour Courier, 9 March 2021: "A bakery that opens at four"', may_show: 'confirm_first' },
+  { id: 'never', type: 'press', text: 'Closed by the council on 5 May 2020', may_show: 'no' },
+], { unconfirmed: [{ id: 'first-loaf', words: ['June 2016'] }] });
+
+test('a date that waits is found in the same day or month, however it is written; a year alone is held against no date', () => {
+  const look = watcher(bakery());
+  const found = (t) => look(t).map((h) => `${h.fact.id}:${h.words}`);
+  // A month that waits: any day of it, and the month itself, in every form.
+  assert.deepEqual(found('We began on 3 June 2016.'), ['first-loaf:3 June 2016']);
+  assert.deepEqual(found('We began on June 3, 2016, or 2016-06-03, or in Jun 2016.'), ['first-loaf:June 3, 2016', 'first-loaf:2016-06-03', 'first-loaf:Jun 2016']);
+  assert.deepEqual(found('Stamped 2016-06-03T07:00:00Z by the till.'), ['first-loaf:2016-06-03T07:00:00Z']);
+  assert.deepEqual(found('Digits of full width: ２０１６-06-03.'), ['first-loaf:2016-06-03']);
+  // A day that waits: that day, and its month when no day is named. Another day of the month is another matter.
+  assert.deepEqual(found('See the paper of March 9, 2021.'), ['press:March 9, 2021']);
+  assert.deepEqual(found('See the paper of March 2021.'), ['press:March 2021']);
+  assert.deepEqual(look('We moved on 10 March 2021.').filter((h) => h.dated), []);
+  // Another month, another year, the year alone.
+  assert.deepEqual(found('On 3 July 2016, on 3 June 2018, and all through 2016.'), []);
+  // One written date is one find for a fact, though two of the fact's dates hold it.
+  assert.equal(watcher(facts([], { unconfirmed: [{ id: 'first-loaf', words: ['June 2016', '3 June 2016'] }] })).dates('2016-06-03').length, 1);
+  // The same words found as words and as a date are told once.
+  assert.equal(look('In June 2016 we began.').length, 1);
+  assert.equal(look('In June 2016 we began.')[0].end, 12);
+  // A find that is a date says so.
+  assert.deepEqual(look('On 3 June 2016.').map((h) => h.dated), [true]);
+  // A place that holds one date: its value alone, also a month in figures.
+  assert.deepEqual(look.dates('2016-06').map((h) => h.fact.id), ['first-loaf']);
+  assert.deepEqual(look.dates('２０１６-０６-０３').map((h) => h.fact.id), ['first-loaf']);
+  assert.deepEqual(look.dates('2016-06-30T23:59:59Z').map((h) => [h.fact.id, h.year]), [['first-loaf', 2016]]);
+  assert.deepEqual(look.dates('2016-07-01T00:00:00Z'), []);
+  assert.deepEqual(look.dates('2016'), []);
+  assert.deepEqual(look.dates(undefined), []);
+  // Where nothing that waits is a date, no date is a find.
+  assert.deepEqual(watcher(facts(waits)).dates('2016-06-03'), []);
+});
+
+const dated = (head = '', body = '', title = 'A page') => `<!doctype html><html><head><title>${title}</title>${head}</head><body>${body}</body></html>`;
+const schema = (...nodes) => `<script type="application/ld+json">${JSON.stringify({ '@context': 'https://schema.org', '@graph': nodes })}</script>`;
+const gate = (given, draft = false, waiting = bakery()) => {
+  const page = given.html ? { path: '/', file: 'index.html', html: given.html } : null;
+  const files = { ...(given.files || {}) };
+  const r = exitGate({ pages: page ? [page] : [], files, facts: waiting, draft });
+  return { ...r, html: page?.html, files, places: (list) => list.map((f) => `${f.fact.id}: ${f.words} in ${f.place.replace(/^[^,]+, /, '')}`) };
+};
+
+test('a build to publish stops on a waiting date wherever the build writes a date', () => {
+  const stops = (given) => { const r = gate(given); return r.places(r.stops); };
+  // On the page, in a time element: by the date it gives a program, or else by its text.
+  assert.deepEqual(stops({ html: dated('', '<p class="meta">Published <time datetime="2016-06-03T00:00:00Z">3 June 2016</time> · 4 min read</p>') }), ['first-loaf: 3 June 2016 in a <p>']);
+  assert.deepEqual(stops({ html: dated('', '<p><time datetime="2016-06-03">3. Juni 2016</time></p>') }), ['first-loaf: 3. Juni 2016 in a <p>']);
+  assert.deepEqual(stops({ html: dated('', '<p><time>3 June 2016</time></p>') }), ['first-loaf: 3 June 2016 in a <p>']);
+  assert.deepEqual(stops({ html: dated('', '<p><time datetime="2016-06">early <b>summer</b></time></p>') }), ['first-loaf: early summer in a <p>']);
+  assert.deepEqual(stops({ html: dated('', '<div><time datetime="2016-06-03"></time></div>') }), ['first-loaf: 2016-06-03 in "datetime" of a <time>']);
+  // One time element is one find, though its date stands in it twice.
+  assert.equal(gate({ html: dated('', '<p><time datetime="2016-06-03">3 June 2016</time></p>') }).stops.length, 1);
+  // In the head.
+  assert.deepEqual(stops({ html: dated('<meta property="article:published_time" content="2016-06-03T00:00:00Z"><meta property="article:modified_time" content="2021-03-09T00:00:00Z">') }), ['first-loaf: 2016-06-03T00:00:00Z in the article:published_time tag', 'press: 2021-03-09T00:00:00Z in the article:modified_time tag']);
+  // In the schema data: the dates, and the year that was taken from a date that waits.
+  assert.deepEqual(stops({ html: dated(schema({ '@type': 'BlogPosting', datePublished: '2016-06-03T00:00:00Z', dateModified: '2022-01-01T00:00:00Z', copyrightYear: 2016 }, { '@type': 'WebPage', dateModified: '2021-03-09T00:00:00Z', copyrightYear: 2016 })) }),
+    ['first-loaf: 2016-06-03T00:00:00Z in the schema data, "datePublished"', 'first-loaf: 2016 in the schema data, "copyrightYear"', 'press: 2021-03-09T00:00:00Z in the schema data, "dateModified"']);
+  // In the feeds and the sitemap.
+  const rss = '<rss><channel><title>A feed</title><lastBuildDate>Fri, 03 Jun 2016 00:00:00 +0000</lastBuildDate><item><pubDate>Fri, 03 Jun 2016 00:00:00 +0000</pubDate></item><item><pubDate>Tue, 04 Jun 2024 00:00:00 +0000</pubDate></item></channel></rss>';
+  assert.deepEqual(stops({ files: { 'feed.xml': rss } }), ['first-loaf: Fri, 03 Jun 2016 00:00:00 +0000 in <lastbuilddate>', 'first-loaf: Fri, 03 Jun 2016 00:00:00 +0000 in <pubdate>']);
+  assert.deepEqual(stops({ files: { 'atom.xml': '<feed><updated>2016-06-03T00:00:00Z</updated><entry><published>2016-06-03T00:00:00Z</published><updated>2024-06-03T00:00:00Z</updated></entry></feed>' } }), ['first-loaf: 2016-06-03T00:00:00Z in <updated>', 'first-loaf: 2016-06-03T00:00:00Z in <published>']);
+  assert.deepEqual(stops({ files: { 'feed.json': JSON.stringify({ title: 'A feed', items: [{ date_published: '2016-06-03T00:00:00Z', date_modified: '2024-06-03T00:00:00Z' }, { date_published: '2024-06-03T00:00:00Z', date_modified: '2021-03-09T00:00:00Z' }] }) } }), ['first-loaf: 2016-06-03T00:00:00Z in "date_published"', 'press: 2021-03-09T00:00:00Z in "date_modified"']);
+  // The sitemap is still a file of addresses: its dates are read as dates, and nothing else in it is read.
+  assert.deepEqual(stops({ files: { 'sitemap.xml': '<urlset><url><loc>https://x.example/june-2016/</loc><lastmod>2016-06-03</lastmod></url><url><loc>https://x.example/b/</loc><lastmod>2024-06-03</lastmod><note>Since June 2016</note></url></urlset>' } }), ['first-loaf: 2016-06-03 in <lastmod>']);
+  // Every such find says that it is a date, and where only a program reads it, that too.
+  const all = gate({ html: dated(`<meta property="article:published_time" content="2016-06-03T00:00:00Z">${schema({ '@type': 'BlogPosting', datePublished: '2016-06-03T00:00:00Z', copyrightYear: 2016 })}`, '<p><time datetime="2016-06-03">3 June 2016</time></p>'), files: { 'feed.xml': rss } }).stops;
+  assert.deepEqual(all.map((f) => [f.dated, f.machine]), [[true, true], [true, true], [true, true], [true, false], [true, true], [true, true]]);
+});
+
+test('a month that a confirmed line names is confirmed, whatever day of it still waits', () => {
+  const proof = [
+    { id: 'since', type: 'statistic', text: 'Baking for the harbour since May 2017', may_show: 'yes' },
+    { id: 'prize', type: 'award', text: 'Baker of the year, awarded 12 May 2017', may_show: 'confirm_first' },
+  ];
+  const dates = (waiting, t) => watcher(waiting)(t).filter((h) => h.dated).map((h) => h.words);
+  assert.deepEqual(dates(facts(proof), 'Baking for the harbour since May 2017.'), []);
+  assert.deepEqual(watcher(facts(proof)).dates('2017-05'), []);
+  // The day itself still waits, and without the confirmed line so does its month written alone.
+  assert.deepEqual(dates(facts(proof), 'Awarded on 12 May 2017.'), ['12 May 2017']);
+  assert.deepEqual(dates(facts(proof.slice(1)), 'Awarded in May 2017.'), ['May 2017']);
+  // The same for a day typed in the settings' list.
+  const typed = facts(proof.slice(0, 1), { unconfirmed: [{ id: 'move', words: ['2017-05-20'] }] });
+  assert.deepEqual(dates(typed, 'Since May 2017, and moved on 20 May 2017.'), ['20 May 2017']);
+  // A page that says the confirmed line builds to publish.
+  assert.deepEqual(gate({ html: dated('', '<p>Baking for the harbour since May 2017.</p>') }, false, facts(proof)).stops, []);
+});
+
+test('a date in an address is no date, and a program\'s date under any name is never changed', () => {
+  // An address says nothing, here as everywhere: a date in a page's address or in a file's name is not read.
+  const feed = JSON.stringify({ title: 'A feed', items: [{ id: 'https://x.example/2016-06-03-first-loaf/', url: 'https://x.example/2016-06-03-first-loaf/', summary: 'See /2016-06-03-first-loaf/, /archive/2016-06-03, export_2016-06-03, notes-2016-06-03.txt, 2016-06-03.pdf, 2016-06-03-first-loaf.md and https://x.example/list?from=2016-06-03 for more' }] });
+  const rss = '<rss><channel><title>A feed</title><item><link>https://x.example/2016-06-03-first-loaf/</link><guid>https://x.example/2016-06-03-first-loaf/</guid></item></channel></rss>';
+  const page = dated(schema({ '@type': 'WebPage', url: 'https://x.example/2016-06-03-first-loaf/' }), '<p>Read <a href="/2016-06-03-first-loaf/">the first one</a>, at https://x.example/2016-06-03-first-loaf/.</p>');
+  for (const draft of [false, true]) {
+    const r = gate({ html: page, files: { 'feed.json': feed, 'feed.xml': rss } }, draft);
+    assert.deepEqual([r.stops.length, r.marked.length, r.unmarked.length], [0, 0, 0]);
+    assert.equal(r.html, page);
+    assert.equal(r.files['feed.json'], feed);
+    assert.equal(r.files['feed.xml'], rss);
+  }
+  // A date that a program reads under a name this build does not list: a build to publish stops, a draft reports it and changes nothing.
+  const other = dated(`<meta property="og:updated_time" content="2016-06-03T00:00:00Z">${schema({ '@type': 'VideoObject', uploadDate: '2016-06-03T00:00:00Z', name: 'How we bake' })}`);
+  const atom = '<feed><title>A feed</title><entry><dc:date>2016-06-03T00:00:00Z</dc:date><when stamp="2016-06-03">early</when></entry></feed>';
+  const stopped = gate({ html: other, files: { 'atom.xml': atom } });
+  assert.deepEqual(stopped.places(stopped.stops), ['first-loaf: 2016-06-03T00:00:00Z in the og:updated_time tag', 'first-loaf: 2016-06-03T00:00:00Z in the schema data, "uploadDate"', 'first-loaf: 2016-06-03T00:00:00Z in <dc:date>', 'first-loaf: 2016-06-03 in "stamp" of a <when>']);
+  const drafted = gate({ html: other, files: { 'atom.xml': atom } }, true);
+  assert.deepEqual([drafted.stops.length, drafted.marked.length, drafted.unmarked.map((f) => f.machine)], [0, 0, [true, true, true, true]]);
+  assert.equal(drafted.html, other);
+  assert.equal(drafted.files['atom.xml'], atom);
+  // Such a value with no date that waits is read as ever: a year that waits as a figure is still found in it.
+  const year = facts([{ id: 'since', type: 'statistic', text: 'Baking for the harbour since 2016', may_show: 'confirm_first' }]);
+  assert.deepEqual(gate({ html: dated(schema({ '@type': 'VideoObject', uploadDate: '2016-06-03' })) }, false, year).stops.map((f) => f.words), ['2016']);
+});
+
+test('an honest date stops nothing: a waiting year, a month named in a waiting line, another day', () => {
+  // The year waits as a figure, and a month is named in a waiting line of the proof.
+  const waiting = facts([
+    { id: 'since', type: 'statistic', text: 'Baking for the harbour since 2016', may_show: 'confirm_first' },
+    { id: 'count', type: 'statistic', text: 'Some 620 loaves a day as of November 2026', may_show: 'confirm_first' },
+    { id: 'press', type: 'press', text: 'The Harbour Courier, 9 March 2021', may_show: 'confirm_first' },
+  ]);
+  const honest = dated(
+    `<meta property="article:published_time" content="2016-06-03T00:00:00Z"><meta property="article:modified_time" content="2026-11-05T00:00:00Z">${schema({ '@type': 'BlogPosting', datePublished: '2016-06-03T00:00:00Z', dateModified: '2026-11-05T00:00:00Z', copyrightYear: 2016 }, { '@type': 'WebPage', dateModified: '2021-03-10T00:00:00Z' })}`,
+    '<p>Published <time datetime="2016-06-03T00:00:00Z">3 June 2016</time> · Updated <time datetime="2026-11-05T00:00:00Z">5 November 2026</time> · <time datetime="2021-03-10">10 March 2021</time> · <time datetime="2021-03">March 2021</time></p>',
+  );
+  const files = {
+    'feed.xml': '<rss><channel><title>A feed</title><lastBuildDate>Thu, 05 Nov 2026 00:00:00 +0000</lastBuildDate><item><pubDate>Fri, 03 Jun 2016 00:00:00 +0000</pubDate></item></channel></rss>',
+    'feed.json': JSON.stringify({ title: 'A feed', items: [{ date_published: '2016-06-03T00:00:00Z', date_modified: '2026-11-05T00:00:00Z' }] }),
+    'sitemap.xml': '<urlset><url><loc>https://x.example/a/</loc><lastmod>2026-11-05</lastmod></url></urlset>',
+  };
+  // The one find: the month of the day that waits, written with no day.
+  assert.deepEqual(gate({ html: honest, files }, false, waiting).stops.map((f) => `${f.fact.id}: ${f.words}`), ['press: March 2021']);
+  // The same year and month in a sentence are found as before: as a figure, and as the line's words.
+  assert.deepEqual(gate({ html: dated('', '<p>We have baked since 2016.</p>') }, false, waiting).stops.map((f) => f.words), ['2016']);
+  // The copyright year beside an honest date is no find, though a date of that year waits elsewhere in the page.
+  const beside = dated(schema({ '@type': 'BlogPosting', datePublished: '2016-02-01T00:00:00Z', copyrightYear: 2016 }, { '@type': 'WebPage', dateModified: '2016-06-03T00:00:00Z' }));
+  assert.deepEqual(gate({ html: beside }).stops.map((f) => f.place), ['index.html, the schema data, "dateModified"']);
+});
+
+test('a draft marks a waiting date where a page shows it, and reports it where a program reads it', () => {
+  const head = `<meta property="article:published_time" content="2016-06-03T00:00:00Z">${schema({ '@type': 'BlogPosting', datePublished: '2016-06-03T00:00:00Z', dateModified: '2022-01-01T00:00:00Z', copyrightYear: 2016 })}`;
+  const body = '<p class="byline">Published <time datetime="2016-06-03T00:00:00Z">3 June 2016</time> · Updated <time datetime="2022-01-01T00:00:00Z">1 January 2022</time> · 4 min read</p><p class="meta"><time datetime="2021-03-09">9 March 2021</time></p><p>No date here.</p>';
+  const files = { 'feed.xml': '<rss><channel><title>Draft · A feed</title><item><pubDate>Fri, 03 Jun 2016 00:00:00 +0000</pubDate></item></channel></rss>', 'feed.json': JSON.stringify({ title: 'Draft · A feed', items: [{ date_published: '2016-06-03T00:00:00Z' }] }) };
+  const r = gate({ html: dated(head, body, 'Draft · A page'), files }, true);
+  assert.deepEqual(r.stops, []);
+  // On the page: the mark stands behind the time element, which keeps its date and nothing else.
+  assert.equal(r.html.slice(r.html.indexOf('<body>')), `<body><p class="byline">Published <time datetime="2016-06-03T00:00:00Z">3 June 2016</time> ${SPAN} · Updated <time datetime="2022-01-01T00:00:00Z">1 January 2022</time> · 4 min read</p><p class="meta"><time datetime="2021-03-09">9 March 2021</time> ${SPAN}</p><p>No date here.</p></body></html>`);
+  assert.deepEqual(r.places(r.marked), ['first-loaf: 3 June 2016 in a <p>', 'press: 9 March 2021 in a <p>']);
+  // Where a program reads it, nothing is changed: a date with words after it is no date.
+  assert.equal(r.html.slice(0, r.html.indexOf('<body>')), dated(head, '', 'Draft · A page').split('<body>')[0]);
+  assert.deepEqual(r.files, files);
+  assert.deepEqual(r.places(r.unmarked), ['first-loaf: 2016-06-03T00:00:00Z in the article:published_time tag', 'first-loaf: 2016-06-03T00:00:00Z in the schema data, "datePublished"', 'first-loaf: 2016 in the schema data, "copyrightYear"', 'first-loaf: Fri, 03 Jun 2016 00:00:00 +0000 in <pubdate>', 'first-loaf: 2016-06-03T00:00:00Z in "date_published"']);
+  assert.ok(r.unmarked.every((f) => f.machine && f.dated && !f.marked));
+  // A second pass changes nothing: the mark is there.
+  const twice = gate({ html: r.html }, true);
+  assert.equal(twice.html, r.html);
+  // Two dates that wait in one line: one mark, behind the last.
+  const two = gate({ html: dated('', '<p><time datetime="2016-06-03">3 June 2016</time> to <time datetime="2016-06-30">30 June 2016</time></p>') }, true);
+  assert.equal(two.html.split('to-confirm').length, 2);
+  assert.match(two.html, new RegExp(`30 June 2016</time> ${SPAN}</p>`));
+  // A date after a waiting figure in the same line, and a figure after a date: the mark follows the last find.
+  const mixed = facts(waits, { unconfirmed: [{ id: 'first-loaf', words: ['June 2016'] }] });
+  assert.match(gate({ html: dated('', '<p>Over 900 kitchens since <time datetime="2016-06-03">3 June 2016</time>.</p>') }, true, mixed).html, new RegExp(`<p>Over 900 kitchens since <time datetime="2016-06-03">3 June 2016</time> ${SPAN}\\.</p>`));
+  assert.match(gate({ html: dated('', '<p>Since <time datetime="2016-06-03">3 June 2016</time>: 900 kitchens.</p>') }, true, mixed).html, new RegExp(`3 June 2016</time>: 900 ${SPAN} kitchens\\.</p>`));
+  // A date the brief says may not be shown stops a draft too: on the page, and where a program reads it.
+  const never = gate({ html: dated('<meta property="article:published_time" content="2020-05-05T00:00:00Z">', '<p><time datetime="2020-05-05">5 May 2020</time></p>') }, true);
+  assert.deepEqual(never.places(never.stops), ['never: 2020-05-05T00:00:00Z in the article:published_time tag', 'never: 5 May 2020 in a <p>']);
+  // A date typed into a sentence is marked like any other words.
+  assert.match(gate({ html: dated('', '<p>We began on June 3, 2016, in a shed.</p>') }, true).html, new RegExp(`<p>We began on June 3, 2016 ${SPAN}, in a shed\\.</p>`));
+});
+
+test('the reading lets a date through where a program reads it only in a file that says it is a draft', () => {
+  const head = `<meta property="article:published_time" content="2016-06-03T00:00:00Z">${schema({ '@type': 'BlogPosting', datePublished: '2016-06-03T00:00:00Z', copyrightYear: 2016 })}`;
+  const shown = `<p>Published <time datetime="2016-06-03T00:00:00Z">3 June 2016</time> ${SPAN}</p>`;
+  const rss = (title) => `<?xml version="1.0"?><rss><channel>\n<title>${title}</title><item><title>An item</title><pubDate>Fri, 03 Jun 2016 00:00:00 +0000</pubDate></item></channel></rss>`;
+  const json = (title) => JSON.stringify({ title, items: [{ title: 'Draft · no feed title', date_published: '2016-06-03T00:00:00Z' }] });
+  const folder = { 'index.html': dated(head, shown, 'Draft · A page'), 'feed.xml': rss('Draft · A feed'), 'feed.json': json('Draft · A feed') };
+  const report = {};
+  assert.deepEqual(readAgain(folder, bakery(), report), []);
+  assert.deepEqual(report.dates.map((f) => `${f.file}: ${f.place.replace(/^[^,]+, /, '')}`), ['index.html: the article:published_time tag', 'index.html: the schema data, "datePublished"', 'index.html: the schema data, "copyrightYear"', 'feed.xml: <pubdate>', 'feed.json: "date_published"']);
+  // Which file says so: a page and a feed in their own title, at its start.
+  for (const [name, text, says] of [
+    ['a.html', dated('', '', 'Draft · A page'), true], ['a.html', dated('', '', 'A page'), false], ['a.html', dated('', '', 'A page, Draft · '), false], ['a.html', '<p>Draft · </p>', false],
+    ['feed.xml', rss('Draft · A feed'), true], ['feed.xml', rss('A feed'), false], ['feed.xml', rss('A feed').replace('An item', 'Draft · An item'), false],
+    ['feed.json', json('Draft · A feed'), true], ['feed.json', json('A feed'), false], ['feed.json', '{ not JSON, Draft · ', false], ['feed.json', '"Draft · "', false],
+    ['llms.txt', 'Draft · <title>Draft · </title>', false], ['a.html', undefined, false],
+  ]) assert.equal(saysDraft(name, text), says, `${name}: ${String(text).slice(0, 60)}`);
+  // The same folder with titles that say nothing of a draft: each of those dates is a find.
+  const live = { 'index.html': dated(head, shown), 'feed.xml': rss('A feed'), 'feed.json': json('A feed') };
+  const liveReport = {};
+  assert.equal(readAgain(live, bakery(), liveReport).length, 5);
+  assert.deepEqual(liveReport.dates, []);
+  // In a draft, the date a page shows still needs its mark; only the program's dates are let through.
+  const unmarked = { 'index.html': dated(head, '<p>Published <time datetime="2016-06-03T00:00:00Z">3 June 2016</time></p>', 'Draft · A page') };
+  assert.deepEqual(readAgain(unmarked, bakery()).map((f) => f.place), ['index.html, a <p>']);
+  // A date that may not be shown is let through nowhere.
+  const never = { 'index.html': dated('<meta property="article:published_time" content="2020-05-05T00:00:00Z">', '', 'Draft · A page') };
+  const neverReport = {};
+  assert.deepEqual(readAgain(never, bakery(), neverReport).map((f) => f.fact.id), ['never']);
+  assert.deepEqual(neverReport.dates, []);
+  // The reading can still be called without a place for its report.
+  assert.deepEqual(readAgain({ 'index.html': dated('', '<p>x</p>') }, bakery()), []);
+});
+
+// The sample site, with the settings saying that the month of its two oldest articles waits.
+const waitingMonth = (edit) => edit('site.json', (s) => { s.unconfirmed = [{ id: 'oldest-articles', words: ['September 2026'] }]; });
+const oldest = 'insights/what-an-energy-audit-covers/index.html';
+
+test('a waiting date in a whole site: a build to publish stops and says why; a draft builds, marks the pages and lists the rest', async () => {
+  const dir = copyOf(sample, waitingMonth);
+  const message = await stopped(dir);
+  assert.match(message, new RegExp(`${oldest.replace(/[./]/g, '\\$&')} states what "oldest-articles" in site\\.json's list of what is unconfirmed holds, which waits to be confirmed: `));
+  assert.match(message, /"8 September 2026" in a <p>/);
+  assert.match(message, /feed\.xml states what "oldest-articles"[^\n]*"Tue, 08 Sep 2026 00:00:00 \+0000" in <pubdate>/);
+  assert.match(message, /feed\.json states what "oldest-articles"[^\n]*"2026-09-08T00:00:00Z" in "date_published"/);
+  assert.match(message, /sitemap\.xml states what "oldest-articles"[^\n]*"2026-09-08" in <lastmod>/);
+  assert.match(message, /Each of these is settled in one of three ways/);
+  assert.match(message, /A date among these may be one that the build wrote from a page's own "date" or "updated" line/);
+  // A stop with no date in it says nothing about dates.
+  assert.doesNotMatch(await stopped(copyOf(sample, (edit) => edit(about, (t) => `${t}\n\nSo far we have surveyed over 400 buildings.\n`))), /A date among these/);
+  // Only the two articles of that month, and the pages that list them or show their cards, are named; a date of another month is in no line.
+  assert.doesNotMatch(message, /about\/index\.html states|energy-audit\/index\.html states|^index\.html states|October 2026|November 2026|2026-1[01]-/m);
+
+  const draft = await build(dir, { draft: true });
+  const page = read(draft, oldest);
+  assert.match(page, new RegExp(`Published <time datetime="2026-09-08T00:00:00Z">8 September 2026</time> ${SPAN} · \\d+ min read</p>`));
+  // The dates a program reads are whole, so the head's rules and the schema check hold.
+  assert.match(page, /<meta property="article:published_time" content="2026-09-08T00:00:00Z">/);
+  assert.equal(node(page, 'BlogPosting').datePublished, '2026-09-08T00:00:00Z');
+  assert.equal(node(page, 'BlogPosting').copyrightYear, 2026);
+  // The card of that article on the list carries the mark too, and an article of another month none.
+  const list = read(draft, 'insights/page/2/index.html');
+  assert.match(list, new RegExp(`<time datetime="2026-09-08T00:00:00Z">8 September 2026</time> ${SPAN} · `));
+  assert.match(read(draft, 'insights/heat-pumps-for-small-offices/index.html'), /Published <time datetime="2026-10-20T00:00:00Z">20 October 2026<\/time> · \d+ min read<\/p>/);
+  // On no page of the draft does a date of another month carry a mark, and every date of that month does.
+  const drafted = fs.readdirSync(draft.pub, { recursive: true }).filter((f) => String(f).endsWith('.html')).map((f) => fs.readFileSync(path.join(draft.pub, String(f)), 'utf8')).join('\n');
+  assert.ok(drafted.match(/<time datetime="2026-1[01]-[^>]*>[^<]*<\/time>/g).length > 10);
+  assert.doesNotMatch(drafted, /<time datetime="2026-1[01]-[^>]*>[^<]*<\/time> <span class="to-confirm">/);
+  assert.doesNotMatch(drafted, /<time datetime="2026-09-[^>]*>[^<]*<\/time>(?! <span class="to-confirm">)/);
+  // Both feeds say in their title that they are a draft's, and keep their dates.
+  assert.match(read(draft, 'feed.xml'), /<channel>\n<title>Draft · Larkfield Energy Audits: Insights<\/title>/);
+  assert.equal(JSON.parse(read(draft, 'feed.json')).title, 'Draft · Larkfield Energy Audits: Insights');
+  assert.match(read(draft, 'feed.xml'), /<pubDate>Tue, 08 Sep 2026 00:00:00 \+0000<\/pubDate>/);
+  // The build says it, once for each file, and the record lists it apart from what a person must read.
+  const said = draft.warnings.filter((w) => /A date takes no mark where a program reads it \(schema data, the head, a feed\)/.test(w));
+  assert.ok(said.some((w) => w.startsWith(`${oldest} states what "oldest-articles"`)), said.join('\n'));
+  assert.ok(said.some((w) => w.startsWith('feed.xml states')) && said.some((w) => w.startsWith('feed.json states')));
+  assert.ok(!draft.warnings.some((w) => /A draft cannot mark it there/.test(w)));
+  const u = draft.manifest.unconfirmed;
+  assert.deepEqual(u.watched.find((w) => w.id === 'oldest-articles'), { id: 'oldest-articles', from: 'settings', state: 'confirm_first', words: ['September 2026'], figures: [], dates: ['September 2026'] });
+  assert.deepEqual(u.not_marked, []);
+  assert.deepEqual(u.dates_not_marked.find((m) => m.file === oldest), { file: oldest, fact: 'oldest-articles', places: 7, words: ['2026-09-08T00:00:00Z', '2026'] });
+  assert.ok(u.marked.some((m) => m.file === oldest && m.fact === 'oldest-articles' && m.words.includes('8 September 2026')));
+  // A draft with no waiting date lists none.
+  assert.deepEqual((await built(sample, { draft: true })).manifest.unconfirmed.dates_not_marked, []);
+  // A build to publish has no draft's title on its feeds.
+  assert.match(read(await built(sample), 'feed.xml'), /<channel>\n<title>Larkfield Energy Audits: Insights<\/title>/);
+  assert.equal(JSON.parse(read(await built(sample), 'feed.json')).title, 'Larkfield Energy Audits: Insights');
+
+  // The folder passes the command as built, which lists the dates; the same dates in a folder that is no draft's are finds.
+  const again = (...args) => spawnSync(process.execPath, [path.join(root, 'bin', 'read-again.js'), ...args], { encoding: 'utf8', timeout: 60000 });
+  const passed = again(dir, draft.out);
+  assert.equal(passed.status, 0, passed.stderr);
+  assert.match(passed.stdout, /^\d+ dates that wait stand in a draft where a program reads a date and no mark can stand \(schema data, the head, a feed\)\. A build to publish stops on each:\n- /);
+  // The last line is still the one that says how the reading ended.
+  assert.match(passed.stdout.trimEnd().split('\n').at(-1), /: \d+ files read for 4 waiting facts\. None of them states one without its mark\. The dates listed above stand where no mark can\.$/);
+  assert.match(again(sample, (await built(sample, { draft: true })).out).stdout, /None of them states one without its mark\.\n$/);
+  assert.match(passed.stdout, new RegExp(`- ${oldest.replace(/[./]/g, '\\$&')} states what "oldest-articles"`));
+  const live = await build(sample);
+  const refused = again(dir, live.out);
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, new RegExp(`- ${oldest.replace(/[./]/g, '\\$&')} states what "oldest-articles"[^\\n]*"2026-09-08T00:00:00Z"[^\\n]* in the article:published_time tag`));
+  assert.match(refused.stderr, /- sitemap\.xml states what "oldest-articles"/);
+  assert.doesNotMatch(refused.stdout, /dates? that waits? stand/);
+  // In the draft's folder, a mark taken off a page's date is a find, though the page's other dates are let through.
+  fs.writeFileSync(path.join(draft.pub, oldest), page.replace(`8 September 2026</time> ${SPAN}`, '8 September 2026</time>'));
+  const bare = again(dir, draft.out);
+  assert.equal(bare.status, 1);
+  assert.match(bare.stderr, new RegExp(`- ${oldest.replace(/[./]/g, '\\$&')} states what "oldest-articles"[^\\n]*"8 September 2026" in a <p>`));
+  assert.match(bare.stdout, /dates that wait stand in a draft/);
+});
+
+test('the check passes a draft whose title carries the mark and whose dates wait, and says how many dates it let through', { skip }, async () => {
+  need();
+  const dir = copyOf(sample, (edit) => {
+    waitingMonth(edit);
+    edit(anArticle, (t) => t.replace(/^title: .*$/m, 'title: What 400 energy audits of commercial buildings taught us'));
+  });
+  const run = spawnSync(process.execPath, [path.join(root, 'bin', 'check.js'), dir, '--draft', '--out', tmp('served')], { encoding: 'utf8', timeout: 240000 });
+  assert.match(run.stdout, /Draft: every unconfirmed fact a served page or file states carries its mark\s+\| pass\s+\| \d+ pages and files read for 4 waiting facts; \d+ dates that wait in \d+ of them, where a program reads a date and no mark can stand/);
+  assert.equal(run.status, 0, run.stdout.slice(-1500) + run.stderr.slice(-600));
+  // Without a waiting date the row says nothing of dates.
+  const plain = spawnSync(process.execPath, [path.join(root, 'bin', 'check.js'), sample, '--draft', '--out', tmp('served')], { encoding: 'utf8', timeout: 240000 });
+  assert.match(plain.stdout, /Draft: every unconfirmed fact a served page or file states carries its mark\s+\| pass\s+\| \d+ pages and files read for 3 waiting facts\s+\|/);
+});
+
+test('in a drawn picture a mark in a span of its own counts for the text it stands in', () => {
+  const drawn = (svg, draft = true) => exitGate({ pages: [], files: {}, pictures: new Map([['/assets/chart.abc12345.svg', Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg">${svg}</svg>`)]]), facts: facts(waits), draft });
+  const counts = (r) => [r.stops.length, r.marked.length, r.unmarked.length];
+  // The figure in one span, the mark in the next: marked.
+  assert.deepEqual(counts(drawn('<text x="1" y="2"><tspan>900 kitchens</tspan><tspan dy="12" font-size="6">(to confirm)</tspan></text>')), [0, 1, 0]);
+  assert.deepEqual(counts(drawn('<text x="1" y="2">900 kitchens <tspan font-size="6">(to confirm)</tspan></text>')), [0, 1, 0]);
+  // The reading of a finished folder passes it too.
+  assert.deepEqual(readAgain({ 'chart.svg': '<svg xmlns="http://www.w3.org/2000/svg"><text><tspan>900 kitchens</tspan><tspan>(to confirm)</tspan></text></svg>' }, facts(waits)), []);
+  // A mark in another text element is another line's, and no mark is none.
+  assert.deepEqual(counts(drawn('<text x="1" y="2"><tspan>900 kitchens</tspan></text><text x="1" y="20">(to confirm)</text>')), [0, 0, 1]);
+  assert.deepEqual(counts(drawn('<text x="1" y="2"><tspan>900</tspan><tspan>kitchens</tspan></text>')), [0, 0, 1]);
+  assert.deepEqual(counts(drawn('<text x="1" y="2"><tspan>900 kitchens</tspan></text>', false)), [1, 0, 0]);
+  // A build to publish is as strict as before: a mark counts only in the span that holds the whole find.
+  assert.deepEqual(counts(drawn('<text x="1" y="2"><tspan>900 kitchens</tspan><tspan dy="12">(to confirm)</tspan></text>', false)), [1, 0, 0]);
+  assert.deepEqual(counts(drawn('<text x="1" y="2">900 kitchens (to confirm)</text>', false)), [0, 1, 0]);
+  assert.deepEqual(counts(drawn('<text x="1" y="2"><tspan>900 kitchens (to confirm)</tspan><tspan dy="12">in all</tspan></text>', false)), [0, 1, 0]);
+  // Every span that holds the find must carry the mark there: one marked span does not cover a bare repeat.
+  assert.deepEqual(counts(drawn('<text x="1" y="2"><tspan>900 kitchens (to confirm)</tspan><tspan dy="12">900 kitchens</tspan></text>', false)), [1, 0, 0]);
+  // What may not be shown at all is covered by no span of its own, in a draft either.
+  const never = [{ id: 'never', type: 'press', text: 'Closed by the council for a week', may_show: 'no' }];
+  const shut = (svg) => exitGate({ pages: [], files: {}, pictures: new Map([['/assets/chart.abc12345.svg', Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg">${svg}</svg>`)]]), facts: facts(never), draft: true });
+  assert.equal(shut('<text><tspan>Closed by the council for a week</tspan><tspan>(to confirm)</tspan></text>').stops.length, 1);
+  // The spans of one text are one line: words across them are found, and so is a figure drawn digit by digit.
+  const words = drawn('<text><tspan>Over 900</tspan><tspan dy="12">kitchens fitted</tspan></text>', false).stops.map((f) => f.words);
+  assert.deepEqual(words, ['900', 'Over 900 kitchens fitted']);
+  assert.deepEqual(drawn('<text><tspan>9</tspan><tspan dx="1">00</tspan> in all</text>', false).stops.map((f) => [f.words, f.place]), [['900', '/assets/chart.abc12345.svg, <text>']]);
+  // A text with no span is read as before, and so are the words a picture gives a reader in an attribute.
+  assert.deepEqual(counts(drawn('<text>900 kitchens (to confirm)</text>')), [0, 1, 0]);
+  assert.deepEqual(counts(drawn('<g aria-label="900 kitchens"><text>A chart</text></g>')), [0, 0, 1]);
+  // Words in a CDATA section of a picture are words too; its styles are not.
+  assert.deepEqual(drawn('<text><![CDATA[900 kitchens]]></text>', false).stops.length, 1);
+  assert.deepEqual(drawn('<desc><![CDATA[Over 900 kitchens fitted]]></desc>', false).stops.length > 0, true);
+  assert.deepEqual(drawn('<style><![CDATA[.a{width:900px}]]></style><text>A chart</text>', false).stops.length, 0);
 });

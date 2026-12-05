@@ -1,16 +1,19 @@
 // RSS 2.0, newest first, with the full text of every item.
 import { esc, rfc822, absolutize } from '../util.js';
 import { MARK } from '../unconfirmed.js';
+import { S } from '../strings.js';
 
 const cdata = (s) => `<![CDATA[${String(s).replace(/]]>/g, ']]]]><![CDATA[>')}]]>`;
 
-export function rss(site, articles) {
+// A draft says so in the feed's title, as every page does in its tab title: a feed is read
+// far from the page and its draft strip.
+export function rss(site, articles, { draft = false } = {}) {
   const items = articles.slice(0, site.articles.feedItems);
   const newest = items.reduce((m, a) => (a.modified > m ? a.modified : m), items[0]?.modified || site.articles.updated);
   return `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:dc="http://purl.org/dc/elements/1.1/">
 <channel>
-<title>${esc(`${site.name}: ${site.articles.title}`)}</title>
+<title>${esc(`${draft ? S.draftTitle : ''}${site.name}: ${site.articles.title}`)}</title>
 <link>${esc(site.articles.url)}</link>
 <description>${esc(site.articles.description)}</description>
 <language>${esc(site.language)}</language>
