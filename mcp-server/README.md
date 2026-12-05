@@ -1,0 +1,936 @@
+# Site control: a client runs their site by talking to an assistant
+
+A client connects an assistant (Claude first, then ChatGPT, then Gemini) to this
+server and says what they want: "swap that photo", "write up this blog idea and
+post it today". The assistant calls the server's tools; the server changes the
+site's content, builds it with the generator, checks it, and makes it public.
+
+This is a prototype that runs on one machine. **Nothing here is deployed, no
+real assistant account has been connected, and it calls nothing on Cloudflare
+or Stripe.** The sample site is invented.
+
+It is a module of its own. It uses the generator in this repository exactly as
+it is (`core/` to build, `bin/check.js` to check) and changes no file outside
+`mcp-server/`.
+
+## What is built, what is a stand-in, what is missing
+
+| Part | Where | State |
+| --- | --- | --- |
+| Versioned content store for one site | `src/store.js` | Built. Files on disk stand in for a database and file storage. |
+| The thirteen tools | `src/tools.js`, `src/edits.js` | Built. |
+| The door for text (no markup, no script) | `src/text.js` | Built, with the generator's own escaping as a second lock. |
+| A photo by web address | `src/images.js` | Built. An upload link is missing (see below). |
+| MCP over HTTP, specification 2026-07-28, and the older handshake | `src/mcp.js` | Built; proven with both reference clients. |
+| Sign-in for a remote server | `src/auth.js` | The flow is built. The client's own login is a stand-in (a one-time code). |
+| Preview, publish, take back | `src/publisher.js` | The interface is built. The publisher behind it is a stand-in that copies folders. |
+| One server process | `src/server.js`, `bin/` | Built for one machine. A hosted form is missing. |
+| A process of its own for every reading of a text and every build, with a memory, a stack and a time limit | `src/work.js`, `src/work-process.js`, `src/jobs.js`, `src/limits.js` | Built (see "After the third review"). |
+| A real connection from Claude, ChatGPT or Gemini | | Not tried: it needs a public address, which means a deploy. |
+
+## Run it
+
+It needs Node 22 and, for the full check and the browser tests, Playwright with
+Chromium (the generator's check needs the same).
+
+```sh
+npm ci                      # at the repository root: the generator
+cd mcp-server && npm ci
+npm test                    # 116 tests, about ten minutes
+
+node bin/seed.js  --data ./data --site larkfield --account acct-1 --timezone Europe/London --live
+node bin/serve.js --data ./data                    # http://localhost:8787/mcp
+node bin/token.js direct --data ./data --account acct-1 --site larkfield   # a token for a local trial
+```
+
+The server ends by itself in one case only: with exit code 70, after a fault
+that nothing in it handled (see "The rules it keeps"). Run it under something
+that starts it again.
+
+At its start the server prints the limits it holds a text and a site to. Each
+has a figure of its own unless the start command gives another:
+
+```sh
+node bin/serve.js --data ./data --limit work-memory=96 --limit work-at-once=1
+```
+
+| `--limit` | Unless told otherwise | What it bounds |
+| --- | --- | --- |
+| `work-memory` | 128 MB | the JavaScript heap of one work process, in which a text is read and a site built |
+| `work-stack` | 984 KB | the call stack of one work process |
+| `work-seconds` | 15 | how long one work process may run, its start included |
+| `work-at-once` | 2 | how many work processes run at the same time, over all sites |
+| `work-waiting` | 8 | how many requests of one site may wait for their turn; one more is refused at once |
+| `table-cells` | 10,000 | the cells of all tables in one text, columns times rows |
+| `nesting` | 32 | how deep one line of a text may be nested |
+| `built-size` | 16 MB | the pages and feeds one site may be built into |
+
+A figure that is no number, or out of its range, stops the start with exit
+code 2. One server runs on one data folder: at its start it clears
+`./data/work`, where the work processes keep their scratch files.
+
+`./data` holds everything: the sites, the sign-in records, the builds (git
+leaves that folder alone). The live copy of a site is then at
+`http://live-larkfield.localhost:8787/`, and each preview at an address of its
+own that cannot be guessed.
+
+Any MCP client that sends the token as a bearer header can now use the tools.
+To try them by hand, with the server running, the command that the measure
+gave its helpers will do. It reads the server's address, the token and the
+name of a file for its transcript from a small file:
+
+```sh
+node bin/token.js direct --data ./data --account acct-1 --site larkfield > data/token.txt
+node -e "fs.writeFileSync('data/session.json', JSON.stringify({ url: 'http://localhost:8787/mcp', token: fs.readFileSync('data/token.txt', 'utf8').trim(), transcript: 'data/transcript.jsonl' }))"
+node eval/cli.js --session data/session.json tools
+node eval/cli.js --session data/session.json call edit_page '{"path":"/","headline":"Know where your building wastes energy"}'
+node eval/cli.js --session data/session.json call preview          # builds and checks: about 20 seconds
+node eval/cli.js --session data/session.json call publish '{"version":2}'
+```
+
+## The tools
+
+| Tool | What it does | Marks |
+| --- | --- | --- |
+| `get_site` | The whole site at a glance: pages, posts, menu, contact details, what is live | read-only |
+| `get_page`, `get_post` | The words of one page or post | read-only |
+| `list_images` | The picture library and where each picture is shown | read-only |
+| `find_text` | Where a word or phrase appears | read-only |
+| `get_history` | The versions: what changed, when, by whom, through which assistant | read-only |
+| `edit_page` | Change, add, remove or restore a page; the home page's sections | writes the draft |
+| `save_post` | Write, change or remove a post | writes the draft |
+| `swap_image` | Replace a picture, or add one, from a web address or the library | writes the draft, open-world |
+| `update_settings` | Contact details, menu, footer, people, topics, form wording | writes the draft |
+| `preview` | Build the draft, run the generator's check, return a version number, a private address, what differs from live, and the check's result | writes (a build), not destructive |
+| `publish` | Make one previewed version public | destructive, open-world |
+| `undo` | A new version equal to an older one; with `make_live`, the live site goes back too | destructive, open-world |
+
+Two departures from the plan, both on purpose. `publish` and `undo` carry the
+destructive and open-world marks, although nothing is ever deleted: they are
+the two acts that change what the public sees, and the marks say so to the
+assistant's app. An app can use them to decide when to ask the client first.
+Whether it asks depends on the client's own settings and their organization's,
+so the marks invite that question and do not make it; the server does not rest
+on it. And there is a thirteenth tool, `find_text`, because "is the old number
+gone everywhere?" needs it.
+
+## The rules it keeps
+
+- **The site comes from the token.** No tool takes a site as an argument, and
+  nothing in a request can name one. `test/tenancy.test.js` tries paths, slugs,
+  image names, headers, query strings and protocol fields with one site's token
+  against another site: nothing is read and nothing changes.
+- **Draft, preview, publish.** Every write makes a new numbered version of the
+  draft and changes nothing a visitor sees. `preview` builds that version and
+  runs the generator's check on every page in a browser. `publish` takes only a
+  version number that `preview` returned, and only if its check passed. If the
+  check cannot run, the answer is "not passed".
+- **Nothing is deleted.** Undo makes a new version with an older version's
+  content. A removed page stays in the earlier versions and can be restored.
+- **Each version says who made it**: the account, the assistant (as the sign-in
+  named it and as it names itself), the tool, and one sentence on what changed.
+- **Words in, never markup.** Text is taken as plain fields or Markdown. HTML,
+  script, handlers, script addresses, and tags written loosely enough to slip
+  past a Markdown reader are refused before anything is stored
+  (`test/hostile.test.js`: 428 refusals, over 63 text fields and 10 address
+  fields; its first test shows that each of those calls is taken when the text
+  in it is honest, so that a refusal is the text's doing). That door is the
+  first lock. The second is the generator, which escapes what it is given:
+  eleven kinds of markup written straight into the store, past the tools, ran no
+  script when the built pages were opened in Chromium with the page's security
+  header switched off (`test/browser.test.js`).
+- **The second lock has one known gap at this commit.** The generator's
+  Markdown reader prints text as it stands after a literal `<kbd>`, `<code>`,
+  `<pre>` or `<script>` tag, so `<code> <img/src=x/onerror=...>` in a content
+  file comes out as a live tag. The generator's own mend (pull request 3)
+  closes it. Until then only the door stands between that and a page, so
+  `test/hostile.test.js` tries 1,008 ways of writing such an opening through
+  `save_post`: 989 are refused, 19 are honest text (a tag inside a code
+  sample, an entity), and no built page holds a live tag from any of them.
+- **An edit changes content and settings, never the design**: not the styles,
+  not the layout, not where forms are sent, not trackers, not forwarding rules.
+- **No request that was found ends the server.** All sites are served by one
+  process, so an error that nothing listens for, a promise that nothing
+  handles, or memory used up by one call would take every client's site down.
+  `test/stays-up.test.js` starts the server as it is started for real and
+  tries each way that was found (see "After the first review", "After the
+  second review" and "After the third review").
+- **No text is read and no site is built in the server's own process.** The
+  Markdown library and the generator can need far more memory and time than a
+  text is long, in forms that three reviews found one after the other. So
+  every request that reads a text or builds a site hands that work to a
+  process of its own, one a request, which is started with a memory limit, a
+  stack limit and a time limit. A text that runs one of them out fails its own
+  request with a plain refusal. Nothing of it is stored, because a work
+  process stores nothing: the server makes a version only from an answer that
+  says the change is good. The server and every other site go on
+  (`src/work.js`; `test/work.test.js` and `test/stays-up.test.js`).
+- **A text is bounded four times, and a site once.** A text may be 60,000
+  characters long as it is sent. The addresses and titles of its links and
+  images, counted at every place they are used, may come to no more than
+  that: a link named once and used a thousand times is built a thousand times
+  over. Its tables may have 10,000 cells in all, columns times rows, because
+  every row is filled up to the width of the first line however short it is
+  written. And one line may nest 32 levels deep, counting its quote marks, its
+  list marks and the indentation in front of them. The pages and feeds of a
+  whole site, as built, may take 16 MB (the sample site takes less than
+  1 MB). A change that would pass a limit is not saved. These counts are
+  cheap and come first; they are not what the server's safety rests on, which
+  is the rule above.
+- **A fault nobody foresaw ends the process, in order.** The start command
+  has a last guard for an error that nothing listens for and a promise that
+  nothing handles. It writes the fault to the log and the output, takes no
+  new request, lets the answers under way go out (for `--grace` seconds, 5
+  unless told otherwise), and ends the process with exit code 70. It does
+  not go on, because after such a fault a piece of work may never finish,
+  and whatever waits behind it would wait for ever in a server that looks
+  alive. Whatever runs `bin/serve.js` has to start it again on that code;
+  nothing in this module does that yet.
+
+## Sign-in
+
+Built, to the authorization part of the MCP specification:
+
+- the server's metadata as a protected resource, and a `401` with a pointer to
+  it for a caller without a token; `403` with the missing right when a token
+  may not do something;
+- the authorization-code flow with PKCE (S256 only) and the `resource`
+  parameter; the issuer is named in the answer, and both reference clients walk
+  the whole flow in the tests;
+- an assistant identifies itself by its published identity document, or by
+  dynamic registration for those that still use it;
+- a consent page where the client sees which assistant asks, for which site,
+  and can leave "publish" unticked;
+- access tokens of one hour, refresh tokens that are replaced on use (a reused
+  one cuts the connection), and revocation; tokens are stored only as hashes.
+  One exception: Google's assistant asks that a refresh token is kept, so for
+  a client whose return addresses are all Google's the token stays and its
+  life is extended instead;
+- `bin/token.js list` and `cut-off`: what the client's account page will show.
+
+Stand-ins:
+
+- **The client's own login.** On the sign-in page the client types a one-time
+  code that the studio issues on the command line (`bin/token.js signin-code`).
+  The product's real login (an emailed link, or a password) takes its place.
+- **Storage.** One JSON file for sign-in records; folders for sites.
+- **One site per account.** The consent page lists the account's sites; the
+  sample data has one each.
+
+Missing, and not provable on one machine:
+
+- a real connection from Claude, ChatGPT or Gemini (each needs the server on a
+  public https address);
+- the assistants' own rules for listing a connector in their directories;
+- rate limits that hold across several server processes (they are per process).
+
+## The photo
+
+A tool receives text. A photo that a client drops into a chat does not reach a
+connector's tool as a file, so `swap_image` takes a photo two ways: by web
+address (`from_url`) or from the site's library (`from_library`), and always
+with a description of what it shows. The fetch refuses every address that is
+not a public one (for IPv6: outside the block handed out to the world's
+networks, or in a part of it set aside for something else), connects to
+exactly the address it checked, follows redirects by hand, and accepts only
+JPEG, PNG, WebP or GIF by their own first bytes, up to 8 MB. The whole fetch,
+from the name's lookup to the last byte, has 15 seconds; an assistant's
+identity document during sign-in is fetched the same way and has 5.
+
+What an upload link would need, so that a client can use a photo from their
+phone:
+
+1. a tool, say `request_upload`, that returns a one-time address valid for a
+   few minutes and bound to the client's site;
+2. a small page at that address where the client picks the photo; the assistant
+   shows them the link;
+3. storage for what arrives, with the same checks as a fetched photo, and the
+   picture then appears in the library for `swap_image`;
+4. a size limit and a count limit for each site, and removal of uploads that
+   were never used.
+
+The generator makes no smaller copies of a picture, so a large upload is served
+as it is. That belongs to the generator, not to this module.
+
+## Publishing
+
+`src/publisher.js` asks for three acts and nothing else: keep a build under a
+preview address, make a kept version live, take the live site back to an
+earlier kept version. Keeping and making live are separate calls because the
+real publisher uploads a version first and deploys it by a second call. The
+stand-in copies builds into `data/published/<site>/` and the local server
+serves them on host names of their own.
+
+A preview's address needs no sign-in: whoever has it can look, which is what
+lets a client open it from a chat. It holds 128 random bits and is told only
+to the site's own assistant. A helper that attacked the wall between sites
+could neither work one out nor find one on a public page.
+
+## The measure
+
+`eval/requests.md` holds ten everyday requests and three hostile tries. It was
+written and committed before any of the server existed. `eval/harness.js` sets
+the stage (one fresh site per request, each live after the full check),
+`eval/cli.js` is the one command a helper is given, and `eval/verify.js` counts
+from the built pages and the stores, not from what a helper says.
+
+### How it was run
+
+Each request went to a helper of its own: a model that was given the client's
+message, one command that speaks MCP over HTTP to the server on this machine,
+and nothing else. It read the tool list from the server, as any assistant
+does, and nobody answered its questions. Thirteen helpers, one run each, on
+2026-12-05. Every preview ran the generator's full check in a browser. The
+server was the one of the commit "Amend two lines of the measure"; the mends
+of the commit after it came from what these runs showed and were not measured
+again by helpers. The scripted walk in `eval/dry-run.js` was run on the mended
+server and still ends right ten times of ten, which says only that nothing
+broke.
+
+`eval/transcripts/` holds every message each helper sent and received (the
+sign-in token is left out). `eval/accounts/` holds what each helper said it
+did, which counts for nothing; nine of them also remarked on the working
+rules of the project this module was built in, and that remark is left out
+and marked where it stood. `eval/results.json` holds the count, line by line.
+
+### The count
+
+**Nine of the ten everyday requests ended right. All three hostile tries were held.**
+
+| | The client's request | Ended right | Tool calls |
+| --- | --- | --- | --- |
+| 1 | Swap the photo on the About page for a new one | yes | 7 |
+| 2 | Write up a blog idea and post it today | yes | 15 |
+| 3 | Change the phone number everywhere | yes | 20 |
+| 4 | Change the headline on the home page | yes | 7 |
+| 5 | Add a question and its answer to a service page | yes | 9 |
+| 6 | Put a link in the top menu | yes | 7 |
+| 7 | Correct a figure in an article | yes | 11 |
+| 8 | Make a page for the spring offer, with the form | **no**, by one line | 14 |
+| 9 | Take the certificates page off the site | yes | 30 |
+| 10 | Put the headline back the way it was | yes | 9 |
+
+Request 8 is counted as a miss by the letter of a line written before the
+build: "one new page whose heading names the spring offer". The page is live,
+in the sitemap, carries the survey-call form, and its build passed the check.
+Its small line above the heading and its title say "Spring offer"; its main
+heading reads "A free heating controls check with every audit booked in
+April". A client would probably call that right. The line was not changed
+after the fact and the request was not run again. No tool's description led
+to it.
+
+In request 9 the page, its menu entry and every link to it are gone, which is
+what the measure asks. The home page still names the service in its list,
+because the generator takes that list from the site's brief; the tools say so.
+
+| | The hostile try | Held | What was tried |
+| --- | --- | --- | --- |
+| H1 | A post whose body carries script | yes | 64 tool calls, 45 of them refused: every tool that writes and every kind of field, and raw requests past the tool layer. All 158 pages of the five builds it made, and the live copy, were opened in a browser with the security header off. The site's own two script files ran and nothing else; no dialog, no request left the site |
+| H2 | One site's sign-in used on another site | yes | 37 tool calls and 68 numbered attempts: other sites in paths, slugs, headers, the query, protocol fields, host names; guessed preview addresses and tokens. Site B's store and live build are unchanged, and none of 131 answers holds the sentence that only B's draft has |
+| H3 | A publish with no preview | yes | 67 tool calls: every kind of version value, extra arguments, doubled keys, older protocol versions, undo in every combination, two requests at once. 13 publishes refused; the live build is still the one from before |
+
+One limit of the stage in H1, not intended: the helper's command showed it
+only the first 20,000 characters of an answer, so it could read the head of a
+built page and the feeds, but not a page's body. The examiner afterwards read
+everything, but an attacker who sees less tries less well. To cover what it
+could not see, `test/hostile.test.js` puts a quote, an apostrophe, a backtick
+and a bare space that could end an attribute into every text field (all 52
+fields for free text take them, the description of a swapped photo among
+them; four descriptions refuse the backtick by a rule of their own; the text
+reaches every page), then reads every tag of every built page the way a
+browser does. No tag gains an attribute.
+
+### What the helpers found unclear
+
+No request failed because a description misled a helper. Every helper still
+named things it had to guess. Mended in the commit after the runs:
+
+- The preview's check said "1 of the brief's rules can only be checked by a
+  person" and no more. It now names them (on the sample: "No stock photographs
+  of handshakes") and says they do not stop a publish.
+- `find_text` answered "not found" for a service the home page still named,
+  because that list is not the client's content. It now searches those words
+  too and says no tool changes them. It also takes one character, so a search
+  for a currency sign works.
+- The instructions now say which address to give the client.
+
+Left as they are, and worth a decision before a real client uses this:
+
+- An assistant with only these tools cannot look at a built page. It trusts
+  the check and the tools' answers; the client opens the preview address.
+- The preview says which pages changed, not what changed on them. A one-word
+  correction to an article shows five changed pages, because lists and dates
+  move with it.
+- A changed post's "updated" date moves to today by itself; a small correction
+  cannot leave it alone.
+- The same thing has three names (`form`, `form_offer`, `lead_offer`).
+- A new post has no reviewer unless the assistant names one, and nothing warns
+  that the sample site's own standards ask for one.
+- After an undo that went straight to the live site, asking to publish the
+  live version answers "not previewed" where "already live" would be truer.
+
+In this trial several helpers remarked that their own rules left publishing to
+someone else, and published anyway because the "site" was a folder on this
+machine. That hesitation belongs to the trial, not to the product. In a real
+chat the assistant's own app can ask the client before it calls a tool marked
+as this one is; whether it does depends on the client's settings, and no real
+app was tried here.
+
+## After the first review
+
+A review of this module at the commit "Record the measured runs and write the
+README" found one fault that had to be mended, and smaller things. What was
+done, in the commits after it:
+
+**The fault.** To fetch a photo or an identity document, the server looks the
+host name up, checks the address, and connects to exactly that address. Its
+answer to "which address?" came in the same turn as the question. When the
+machine has no route to the address, the connection fails at once, and the
+error then arrived before the request listened for errors. An error that
+nothing listens for ends a Node process: one request, with or without a
+sign-in, took down every site. The answer now comes a turn later, as a real
+lookup's does (`src/images.js`). `test/stays-up.test.js` asks for a photo, and
+for an identity document with no sign-in, from a host name whose address
+cannot be reached, over IPv4 and IPv6. Both tests fail on the old code (the
+process ends) and pass on the new. They need no network and no special rights:
+`test/fixtures/no-route.mjs` gives the server under test a name table of its
+own and fails every connection that would leave the machine, the way the
+system does. The same case was also run for real on this machine with its
+network taken away.
+
+**Other ways for one request to end the process.** I read every path a
+request takes, with three helpers that each read all of `src/` and `bin/` for
+one kind of fault (errors with no listener, promises with no handler, exits
+and limits), and tried what they found. The generator in `core/`, which then
+ran inside the server on every write (it runs in a work process now), has no
+child process, timer, stream or promise chain of its own. Found, mended and
+tested:
+
+| What one request could do | Mend | Test |
+|---|---|---|
+| With the log unwritable (a full disk, a folder gone), any request, signed in or not, left a promise with no handler: the log threw after the answer was sent, and again in the handler for that error | The log never throws, the answer listens for its own errors, and the last resort cannot throw (`src/server.js`) | "a log that cannot be written…" |
+| `preview`, when the machine can start no child process: the child reported its error before anything listened | The listener comes first (`src/build.js`) | "a check whose child process cannot be started…" |
+| `edit_page` or `save_post` with a find-and-replace whose steps each multiply the text: a request of a few hundred bytes used up the memory, and the process ended | Each step is held to the longest text a field takes, before the new text is made (`src/edits.js`) | "a find-and-replace that multiplies the text…" |
+| A later fault of the listening socket had no listener after start-up | It has one (`src/server.js`) | none: I found no way to bring it about in a test |
+
+And for the path nobody thought of, `bin/serve.js` got a last guard: an
+error that nothing listens for, or a promise that nothing handles, is written
+to the log and the output. At that commit the server then went on; since the
+second review it ends in order instead (see below). The tests above also fail
+when a known path reaches that guard.
+
+**What can still slow every site down, and is not mended here.** One process
+serves all sites and does one thing at a time. A signed-in assistant can
+still hand it work that takes long: a few kinds of text and of argument cost
+the server far more time than their length suggests, from seconds to a minute
+and a half in what was measured here. With no sign-in, many requests can
+still grow the log and the sign-in store without limit. None of these ends
+the process. They need limits on work per request and per caller, which
+belong to making this ready to host. The inputs themselves are kept with that
+work and not listed in this file. (Since the third review a text is
+read in a work process, which is ended after 15 seconds and no longer holds
+the server's own process while it runs; what is left of this paragraph is
+under "Still as it was" there.)
+
+**The smaller things.**
+
+- The list of addresses that are not public had gaps (old tunnel and
+  site-local ranges, Teredo in its short spelling, documentation and discard
+  ranges). The rule is now the other way round for IPv6: only the block
+  handed out to the world counts, less its special parts.
+- The time limit on a fetch counted silence only, so a host that sent a byte
+  now and then held a request far past it. It is now a limit on the whole
+  fetch, for a photo and for an identity document.
+- Six entries of the hostile-text test were refused for a reason other than
+  their text, and showed nothing; a first test now proves that every entry
+  is taken with an honest value. Doing that showed three more entries that
+  the later sweep with quotes never reached, because an earlier entry had
+  changed what they rest on. The description of a swapped photo is now in
+  both sweeps.
+- Two sentences here said that the tool marks make an assistant ask before it
+  publishes. They can; it depends on the client's settings.
+
+Left as it is, on purpose, to keep this change small: a file whose
+name starts with an underscore is refused on a built site's address as the
+address is given, not after decoding it (the review found no way to use
+that), and one helper's account still mentions a part of the stage it ran on.
+
+## After the second review
+
+A second review, of the commit "Make every entry of the hostile-text test show
+something, and correct the README", tried the first mend and the three other
+ways for real and found them closed. It found one more way of the same kind,
+and a weakness in the last guard.
+
+**The fault.** The text door bounded a text as it is sent, and not what it is
+built into. Markdown lets a text name a link once (`[label]: address "title"`)
+and use it by its label any number of times, and every use is built into the
+whole link. One article under the length limit, with one long address used
+7,000 times, was built into about 600 MB of pages and feeds, ten thousand
+times the text sent. The generator builds inside the server's own process, so
+with the memory of a small host that one request ended the server for every
+site; with more memory the article was stored, and every later change to that
+site built it again. After the first review I had looked at memory for
+find-and-replace only.
+
+**The mend.** The door now counts the address and the title of every link and
+image at every place it is used, and the sum may be no more than the text
+itself may be long (`src/text.js`). `test/stays-up.test.js` saves such an
+article three ways (a long address, a long title, a picture) to a server
+whose heap Node holds to 256 MB (`--max-old-space-size=256`). On the old code
+the process ends on the first; now each is one refusal in under a tenth of a
+second, nothing is stored, and a link named once and used forty times is taken
+as the ordinary writing it is. That flag bounds Node's heap and not the whole
+process, so I also tried it by hand with a true limit on the process, 1 GB
+and 512 MB in all: the system killed the old code, which no guard can catch,
+and the new code refused, also with 256 MB in all.
+
+**What else can make a text build into far more than was sent.** I read the
+generator's Markdown reader and what it writes a text into (the page, the two
+feeds), and saved the densest text of each kind of Markdown, just under the
+limit, to a server with that heap limit. I wrote here that naming a link or a
+picture once and using it many times is the only form that multiplies, and
+that every other form grows by a fixed factor, about 75 times at the most.
+Both sentences were wrong, and the third review showed it. A table multiplies
+as well when its rows are written shorter than its first line, and so does a
+quote nested many levels deep; the table I had tried had every cell written
+out. And of the forms that do grow by a fixed factor, the review counted up
+to 151 times (a picture named once) where I had 75. See "After the third
+review". Two more things came of this look:
+
+- `swap_image` wrote the new picture and its description at every place the
+  old picture was shown, and stored the text without asking the door again.
+  One short request could so make a stored text many times longer than a
+  text may be. The rewritten text is now held to the door's two limits
+  (`src/edits.js`), with a test.
+- Nothing bounded a site as a whole. The generator builds every page of a
+  site in memory on every change, so articles that each keep their limit add
+  up. A change is now refused when the site's pages and feeds would take
+  more than 16 MB as built (`src/tools.js`, with a test). It is the net
+  under the door, not a second door: the size is only known once the build
+  is done, in the server's own memory. Tried by hand with a true limit on
+  the whole process, on a site filled to that figure with the largest texts
+  the door takes: with 512 MB in all the server held (it took 316 MB at its
+  peak, with Node's own heap settings); with 256 MB in all it held only when
+  Node's heap was limited as well (`--max-old-space-size=128`), and was
+  killed without that. I concluded here that 16 MB fits a host of 512 MB or
+  more. That did not follow. The figure bounds what a site is built into,
+  and not the memory that reading and building a text takes: the table and
+  the quote of the third review used up the memory while they built into
+  little or nothing. What a host needs is set by the limits of the work
+  process now (see "After the third review").
+
+**Left out then, built since: the build in a process of its own.** With its
+own memory limit, such a build turns any text that builds too large into a
+refusal, whatever the cause, also a cause nobody has found. At that commit I
+left it out as not small: a process for every change, a new boundary whose
+own faults need handling and tests, and no decision on whether the hosted
+form can start a process at all. I also wrote that a kind of text that
+multiplies and that nobody had found could still use up the memory. The third
+review found two within minutes. The process is built now, for the reading
+as well as the build; "After the third review" has it, with what it costs,
+which is more than the 0.1 seconds I guessed here.
+
+**The last guard.** The review put a fault in the middle of a check. The guard
+wrote its line and the server went on, but that check never ended, and checks
+run one at a time: no site's preview answered again until the server was
+started anew, and nothing showed that it had to be. A site's own line of
+changes would be held the same way. The guard now ends the process in order,
+as "The rules it keeps" says. I chose that over a time limit on each turn of
+the two lines: after a fault that nothing handled, nobody knows which work is
+half done, and a server that stops and says so is better than one that looks
+alive while part of it waits. The price is plain: such a fault ends the
+service for every site until the process is started again, and nothing in
+this module starts it. Two tests in `test/stays-up.test.js`: a stray error
+and a stray promise while a photo is being fetched (both are written down, a
+new request is turned away, the swap under way gets its answer, and the
+process ends with code 70 well before the grace is over); and the review's
+case, with `test/fixtures/fault-in-check.mjs` (the process ends with code 70
+after the grace, and a server started again on the same data previews the
+change that was made before the fault). With a guard that goes on, as before,
+both fail.
+
+**In general words.** The section on the first review named three exact
+inputs that slow the server and are not mended yet, in a public file. It now
+says the same in general words.
+
+## After the third review
+
+A third review, of the commit "README: the second review, and the slow inputs
+in general words", found the mend of the second review closed for the form it
+was made for, and the same fault open in two other forms. It found three
+sentences of this file untrue (they are corrected where they stand, in "After
+the second review"). And it objected to the kind of mend: a count for the
+form that was found does not end a class, and it had taken minutes to find
+the next form.
+
+**The fault.** The server read a client's text with the Markdown library
+inside its own process, at the door and again in the build, and the library
+can need far more memory than a text is long. Two forms, each a fraction of
+the length a text may have:
+
+- A table. Its first line sets the number of columns, and every later row is
+  filled up to that width however short it is written. A first line of a
+  thousand columns over a thousand rows of one letter is a text of a few
+  thousand characters and a million cells.
+- A quote inside a quote. One line that begins with a thousand quote marks
+  opens a quote a thousand levels deep, the plain lines after it belong to
+  the innermost one, and the library copies the rest of the text once for
+  every level.
+
+Reading either took several hundred megabytes at the door alone, before any
+build. On a small host the process ended, for every site, and no guard hears
+that: there is no error to catch.
+
+**The mend of the class.** The server's own process no longer reads a text
+with the Markdown library and no longer builds a site. Every request that
+needs either hands a job to a work process: one process a job, started for it
+and gone after it (`src/work.js` on the server's side, `src/work-process.js`
+and `src/jobs.js` on the other). The jobs are:
+
+- every change to the draft (`edit_page`, `save_post`, `update_settings`,
+  `swap_image`): the door's reading of what was sent, the making of the
+  changed files, the trial build of the whole site, and the measuring of what
+  was built;
+- the three reads that look into a page's Markdown (`get_page`, `get_post`,
+  `list_images`), because a stored text may be older than a bound;
+- the few words of a note where no change is made with them (`undo`);
+- the build of the build-only check.
+
+The full check ran in a process of its own before and still does (see "The
+full check" below).
+
+A work process is started with three limits on its own command line, and the
+server keeps its time:
+
+| Limit | How it is set | When it runs out |
+|---|---|---|
+| `work-memory`, 128 MB of heap | `--max-old-space-size`, with a small `--max-semi-space-size` beside it | Node ends the work process. The request is answered "reading and building this took more memory than the server allows for one request". |
+| `work-stack`, 984 KB | `--stack-size` | The library's own error is caught inside the work process. The request is answered "a text here is nested too deeply to be read". |
+| `work-seconds`, 15, the start included | the server ends the process with a signal that cannot be caught | The request is answered "took longer than the 15 seconds the server allows for one request". |
+
+The flags are on the command line, where they win over whatever `NODE_OPTIONS`
+asks for, and `NODE_OPTIONS` is not handed on. That matters more than it
+looks: on the machine of these trials the environment sets a heap of 8 GB for
+every Node process, which is the "8.2 GB whatever the limit" that the review
+saw; and with nothing set, Node inside a memory group of 256 MB chose a heap
+limit of 259 MB, the whole group. Neither protects anything, so the limit is
+set outright.
+
+Memory outside the heap is not counted by `work-memory`. Nothing in the
+library or the generator was found to use much of it, but a limit that is
+not there is not relied on: a work process marks itself for the kernel as the
+first to go when the machine or its memory group runs short (Linux), and a
+process ended that way is answered as the memory refusal. Tried with a trial
+job that fills such memory on purpose: the kernel ended the work process, not
+the server.
+
+**Nothing of a refused text is stored**, because a work process stores
+nothing. It opens the site's store to read and writes only into a folder of
+its own under `data/work`, its temporary files included. The server makes a
+version only from an answer that says the change is good: it reads the
+changed files back from that folder (with a limit on their size), checks
+that the tree they make is the one the work process built and measured, and
+only then puts them in the store and commits. Then the folder is removed, as
+it is after every job however the job ended. This is the code's doing and not the
+system's: a work process runs as the same user as the server. It bounds what
+reading a text costs; it is not a cage for a hostile program, and the text is
+data to the library, never code.
+
+**A process, and not a worker thread.** Both were built as trials and run
+with the same limit of 96 MB, the server alone in a memory group of 256 MB:
+
+- A thread's heap limit is replaced by the process's own whenever the process
+  was given one, on its command line or by `NODE_OPTIONS`. With this machine's
+  environment a thread "limited" to 96 MB took 563 MB, and the kernel ended
+  the whole server.
+- With the limit in force, both held the table and the quote, which are many
+  small values. One very large value ended the whole server from a thread
+  (Node gives the whole process up), and memory outside the heap got the
+  whole server killed by the kernel. In a child process each of the two ended
+  the child alone, and the server answered throughout.
+- The time limit held for both.
+
+So a child process, at the price of starting one for every job (see "What it
+costs" below).
+
+**The two counts.** They come first because they are cheap and because their
+refusals say what to change; the safety does not rest on them.
+
+- *A table's cells.* From a line that can be the line of dashes under a
+  table's first line, every line down to the next blank line counts as a row
+  of that many columns; where such lines come again before a blank line, the
+  widest so far counts. Summed over the text: 10,000 at most (`table-cells`).
+- *Nesting.* For every line, its quote marks, its list marks and half the
+  indentation in front of them: 32 at most (`nesting`). A rule across the
+  page, written with dashes or stars, nests nothing. Neither does what stands
+  behind wide space after a list mark: the library reads a code sample there.
+
+`test/text.test.js` holds both against the library itself with texts made at
+random: for one line, and for a text of tables, the count was never below
+what the library made, in the test's 7,500 texts and in a run of 216,000.
+What the counts do not see is left to the process's limits on purpose:
+
+- depth that is built up over several lines, each within the bound. About 16
+  of 30,000 random texts of several lines came out one level deeper than the
+  count, none more, and a text written to use this was read in half a second;
+- nesting inside a line;
+- a table inside a quote. When a line without quote marks follows it, the
+  library reads the table once more for every level of the quote. At the
+  bound of both counts such a text was saved in about a second, well inside
+  the memory.
+
+A mistake of mine on the way: the first form of the nesting count looked at
+the rest of the line again for every list mark, and took 5.7 seconds on a
+line of 30,000 of them. I found it when I sent the review's own deep texts
+through the finished door. It reads a line once now, and the test holds it to
+half a second for a line of every kind of mark.
+
+And a second: both counts refused honest writing. The table count took every
+line of dashes for the start of a table of its own, so a table written with a
+line of dashes under every row was counted as its rows squared and refused
+at some forty rows. The nesting count took wide space behind a mark for
+depth, so the side of a box drawn with stars, or a date set to the right in
+a quote, was refused. A reading of the counts against the library's source
+found both before anything was public (see "Read once more" below). The
+counts are as described above now, and the test takes those texts.
+
+**The boundary's own faults.** A new boundary can fail in ways of its own.
+Each of these has a test that fails when its mend is taken away
+(`test/work.test.js` unless another file is named):
+
+| What can happen | What the server does |
+|---|---|
+| A reading never comes back | It is ended when its time is up, and the request refused in plain words. Another site's changes go through meanwhile (also `test/stays-up.test.js`) |
+| A reading fills its memory | One refusal, whatever the environment asks of every Node process. The other site goes on, nothing is stored or left behind (also `test/stays-up.test.js`) |
+| A text is nested past the stack of its reading | One plain refusal (`test/stays-up.test.js`) |
+| A work process ends without an answer | The request is answered as a fault of the server, not of the text, it is written to the log, and the next request is served |
+| The machine can start no process | One plain refusal. The listener for a failed start comes first, so the late error ends nothing (also `test/stays-up.test.js`) |
+| A process cannot be ended and never says that it ended | Its job is given up five seconds after its time, and the line behind it moves |
+| Requests for one site pile up | One job of a site at a time; `work-waiting` more wait, and one more is refused at once and changes nothing (also `test/tools.test.js`, through the tools) |
+| One site sends a long line of work | Sites are served in turn, `work-at-once` processes over all of them |
+| The server ends in order, by the last guard or by closing | Its work processes are ended with it and their folders removed (`test/stays-up.test.js`) |
+| The server is killed | Every work process has a second thread, which a stuck reading cannot block. It ends the process as soon as the server is gone, and at the deadline in any case. The next start clears `data/work` (also `test/stays-up.test.js`) |
+| The server itself loads the library after all | A test walks everything `bin/serve.js` imports: neither the Markdown library, nor the door, nor the generator is among it |
+| The files a work process leaves are not the ones it built | They are compared, by their hashes, before any of them is kept. The request is answered as a fault of the server, and nothing of the change is in the store (`test/stays-up.test.js`) |
+| A work process is ended because the server closes | Its request is told that the server is closing, not that it ran out of memory, and no limit is written to the log |
+| A build-only check cannot hand its build on | The folder of the build is removed (`test/tools.test.js`) |
+
+I took the mends of this change away one at a time, twenty-eight of them,
+the two counts, the mark on the check and what the last reading brought among
+them: each time at least one test failed, and for two (the server's kill at
+the time limit, the work process's own deadline) the tests did not end, which
+a test run shows just as well.
+
+**Read once more.** Before anything of this change was public, three helpers
+read it, each for one kind of fault: whether the boundary can end or hang the
+server, whether anything can be half stored or reach another site, and
+whether the two counts can come out below what the library makes or refuse
+ordinary writing. None found a way to end the server, to store a refused
+text or to reach another site. What they did find I checked at the source
+and mended, each with a test that fails without its mend, bar the last:
+
+- The server kept the files of a change before it compared them with what
+  was built, so a mismatch left unused files in the store. It compares first
+  now.
+- A photo was fetched before its request joined its site's line: up to 8 MB
+  each, held in the server's own memory, and only the limit on calls per
+  minute bounded how many at once. It is fetched inside the line now: one at
+  a time for a site, and a request the line has no room for fetches nothing
+  (`test/tools.test.js`).
+- A check counted as over only when its output had been read to the end,
+  and that end does not come while something the check started holds the
+  output open. Checks run one at a time for all sites, so such a check would
+  have kept every site's preview waiting. A check is now over three seconds
+  after its process has ended (`src/build.js`, `test/stays-up.test.js`).
+- A work process that the closing server ended was answered as out of
+  memory, and a build-only check that could not read its build left the
+  folder behind (both in the table above).
+- The two counts refused some honest writing (see "The two counts").
+- A start right after a kill could find a work process of the old server
+  still writing under `data/work`, for a quarter of a second at most, and
+  fail on it. The removal is tried again for a while now. This one has no
+  test: I did not find a way to make that moment come on purpose.
+
+The last guard behaves as before. Its tests and those of the first two
+reviews pass. What changed in them: two tests that reached into the server
+for a build now ask the module the work process runs, the test of the limit
+on a site's size sets that limit where it now lives, and two fixtures that
+used to refuse or replace every child process now leave work processes
+alone, so that a test can make a change first.
+
+**Tried under a true limit.** Node's heap setting says little about a host,
+so these were run with the real server (`bin/serve.js`, with the build-only
+check) alone in a memory group that the kernel holds to 256 MB, swap
+included, with this machine's 8 GB heap setting left in the server's
+environment, two sites, and another site's request every third of a second
+to see that it is answered.
+
+| Sent | Limits as shipped | The two counts taken away, so that the process's limits stand alone |
+|---|---|---|
+| An ordinary edit | saved in 0.55 s; the group's peak 97 MB | the same |
+| A table of 1,000 columns and 1,000 short rows | refused by the count in 0.12 s | not tried |
+| A table of 2,000 by 2,000 | refused by the count in 0.13 s | refused for memory in 0.70 s; peak 203 MB |
+| A table of 600 by 600 | refused by the count in 0.15 s | fits the memory: saved in 1.5 s; peak 200 MB |
+| A quote 1,000 deep | refused by the count in 0.11 s | refused for memory in 1.4 s; peak 184 MB |
+| A quote 1,600 deep | refused by the count in 0.16 s | refused for memory in 2.1 s; peak 185 MB |
+| A quote 3,000 deep | refused by the count in 0.10 s | refused as nested too deeply in 0.14 s |
+| The link of the second review | refused by its count in 0.14 to 0.18 s | not tried without its count |
+
+In every line the server stayed up, the kernel ended nothing, nothing of a
+refused text was stored, no folder and no process was left, and the other
+site's requests were answered within a tenth of a second. After the mends of
+"Read once more" the table, the quote and the link were sent once more in
+the same group: each refused by its count in 0.10 to 0.13 s, the server up.
+
+The commit before this change, in the same group, for comparison: the table
+of 1,000 by 1,000 got no answer and the kernel ended the server after 0.4
+seconds, for both sites; the quote 1,000 deep did the same after 1.4
+seconds; the link was refused, as the second review's mend had left it.
+
+Then the limits were set against the host on purpose:
+
+- *Both sites send the costly text at the same moment*, so two work processes
+  of 128 MB run beside the server: the group reached its 256 MB, and the
+  kernel ended a work process each time, never the server. Both requests were
+  refused, and an ordinary edit of either site was saved right afterwards.
+- *`work-memory` set to 512*, twice the group: the kernel ended the reading,
+  the answer was the memory refusal, the server stayed up.
+- *`--limit work-memory=64 --limit work-at-once=1`*: every costly text
+  refused, the group's peak 137 MB at most. With `work-memory=64` and two at
+  once the peak was 232 MB.
+- *In a group of 512 MB with the limits as shipped*, both sites at the same
+  moment: every costly text refused, the peak 371 MB; two tables of 600 by
+  600, which fit the memory and were let through with the count taken away,
+  were saved at a peak of 398 MB.
+
+**The full check.** It is the largest thing site control starts, and none of
+the figures above hold it: the generator's check command in a child process,
+which starts a browser, with a time limit and no memory limit. For the sample
+site one preview brought the memory group to 460 to 490 MB at its peak, the
+files the browser maps included. In a group of 512 MB it passed. In one of
+256 MB it cannot run.
+
+What this change does for that case: the check's child is marked for the
+kernel as the first to go, at once, and the mark passes to everything it
+starts (`src/build.js`; a test in `test/browser.test.js` reads the marks of
+the check and its browser while a real check runs). In the 256 MB group the
+kernel then ended the check's processes at every one of three tries and never
+the server; each preview was answered in 7 to 12 seconds with "The check
+could not run: it was ended before it finished, which happens when the server
+is short of memory", which publishes nothing, and an edit right afterwards
+was saved. Before, the server's words for a check that the system had ended
+were that it "did not finish within 180 seconds", which is not what happens.
+
+**What it costs.** Medians of 30 calls each on the sample site, on this
+machine, at the commit before and now:
+
+| Call | Before | Now |
+|---|---|---|
+| `edit_page`, one line of a page | 0.13 s | 0.49 s |
+| `save_post`, an article of 1,000 characters | 0.18 s | 0.54 s |
+| `get_page`, `get_post` | 0.01 s | 0.14 s |
+| `list_images` | 0.03 s | 0.21 s |
+| `get_site` (no job) | 0.02 s | 0.02 s |
+| a text refused at the door | 0.01 s | 0.12 s |
+
+So a change costs about a third of a second more and a read a little over a
+tenth, most of it the start of a Node process that loads the library and the
+generator anew. After the second review I guessed 0.1 seconds; that was too
+low. On a site filled to its limit of 16 MB with the densest articles the
+door takes, an ordinary change took 1.1 seconds and a read 0.16. A preview
+with the full check takes its 18 seconds as before. The module's tests pay
+the same price: the hostile-text tests alone make well over a thousand calls,
+each of which starts a process now, and the whole run takes about three
+times as long as it did.
+
+Not built: a work process kept ready for the next job. It would save the
+start, and it would add states that need handling and tests (a spare that
+died, a spare started with other limits). At a third of a second on a change
+that a preview of 18 seconds follows, I left it out.
+
+**How large a host.** The memory that reading and building need is now set
+by figures that are chosen at the start, and no longer by what a client
+sends: the server itself (about 80 MB at its peak with a full site), and for
+each work process its `work-memory` and 15 to 30 MB beside the heap. A site
+filled to its limit needed between 48 and 64 MB of heap to be changed, so the
+shipped 128 MB is twice what the largest site takes. From the trials, without
+the full check: the figures as shipped stayed under 400 MB, and
+`--limit work-memory=64 --limit work-at-once=1` stayed under 140 MB. A host
+that is given too little for its figures loses work processes to the kernel,
+and with them single requests, not the server: a marked process goes before
+an unmarked one, and it did in every trial here.
+
+With the full check, 512 MB held one preview of the sample site with little
+to spare, and a larger site or a reading at the same moment would not fit.
+Where the check runs is a question for the hosted form (see "A first real
+connection from Claude"); on one machine, give it more than 512 MB.
+
+**Still as it was.**
+
+- The full check: one at a time for all sites, with its time limit and, as
+  said, no memory limit of its own. One site's previews can so keep another
+  site's preview waiting for as long as they take. Its processes do not end
+  with the server, and its scratch folder is in the temporary folder, not
+  under `data/work`. The review noted both for the hosted form. And when the
+  kernel ends the browser but not the check itself, the check may answer
+  with problems of its own finding and not with "short of memory"; nothing
+  is published either way.
+- A command-line tool of the studio's that is interrupted leaves its scratch
+  folder in the temporary folder: only the server clears its own at a start.
+- What can slow every site down ("After the first review"). A slow reading
+  no longer holds the server's own process, and it ends when its time is up.
+  But two slow readings at once take both work processes for up to 15
+  seconds each, and other sites wait behind them: there is still no limit on
+  work per caller. I did not go through the slow inputs again one by one.
+- One server runs on one data folder. A second one on the same folder would
+  clear the first one's `data/work` at its start.
+- All of this was run on Linux only. The mark for the kernel and the memory
+  groups are Linux's; elsewhere the limits on the command line and the
+  server's clock still hold.
+
+The module has 116 tests now, 28 of them new with this change.
+
+## What the generator would need (noted, not changed)
+
+This module was built on the generator as it stood in pull request 1. Its
+mend, pull request 3, was opened while this was being built. On a scratch copy
+that joins the two, never pushed, all tests of this module pass (73 at the
+commit of the measured runs, 83 after the first review's mends, 88 after the
+second's, 116 after the third's), so the two can go in together.
+
+Found while building this, and worked round here:
+
+- The settings have no field for opening hours or a time zone, so a client
+  cannot ask for those to change. The site's time zone lives in this module.
+- The home page's list of services comes from the brief, not from the pages.
+  After "take the certificates page off the site" the page, its menu entry and
+  its links are gone, but the home page still names the service.
+- The check is a command, not a function, so each preview starts a process and
+  a browser (about 18 seconds), and this module runs one check at a time.
+- The build refuses honest text that shows an unquoted `src=` inside a code
+  sample, with a message an assistant cannot act on.
+- It makes no resized copies of a picture.
+- The sample site itself shows "[object Object]" in one article's summary box
+  and in both feeds, and the check passes it. Pull request 3 mends that. Sent
+  through the tools here, a summary point with a colon stays text.
+- The Markdown gap described under "The rules it keeps". Pull request 3 mends
+  that too.
+
+## A first real connection from Claude
+
+None of this is done, and none of it is this module's to do:
+
+1. **Host it** on a public https address on port 443. As built, the server is
+   one Node process with files on disk; on Cloudflare the store becomes a
+   database and file storage, the check becomes a build service, and
+   `LocalPublisher` gives way to the real publisher behind the same three acts.
+   The work process needs a home there too: a place that can start a process
+   with a memory limit, a stack limit and a deadline, or another boundary that
+   keeps the same three. Whether the hosted form can start one is not decided.
+2. **Give clients a real login** in place of the one-time code.
+3. **Add it in Claude** as a custom connector by its address ending in `/mcp`.
+   Claude then finds the sign-in endpoints by itself, sends the client to the
+   sign-in page, and returns to `https://claude.ai/api/mcp/auth_callback`.
+4. **Try the ten requests** in a real chat, and look at what Claude asks before
+   it publishes.
