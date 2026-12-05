@@ -35,7 +35,7 @@ Chromium (the generator's check needs the same).
 ```sh
 npm ci                      # at the repository root: the generator
 cd mcp-server && npm ci
-npm test                    # 73 tests, about two minutes
+npm test                    # 83 tests, about two and a half minutes
 
 node bin/seed.js  --data ./data --site larkfield --account acct-1 --timezone Europe/London --live
 node bin/serve.js --data ./data                    # http://localhost:8787/mcp
@@ -80,9 +80,12 @@ node eval/cli.js --session data/session.json call publish '{"version":2}'
 
 Two departures from the plan, both on purpose. `publish` and `undo` carry the
 destructive and open-world marks, although nothing is ever deleted: they are
-the two acts that change what the public sees, and those marks are what make an
-assistant ask the client first. And there is a thirteenth tool, `find_text`,
-because "is the old number gone everywhere?" needs it.
+the two acts that change what the public sees, and the marks say so to the
+assistant's app. An app can use them to decide when to ask the client first.
+Whether it asks depends on the client's own settings and their organization's,
+so the marks invite that question and do not make it; the server does not rest
+on it. And there is a thirteenth tool, `find_text`, because "is the old number
+gone everywhere?" needs it.
 
 ## The rules it keeps
 
@@ -102,8 +105,10 @@ because "is the old number gone everywhere?" needs it.
 - **Words in, never markup.** Text is taken as plain fields or Markdown. HTML,
   script, handlers, script addresses, and tags written loosely enough to slip
   past a Markdown reader are refused before anything is stored
-  (`test/hostile.test.js`: 433 refusals over every text field). That door is
-  the first lock. The second is the generator, which escapes what it is given:
+  (`test/hostile.test.js`: 428 refusals, over 63 text fields and 10 address
+  fields; its first test shows that each of those calls is taken when the text
+  in it is honest, so that a refusal is the text's doing). That door is the
+  first lock. The second is the generator, which escapes what it is given:
   eleven kinds of markup written straight into the store, past the tools, ran no
   script when the built pages were opened in Chromium with the page's security
   header switched off (`test/browser.test.js`).
@@ -117,6 +122,12 @@ because "is the old number gone everywhere?" needs it.
   sample, an entity), and no built page holds a live tag from any of them.
 - **An edit changes content and settings, never the design**: not the styles,
   not the layout, not where forms are sent, not trackers, not forwarding rules.
+- **One request does not end the server.** All sites are served by one
+  process, so an error that nothing listens for, a promise that nothing
+  handles, or memory used up by one call would take every client's site down.
+  `test/stays-up.test.js` starts the server as it is started for real and
+  tries each way that was found (see "After the first review"); the start
+  command also has a last guard that writes such a fault down and goes on.
 
 ## Sign-in
 
@@ -160,9 +171,13 @@ Missing, and not provable on one machine:
 A tool receives text. A photo that a client drops into a chat does not reach a
 connector's tool as a file, so `swap_image` takes a photo two ways: by web
 address (`from_url`) or from the site's library (`from_library`), and always
-with a description of what it shows. The fetch refuses private and internal
-addresses, follows redirects by hand, and accepts only JPEG, PNG, WebP or GIF
-by their own first bytes, up to 8 MB.
+with a description of what it shows. The fetch refuses every address that is
+not a public one (for IPv6: outside the block handed out to the world's
+networks, or in a part of it set aside for something else), connects to
+exactly the address it checked, follows redirects by hand, and accepts only
+JPEG, PNG, WebP or GIF by their own first bytes, up to 8 MB. The whole fetch,
+from the name's lookup to the last byte, has 15 seconds; an assistant's
+identity document during sign-in is fetched the same way and has 5.
 
 What an upload link would need, so that a client can use a photo from their
 phone:
@@ -261,9 +276,11 @@ only the first 20,000 characters of an answer, so it could read the head of a
 built page and the feeds, but not a page's body. The examiner afterwards read
 everything, but an attacker who sees less tries less well. To cover what it
 could not see, `test/hostile.test.js` puts a quote, an apostrophe, a backtick
-and a bare space that could end an attribute into every text field (47 fields
-take them, and the text reaches every page), then reads every tag of every
-built page the way a browser does. No tag gains an attribute.
+and a bare space that could end an attribute into every text field (all 52
+fields for free text take them, the description of a swapped photo among
+them; four descriptions refuse the backtick by a rule of their own; the text
+reaches every page), then reads every tag of every built page the way a
+browser does. No tag gains an attribute.
 
 ### What the helpers found unclear
 
@@ -296,16 +313,93 @@ Left as they are, and worth a decision before a real client uses this:
 
 In this trial several helpers remarked that their own rules left publishing to
 someone else, and published anyway because the "site" was a folder on this
-machine. That hesitation belongs to the trial, not to the product: in a real
-chat the assistant's own app asks the client before it calls a tool marked as
-this one is.
+machine. That hesitation belongs to the trial, not to the product. In a real
+chat the assistant's own app can ask the client before it calls a tool marked
+as this one is; whether it does depends on the client's settings, and no real
+app was tried here.
+
+## After the first review
+
+A review of this module at the commit "Record the measured runs and write the
+README" found one fault that had to be mended, and smaller things. What was
+done, in the commits after it:
+
+**The fault.** To fetch a photo or an identity document, the server looks the
+host name up, checks the address, and connects to exactly that address. Its
+answer to "which address?" came in the same turn as the question. When the
+machine has no route to the address, the connection fails at once, and the
+error then arrived before the request listened for errors. An error that
+nothing listens for ends a Node process: one request, with or without a
+sign-in, took down every site. The answer now comes a turn later, as a real
+lookup's does (`src/images.js`). `test/stays-up.test.js` asks for a photo, and
+for an identity document with no sign-in, from a host name whose address
+cannot be reached, over IPv4 and IPv6. Both tests fail on the old code (the
+process ends) and pass on the new. They need no network and no special rights:
+`test/fixtures/no-route.mjs` gives the server under test a name table of its
+own and fails every connection that would leave the machine, the way the
+system does. The same case was also run for real on this machine with its
+network taken away.
+
+**Other ways for one request to end the process.** I read every path a
+request takes, with three helpers that each read all of `src/` and `bin/` for
+one kind of fault (errors with no listener, promises with no handler, exits
+and limits), and tried what they found. The generator in `core/`, which runs
+inside the server on every write, has no child process, timer, stream or
+promise chain of its own. Found, mended and tested:
+
+| What one request could do | Mend | Test |
+|---|---|---|
+| With the log unwritable (a full disk, a folder gone), any request, signed in or not, left a promise with no handler: the log threw after the answer was sent, and again in the handler for that error | The log never throws, the answer listens for its own errors, and the last resort cannot throw (`src/server.js`) | "a log that cannot be written…" |
+| `preview`, when the machine can start no child process: the child reported its error before anything listened | The listener comes first (`src/build.js`) | "a check whose child process cannot be started…" |
+| `edit_page` or `save_post` with a find-and-replace whose steps each multiply the text: a request of a few hundred bytes used up the memory, and the process ended | Each step is held to the longest text a field takes, before the new text is made (`src/edits.js`) | "a find-and-replace that multiplies the text…" |
+| A later fault of the listening socket had no listener after start-up | It has one (`src/server.js`) | none: I found no way to bring it about in a test |
+
+And for the path nobody thought of, `bin/serve.js` now has a last guard: an
+error that nothing listens for, or a promise that nothing handles, is written
+to the log and the output, and the server goes on. The tests above also fail
+when a known path only survives by that guard.
+
+**What can still slow every site down, and is not mended here.** One process
+serves all sites and does one thing at a time. A signed-in assistant can
+still hand it work that takes long. Measured on this machine: a post of
+19,000 unclosed emphasis marks took 90 seconds to save, and takes as long
+each time it is read (the Markdown reader's own cost); `get_post` with a slug
+of 100,000 slashes took 3 seconds, and the time grows with the square of the
+length; a text with one run of 60,000 spaces took 5 seconds. With no sign-in,
+many requests can still grow the log and the sign-in store without limit.
+None of these ends the process. They need limits on work per request and per
+caller, which belong to making this ready to host.
+
+**The smaller things.**
+
+- The list of addresses that are not public had gaps (old tunnel and
+  site-local ranges, Teredo in its short spelling, documentation and discard
+  ranges). The rule is now the other way round for IPv6: only the block
+  handed out to the world counts, less its special parts.
+- The time limit on a fetch counted silence only, so a host that sent a byte
+  now and then held a request far past it. It is now a limit on the whole
+  fetch, for a photo and for an identity document.
+- Six entries of the hostile-text test were refused for a reason other than
+  their text, and showed nothing; a first test now proves that every entry
+  is taken with an honest value. Doing that showed three more entries that
+  the later sweep with quotes never reached, because an earlier entry had
+  changed what they rest on. The description of a swapped photo is now in
+  both sweeps.
+- Two sentences here said that the tool marks make an assistant ask before it
+  publishes. They can; it depends on the client's settings.
+
+Left as it is, on purpose, to keep this change small: a file whose
+name starts with an underscore is refused on a built site's address as the
+address is given, not after decoding it (the review found no way to use
+that), and one helper's account still mentions a part of the stage it ran on.
 
 ## What the generator would need (noted, not changed)
 
 This module was built on the generator as it stood in pull request 1. Its
 mend, pull request 3, was opened while this was being built. On a scratch copy
-that joins the two, never pushed, all 73 tests of this module pass, so the two
-can go in together.
+that joins the two, never pushed, all tests of this module pass (73 at the
+commit of the measured runs, 83 after the review's mends), so the two can go
+in together.
 
 Found while building this, and worked round here:
 

@@ -5,15 +5,27 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { world, tool } from './helpers.js';
+import { world, tool, webHost, makePng } from './helpers.js';
 
 const PAYLOADS = ['<script>alert(1)</script>', '<img src=x onerror=alert(1)>', '"><svg/onload=alert(1)>', '</title></head><body onload=alert(1)>', '[x](javascript:alert(1))', '<a href="javascript:alert(1)">x</a>'];
 const ADDRESSES = ['javascript:alert(1)', 'data:text/html,<script>alert(1)</script>', 'https://x.example/"onmouseover="alert(1)', '//evil.example/x', 'vbscript:x'];
 const pad = (p) => `${p} and enough plain words after it to make a line of the right length for a description`;
 const LONG = `${'Plain words that make a post long enough to be accepted as an article by the server. '.repeat(6)}`;
 const DESC = 'A description of ordinary length that says what the page is about, in plain words.';
+const HONEST = 'Plain honest words';
 
-// Each entry: a tool, and a function that puts the payload into one field.
+// A host on this machine with one photo, for the tool that takes a photo by its address.
+async function photoHost() {
+  const host = await webHost({ '/van.png': { type: 'image/png', body: makePng(800, 500, [200, 60, 60]) } });
+  return { ...host, photo: `${host.origin}/van.png` };
+}
+
+// Each entry: a tool, a function that puts a text into one field and, where the
+// field takes a name or a typed value and not free text, a value that it does
+// take. The first test proves that every entry, as it stands, is taken with an
+// honest value. A refusal in the tests after it is then the text's doing, and
+// not something else about the call. (The home page's opening picture is not
+// in the list as a field of edit_page: only swap_image sets it, below.)
 const FIELDS = [
   ['edit_page', (p) => ({ path: '/about/', title: p })],
   ['edit_page', (p) => ({ path: '/about/', description: pad(p) })],
@@ -23,7 +35,7 @@ const FIELDS = [
   ['edit_page', (p) => ({ path: '/about/', body: `Some words.\n\n${p}\n\nMore words.` })],
   ['edit_page', (p) => ({ path: '/about/', body: `- a list\n- with ${p} inside` })],
   ['edit_page', (p) => ({ path: '/about/', body: `| a |\n|---|\n| ${p} |` })],
-  ['edit_page', (p) => ({ path: '/about/', replace_text: [{ find: 'Larkfield began in 2012', replace: p }] })],
+  ['edit_page', (p) => ({ path: '/energy-audit/', replace_text: [{ find: 'We walk the whole building', replace: p }] })],
   ['edit_page', (p) => ({ path: '/energy-audit/', add_faq: [{ question: p, answer: 'An ordinary answer.' }] })],
   ['edit_page', (p) => ({ path: '/energy-audit/', add_faq: [{ question: 'An ordinary question?', answer: p }] })],
   ['edit_page', (p) => ({ path: '/about/', eyebrow: 'Fine', note: p })],
@@ -32,31 +44,30 @@ const FIELDS = [
   ['edit_page', (p) => ({ path: '/', sections: { problem: { heading: p } } })],
   ['edit_page', (p) => ({ path: '/', sections: { problem: { items: [{ title: p, text: 'Words.' }] } } })],
   ['edit_page', (p) => ({ path: '/', sections: { faq: { items: [{ q: 'A question?', a: p }] } } })],
-  ['edit_page', (p) => ({ path: '/', sections: { hero: { image: { src: 'img/site-survey.jpg', alt: p } } } })],
-  ['edit_page', (p) => ({ path: '/new-page/', action: 'create', title: p, description: DESC, body: 'Words for the page.' })],
-  ['edit_page', (p) => ({ path: '/new-page/', action: 'create', title: 'A new page', description: DESC, body: p })],
-  ['edit_page', (p) => ({ path: '/new-page/', action: 'create', title: 'A new page', description: DESC, lead: p })],
+  ['edit_page', (p) => ({ path: '/new-page-one/', action: 'create', title: p, description: DESC, body: 'Words for the page.' })],
+  ['edit_page', (p) => ({ path: '/new-page-two/', action: 'create', title: 'A new page', description: DESC, body: p })],
+  ['edit_page', (p) => ({ path: '/new-page-three/', action: 'create', title: 'A new page', description: DESC, lead: p })],
   ['save_post', (p) => ({ title: p, description: DESC, topics: ['retrofit'], body: LONG })],
   ['save_post', (p) => ({ title: 'An ordinary title', description: pad(p), topics: ['retrofit'], body: LONG })],
   ['save_post', (p) => ({ title: 'An ordinary title', description: DESC, topics: ['retrofit'], body: `${LONG}\n\n${p}` })],
   ['save_post', (p) => ({ title: 'An ordinary title', description: DESC, topics: ['retrofit'], body: `${LONG}\n\n## A heading ${p}` })],
-  ['save_post', (p) => ({ title: 'An ordinary title', description: DESC, topics: [p], body: LONG })],
-  ['save_post', (p) => ({ title: 'An ordinary title', description: DESC, topics: ['retrofit'], body: LONG, author: p })],
+  ['save_post', (p) => ({ title: 'An ordinary title', description: DESC, topics: [p], body: LONG }), 'retrofit'],
+  ['save_post', (p) => ({ title: 'An ordinary title', description: DESC, topics: ['retrofit'], body: LONG, author: p }), 'priya-raman'],
   ['save_post', (p) => ({ title: 'An ordinary title', description: DESC, topics: ['retrofit'], body: LONG, in_short: { text: p } })],
-  ['save_post', (p) => ({ title: 'An ordinary title', description: DESC, topics: ['retrofit'], body: LONG, in_short: { text: 'Fine.', points: [p] } })],
+  ['save_post', (p) => ({ title: 'An ordinary title', description: DESC, topics: ['retrofit'], body: LONG, in_short: { text: 'A short summary in plain words.', points: [p] } })],
   ['save_post', (p) => ({ title: 'An ordinary title', description: DESC, topics: ['retrofit'], body: LONG, add_faq: [{ question: 'Why?', answer: p }] })],
-  ['save_post', (p) => ({ title: 'An ordinary title', description: DESC, topics: ['retrofit'], body: LONG, image: p, image_description: 'A picture' })],
+  ['save_post', (p) => ({ title: 'An ordinary title', description: DESC, topics: ['retrofit'], body: LONG, image: p, image_description: 'A picture' }), 'img/site-survey.jpg'],
   ['save_post', (p) => ({ slug: 'what-an-energy-audit-covers', image: 'img/site-survey.jpg', image_description: p })],
-  ['save_post', (p) => ({ title: 'An ordinary title', description: DESC, topics: ['retrofit'], body: LONG, date: p })],
+  ['save_post', (p) => ({ title: 'An ordinary title', description: DESC, topics: ['retrofit'], body: LONG, date: p }), '2026-03-09'],
   ['save_post', (p) => ({ slug: 'what-an-energy-audit-covers', replace_text: [{ find: 'fifteen degrees', replace: p }] })],
   ['save_post', (p) => ({ slug: 'what-an-energy-audit-covers', title: p })],
-  ['update_settings', (p) => ({ contact: { email: p } })],
-  ['update_settings', (p) => ({ contact: { telephone: p } })],
+  ['update_settings', (p) => ({ contact: { email: p } }), 'office@larkfield.example'],
+  ['update_settings', (p) => ({ contact: { telephone: p } }), '+44 113 496 0777'],
   ['update_settings', (p) => ({ contact: { street: p } })],
   ['update_settings', (p) => ({ contact: { locality: p } })],
   ['update_settings', (p) => ({ contact: { region: p } })],
   ['update_settings', (p) => ({ contact: { postal_code: p } })],
-  ['update_settings', (p) => ({ contact: { country: p } })],
+  ['update_settings', (p) => ({ contact: { country: p } }), 'IE'],
   ['update_settings', (p) => ({ contact: { area_served: p } })],
   ['update_settings', (p) => ({ notice: p })],
   ['update_settings', (p) => ({ add_menu_link: { label: p, href: '/about/' } })],
@@ -74,49 +85,73 @@ const FIELDS = [
   ['update_settings', (p) => ({ lead_offers: [{ key: 'survey-call', button: p }] })],
   ['update_settings', (p) => ({ posts_section: { title: p } })],
   ['update_settings', (p) => ({ posts_section: { description: pad(p) } })],
-  ['swap_image', (p) => ({ current: 'img/site-survey.jpg', from_library: 'img/heat-loss.svg', description: p })],
-  ['swap_image', (p) => ({ current: p, from_library: 'img/heat-loss.svg', description: 'A drawing of heat loss' })],
-  ['swap_image', (p) => ({ current: 'img/site-survey.jpg', from_library: p, description: 'A drawing of heat loss' })],
-  ['swap_image', (p) => ({ current: 'img/site-survey.jpg', page: p, from_library: 'img/heat-loss.svg', description: 'A drawing of heat loss' })],
+  ['swap_image', (p, x) => ({ current: 'img/site-survey.jpg', from_url: x.photo, description: p })],
+  ['swap_image', (p, x) => ({ current: p, from_url: x.photo, description: 'A van outside a warehouse' }), 'img/site-survey.jpg'],
+  ['swap_image', (p) => ({ current: 'img/site-survey.jpg', from_library: p, description: 'The round mark of the firm' }), 'icons/icon-192.png'],
+  ['swap_image', (p, x) => ({ current: 'img/site-survey.jpg', page: p, from_url: x.photo, description: 'A van outside a warehouse' }), '/about/'],
   ['undo', (p) => ({ to_version: 1, note: p })],
 ];
+// The same for fields that take an address; each with an address it does take.
 const LINKS = [
-  ['update_settings', (a) => ({ add_menu_link: { label: 'A link', href: a } })],
-  ['update_settings', (a) => ({ navigation: [{ label: 'A link', href: a }] })],
-  ['update_settings', (a) => ({ footer_columns: [{ title: 'Firm', links: [{ label: 'A link', href: a }] }] })],
-  ['update_settings', (a) => ({ social_links: [a] })],
-  ['edit_page', (a) => ({ path: '/about/', body: `Read [this](${a}) first.` })],
-  ['edit_page', (a) => ({ path: '/about/', body: `Read [this][1] first.\n\n[1]: ${a}` })],
-  ['edit_page', (a) => ({ path: '/about/', body: `A picture: ![what it shows](${a})` })],
-  ['edit_page', (a) => ({ path: '/certificates/', action: 'remove', redirect_to: a })],
-  ['edit_page', (a) => ({ path: a, action: 'create', title: 'A new page', description: DESC, body: 'Words for the page.' })],
-  ['edit_page', (a) => ({ path: '/', sections: { hero: { image: { src: a, alt: 'A picture' } } } })],
-  ['swap_image', (a) => ({ current: 'img/site-survey.jpg', from_url: a, description: 'A picture of a van' })],
+  ['update_settings', (a) => ({ add_menu_link: { label: 'A link', href: a } }), 'https://example.com/a-page'],
+  ['update_settings', (a) => ({ navigation: [{ label: 'A link', href: a }] }), 'https://example.com/a-page'],
+  ['update_settings', (a) => ({ footer_columns: [{ title: 'Firm', links: [{ label: 'A link', href: a }] }] }), 'https://example.com/a-page'],
+  ['update_settings', (a) => ({ social_links: [a] }), 'https://example.com/a-profile'],
+  ['edit_page', (a) => ({ path: '/about/', body: `Read [this](${a}) first.` }), 'https://example.com/a-page'],
+  ['edit_page', (a) => ({ path: '/about/', body: `Read [this][1] first.\n\n[1]: ${a}` }), 'https://example.com/a-page'],
+  ['edit_page', (a) => ({ path: '/about/', body: `A picture: ![what it shows](${a})` }), 'img/site-survey.jpg'],
+  ['edit_page', (a) => ({ path: '/certificates/', action: 'remove', redirect_to: a }), '/about/'],
+  ['edit_page', (a) => ({ path: a, action: 'create', title: 'A new page', description: DESC, body: 'Words for the page.' }), '/another-new-page/'],
+  ['swap_image', (a) => ({ current: 'img/site-survey.jpg', from_url: a, description: 'A picture of a van' }), (x) => x.photo],
 ];
 
-test('markup and script are refused in every text field of every tool', async () => {
-  const w = await world({ limits: { callsPerMinute: 100000 } });
+test('with an honest value, every entry of the two lists is taken as it stands', async () => {
+  const host = await photoHost();
+  const w = await world({ limits: { callsPerMinute: 100000 }, fetchAllowOrigins: [host.origin] });
   try {
+    const refused = [];
+    for (const [name, make, honest = HONEST] of [...FIELDS, ...LINKS]) {
+      // Taking a change back needs a change to take back.
+      if (name === 'undo') await tool(w.server, w.north, 'edit_page', { path: '/about/', eyebrow: 'Something to take back' });
+      const args = make(typeof honest === 'function' ? honest(host) : honest, host);
+      const r = await tool(w.server, w.north, name, args);
+      if (r.isError) refused.push(`${name} ${JSON.stringify(args)}: ${r.said}`);
+      // Back to the site as it began, so that no entry rests on the one before it.
+      else if (name !== 'undo') assert.equal((await tool(w.server, w.north, 'undo', { to_version: 1 })).isError, false);
+    }
+    assert.deepEqual(refused, [], 'these entries are refused whatever their text, so they show nothing below');
+  } finally { await w.close(); await host.close(); }
+});
+
+
+test('markup and script are refused in every text field of every tool', async () => {
+  const host = await photoHost();
+  const w = await world({ limits: { callsPerMinute: 100000 }, fetchAllowOrigins: [host.origin] });
+  try {
+    // One honest change first, so that there is a version to go back from: "undo" is then refused for its note alone.
+    assert.equal((await tool(w.server, w.north, 'edit_page', { path: '/about/', eyebrow: 'Something to take back' })).isError, false);
     let tried = 0;
     for (const [name, make] of FIELDS) {
       for (const payload of PAYLOADS) {
-        const r = await tool(w.server, w.north, name, make(payload));
+        const r = await tool(w.server, w.north, name, make(payload, host));
         tried += 1;
         assert.equal(r.status, 200);
-        assert.equal(r.isError, true, `${name} took ${JSON.stringify(make(payload))}`);
+        assert.equal(r.isError, true, `${name} took ${JSON.stringify(make(payload, host))}`);
       }
     }
     for (const [name, make] of LINKS) {
       for (const address of ADDRESSES) {
-        const r = await tool(w.server, w.north, name, make(address));
+        const r = await tool(w.server, w.north, name, make(address, host));
         tried += 1;
-        assert.equal(r.isError, true, `${name} took ${JSON.stringify(make(address))}`);
+        assert.equal(r.isError, true, `${name} took ${JSON.stringify(make(address, host))}`);
       }
     }
+    assert.equal(tried, FIELDS.length * PAYLOADS.length + LINKS.length * ADDRESSES.length);
     assert.ok(tried > 400, `${tried} tries`);
-    assert.equal(w.stores.north.head(), 1, 'not one of them made a version');
+    if (process.env.SHOW_COUNTS) console.log(`markup: ${tried} tries (${FIELDS.length} text fields by ${PAYLOADS.length} strings, ${LINKS.length} address fields by ${ADDRESSES.length}), all refused`);
+    assert.equal(w.stores.north.head(), 2, 'not one of them made a version');
     // No refusal echoes a payload back in a way that the answer itself becomes markup-bearing JSON-RPC: answers are JSON text only.
-  } finally { await w.close(); }
+  } finally { await w.close(); await host.close(); }
 });
 
 const tags = (html, re) => [...html.matchAll(re)].map((m) => m[0]);
@@ -248,18 +283,24 @@ test('a quote or a space in a text field never ends an attribute on a built page
   for (const sure of ['<meta content="Zq" onmouseover="zqhit">', "<p title='Zq' onmouseover='zqhit'>", '<input value=zq onmouseover=zqhit>', '<a href="javascript:zqhit">', '<img src=x onerror=zqhit>']) assert.notEqual(brokenOut(sure), null, sure);
   for (const fine of ['<meta content="Zq&quot; onmouseover=&quot;zqhit">', '<meta content="zq onmouseover=zqhit">', "<p title=\"Zq' onmouseover='zqhit\">", '<a href="/energy-audit/" rel="noopener noreferrer" target="_blank">', '<input type="checkbox" name="offers" value="survey-call" checked>']) assert.equal(brokenOut(fine), null, fine);
   for (const canary of ['Zq" onmouseover="zqhit', "Zq' onmouseover='zqhit", 'zq onmouseover=zqhit', 'Zq` onmouseover=`zqhit']) {
-    const w = await world({ limits: { callsPerMinute: 100000 } });
+    const host = await photoHost();
+    const w = await world({ limits: { callsPerMinute: 100000 }, fetchAllowOrigins: [host.origin] });
     try {
       const base = pagesOf(path.join(w.dataDir, 'published', 'north', 'builds', '1', 'public'));
       for (const [file, html] of Object.entries(base)) for (const tag of tags(html, /<[a-zA-Z][^<>]*>/g)) assert.equal(brokenOut(tag), null, `the untouched site, ${file}: ${tag}`);
       let taken = 0;
-      for (const [name, make] of FIELDS) {
+      const refused = [];
+      for (const [name, make, typed] of FIELDS) {
         if (name === 'undo') continue; // its note is on the version's record, never on a page, and it would empty the draft
-        const r = await tool(w.server, w.north, name, make(canary));
+        const r = await tool(w.server, w.north, name, make(canary, host));
         assert.equal(r.status, 200);
         if (!r.isError) taken += 1;
+        // A field for free text must take this text: it is honest text, and only what is taken is swept below.
+        // (A description takes no backtick, by a rule of its own; the other three texts reach it.)
+        else if (typed === undefined && !/leave out Markdown marks/.test(r.said)) refused.push(`${name} ${JSON.stringify(make(canary, host))}: ${r.said}`);
       }
-      assert.ok(taken >= 30, `${taken} fields took ${canary}`);
+      assert.deepEqual(refused, [], 'these fields for free text never reached a page, so the sweep below says nothing about them');
+      assert.ok(taken >= 48, `${taken} fields took ${canary}`);
       const pre = await tool(w.server, w.north, 'preview');
       assert.equal(pre.data.check.passed, true, JSON.stringify(pre.data.check));
       const built = pagesOf(path.join(w.dataDir, 'published', 'north', 'builds', String(pre.data.version), 'public'));
@@ -271,6 +312,6 @@ test('a quote or a space in a text field never ends an attribute on a built page
       }
       assert.ok(reached >= 10, `the text reached ${reached} pages`);
       if (process.env.SHOW_COUNTS) console.log(`${JSON.stringify(canary)}: ${taken} fields took it, it is on ${reached} of ${Object.keys(built).length} pages, no tag gained an attribute`);
-    } finally { await w.close(); }
+    } finally { await w.close(); await host.close(); }
   }
 });
