@@ -35,11 +35,14 @@ export function siteFromRow(row) {
 
 const ONE = 'site_id = ?1 AND lead_id = ?2 AND kind = ?3 AND target = ?4';
 
-// A write that must not be lost is tried twice. Says whether it went through.
+// A write that must not be lost is tried twice. Answers what the database said to it, or
+// nothing when it did not go through.
 async function settle(statement, log, what) {
-  try { await statement.run(); return true; } catch { /* once more */ }
-  try { await statement.run(); return true; } catch (e) { log(`${what}: ${safeReason(e)}`); return false; }
+  try { return await statement.run(); } catch { /* once more */ }
+  try { return await statement.run(); } catch (e) { log(`${what}: ${safeReason(e)}`); return null; }
 }
+// The database took the write and changed no row by it: the row was no longer this run's own.
+const refused = (answer) => Boolean(answer) && answer.meta?.changes === 0;
 
 // Two writes that belong together, as one thing to settle: both are kept or neither.
 const together = (db, statements) => ({ run: () => db.batch(statements) });
@@ -65,6 +68,8 @@ export async function deliver(env, { mailer, crm, clock, log, only = null, limit
   const db = env.DB;
   const at = now(clock);
   const { from, why } = mailNotReady(env, mailer);
+  // "dropped": claimed, and then there was nothing left to send it for. Its lead or its site
+  // was deleted meanwhile, or its lead was marked as seen while it was being sent.
   const done = { sent: 0, waiting: 0, failed: 0, dropped: 0, moved: 0 };
 
   if (!only) {
@@ -124,7 +129,11 @@ export async function deliver(env, { mailer, crm, clock, log, only = null, limit
       // once, when the pass begins (a read for each mail would not fit the fifty questions a
       // run may ask), so a change that lands while a pass is at work does not reach the mails
       // that pass has already claimed: at most the forty of one run.
-      if (await settle(together(db, new SiteLeads(db, d.site_id).noticeMoved(d.lead_id, d.target, site.notify_to, at)), log, `notice not moved to the site's addresses of now: ${tag}`)) done.moved += 1;
+      // Only a row that is still this run's own is moved: one that was set aside meanwhile,
+      // because its lead was marked as seen, stays aside, and nothing is put in line for it.
+      const moved = await settle(together(db, new SiteLeads(db, d.site_id).noticeMoved(d.lead_id, d.target, site.notify_to, at)), log, `notice not moved to the site's addresses of now: ${tag}`);
+      if (moved && refused(moved[1])) done.dropped += 1;
+      else if (moved) done.moved += 1;
       continue;
     }
 
@@ -164,14 +173,18 @@ export async function deliver(env, { mailer, crm, clock, log, only = null, limit
     }
     // An unknown fault is taken as temporary: better one mail late than one never sent.
     // Either way only a row that is still this run's own is changed: one that was set aside
-    // meanwhile, because its lead was marked as seen, stays aside and is not tried again.
+    // meanwhile, because its lead was marked as seen, stays aside and is not tried again. The
+    // counts and the log say what was written down, so such a row is neither "waiting" nor
+    // "failed": it is counted with what was dropped.
     const again = fault.temporary !== false && attempt < MAX_ATTEMPTS;
     const reason = safeReason(fault);
     if (again) {
-      await settle(db.prepare(`UPDATE deliveries SET status = 'waiting', next_try_at = ?5, last_error = ?6, claimed_at = NULL WHERE ${ONE} AND status = 'sending'`).bind(...one, at + BACKOFF[attempt - 1], reason), log, `delivery not put back in line: ${tag}`);
-      done.waiting += 1;
+      const back = await settle(db.prepare(`UPDATE deliveries SET status = 'waiting', next_try_at = ?5, last_error = ?6, claimed_at = NULL WHERE ${ONE} AND status = 'sending'`).bind(...one, at + BACKOFF[attempt - 1], reason), log, `delivery not put back in line: ${tag}`);
+      if (refused(back)) done.dropped += 1;
+      else done.waiting += 1;
     } else {
-      await settle(db.prepare(`UPDATE deliveries SET status = 'failed', done_at = ?5, last_error = ?6, claimed_at = NULL WHERE ${ONE} AND status = 'sending'`).bind(...one, at, reason), log, `delivery not marked as failed: ${tag}`);
+      const given = await settle(db.prepare(`UPDATE deliveries SET status = 'failed', done_at = ?5, last_error = ?6, claimed_at = NULL WHERE ${ONE} AND status = 'sending'`).bind(...one, at, reason), log, `delivery not marked as failed: ${tag}`);
+      if (refused(given)) { done.dropped += 1; continue; }
       done.failed += 1;
       // The line names the site, the lead's id and the reason; nothing of the person.
       log(`delivery failed for good: ${tag}: ${reason}`);

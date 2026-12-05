@@ -171,6 +171,7 @@ export function createLeadStore({ mailer = null, crm = [], clock = Date.now, log
       if (!ids || !ids.length || ids.length > 500 || ids.some((id) => !LEAD_ID.test(id))) return refuse(422, 'invalid', 'Name the leads that were read: { "ids": ["..."] }, at most 500.');
       const { marked, withdrawn } = await leads.markSeen(ids, now(clock));
       // "notices_withdrawn": the mails that still waited for these leads and will not go now.
+      // One that was being sent in this very moment is not counted: it may still go.
       return json(200, { ok: true, marked, notices_withdrawn: withdrawn });
     }
     if (rest === '/erase' && method === 'POST') {

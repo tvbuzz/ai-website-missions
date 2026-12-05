@@ -7,3 +7,5 @@ import '../lead-store/test/client.test.js';
 import '../lead-store/test/notices.test.js';
 import '../lead-store/test/review-findings.test.js';
 import '../lead-store/test/second-review.test.js';
+import '../lead-store/test/notice-speed.test.js';
+import '../lead-store/test/seen-and-moved.test.js';

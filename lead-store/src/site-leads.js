@@ -202,10 +202,12 @@ export class SiteLeads {
   //
   // This holds for every lead that is named, also one that a notice already announced: a
   // second address of the site that still waited for its mail gets none. So the answer says
-  // both, how many leads were marked and how many notices were taken out of the line.
+  // both, how many leads were marked and how many notices were taken out of the line. A
+  // notice that was set aside while it was being sent is not among them: that mail may still
+  // go, and "withdrawn" is said only of a mail that will not.
   async markSeen(ids, at) {
     const named = JSON.stringify(ids);
-    const [gone, aside, done] = await this.db.batch([
+    const [gone, , done] = await this.db.batch([
       this.db.prepare(`DELETE FROM deliveries WHERE site_id = ?1 AND kind = 'notice' AND status IN ('waiting', 'failed') AND lead_id IN (SELECT value FROM json_each(?2))`)
         .bind(this.site, named),
       this.db.prepare(`UPDATE deliveries SET status = 'skipped', done_at = ?3, claimed_at = NULL, last_error = 'the lead was marked as seen while this notice was being sent'
@@ -214,7 +216,7 @@ export class SiteLeads {
       this.db.prepare('UPDATE leads SET announced_at = ?2 WHERE site_id = ?1 AND announced_at IS NULL AND id IN (SELECT value FROM json_each(?3))')
         .bind(this.site, at, named),
     ]);
-    return { marked: done.meta.changes, withdrawn: gone.meta.changes + aside.meta.changes };
+    return { marked: done.meta.changes, withdrawn: gone.meta.changes };
   }
 
   // The statement that writes down that a notice for this lead went out, for the caller to
@@ -248,13 +250,19 @@ export class SiteLeads {
   // One notice was about to go to an address that is no longer the site's: a row that the
   // change above could not see (it was being sent just then, or its lead arrived in the
   // same moment). It is not sent. It goes, and the lead waits for the addresses of now.
+  //
+  // Both statements act only while that row is still the run's own ("sending"). A lead that
+  // was marked as seen in that very moment has had the row set aside: then nothing is put in
+  // line, or a mail would come later about an enquiry the client has read, and the row stays
+  // as the record of it. The second statement's count says which of the two happened.
   noticeMoved(id, oldAddress, addresses, at) {
     return [
       this.db.prepare(`INSERT INTO deliveries (site_id, lead_id, kind, target, status, next_try_at)
         SELECT ?1, l.id, 'notice', a.value, 'waiting', ?4 FROM leads AS l, json_each(?3) AS a WHERE l.site_id = ?1 AND l.id = ?2
+          AND EXISTS (SELECT 1 FROM deliveries AS d WHERE d.site_id = ?1 AND d.lead_id = ?2 AND d.kind = 'notice' AND d.target = ?5 AND d.status = 'sending')
         ON CONFLICT (site_id, lead_id, kind, target) DO NOTHING`)
-        .bind(this.site, id, JSON.stringify(addresses), at),
-      this.db.prepare(`DELETE FROM deliveries WHERE site_id = ?1 AND lead_id = ?2 AND kind = 'notice' AND target = ?3`)
+        .bind(this.site, id, JSON.stringify(addresses), at, oldAddress),
+      this.db.prepare(`DELETE FROM deliveries WHERE site_id = ?1 AND lead_id = ?2 AND kind = 'notice' AND target = ?3 AND status = 'sending'`)
         .bind(this.site, id, oldAddress),
     ];
   }
