@@ -6,21 +6,24 @@ import Ajv2020 from 'ajv/dist/2020.js';
 import YAML from 'yaml';
 import { BuildError, toDate } from './util.js';
 import { pagePath } from './urls.js';
+import { siteRoot, readInside, listInside } from './files.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const readJson = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
 export const schemaDir = path.join(here, '..', 'schema');
 export const tokenTable = () => readJson(path.join(schemaDir, 'taste-tokens.json'));
 
-function validator(schemaFile) {
+function newAjv() {
   const ajv = new Ajv2020({ allErrors: true, strict: false });
   const isUrl = (s) => { try { return Boolean(new URL(s)); } catch { return false; } };
   ajv.addFormat('uri', isUrl);
   ajv.addFormat('date', (s) => /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s)));
   ajv.addFormat('date-time', (s) => /^\d{4}-\d{2}-\d{2}T/.test(s) && !Number.isNaN(Date.parse(s)));
-  ajv.addFormat('email', (s) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s));
-  return ajv.compile(readJson(path.join(schemaDir, schemaFile)));
+  // The length is looked at first: on a very long string the pattern alone would run for minutes.
+  ajv.addFormat('email', (s) => s.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s));
+  return ajv;
 }
+const validator = (schemaFile) => newAjv().compile(readJson(path.join(schemaDir, schemaFile)));
 
 export function validate(schemaFile, data, label) {
   const v = validator(schemaFile);
@@ -28,28 +31,73 @@ export function validate(schemaFile, data, label) {
   return v.errors.map((e) => `${label}${e.instancePath || ''}: ${e.message}${e.params?.additionalProperty ? ` (${e.params.additionalProperty})` : ''}`);
 }
 
+// Front matter is YAML. Two things are settled here, before any template sees it:
+//  - a number stays the text the author typed ("1.50" is not 1.5, "007" is not 7);
+//  - a field left empty counts as left out.
 export function parseFrontMatter(text, file) {
-  const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(text);
+  // Some editors put an unseen mark (a byte-order mark) before the first character.
+  const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(String(text).replace(/^\uFEFF/, ''));
   if (!m) throw new BuildError(`${file}: no front matter (the file must open with a --- block)`);
+  const doc = YAML.parseDocument(m[1]);
+  if (doc.errors.length) throw new BuildError(`${file}: front matter is not valid YAML: ${doc.errors[0].message}`);
+  YAML.visit(doc, { Scalar(_, node) { if (typeof node.value === 'number' || typeof node.value === 'bigint') node.value = typeof node.source === 'string' ? node.source : String(node.value); } });
   let meta;
-  try { meta = YAML.parse(m[1]) || {}; } catch (e) { throw new BuildError(`${file}: front matter is not valid YAML: ${e.message}`); }
+  try { meta = doc.toJS() ?? {}; } catch (e) { throw new BuildError(`${file}: front matter is not valid YAML: ${e.message}`); }
+  if (typeof meta !== 'object' || Array.isArray(meta)) throw new BuildError(`${file}: front matter must be a list of named fields`);
+  const dropEmpty = (v) => {
+    if (Array.isArray(v)) v.forEach(dropEmpty);
+    else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) { if (x === null || x === undefined || (typeof x === 'string' && x.trim() === '')) delete v[k]; else dropEmpty(x); }
+  };
+  dropEmpty(meta);
   return { meta, body: m[2] };
 }
 
-function walk(dir) {
-  if (!fs.existsSync(dir)) return [];
-  return fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))
-    .flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : e.name.endsWith('.md') ? [path.join(dir, e.name)] : []));
+// What is in a field that should hold text, said so that the author can mend it.
+function found(v) {
+  if (v === null || v === undefined) return 'empty';
+  if (Array.isArray(v)) return 'a list';
+  if (typeof v === 'object') return `a name with a value (${JSON.stringify(v).slice(0, 90)}): YAML reads a line with ": " in it that way, so put the whole line in quotes`;
+  if (typeof v === 'boolean') return `the yes-or-no value ${v}; put it in quotes if it is meant as a word`;
+  return `${typeof v} ${JSON.stringify(v)}`;
+}
+const WANT = { string: 'text', array: 'a list', object: 'a group of named fields', boolean: 'true or false' };
+const where = (pointer) => pointer.split('/').slice(1).map((s) => (/^\d+$/.test(s) ? `item ${Number(s) + 1}` : `"${s.replace(/~1/g, '/').replace(/~0/g, '~')}"`)).join(', ');
+
+let contentAjv;
+// Every field a template prints is typed in core/schema/content.schema.json. A field of
+// the wrong type stops the build here, with the file and the field, before it can reach a page.
+export function frontMatterProblems(kind, meta, file) {
+  if (!contentAjv) { contentAjv = newAjv(); contentAjv.addSchema(readJson(path.join(schemaDir, 'content.schema.json')), 'content'); }
+  const check = contentAjv.getSchema(`content#/$defs/${kind}`);
+  if (check(meta)) return [];
+  const out = new Set();
+  for (const e of check.errors) {
+    const at = where(e.instancePath);
+    const value = e.instancePath.split('/').slice(1).reduce((o, k) => o?.[k.replace(/~1/g, '/').replace(/~0/g, '~')], meta);
+    if (e.keyword === 'type') out.add(`${file}: front matter ${at || 'as a whole'} must be ${WANT[e.params.type] || e.params.type}, and is ${found(value)}`);
+    else if (e.keyword === 'minLength') out.add(`${file}: front matter ${at} is empty`);
+    else if (e.keyword === 'required') out.add(`${file}: front matter ${at ? `${at} ` : ''}needs "${e.params.missingProperty}"`);
+    else if (e.keyword === 'enum') out.add(`${file}: front matter ${at} must be one of: ${e.params.allowedValues.join(', ')}`);
+  }
+  return [...out];
+}
+
+// Every Markdown file under one folder of the site, by its path from the site folder.
+function walk(root, relDir) {
+  return listInside(root, relDir).flatMap((e) => (e.dir ? walk(root, e.rel) : e.name.endsWith('.md') ? [e.rel] : []));
 }
 
 const READY = ['ready', 'directions_shown', 'approved'];
 export const PAGE_TEMPLATES = ['service', 'about', 'contact', 'landing', 'legal', 'thanks'];
 
 export function loadSite(siteDir, { allowDraft = false } = {}) {
-  const dir = path.resolve(siteDir);
-  const need = (f) => { const p = path.join(dir, f); if (!fs.existsSync(p)) throw new BuildError(`${f} is missing in ${dir}`); return p; };
-  const brief = readJson(need('brief.json'));
-  const settings = readJson(need('site.json'));
+  const dir = siteRoot(siteDir);
+  // No link anywhere in the folder, used or not: what is in a site's folder is the site's.
+  const sweep = (rel) => { for (const e of listInside(dir, rel)) if (e.dir) sweep(e.rel); };
+  sweep('.');
+  const json = (f) => { const text = readInside(dir, f, 'utf8'); try { return JSON.parse(text); } catch (e) { throw new BuildError(`${f} is not valid JSON: ${e.message}`); } };
+  const brief = json('brief.json');
+  const settings = json('site.json');
   const problems = [...validate('brief.schema.json', brief, 'brief.json'), ...validate('site.schema.json', settings, 'site.json')];
   if (problems.length) throw new BuildError(problems);
 
@@ -60,18 +108,21 @@ export function loadSite(siteDir, { allowDraft = false } = {}) {
   if (!READY.includes(brief.status) && !allowDraft) problems.push(`brief.json has status "${brief.status}"; a build needs one of: ${READY.join(', ')} (or the draft switch)`);
   if (problems.length) throw new BuildError(problems);
 
-  const contentDir = path.join(dir, 'content');
-  const read = (file) => {
-    const rel = path.relative(dir, file);
-    const { meta, body } = parseFrontMatter(fs.readFileSync(file, 'utf8'), rel);
+  const read = (kind) => (rel) => {
+    const raw = readInside(dir, rel, 'utf8');
+    const { meta, body } = parseFrontMatter(raw, rel);
+    const typed = frontMatterProblems(kind, meta, rel);
+    problems.push(...typed);
     for (const k of ['title', 'description', 'updated']) if (!meta[k]) problems.push(`${rel}: front matter needs "${k}"`);
-    if (meta.updated) try { toDate(meta.updated); } catch { problems.push(`${rel}: "updated" is not a date`); }
-    return { ...meta, body, source: rel };
+    if (typeof meta.updated === 'string') try { toDate(meta.updated); } catch { problems.push(`${rel}: "updated" is not a date`); }
+    return { ...meta, body, source: rel, raw };
   };
 
-  const home = read(need('content/home.md'));
-  const pages = walk(path.join(contentDir, 'pages')).map(read);
-  const articles = walk(path.join(contentDir, 'articles')).map((f) => ({ ...read(f), slug: path.basename(f, '.md') }));
+  const home = read('home')('content/home.md');
+  const pages = walk(dir, 'content/pages').map(read('page'));
+  const articles = walk(dir, 'content/articles').map((f) => ({ ...read('article')(f), slug: path.basename(f, '.md') }));
+  // A field of the wrong type is reported alone: what follows would only trip over it.
+  if (problems.length) throw new BuildError(problems);
 
   const topics = new Set(settings.topics.map((t) => t.slug));
   const people = new Set((settings.people || []).map((p) => p.id));
@@ -89,6 +140,7 @@ export function loadSite(siteDir, { allowDraft = false } = {}) {
     if (!/^[a-z0-9][a-z0-9-]*$/.test(a.slug)) problems.push(`${a.source}: the file name must be lower-case letters, digits and hyphens`);
     if (!a.date) problems.push(`${a.source}: front matter needs "date"`);
     else try { toDate(a.date); } catch { problems.push(`${a.source}: "date" is not a date`); }
+    if (a.date && a.updated) try { if (toDate(a.updated) < toDate(a.date)) problems.push(`${a.source}: "updated" is earlier than "date"`); } catch { /* reported above */ }
     if (!Array.isArray(a.topics) || !a.topics.length) problems.push(`${a.source}: front matter needs at least one topic`);
     for (const t of a.topics || []) if (!topics.has(t)) problems.push(`${a.source}: site.json has no topic "${t}"`);
     for (const k of ['author', 'reviewer']) if (a[k] && a[k] !== 'team' && !people.has(a[k])) problems.push(`${a.source}: site.json has no person "${a[k]}" (${k})`);

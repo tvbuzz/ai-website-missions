@@ -1,6 +1,6 @@
 {
   "name": "@ai-website/core",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "The shared core every site is built from: foundation (head, schema, feeds, sitemap, forms, speed rules), building blocks, and the theme resolver.",
   "type": "module",
   "main": "index.js",

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { buildSite, core, extractJsonLd } from '../core/index.js';
+import { buildSite, core, coreDigest, extractJsonLd } from '../core/index.js';
 import { root, sample, minimal, tmp, built, copyOf, read, tree } from './helpers.js';
 
 test('the core is apart from any site: none of its files names the sample or the fixture', () => {
@@ -28,7 +28,7 @@ test('every build records the core version, in its record and in each page', asy
   for (const siteDir of [sample, minimal]) {
     const b = await built(siteDir);
     const record = JSON.parse(fs.readFileSync(path.join(b.out, 'build.json'), 'utf8'));
-    assert.deepEqual(record.core, { name: core.name, version: core.version });
+    assert.deepEqual(record.core, { name: core.name, version: core.version, digest: coreDigest });
     for (const p of b.manifest.pages) assert.ok(read(b, p.file).includes(`<meta name="generator" content="ai-website-core ${core.version}">`), p.file);
   }
 });
@@ -55,16 +55,19 @@ test('every design direction builds, and they differ only in the theme', async (
 });
 
 test('an unknown direction is refused by name', async () => {
-  await assert.rejects(buildSite({ siteDir: sample, outDir: tmp('x'), direction: 'd9', quiet: true }), /d9/);
+  await assert.rejects(buildSite({ siteDir: sample, outDir: tmp('x'), direction: 'd9', quiet: true }), /The brief has no direction "d9" \(it has: d1, d2, d3\)/);
 });
 
 test('a brief that is one person\'s, or still disputed, or not ready, is not built', async () => {
   const individual = copyOf(sample, (edit) => edit('brief.json', (b) => { b.kind = 'individual'; }));
-  await assert.rejects(buildSite({ siteDir: individual, outDir: tmp('x'), quiet: true }), /brief/);
+  await assert.rejects(buildSite({ siteDir: individual, outDir: tmp('x'), quiet: true }), /brief\.json is a brief of kind "individual"/);
   const open = copyOf(sample, (edit) => edit('brief.json', (b) => { b.conflicts[0].resolution = { state: 'open' }; }));
-  await assert.rejects(buildSite({ siteDir: open, outDir: tmp('x'), quiet: true }), /open conflicts|brief\.json/);
+  await assert.rejects(buildSite({ siteDir: open, outDir: tmp('x'), quiet: true }), /brief\.json\/conflicts\/0\/resolution\/state/);
+  // The format refuses that one. The generator's own rule is met by a draft, which the format lets hold an open conflict.
+  const openDraft = copyOf(sample, (edit) => edit('brief.json', (b) => { b.status = 'draft'; delete b.approval; b.conflicts[0].resolution = { state: 'open' }; }));
+  await assert.rejects(buildSite({ siteDir: openDraft, outDir: tmp('x'), draft: true, quiet: true }), /brief\.json has open conflicts \(/);
   const draft = copyOf(sample, (edit) => edit('brief.json', (b) => { b.status = 'draft'; delete b.approval; }));
-  await assert.rejects(buildSite({ siteDir: draft, outDir: tmp('x'), quiet: true }), /status|brief\.json/);
+  await assert.rejects(buildSite({ siteDir: draft, outDir: tmp('x'), quiet: true }), /brief\.json has status "draft"/);
 });
 
 test('content mistakes stop the build with the file and the reason', async () => {
@@ -73,7 +76,7 @@ test('content mistakes stop the build with the file and the reason', async () =>
   const badTopic = copyOf(minimal, (edit) => edit('content/articles/counting-the-till.md', (t) => t.replace('[cash]', '[tax]')));
   await assert.rejects(buildSite({ siteDir: badTopic, outDir: tmp('x'), quiet: true }), /no topic "tax"/);
   const missingImage = copyOf(minimal, (edit) => edit('content/pages/about.md', (t) => `${t}\n![A ledger](img/ledger.jpg)\n`));
-  await assert.rejects(buildSite({ siteDir: missingImage, outDir: tmp('x'), quiet: true }), /ledger\.jpg.*not in the site's assets/);
+  await assert.rejects(buildSite({ siteDir: missingImage, outDir: tmp('x'), quiet: true }), /content\/pages\/about\.md: the image "img\/ledger\.jpg" is not in the site's assets folder/);
   const outsideImage = copyOf(minimal, (edit) => edit('content/pages/about.md', (t) => `${t}\n![A ledger](https://images.example/ledger.jpg)\n`));
   await assert.rejects(buildSite({ siteDir: outsideImage, outDir: tmp('x'), quiet: true }), /another host/);
   const twoAddresses = copyOf(minimal, (edit) => edit('content/pages/about.md', (t) => t.replace('path: "/about/"', 'path: "/contact/"')));
@@ -98,9 +101,15 @@ test('proof the client has not cleared is never shown; "confirm first" shows onl
   assert.ok(!read(draft, 'sitemap.xml').includes('<loc>'), 'a draft lists nothing in its sitemap');
 });
 
-test('a word the brief says to avoid is reported', async () => {
+test('a word a must-not rule forbids stops the build; a word the brief only asks to avoid is a note', async () => {
   const dir = copyOf(sample, (edit) => edit('content/pages/about.md', (t) => `${t}\nWe offer energy solutions.\n`));
-  await assert.rejects(buildSite({ siteDir: dir, outDir: tmp('x'), quiet: true }), /solutions/);
+  await assert.rejects(buildSite({ siteDir: dir, outDir: tmp('x'), quiet: true }), /\(n4\) does not hold: "solutions" is on 1 of 22 pages; must be on none/);
+  const avoid = copyOf(minimal, (edit) => {
+    edit('brief.json', (b) => { b.content.vocabulary = { ...(b.content.vocabulary || {}), avoid: ['synergy'] }; });
+    edit('content/pages/about.md', (t) => `${t}\nWe believe in synergy.\n`);
+  });
+  const b = await buildSite({ siteDir: avoid, outDir: tmp('avoid'), quiet: true });
+  assert.ok(b.warnings.includes('/about/ uses "synergy", which the brief asks to avoid'), b.warnings.join(' | '));
 });
 
 test('styles: in the page by default, with their hash in the security header; one shared file when asked', async () => {
@@ -144,7 +153,7 @@ test('an address from a content file cannot be a script: the build names the pag
   assert.notEqual(fs.readFileSync(path.join(contact, 'content/pages/contact.md'), 'utf8'), fs.readFileSync(path.join(sample, 'content/pages/contact.md'), 'utf8'), 'the test changed a link');
   await assert.rejects(buildSite({ siteDir: contact, outDir: tmp('x'), quiet: true }), /\/contact\/: has the address href="javascript:alert\(document\.domain\)", which is not allowed there/);
   const nav = copyOf(minimal, (edit) => edit('site.json', (s) => { s.navigation[0].href = 'data:text/html,<script>alert(1)</script>'; }));
-  await assert.rejects(buildSite({ siteDir: nav, outDir: tmp('x'), quiet: true }), /site\.json|not allowed/);
+  await assert.rejects(buildSite({ siteDir: nav, outDir: tmp('x'), quiet: true }), /site\.json\/navigation\/0\/href: must match pattern/);
 });
 
 test('two sources cannot claim one address', async () => {
@@ -166,8 +175,8 @@ test('a site with no articles yet still builds, with empty feeds and a listing p
 });
 
 test('a redirect that could add a rule of its own is refused', async () => {
-  for (const bad of [{ from: '/old page', to: '/new/' }, { from: '/old/', to: '/new/\n/* https://evil.example/ 200' }]) {
+  for (const [bad, field] of [[{ from: '/old page', to: '/new/' }, 'from'], [{ from: '/old/', to: '/new/\n/* https://evil.example/ 200' }, 'to']]) {
     const dir = copyOf(minimal, (edit) => edit('site.json', (s) => { s.redirects = [bad]; }));
-    await assert.rejects(buildSite({ siteDir: dir, outDir: tmp('x'), quiet: true }), /site\.json\/redirects/);
+    await assert.rejects(buildSite({ siteDir: dir, outDir: tmp('x'), quiet: true }), new RegExp(`site\\.json/redirects/0/${field}: must match pattern`));
   }
 });

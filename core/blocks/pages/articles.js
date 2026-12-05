@@ -24,7 +24,7 @@ export function article(ctx) {
 ${breadcrumb(ctx)}
 <h1>${page.title}</h1>
 <p class="lead">${page.description}</p>
-<p class="byline">${S.writtenBy} <strong>${a.byline}</strong>${a.reviewer ? html` · ${S.reviewedBy} <strong>${a.reviewer.name}</strong>, ${a.reviewer.jobTitle}` : ''} · ${S.updated} <time datetime="${page.modified}">${page.modifiedLong}</time> · ${a.minutes} ${S.minRead}</p>
+<p class="byline">${S.writtenBy} <strong>${a.byline}</strong>${a.reviewer ? html` · ${S.reviewedBy} <strong>${a.reviewer.name}</strong>, ${a.reviewer.jobTitle}` : ''} · ${S.published} <time datetime="${a.published}">${a.publishedLong}</time>${page.modified !== a.published ? html` · ${S.updated} <time datetime="${page.modified}">${page.modifiedLong}</time>` : ''} · ${a.minutes} ${S.minRead}</p>
 </div></header>
 <div class="wrap wrap--narrow">
 ${a.inShort ? html`<aside class="in-short"><h2>${S.inShort}</h2><p>${a.inShort.text}</p>${a.inShort.points?.length ? html`<ul>${a.inShort.points.map((p) => html`<li>${p}</li>`)}</ul>` : ''}</aside>` : ''}
@@ -38,7 +38,9 @@ ${a.related.length ? section('related', html`<h2>${S.related}</h2><ul class="gri
 ${offer ? section('offer', offerBox(ctx, offer, { form: true, id: 'offer' }), { cls: 'section--narrow' }) : ''}`;
 }
 
-const topicLinks = (ctx) => html`<ul class="tags" role="list" aria-label="${S.topics}">${ctx.site.topics.filter((t) => t.count).map((t) => html`<li><a href="${t.path}"${t.path === ctx.page.path ? raw(' aria-current="page"') : ''}>${t.name}</a></li>`)}</ul>`;
+// A site with no articles yet has no topic to link and no card to list: it says so, and prints no empty list.
+const topicLinks = (ctx) => (ctx.site.topics.some((t) => t.count) ? topicList(ctx) : '');
+const topicList = (ctx) => html`<ul class="tags" role="list" aria-label="${S.topics}">${ctx.site.topics.filter((t) => t.count).map((t) => html`<li><a href="${t.path}"${t.path === ctx.page.path ? raw(' aria-current="page"') : ''}>${t.name}</a></li>`)}</ul>`;
 
 function pager(ctx) {
   const { page } = ctx;
@@ -55,7 +57,7 @@ ${breadcrumb(ctx)}
 <p class="meta">${S.feeds} <a href="${site.urls.rssPath}">${S.rss}</a>, <a href="${site.urls.jsonFeedPath}">${S.jsonFeed}</a></p>
 ${topicLinks(ctx)}
 </div></section>
-${section('posts', html`<ul class="grid grid--posts" role="list">${page.items.map((it) => html`<li class="item">${articleCard(it, 'h2')}</li>`)}</ul>${pager(ctx)}`)}`;
+${section('posts', html`${page.items.length ? html`<ul class="grid grid--posts" role="list">${page.items.map((it) => html`<li class="item">${articleCard(it, 'h2')}</li>`)}</ul>` : html`<p>${S.noArticles}</p>`}${pager(ctx)}`)}`;
 }
 
 export const topic = listing;

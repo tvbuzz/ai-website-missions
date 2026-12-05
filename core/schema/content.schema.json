@@ -1,0 +1,135 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ai-website:content-front-matter:0.1",
+  "title": "Front matter of a content file",
+  "description": "The types of every front-matter field a template reads. A field that holds text must hold text: a YAML line with a colon in it (\"- Controls first: they cost least\") is read as a map, and a map printed on a page is \"[object Object]\". Fields no template reads are allowed and never printed. Numbers are kept as the text the author typed; an empty field counts as left out.",
+  "$defs": {
+    "text": { "type": "string", "minLength": 1 },
+    "texts": { "type": "array", "items": { "$ref": "#/$defs/text" } },
+    "day": { "type": "string", "minLength": 1 },
+    "qa": {
+      "type": "array",
+      "items": { "type": "object", "required": ["q", "a"], "properties": { "q": { "$ref": "#/$defs/text" }, "a": { "$ref": "#/$defs/text" } } }
+    },
+    "figures": {
+      "type": "array",
+      "items": { "type": "object", "required": ["label", "value"], "properties": { "label": { "$ref": "#/$defs/text" }, "value": { "$ref": "#/$defs/text" } } }
+    },
+    "titled": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["title"],
+        "properties": { "title": { "$ref": "#/$defs/text" }, "text": { "$ref": "#/$defs/text" }, "result": { "$ref": "#/$defs/text" } }
+      }
+    },
+    "links": {
+      "type": "array",
+      "items": { "type": "object", "required": ["label", "href"], "properties": { "label": { "$ref": "#/$defs/text" }, "href": { "$ref": "#/$defs/text" } } }
+    },
+    "section": {
+      "type": "object",
+      "description": "The words of one home section. Every section may have a heading; each kind reads its own few fields.",
+      "properties": {
+        "eyebrow": { "$ref": "#/$defs/text" },
+        "heading": { "$ref": "#/$defs/text" },
+        "headline": { "$ref": "#/$defs/text" },
+        "lead": { "$ref": "#/$defs/text" },
+        "text": { "$ref": "#/$defs/text" },
+        "offer": { "$ref": "#/$defs/text" },
+        "link_label": { "$ref": "#/$defs/text" },
+        "image": { "type": "object", "required": ["src"], "properties": { "src": { "$ref": "#/$defs/text" }, "alt": { "type": "string" } } },
+        "stats": { "$ref": "#/$defs/figures" },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "title": { "$ref": "#/$defs/text" }, "text": { "$ref": "#/$defs/text" }, "result": { "$ref": "#/$defs/text" },
+              "q": { "$ref": "#/$defs/text" }, "a": { "$ref": "#/$defs/text" }
+            }
+          }
+        },
+        "steps": { "$ref": "#/$defs/titled" },
+        "plans": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "price"],
+            "properties": {
+              "name": { "$ref": "#/$defs/text" }, "price": { "$ref": "#/$defs/text" }, "period": { "$ref": "#/$defs/text" },
+              "text": { "$ref": "#/$defs/text" }, "features": { "$ref": "#/$defs/texts" }
+            }
+          }
+        }
+      }
+    },
+    "common": {
+      "type": "object",
+      "properties": {
+        "title": { "$ref": "#/$defs/text" },
+        "description": { "$ref": "#/$defs/text" },
+        "updated": { "$ref": "#/$defs/day" },
+        "full_title": { "$ref": "#/$defs/text" },
+        "og_title": { "$ref": "#/$defs/text" },
+        "og_description": { "$ref": "#/$defs/text" },
+        "nav_title": { "$ref": "#/$defs/text" },
+        "eyebrow": { "$ref": "#/$defs/text" },
+        "headline": { "$ref": "#/$defs/text" },
+        "lead": { "$ref": "#/$defs/text" },
+        "noindex": { "type": "boolean" },
+        "faq": { "$ref": "#/$defs/qa" }
+      }
+    },
+    "home": {
+      "allOf": [{ "$ref": "#/$defs/common" }],
+      "type": "object",
+      "properties": {
+        "sections": { "type": "object", "additionalProperties": { "$ref": "#/$defs/section" } }
+      }
+    },
+    "page": {
+      "allOf": [{ "$ref": "#/$defs/common" }],
+      "type": "object",
+      "properties": {
+        "template": { "$ref": "#/$defs/text" },
+        "path": { "$ref": "#/$defs/text" },
+        "chrome": { "enum": ["minimal", "full"] },
+        "offer": { "$ref": "#/$defs/text" },
+        "service_type": { "$ref": "#/$defs/text" },
+        "lead_offers": { "anyOf": [{ "$ref": "#/$defs/text" }, { "$ref": "#/$defs/texts" }] },
+        "cta": { "type": "object", "properties": { "heading": { "$ref": "#/$defs/text" }, "text": { "$ref": "#/$defs/text" } } },
+        "routes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["title", "href", "label"],
+            "properties": { "title": { "$ref": "#/$defs/text" }, "text": { "$ref": "#/$defs/text" }, "href": { "$ref": "#/$defs/text" }, "label": { "$ref": "#/$defs/text" } }
+          }
+        },
+        "form_heading": { "$ref": "#/$defs/text" },
+        "button": { "$ref": "#/$defs/text" },
+        "people_heading": { "$ref": "#/$defs/text" },
+        "next": { "$ref": "#/$defs/links" }
+      }
+    },
+    "article": {
+      "allOf": [{ "$ref": "#/$defs/common" }],
+      "type": "object",
+      "properties": {
+        "date": { "$ref": "#/$defs/day" },
+        "topics": { "$ref": "#/$defs/texts" },
+        "author": { "$ref": "#/$defs/text" },
+        "reviewer": { "$ref": "#/$defs/text" },
+        "lead_offer": { "$ref": "#/$defs/text" },
+        "image": { "$ref": "#/$defs/text" },
+        "image_alt": { "type": "string" },
+        "in_short": {
+          "type": "object",
+          "required": ["text"],
+          "properties": { "text": { "$ref": "#/$defs/text" }, "points": { "$ref": "#/$defs/texts" } }
+        }
+      }
+    }
+  }
+}

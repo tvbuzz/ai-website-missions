@@ -10,8 +10,8 @@ export function jsonFeed(site, articles) {
     feed_url: site.urls.jsonFeed,
     description: site.articles.description,
     language: site.language,
-    icon: site.icons.png192.url,
-    favicon: site.icons.png48.url,
+    icon: site.origin + site.icons.png192.url, // full addresses: a feed is read far from the site
+    favicon: site.origin + site.icons.png48.url,
     authors: [{ name: site.team?.name || site.name, url: site.urls.standards }],
     items: items.map((a) => ({
       id: a.url,

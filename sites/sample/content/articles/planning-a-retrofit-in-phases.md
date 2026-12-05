@@ -9,7 +9,7 @@ reviewer: tom-akerele
 in_short:
   text: Do the work in the order the building needs, not the order grants or salesmen suggest, and no phase will have to be undone.
   points:
-    - Controls first: they cost least and save at once.
+    - "Controls first: they cost least and save at once."
     - Fabric before new heating, so the heating can be smaller.
     - Measure after each phase before paying for the next.
 faq:

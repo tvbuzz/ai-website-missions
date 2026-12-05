@@ -6,12 +6,12 @@ import { html, attrs, BuildError } from './util.js';
 export function createImageHelper(assets, page) {
   page.images = { count: 0, priority: 0 };
   return function img(src, { alt, priority = false, eager = false, sizes = '100vw', cls } = {}) {
-    if (alt == null) throw new BuildError(`${page.source || page.path}: the image "${src}" has no alt text (use an empty alt for decoration)`);
-    if (/^[a-z]+:|^\/\//i.test(src)) throw new BuildError(`${page.source || page.path}: the image "${src}" is on another host; images are served from the site itself`);
+    if (alt == null) throw new BuildError(`${page.source?.source || page.path}: the image "${src}" has no alt text (use an empty alt for decoration)`);
+    if (/^[a-z]+:|^\/\//i.test(src)) throw new BuildError(`${page.source?.source || page.path}: the image "${src}" is on another host; images are served from the site itself`);
     const rel = src.replace(/^\/?(assets\/)?/, '');
     const set = assets.variants(rel);
     const main = assets.exists(rel) ? assets.file(rel) : set.at(-1);
-    if (!main) throw new BuildError(`${page.source || page.path}: the image "${src}" is not in the site's assets folder`);
+    if (!main) throw new BuildError(`${page.source?.source || page.path}: the image "${src}" is not in the site's assets folder`);
     const high = priority && page.images.priority === 0;
     if (high) page.images.priority += 1;
     page.images.count += 1;

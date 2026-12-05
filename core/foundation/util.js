@@ -2,7 +2,20 @@
 import { createHash } from 'node:crypto';
 
 const ENT = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
-export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ENT[c]);
+// Only text and ordinary numbers are written into a page or a feed. A list, a group of
+// fields, a function, a yes-or-no, or a sum that went wrong would print as "[object Object]",
+// "true", "NaN" and the like, so it stops the build instead.
+export function esc(s) {
+  const t = typeof s;
+  if ((t === 'object' && s !== null && !(s instanceof Raw)) || t === 'function' || t === 'symbol' || t === 'boolean' || t === 'bigint' || (t === 'number' && !Number.isFinite(s))) {
+    let shown;
+    try { shown = t === 'object' ? JSON.stringify(s) : String(s); } catch { shown = Object.prototype.toString.call(s); }
+    const e = new BuildError(`a value that is not text was about to be written into a page: ${String(shown).slice(0, 120)}`);
+    e.unplaced = true; // the build adds which page it was
+    throw e;
+  }
+  return String(s ?? '').replace(/[&<>"']/g, (c) => ENT[c]);
+}
 
 // Text that is already safe HTML. Everything else that enters a template is escaped.
 export class Raw {

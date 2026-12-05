@@ -3,6 +3,7 @@
 // one or more offers, and the form carries them with the page's address.
 import { html, attrs } from '../util.js';
 import { S } from '../strings.js';
+import { TRAP_FIELD } from './lead-handler.js';
 
 export function leadForm(ctx, { offers = [], enquiry = false, button, cls = '' } = {}) {
   const { site, page } = ctx;
@@ -16,7 +17,7 @@ export function leadForm(ctx, { offers = [], enquiry = false, button, cls = '' }
 <p class="field"><label for="${id('name')}">${S.name}</label><input${attrs({ id: id('name'), name: 'name', type: 'text', autocomplete: 'name', required: true, maxlength: 100 })}></p>
 <p class="field"><label for="${id('email')}">${S.email}</label><input${attrs({ id: id('email'), name: 'email', type: 'email', autocomplete: 'email', required: true, maxlength: 254 })}></p>
 ${enquiry ? html`<p class="field field--wide"><label for="${id('message')}">${S.message}</label><textarea${attrs({ id: id('message'), name: 'message', rows: 5, maxlength: 5000 })}></textarea></p>` : ''}
-<p class="hp" aria-hidden="true"><label for="${id('website')}">${S.trap}</label><input${attrs({ id: id('website'), name: 'website', type: 'text', tabindex: -1, autocomplete: 'off' })}></p>
+<p class="hp" aria-hidden="true"><label for="${id(TRAP_FIELD)}">${S.trap}</label><input${attrs({ id: id(TRAP_FIELD), name: TRAP_FIELD, type: 'text', tabindex: -1, autocomplete: 'off' })}></p>
 <input type="hidden" name="offers" value="${offers.join(',')}">
 <input type="hidden" name="page" value="${page.path}">
 <input type="hidden" name="thanks" value="${thanks}">

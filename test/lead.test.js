@@ -5,11 +5,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { handleLead, validateLead } from '../core/index.js';
+import { TRAP_FIELD } from '../core/foundation/forms/lead-handler.js';
 import worker from '../core/foundation/forms/worker.js';
 import { sample, built } from './helpers.js';
+import { SECRET_MARKS } from '../check/score.js';
 
 const ORIGIN = 'https://site.example';
-const good = { name: 'Ada Reader', email: 'Ada@Example.org', message: 'Hello', page: '/contact/', thanks: '/thanks/', website: '', elapsed_ms: 4000 };
+const good = { name: 'Ada Reader', email: 'Ada@Example.org', message: 'Hello', page: '/contact/', thanks: '/thanks/', [TRAP_FIELD]: '', elapsed_ms: 4000 };
 
 function store({ status = 200 } = {}) {
   const calls = [];
@@ -35,7 +37,7 @@ test('a good lead is delivered once, cleaned, with the token in a header and not
   assert.deepEqual(body.offers, ['audit-checklist']);
   assert.deepEqual(body.campaign, { utm_source: 'news' });
   assert.ok(!JSON.stringify(body).includes(env.LEAD_STORE_TOKEN));
-  assert.ok(!('website' in body) && !('elapsed_ms' in body));
+  assert.ok(!(TRAP_FIELD in body) && !('website' in body) && !('elapsed_ms' in body));
   assert.equal(res.headers.get('cache-control'), 'no-store');
 });
 
@@ -56,7 +58,7 @@ test('the thank-you address cannot send a visitor to another site', async () => 
 
 test('the bot trap: a filled hidden field looks like success and nothing is kept', async () => {
   const s = store();
-  const res = await handleLead(json({ ...good, website: 'https://spam.example' }), env, { fetch: s.fetch });
+  const res = await handleLead(json({ ...good, [TRAP_FIELD]: 'https://spam.example' }), env, { fetch: s.fetch });
   assert.equal(res.status, 200);
   assert.equal((await res.json()).ok, true);
   assert.equal(s.calls.length, 0);
@@ -145,12 +147,12 @@ test('no served file of a built site holds a key, a token or the store\'s addres
   for (const f of fs.readdirSync(b.pub, { recursive: true, withFileTypes: true })) {
     if (!f.isFile() || !/\.(html|js|json|txt|xml|css)$|^_/.test(f.name)) continue;
     const text = fs.readFileSync(path.join(f.parentPath, f.name), 'utf8');
-    assert.ok(!/LEAD_STORE|Bearer |authorization/i.test(text), `${f.name} mentions the store or a token`);
+    assert.ok(!SECRET_MARKS.test(text), `${f.name} mentions the store or a token`);
   }
   // The form in the page posts to the address set in site.json, and carries the trap field.
   const contact = fs.readFileSync(path.join(b.pub, 'contact/index.html'), 'utf8');
   assert.match(contact, /<form[^>]*action="\/api\/lead"[^>]*method="post"|<form[^>]*method="post"[^>]*action="\/api\/lead"/);
-  assert.match(contact, /name="website"[^>]*tabindex="-1"|tabindex="-1"[^>]*name="website"/);
+  assert.match(contact, new RegExp(`<input[^>]*name="${TRAP_FIELD}"[^>]*tabindex="-1"`));
 });
 
 test('the size limit counts bytes as they arrive, whatever the request claims', async () => {

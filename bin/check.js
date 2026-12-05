@@ -4,16 +4,24 @@
 //
 //   node bin/check.js <site folder> [--reference <url>] [--direction <id>] [--out <folder>] [--lighthouse]
 //
-// --reference scores one live page with the same scorer, for a side-by-side
-// table. If the network refuses it, the check says so and goes on.
+// Without --reference the check asks no host but this machine. --reference is the
+// one option that reaches outside: it loads one live page, once, and scores it with
+// the same scorer for a side-by-side table. No script in package.json passes it, so
+// a test run never touches a live site. If the network refuses it, the check says
+// so and goes on.
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { parseArgs } from 'node:util';
 import { buildSite, BuildError } from '../core/index.js';
 import { startServer } from '../check/server.js';
-import { scorePage, pageMisses, TARGETS } from '../check/score.js';
+import { scorePage, pageMisses, textLeaks, TARGETS, SECRET_MARKS } from '../check/score.js';
 import { runLighthouse } from '../check/lighthouse.js';
+import { countVerdict } from '../core/foundation/rules.js';
+import { HEAD_PARTS, headMissing } from '../core/foundation/head-rules.js';
+import { findLeaks } from '../core/foundation/leaks.js';
+import { TRAP_FIELD } from '../core/foundation/forms/lead-handler.js';
+import { S } from '../core/foundation/strings.js';
 
 const require = createRequire(import.meta.url);
 const { values, positionals } = parseArgs({
@@ -21,7 +29,8 @@ const { values, positionals } = parseArgs({
   options: { reference: { type: 'string' }, direction: { type: 'string' }, out: { type: 'string' }, lighthouse: { type: 'boolean', default: false } },
 });
 const siteDir = positionals[0];
-if (!siteDir) { console.error('Usage: node bin/check.js <site folder> [--reference <url>] [--direction <id>] [--out <folder>] [--lighthouse]'); process.exit(2); }
+if (!siteDir) { console.error('Usage: node bin/check.js <site folder> [--direction <id>] [--out <folder>] [--lighthouse] [--reference <url of a live page to load once and score beside it>]'); process.exit(2); }
+if (values.reference !== undefined && !/^https:\/\/[^\s/]+(\/\S*)?$/.test(values.reference)) { console.error('--reference takes one full https address.'); process.exit(2); }
 let chromium;
 try { ({ chromium } = require('playwright')); } catch { console.error('The check needs Playwright with its Chromium. It is not installed here.'); process.exit(2); }
 
@@ -44,7 +53,7 @@ try { build = await buildSite({ siteDir, outDir, direction: values.direction, qu
 const { site, manifest } = build;
 say(`# Check: ${site.name}`);
 say();
-say(`Built ${manifest.pages.length} pages with core ${manifest.core.version}${manifest.theme.direction ? `, direction "${manifest.theme.direction.id}" (${manifest.theme.direction.name})` : ''}. Served from this machine; scored in headless Chromium at 1366 pixels wide, and at 390 for the phone check.`);
+say(`Built ${manifest.pages.length} pages with core ${manifest.core.version} (${manifest.core.digest})${manifest.theme.direction ? `, direction "${manifest.theme.direction.id}" (${manifest.theme.direction.name})` : ''}. Served from this machine; scored in headless Chromium at 1366 pixels wide, and at 390 for the phone check.`);
 
 // 2. Serve.
 const server = await startServer({ dir: outDir });
@@ -63,10 +72,16 @@ try {
     const url = p.kind === 'notfound' ? `${server.url}/no-such-page/` : server.url + p.path;
     const s = await scorePage(desktop, url);
     s.page = p;
-    s.misses = pageMisses(s, { expectCanonical: p.kind === 'notfound' ? null : site.origin + p.path });
+    // The head is tested on every page, against what this page should point at.
+    const head = {
+      url: p.kind === 'notfound' ? null : site.origin + p.path, origin: site.origin, rss: site.urls.rss, jsonFeed: site.urls.jsonFeed,
+      licence: site.urls.licence, siteName: site.name, article: p.kind === 'article', ownFiles: true,
+    };
+    s.misses = pageMisses(s, { expectCanonical: head.url, head, says: p.says });
     if (p.kind === 'notfound') s.misses = s.misses.filter((m) => !/^console: Failed to load resource: the server responded with a status of 404/.test(m));
     if (p.kind === 'notfound') { if (s.status !== 404) s.misses.push(`an unknown address answers ${s.status}`); if (s.robots !== 'noindex') s.misses.push('the not-found page may be indexed'); } else if (s.status !== 200) s.misses.push(`status ${s.status}`);
     if (!p.indexed && s.robots !== 'noindex') s.misses.push('should be marked noindex');
+    if (p.indexed && /\b(noindex|none)\b/i.test(s.robots || '')) s.misses.push('asks search engines to leave it out (robots noindex), though the build lists it as a page to be found');
     if (s.thirdPartyHosts.length) s.misses.push(`asked for an outside host before any consent: ${s.thirdPartyHosts.join(', ')}`);
     scores.push(s);
   }
@@ -98,8 +113,10 @@ try {
       if (await ph.locator(r.target).count()) on += 1;
     }
     const total = scores.length - 1;
-    r.result = (r.check === 'element_present' ? on > 0 : on === 0) ? 'pass' : 'fail';
-    r.detail = `"${r.target}" is on ${on} of ${total} pages`;
+    // "On every page" in the client's words means every page; one page is not enough.
+    const v = countVerdict(r, on, total);
+    r.result = v.result;
+    r.detail = `"${r.target}" is on ${on} of ${total} pages; ${v.need}`;
   }
   await phone.close();
 
@@ -166,12 +183,24 @@ try {
   const articleUrls = manifest.pages.filter((p) => p.kind === 'article').map((p) => site.origin + p.path);
   ok('RSS feed is well-formed XML', !feed.error && feed.root === 'rss', feed.error || `${items.length} items`);
   ok('RSS channel has title, link, description and a self link', Boolean(feed.channel?.title && feed.channel?.link && feed.channel?.description && feed.channel?.self === site.urls.rss));
+  const wantItems = Math.min(articleUrls.length, site.articles.feedItems);
+  ok('The RSS feed lists every article, up to its limit', items.length === wantItems && new Set(items.map((i) => i.link)).size === items.length, `${items.length} of ${wantItems}`);
   ok('Every RSS item has title, link, permalink, date and full text', (items.length > 0 || articleUrls.length === 0) && items.every((i) => i.title && i.guid === i.link && articleUrls.includes(i.link) && !Number.isNaN(Date.parse(i.pubDate)) && i.content > 200), items.length ? `${items.length} items; shortest text ${Math.min(...items.map((i) => i.content))} characters` : 'the site has no articles yet');
+  const stamps = items.map((i) => Date.parse(i.pubDate));
+  ok('The RSS feed lists the newest article first', stamps.every((t, i) => i === 0 || t <= stamps[i - 1]), items.length ? `${items.length} items, newest ${items[0].pubDate}` : 'the site has no articles yet');
   let jf = null;
   try { jf = JSON.parse((await get('/feed.json')).text); } catch { /* reported below */ }
   ok('JSON feed parses and is version 1.1', jf?.version === 'https://jsonfeed.org/version/1.1' && jf.feed_url === site.urls.jsonFeed, jf ? `${jf.items.length} items` : 'not valid JSON');
   ok('Every JSON feed item has id, address, title, dates and full text', Boolean(jf) && jf.items.length === items.length && jf.items.every((i) => i.id && articleUrls.includes(i.url) && i.title && i.content_html?.length > 200 && !Number.isNaN(Date.parse(i.date_published)) && !Number.isNaN(Date.parse(i.date_modified))));
   ok('Feed text uses full addresses only', Boolean(jf) && jf.items.every((i) => !/(href|src)="\//.test(i.content_html)));
+  ok('The JSON feed\'s own addresses are full ones', Boolean(jf) && [jf.home_page_url, jf.feed_url, jf.icon, jf.favicon, ...jf.items.map((i) => i.image)].every((u) => typeof u === 'string' && u.startsWith(`${site.origin}/`)), jf ? `icon ${jf.icon}` : '');
+  // Words only a program writes, in what a feed reader or a crawler is given.
+  const allSaid = [...new Set(manifest.pages.flatMap((p) => p.says || []))];
+  const fileLeaks = textLeaks({
+    'feed.xml': (await get('/feed.xml')).text, 'feed.json': (await get('/feed.json')).text,
+    'llms.txt': (await get('/llms.txt')).text, 'sitemap.xml': (await get('/sitemap.xml')).text,
+  }, allSaid);
+  ok('Feeds, sitemap and AI-crawler file hold no word that only a program writes ("[object Object]", "undefined", "null", "NaN")', fileLeaks.length === 0, fileLeaks.slice(0, 3).join('; '));
 
   const robotsTxt = (await get('/robots.txt')).text;
   ok('Robots file names the sitemap and shuts no crawler out of the pages', robotsTxt.includes(`Sitemap: ${site.urls.sitemap}`) && !/^Disallow: \/$/m.test(robotsTxt));
@@ -183,16 +212,21 @@ try {
   ok('No broken internal link', broken.length === 0, broken.length ? broken.slice(0, 5).join('; ') : `${targets.size} distinct addresses and anchors checked; ${Math.min(...linkCounts)} to ${Math.max(...linkCounts)} links a page`);
   const slashless = manifest.pages.find((p) => p.kind === 'article') || manifest.pages.find((p) => p.path !== '/' && p.kind !== 'notfound');
   const red = slashless && await get(slashless.path.replace(/\/$/, ''));
-  ok('An address without its trailing slash redirects to the one with it', red?.status === 308);
+  ok('Stand-in server: an address without its trailing slash redirects to the one with it', red?.status === 308, 'answered by this check\'s own server; the real host is not tried');
   const csp = scores[0].headers['content-security-policy'] || '';
   ok('Pages are served with a content-security policy that allows no inline script', csp.includes("script-src 'self'") && !csp.includes('unsafe-inline'), csp ? 'enforced by the browser during this check' : 'no header');
+  const cspRules = csp.split(';').map((r) => r.trim().split(/\s+/)[0]).filter(Boolean);
+  ok('The security header states each rule once, and no page may be framed', new Set(cspRules).size === cspRules.length && /(^|;)\s*frame-ancestors 'none'\s*(;|$)/.test(csp) && !/[*]/.test(csp), cspRules.length ? `${cspRules.length} rules` : 'no header');
   let ogBad = 0;
   for (const img of new Set(scores.map((s) => s.ogImage))) if (!img || !img.startsWith(site.origin) || (await get(new URL(img).pathname)).status !== 200) ogBad += 1;
   const ownImages = new Set(scores.filter((s) => s.page.kind === 'article').map((s) => s.ogImage)).size;
   ok('Every page names a social image, and each one loads', ogBad === 0, `${ownImages} of ${articleUrls.length} articles have one of their own`);
+  const shared = manifest.pages.filter((p) => p.kind === 'article' && p.social_image !== 'own').map((p) => p.path);
+  ok('Every article has a social image of its own (the image script draws them; the build does not)', shared.length === 0, shared.length ? `missing for ${shared.slice(0, 3).join(', ')}${shared.length > 3 ? ', ...' : ''}; run: node bin/render-assets.js <site folder>` : `${articleUrls.length} of ${articleUrls.length}`);
 
   // 6. The lead form, through the built Worker file and a stand-in lead store on this machine.
   const formPage = manifest.pages.find((p) => p.kind === 'contact' && p.forms) || manifest.pages.find((p) => p.forms);
+  ok('Lead form: at least one page carries it', Boolean(formPage), formPage ? `${manifest.pages.filter((p) => p.forms).length} pages have a form` : 'no page of this site has a lead form');
   if (formPage) {
     const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 }, timezoneId: 'Europe/London' });
     const fp = await ctx.newPage();
@@ -208,23 +242,23 @@ try {
     const shown = (await status.textContent().catch(() => '')) || '';
     const lead = server.leads.at(-1);
     ok('Lead form: a visitor sends it and sees the thank-you; the lead arrives with page, offers and campaign tags',
-      server.leads.length === 1 && lead?.email === 'check.runner@example.org' && lead.page === formPage.path && lead.campaign?.utm_source === 'check' && Array.isArray(lead.offers) && shown.length > 10,
+      server.leads.length === 1 && lead?.email === 'check.runner@example.org' && lead.page === formPage.path && lead.campaign?.utm_source === 'check' && Array.isArray(lead.offers) && shown.length > 10 && findLeaks(shown).length === 0,
       `on ${formPage.path}; status line: "${shown.slice(0, 60)}"`);
     await ctx.close();
 
     const action = site.forms.action;
     const post = (body, headers = {}) => fetch(server.url + action, { method: 'POST', redirect: 'manual', headers: { origin: server.url, 'content-type': 'application/x-www-form-urlencoded', ...headers }, body: new URLSearchParams(body).toString() });
     const before = server.leads.length;
-    const plain = await post({ name: 'No Script', email: 'no.script@example.org', page: formPage.path, thanks: site.forms.thanks, website: '' });
+    const plain = await post({ name: 'No Script', email: 'no.script@example.org', page: formPage.path, thanks: site.forms.thanks, [TRAP_FIELD]: '' });
     ok('Lead form: works with scripts off (plain post, then the thank-you page)', plain.status === 303 && plain.headers.get('location') === site.forms.thanks && server.leads.length === before + 1, `status ${plain.status}`);
-    const trap = await post({ name: 'Bot', email: 'bot@example.org', website: 'http://spam.example' }, { accept: 'application/json' });
+    const trap = await post({ name: 'Bot', email: 'bot@example.org', [TRAP_FIELD]: 'http://spam.example' }, { accept: 'application/json' });
     ok('Lead form: a filled trap field is answered politely and nothing is kept', trap.status === 200 && server.leads.length === before + 1);
     const foreign = await post({ name: 'X', email: 'x@example.org' }, { origin: 'https://elsewhere.example', accept: 'application/json' });
     ok('Lead form: a post from another site is refused', foreign.status === 403 && server.leads.length === before + 1, `status ${foreign.status}`);
     const bad = await post({ name: 'X', email: 'not-an-address' }, { accept: 'application/json' });
     ok('Lead form: a bad email address is refused with a reason', bad.status === 422 && Boolean((await bad.json()).fields?.email));
     const pub = path.join(outDir, 'public');
-    const leak = fs.readdirSync(pub, { recursive: true }).filter((f) => /\.(html|js|json|txt|xml)$/.test(f)).filter((f) => /LEAD_STORE|authorization|Bearer /i.test(fs.readFileSync(path.join(pub, f), 'utf8')));
+    const leak = fs.readdirSync(pub, { recursive: true }).filter((f) => /\.(html|js|json|txt|xml)$/.test(f)).filter((f) => SECRET_MARKS.test(fs.readFileSync(path.join(pub, f), 'utf8')));
     ok('Lead form: no key, token or store address in any served file', leak.length === 0, leak.join(', '));
   }
 
@@ -255,11 +289,19 @@ try {
     await eu.ctx.close();
     const gpc = await visit({ timezoneId: 'America/New_York', gpc: true });
     ok('Consent gate: a Global Privacy Control signal blocks the tag without asking', gpc.asked.length === 0 && await gpc.p.locator('.consent').count() === 0);
-    await gpc.p.locator('[data-privacy-choices]').click();
-    ok('Consent gate: the footer control reopens the choice', await gpc.p.locator('.consent').count() === 1);
+    // A page without the control is a named miss, not a wait that runs out.
+    const control = await gpc.p.locator('[data-privacy-choices]').count();
+    if (control) await gpc.p.locator('[data-privacy-choices]').first().click();
+    ok('Consent gate: the footer control reopens the choice', control > 0 && await gpc.p.locator('.consent').count() === 1, control ? '' : 'the page has no privacy-choices control');
     await gpc.ctx.close();
     const us = await visit({ timezoneId: 'America/New_York' });
     ok(`Consent gate: outside Europe the tag loads unless declined (the setting is "${build.site.consentMode}")`, build.site.consentMode === 'ask_everyone' ? us.asked.length === 0 : us.asked.includes(tagHost));
+    // Reopened after the tag has loaded, the panel must not say that nothing is loaded.
+    if (build.site.consentMode !== 'ask_everyone' && await us.p.locator('[data-privacy-choices]').count()) {
+      await us.p.locator('[data-privacy-choices]').first().click();
+      const told = (await us.p.locator('.consent p').first().textContent().catch(() => '')) || '';
+      ok('Consent gate: reopened where the tag already runs, the panel says that counting is on', told.includes(S.consentTextOn) && !told.includes('Nothing is loaded'), `"${told.slice(0, 70)}"`);
+    }
     await us.ctx.close();
   }
 
@@ -273,9 +315,12 @@ try {
   say('## The whole site');
   say();
   say(table(['Check', 'Result', 'Detail'], results));
+  say();
+  say('Two answers above come from this check\'s own stand-in server, not from a real host: the redirect to a trailing slash, and the 404 for an unknown address. They show that the built files allow it, not that the host does it.');
 
   // 9. Targets, and the reference beside them.
   const worst = (f) => scores.reduce((m, s) => (f(s) > f(m) ? s : m), scores[0]);
+  const headHas = (s) => HEAD_PARTS.length - headMissing(s.head).filter((x) => HEAD_PARTS.includes(x)).length;
   const homeScore = scores[0];
   let ref = null, refNote = '';
   if (values.reference) {
@@ -308,6 +353,7 @@ try {
     ['Schema: one valid graph', 'every page', `${homeScore.schemaNodes} nodes, ${homeScore.schemaProblems.length} faults`, `${scores.filter((s) => !s.schemaProblems.length && s.schemaBlocks === 1).length} of ${scores.length} pages`, ref && `${ref.schemaBlocks} block(s), ${ref.schemaNodes} nodes, ${ref.schemaProblems.length} faults by this checker`],
     ['One h1, main landmark, skip link', 'every page', `${homeScore.h1} h1, ${homeScore.main ? 'main' : 'no main'}, ${homeScore.skip ? 'skip link' : 'no skip link'}`, `${scores.filter((s) => s.h1 === 1 && s.main === 1 && s.skip).length} of ${scores.length} pages`, ref && `${ref.h1} h1, ${ref.main ? 'main' : 'no main'}, ${ref.skip ? 'skip link' : 'no skip link'}`],
     ['Feed links in the head', '2', homeScore.feeds, Math.min(...scores.map((s) => s.feeds)), ref && ref.feeds],
+    ['Head tags: icons, licence, social preview and the rest', `all ${HEAD_PARTS.length}, every page`, `${headHas(homeScore)} of ${HEAD_PARTS.length}`, `${Math.min(...scores.filter((s) => s.page.kind !== 'notfound').map(headHas))} of ${HEAD_PARTS.length}`, ref && `${headHas(ref)} of ${HEAD_PARTS.length}${headMissing(ref.head).length ? ` (lacks: ${headMissing(ref.head).filter((x) => HEAD_PARTS.includes(x)).slice(0, 6).join(', ')}${headMissing(ref.head).filter((x) => HEAD_PARTS.includes(x)).length > 6 ? ', ...' : ''})` : ''}`],
     ['Images without a stated size', '0', `${homeScore.imagesNoSize} of ${homeScore.images}`, Math.max(...scores.map((s) => s.imagesNoSize)), ref && `${ref.imagesNoSize} of ${ref.images}`],
     ['Elements on the page', '', homeScore.elements, worst((s) => s.elements).elements, ref && ref.elements],
   ];

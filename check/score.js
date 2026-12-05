@@ -1,6 +1,8 @@
 // Scores one page in a real browser. The same function scores a page of a
 // locally built site and a page of any live site, so the two can stand side by side.
 import { validateGraph } from '../core/foundation/jsonld/validate.js';
+import { headMisses } from '../core/foundation/head-rules.js';
+import { findLeaks, strings, markdownLeft } from '../core/foundation/leaks.js';
 
 // Runs in the page before anything else: records paints and layout shifts.
 const OBSERVE = () => {
@@ -42,6 +44,28 @@ const READ = () => {
     ogImage: attr('meta[property="og:image"]', 'content'),
     feeds: q('link[rel="alternate"][type*="rss"],link[rel="alternate"][type*="feed+json"]').length,
     overflow: document.documentElement.scrollWidth - window.innerWidth,
+    // The head as plain facts, in the shape the build reads from the HTML (core/foundation/head-rules.js).
+    head: {
+      links: q('head link').map((el) => Object.fromEntries([...el.attributes].map((a) => [a.name.toLowerCase(), a.value]))),
+      metas: q('head meta').map((el) => Object.fromEntries([...el.attributes].map((a) => [a.name.toLowerCase(), a.value]))),
+      titles: q('head title').map((el) => el.textContent),
+      styles: q('head style').length,
+    },
+    // Every word a visitor can meet: the text of the page, shown or held back, and the words in attributes.
+    ...(() => {
+      const copy = document.body.cloneNode(true);
+      copy.querySelectorAll('script,style,noscript,template').forEach((el) => el.remove());
+      const text = copy.textContent;
+      copy.querySelectorAll('pre,code').forEach((el) => el.remove());
+      const said = ['alt', 'title', 'aria-label', 'placeholder', 'value', 'content', 'data-success', 'data-error', 'label'];
+      const attrs = q(said.map((a) => `[${a}]`).join(',')).flatMap((el) => said.map((a) => el.getAttribute(a)).filter(Boolean));
+      return { words: [document.title, text, ...attrs].join('\n'), prose: copy.textContent.replace(/\s+/g, ' ') };
+    })(),
+    // Parts that are there and say nothing: a heading, link, button or list item with no words and no picture.
+    empties: q('h1,h2,h3,h4,h5,h6,a[href],button,li,dt,dd,label,summary,figcaption,blockquote,p,title,ul,ol,dl,table,nav')
+      .filter((el) => !el.closest('[hidden]') && !el.textContent.trim() && !el.getAttribute('aria-label') && !el.querySelector('img,svg,picture,input,textarea,select,video,audio'))
+      .map((el) => `<${el.tagName.toLowerCase()}${el.className && typeof el.className === 'string' ? ` class="${el.className}"` : ''}>`),
+    duplicateIds: Object.entries(q('[id]').reduce((n, el) => { n[el.id] = (n[el.id] || 0) + 1; return n; }, {})).filter(([, n]) => n > 1).map(([id]) => id),
   };
 };
 
@@ -103,8 +127,21 @@ export const TARGETS = {
   cls: { max: 0.01, label: 'Layout shift at most 0.01' },
 };
 
-export function pageMisses(s, { expectCanonical } = {}) {
+// `head` says what this page's head should point at (see headMisses); `says` lists the
+// program-words the page's own texts use, from the build's record.
+// What a key, a token or the lead store's setting looks like in a served file. The word "authorization"
+// alone is not one: a privacy page may use it.
+export const SECRET_MARKS = /LEAD_STORE|\bBearer\s+[A-Za-z0-9._~+/=-]{12,}|["']authorization["']\s*:|\bauthorization\s*:\s*(?:bearer|basic)\b/i;
+
+export function pageMisses(s, { expectCanonical, head, says = [] } = {}) {
   const m = [];
+  if (head) m.push(...headMisses(s.head, head));
+  const jsonWords = s.jsonld.flatMap((t) => { try { return strings(JSON.parse(t)); } catch { return []; } });
+  for (const leak of findLeaks([s.words, ...jsonWords].join('\n'), says)) m.push(`shows "${leak.word}", which no text of the site holds (near "${leak.around}")`);
+  const typed = markdownLeft(s.prose);
+  if (typed) m.push(`shows Markdown as it was typed: ${typed.slice(0, 60)}`);
+  if (s.empties.length) m.push(`${s.empties.length} empty part(s): ${[...new Set(s.empties)].slice(0, 4).join(', ')}`);
+  if (s.duplicateIds.length) m.push(`the same id on more than one element: ${s.duplicateIds.slice(0, 4).join(', ')}`);
   if (s.htmlCompressed == null || s.htmlCompressed > TARGETS.htmlCompressed.max) m.push(`compressed HTML is ${s.htmlCompressed == null ? 'unknown' : `${(s.htmlCompressed / 1024).toFixed(1)} KB`}`);
   if (s.firstPartyRequests > TARGETS.firstPartyRequests.max) m.push(`${s.firstPartyRequests} first-party requests`);
   if (s.syncScripts.length || s.blockingScripts) m.push(`${Math.max(s.syncScripts.length, s.blockingScripts)} render-blocking script(s)`);
@@ -122,10 +159,24 @@ export function pageMisses(s, { expectCanonical } = {}) {
   if (!s.title) m.push('no title');
   if (!s.description || s.description.length < 50) m.push('description missing or under 50 characters');
   if (s.description && s.description.length > 170) m.push(`description is ${s.description.length} characters`);
-  if (expectCanonical !== undefined && s.canonical !== expectCanonical) m.push(`canonical is ${s.canonical}`);
+  if (!head && expectCanonical !== undefined && s.canonical !== expectCanonical) m.push(`canonical is ${s.canonical}`);
   if (s.imagesNoSize) m.push(`${s.imagesNoSize} image(s) without a stated size`);
   if (s.imagesNoAlt) m.push(`${s.imagesNoAlt} image(s) without alt text`);
-  if (s.feeds < 2) m.push('feed links missing from the head');
+  if (!head && s.feeds < 2) m.push('feed links missing from the head');
   if (s.consoleErrors.length) m.push(`console: ${s.consoleErrors[0].slice(0, 120)}`);
   return m;
+}
+
+// Words only a program writes, in the files a feed reader or a crawler is given.
+// `files` is { name: text }. A JSON file is read as its strings (a JSON null is not a leak);
+// an XML file as its text, without tags. `said` lists the program-words the site's own texts use.
+export function textLeaks(files, said = []) {
+  const out = [];
+  for (const [name, text] of Object.entries(files)) {
+    let words = String(text ?? '');
+    if (name.endsWith('.json')) { try { words = strings(JSON.parse(words)).join('\n'); } catch { /* scanned as it is */ } }
+    words = words.replace(/<!\[CDATA\[|\]\]>/g, ' ').replace(/<[^>]*>/g, ' ');
+    for (const leak of findLeaks(words, said)) out.push(`${name}: "${leak.word}" near "${leak.around}"`);
+  }
+  return out;
 }

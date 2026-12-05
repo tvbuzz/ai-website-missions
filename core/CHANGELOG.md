@@ -4,6 +4,31 @@ Every site records the core version it was built with, in its `build.json` and i
 
 How versions move: a patch for a fix that changes no page's meaning; a minor version for something added to every site (a schema type, a head tag, a check); a major version when a site's folder must change to build again.
 
+## 0.2.0
+
+Mends from the review of the first version. A site folder that built with 0.1.0 may now be refused, each time by name: the build says which file and which field.
+
+- Content files: every front-matter field a template reads has a type (`schema/content.schema.json`). A field that should be text and is a list or a name with a value stops the build with the file, the field and the way out. Numbers stay as typed; an empty field counts as left out. As a backstop the escaper refuses to write anything that is not text.
+- Files: a site is built only from plain files in its own folder. A symbolic link anywhere under it, a pipe or a device stops the build. The image script reads and writes the same way. Image names are read as names, never as patterns.
+- Head: one list of rules for the head of a page (`foundation/head-rules.js`), used by the build on every page and by the check in the browser on every page: character set, viewport, four icons, title, description, canonical, both feed links, licence, Open Graph with image size, the Twitter card, article dates, the generator tag.
+- Leaks: a page, feed, sitemap or crawler file that shows "[object Object]", "undefined", "null", "NaN", "Invalid Date" or "${", where no text of the site holds that word, stops the build. A paragraph that holds a block, and an empty heading, paragraph or list item, stop it too; a picture in running text now gets a line of its own.
+- Output: a build empties its output folder only if a build made it (it leaves a marker, `.ai-website-build`), and never a folder that holds the site, the generator, the working folder or the home folder.
+- Security header: tag and form hosts must be plain host names, so none can add a rule. `Strict-Transport-Security` no longer covers subdomains unless `security.hsts_include_subdomains` is set in `site.json`.
+- Rules from the brief: one that says "on every page" must be met on every page, for words and for elements.
+- JSON feed: icon addresses are full ones. Articles show the published date and, when it differs, the updated date; an updated date before the published one is refused. The consent panel says that counting is on when it is reopened where the tag already runs. A site with a tracking tag must have the privacy-choices control on every page.
+- Lead form: the trap field is named `hold_blank`, a name no browser fills in. A lead that could not be delivered, or that no store is set for, is logged without the visitor's details.
+- Addresses: a backslash or a control character in a link is refused ("/\\host/" is another host to a browser). Honest text that looks like a tag no longer stops a build.
+- The build record holds a digest of the core's own files beside the version, so two different cores with one version number can be told apart.
+- Markdown: words after a literal `<kbd>`, `<code>`, `<pre>` or `<script>` tag are escaped like all others. Before, the Markdown library took them for markup, and a tag typed after one (`<a/href=...>`, `<svg/onload=...>`) reached the page as a real tag. The page rules now also read an attribute that follows a slash or a closing quote.
+- Files, again: a file with a second name somewhere else on the machine (a hard link) is refused like a shortcut. An asset with no file ending is refused by name.
+- Search engines: a page that should be found may not carry `robots noindex`, a page kept out must carry it, and `noindex` on an article is refused (articles are in the feeds and the sitemap).
+- Rules from the brief, again: words that name some pages only ("each page of the services section", "every page except...") are not read as "every page"; the rule is asked for somewhere on the site and its detail says that a person checks where.
+- Left-out fields: a step, an item or a route without its text prints no empty paragraph; a field typed as `""` counts as left out; a file that opens with a byte-order mark is read. A site with nothing published yet says so and prints no empty list. An empty list, section or navigation stops the build like an empty paragraph.
+- Ids: a heading named "Main" or "Offer" no longer takes the id the skip link or the offer link points at, and an id used twice on a page stops the build.
+- Leaks, again: "{{" counts as a template's own text; "undefined", "null" or "NaN" as a piece of an address is named. A program-word in the brief, the settings or a title is said as a note at build, since there the build cannot tell it from a leak.
+- Settings: an empty alt text for the social image is refused in `site.json`; a very long email address is answered at once.
+- Lead form, again: the log line for a lead that was not delivered holds no address.
+
 ## 0.1.0
 
 The first version.
