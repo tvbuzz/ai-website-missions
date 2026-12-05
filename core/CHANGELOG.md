@@ -4,6 +4,24 @@ Every site records the core version it was built with, in its `build.json` and i
 
 How versions move: a patch for a fix that changes no page's meaning; a minor version for something added to every site (a schema type, a head tag, a check); a major version when a site's folder must change to build again.
 
+## 0.6.0
+
+A fact that nobody has confirmed is in no build to publish, wherever it stands. Before, only a figure or a page that named its line of the brief's proof was left out; the same fact typed into a page, an offer's line or the company's own line went through. A site whose content states what its brief marks as unconfirmed built with 0.5.0 and stops with this core, each time with the file, the place and the line. A minor version, like 0.5.0: a site's folder needs no change of form, only of what it says.
+
+- The gate (`foundation/unconfirmed.js`): after every page and file is made and before anything else is checked, all of it is read for each fact that waits: text, the words in attributes, schema data and data for scripts, comments, both feeds, `llms.txt`, any other file of words, the site's own SVG pictures and its own files of plain text. A build to publish stops on a find. A draft marks it where it stands. `may_show: no` stops a draft too. No block, field or file is registered for this: what the build writes is read.
+- What waits: a line of the brief's proof that is not `yes` (its words, its figures, the names and quoted words in it), a person marked `to_confirm`, an entry of `unconfirmed` in `site.json`. `unconfirmed` adds words to a line, replaces what the build looks for (`instead`), or names a fact of its own.
+- `site.json`: `unconfirmed`, `people[].to_confirm`, `legal.to_confirm`, `organization.one_liner`, `organization.description`, `organization.contact_type`, `offers.<id>.one_liner`. The brief's format is unchanged.
+- Company: a plain year in the brief's `since` is no founding date in the schema data while a waiting line of the proof holds that year. A person marked `to_confirm` is left out of a build to publish. With `legal.to_confirm` a build to publish stops, and a draft marks the lines under an article, in the feed and in `llms.txt` that name the licence and the standards, and leaves `license` out of the schema data.
+- Schema data: the contact point names a `contactType` only when `site.json` gives one (before: always "sales"). A case study's rows are no longer its `about`.
+- Draft: every page's title, `og:title` and `twitter:title` open with "Draft · ". The mark "to confirm" stays on one line.
+- Figures: a service page, the company's page, a landing page and a plain page take `figures:` and `figures_heading:`. A case study's page-level `source:` is read (before, the loader overwrote it with the file's name, and the line did nothing). On the list of case studies and in the home section, a card's figure is marked by the result's own line of the proof and links to the figure's own source; a quotation links to its source where the brief gives one.
+- Links: a build to publish stops when a page, the menu or the footer links to a case study that this build leaves out. Before, it noted the page and built the link.
+- `llms.txt`: a key message is left out of a build to publish when it states what waits, by name or wording as well as by figure; one that states what may not be shown is left out of a draft too.
+- Said at build time: a description shorter than 50 or longer than 170 characters, which the check refuses. The check measures a description, and the schema check a headline, without a draft's mark.
+- The check: one more row reads the served pages, feeds and `llms.txt` for unconfirmed facts again. `bin/read-again.js` reads a finished folder by the same rule, for one that was changed by hand after its build. The build's record lists what was looked for (`unconfirmed.watched`) and, in a draft, where a mark stands.
+
+Not caught, by its nature: a fact in other words that hold no figure, name or listed word; a fact that neither the brief nor the settings mark; words in a photograph or a file to download. The readme lists these.
+
 ## 0.5.0
 
 The generator builds a brief exactly as the intake's interview writes it. A site folder that built with 0.2.0 may be refused where its brief is not in the intake's format, each time by name.

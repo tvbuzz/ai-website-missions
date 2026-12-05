@@ -22,6 +22,7 @@ import { HEAD_PARTS, headMissing } from '../core/foundation/head-rules.js';
 import { findLeaks } from '../core/foundation/leaks.js';
 import { TRAP_FIELD } from '../core/foundation/forms/names.js';
 import { S } from '../core/foundation/strings.js';
+import { readAgain, sayFinds } from '../core/foundation/unconfirmed.js';
 
 const require = createRequire(import.meta.url);
 const USAGE = 'Usage: node bin/check.js <site folder> [--direction <id>] [--out <folder>] [--draft] [--lighthouse] [--reference <url of a live page to load once and score beside it>]';
@@ -211,6 +212,16 @@ try {
     'llms.txt': (await get('/llms.txt')).text, 'sitemap.xml': (await get('/sitemap.xml')).text,
   }, allSaid);
   ok('Feeds, sitemap and AI-crawler file hold no word that only a program writes ("[object Object]", "undefined", "null", "NaN")', fileLeaks.length === 0, fileLeaks.slice(0, 3).join('; '));
+
+  // What nobody has confirmed, read again in what the server hands out: the build stops on it,
+  // and a file changed after the build would not have been seen by the build.
+  const served = {};
+  for (const p of manifest.pages) served[p.file] = (await get(p.kind === 'notfound' ? '/no-such-page/' : p.path)).text;
+  for (const name of ['feed.xml', 'feed.json', 'llms.txt']) served[name] = (await get(`/${name}`)).text;
+  // What a draft could not mark is in the build's notes already, and is a person's to read.
+  const known = new Set((manifest.unconfirmed.not_marked || []).map((f) => `${f.file}\n${f.fact}`));
+  const unconfirmed = readAgain(served, build.waiting).filter((f) => !known.has(`${f.file}\n${f.fact.id}`));
+  ok(draft ? 'Draft: every unconfirmed fact a served page or file states carries its mark' : 'No served page or file states a fact that is not confirmed', unconfirmed.length === 0, unconfirmed.length ? sayFinds(unconfirmed, { limit: 3 }).join('; ') : `${Object.keys(served).length} pages and files read for ${build.waiting.length} waiting fact${build.waiting.length === 1 ? '' : 's'}`);
 
   const robotsTxt = (await get('/robots.txt')).text;
   if (draft) {

@@ -8,7 +8,7 @@ import { renderMarkdown } from '../foundation/markdown.js';
 import { leadForm } from '../foundation/forms/lead-form.js';
 import { btn, section, sectionHead, grid, inline, toConfirm } from './parts.js';
 import { hero } from './hero.js';
-import { figures, statedFigure, quotation, quoteFor, proofFor, sourceOf, sourceMark, shownIds } from './figures.js';
+import { figures, statedFigure, quotation, quoteFor, proofFor, sourceOf, sourceMark, shownIds, caseFigure } from './figures.js';
 import { articleCard } from './cards.js';
 
 // Proof that is a name, and proof that is a figure. A figure is shown with its source.
@@ -71,7 +71,7 @@ ${quote ? quotation(ctx, quote) : ''}`);
       const { item, shown } = proofFor(ctx, it.proof);
       return shown ? { ...it, item, source: sourceOf(it.source, item) || (it.href ? { label: S.theCaseStudy, href: it.href } : null) } : null;
     }).filter(Boolean);
-    const paged = ctx.caseStudies.map((p) => ({ title: p.title, text: p.description, href: p.path, item: p.caseStudy.item, result: p.caseStudy.headline, source: { label: S.theCaseStudy, href: p.path } }));
+    const paged = ctx.caseStudies.map((p) => ({ title: p.title, text: p.description, href: p.path, item: p.caseStudy.item, result: p.caseStudy.headline, page: p }));
     // The brief writes one as "Offices, Leeds: bills down 31%": what it is, a colon, what came of it.
     const fromProof = ctx.proof.filter((p) => p.type === 'case_study').map((p) => {
       const at = p.text.indexOf(': ');
@@ -81,7 +81,7 @@ ${quote ? quotation(ctx, quote) : ''}`);
     const list = d.items?.length ? typed : paged.length ? paged : fromProof;
     if (!list.length) return null;
     const more = ctx.caseStudiesIndex;
-    return section('case_studies', html`${sectionHead(d)}${grid(ctx, list, (it) => html`${it.title ? html`<h3>${it.href ? html`<a href="${it.href}">${it.title}</a>` : it.title}${it.item && !it.result ? toConfirm(it.item, S) : ''}</h3>` : ''}${it.text ? html`<p>${inline(it.text)}</p>` : ''}${it.result ? statedFigure(ctx, it.result, { item: it.item, source: it.source, tag: 'p', cls: 'item__result' }) : ''}`)}${more ? html`<p class="section__more"><a href="${more.path}">${d.link_label || S.allCaseStudies}</a></p>` : ''}`);
+    return section('case_studies', html`${sectionHead(d)}${grid(ctx, list, (it) => html`${it.title ? html`<h3>${it.href ? html`<a href="${it.href}">${it.title}</a>` : it.title}${it.item && !it.result ? toConfirm(it.item, S) : ''}</h3>` : ''}${it.text ? html`<p>${inline(it.text)}</p>` : ''}${it.page ? caseFigure(ctx, it.page) : it.result ? statedFigure(ctx, it.result, { item: it.item, source: it.source, tag: 'p', cls: 'item__result' }) : ''}`)}${more ? html`<p class="section__more"><a href="${more.path}">${d.link_label || S.allCaseStudies}</a></p>` : ''}`);
   },
 
   insights(ctx, d) {

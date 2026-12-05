@@ -73,7 +73,31 @@ export function quoteParts(text) {
 export function quotation(ctx, item, { cls = '' } = {}) {
   ctx.shown.add(item.id);
   const { words, signer } = quoteParts(item.text);
-  return html`<figure class="quote ${cls}" data-part="quote"><blockquote><p>${words}${toConfirm(item, S)}</p></blockquote>${signer ? html`<figcaption>${signer}</figcaption>` : ''}</figure>`;
+  // Where the brief gives the quotation a source, the page links to it, as it does for a figure.
+  const from = sourceOf(null, item);
+  return html`<figure class="quote ${cls}" data-part="quote"><blockquote><p>${words}${toConfirm(item, S)}</p></blockquote>${signer || from ? html`<figcaption>${signer}${from ? html`${signer ? ' ' : ''}${sourceMark(from, signer || words.slice(0, 60))}` : ''}</figcaption>` : ''}</figure>`;
+}
+
+// The figure a list shows for a case study's page: marked by its own line of the brief's
+// proof, and sourced where the figure itself comes from (the result's own source, the
+// page's, the brief's). Only when none of those names a source is the case study's page the
+// source: a link called "Source" should not lead back into the site that makes the claim.
+export function caseFigure(ctx, p) {
+  const c = p.caseStudy;
+  if (!c.headline) return '';
+  const named = sourceOf(c.headlineSource || p.source.sourceGiven, c.headlineItem || c.item);
+  const source = named && ![p.url, p.path].includes(named.href) ? named : { label: S.theCaseStudy, href: p.path };
+  return statedFigure(ctx, c.headline, { item: c.headlineItem || c.item, source, tag: 'p', cls: 'item__result' });
+}
+
+// Figures on a page that is no case study: a service, the company's page, a plain page, a
+// landing page. The same rule as everywhere: a figure names a line of the brief's proof or
+// its own source, an unconfirmed one is left out of a build to publish and marked in a draft.
+export function pageFigures(ctx) {
+  const s = ctx.page.source;
+  const list = figures(ctx, s.figures, { cls: 'figures--row' });
+  if (!list) return '';
+  return html`<section class="section section--results section--tight" data-section="results"><div class="wrap">${s.figures_heading ? html`<h2 class="h3">${s.figures_heading}</h2>` : ''}${list}</div></section>`;
 }
 
 // The quotation a section's copy asks for (quote: p12), or the first one the brief allows.

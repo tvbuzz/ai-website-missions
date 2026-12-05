@@ -4,13 +4,17 @@
 // canonical, both feeds, licence, Open Graph with site name and image size,
 // Twitter card, styles, schema, article times.
 import { html, raw, attrs } from './util.js';
+import { S } from './strings.js';
 
 export const fullTitle = (page, site) => page.fullTitle || (page.kind === 'home' ? page.title : `${page.title} | ${site.name}`);
 
-export function buildHead(page, site, { css, cssHref, graph, scripts = [], data = {}, coreVersion }) {
-  const title = fullTitle(page, site);
+// A draft says so in its tab and in the title a shared link shows: a tab or a preview is
+// seen without the page, and so without the strip that tells a draft from the site.
+export function buildHead(page, site, { css, cssHref, graph, scripts = [], data = {}, coreVersion, draft = false }) {
+  const mark = draft ? S.draftTitle : '';
+  const title = mark + fullTitle(page, site);
   const img = page.image || site.socialImage;
-  const ogTitle = page.ogTitle || page.title;
+  const ogTitle = mark + (page.ogTitle || page.title);
   const ogDesc = page.ogDescription || page.description;
   const meta = (name, content) => (content == null ? '' : html`<meta name="${name}" content="${content}">`);
   const prop = (property, content) => (content == null ? '' : html`<meta property="${property}" content="${content}">`);

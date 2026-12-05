@@ -7,7 +7,7 @@ import { pageHero } from '../hero.js';
 import { breadcrumb, a } from '../frame.js';
 import { ctaBand, faq, people, offerBox } from '../sections.js';
 import { section, sectionHead, grid, toConfirm } from '../parts.js';
-import { figures, statedFigure, sourceOf } from '../figures.js';
+import { figures, sourceOf, caseFigure, pageFigures } from '../figures.js';
 
 const opening = (ctx, extra = {}) => {
   const s = ctx.page.source;
@@ -20,6 +20,7 @@ const faqSection = (ctx) => (ctx.page.source.faq?.length ? section('faq', faq(ct
 export function service(ctx) {
   const offer = offerFor(ctx);
   return html`${opening(ctx, { action: ctx.actions.primary })}
+${pageFigures(ctx)}
 ${section('body', html`${prose(ctx)}${offer ? offerBox(ctx, offer, { form: true, id: 'offer' }) : ''}`, { cls: 'section--narrow' })}
 ${faqSection(ctx)}
 ${ctaBand(ctx, ctx.page.source.cta)}`;
@@ -28,6 +29,7 @@ ${ctaBand(ctx, ctx.page.source.cta)}`;
 export function about(ctx) {
   const s = ctx.page.source;
   return html`${opening(ctx)}
+${pageFigures(ctx)}
 ${section('body', prose(ctx), { cls: 'section--narrow' })}
 ${ctx.site.people.length ? section('team', html`${sectionHead({ heading: s.people_heading || 'The people' })}${people(ctx)}`, { cls: 'tint' }) : ''}
 ${faqSection(ctx)}
@@ -49,6 +51,7 @@ ${faqSection(ctx)}`;
 export function landing(ctx) {
   const offer = offerFor(ctx);
   return html`${opening(ctx)}
+${pageFigures(ctx)}
 ${section('offer', html`<div class="split">${prose(ctx)}${offer ? offerBox(ctx, offer, { form: true, id: 'offer' }) : ''}</div>`)}
 ${faqSection(ctx)}`;
 }
@@ -67,6 +70,7 @@ ${section('body', html`${prose(ctx)}${next.length ? html`<ul class="next" role="
 // A page of words and nothing else the other kinds add: a method, a history, a statement.
 export function page(ctx) {
   return html`${opening(ctx)}
+${pageFigures(ctx)}
 ${section('body', prose(ctx), { cls: 'section--narrow' })}
 ${faqSection(ctx)}
 ${ctaBand(ctx, ctx.page.source.cta)}`;
@@ -80,7 +84,7 @@ export function case_study(ctx) {
   const s = ctx.page.source;
   const item = ctx.page.caseStudy.item;
   // The brief's source for the proof line can be this very page: a link from a page to itself says nothing.
-  const named = sourceOf(s.source, item);
+  const named = sourceOf(s.sourceGiven, item);
   const fallback = named && ![ctx.page.url, ctx.page.path].includes(named.href) ? named : { label: S.fromThisCaseStudy };
   const results = figures(ctx, s.results, { cls: 'figures--row', fallback });
   return html`${opening(ctx, { eyebrow: s.eyebrow || S.caseStudy })}
@@ -96,7 +100,7 @@ ${ctaBand(ctx, s.cta)}`;
 export function case_studies(ctx) {
   const list = ctx.page.items;
   return html`${opening(ctx)}
-${section('posts', html`${prose(ctx)}${list.length ? grid(ctx, list, (p) => html`<h2 class="h3"><a href="${p.path}">${p.title}</a></h2><p>${p.description}</p>${p.caseStudy.headline ? statedFigure(ctx, p.caseStudy.headline, { item: p.caseStudy.item, source: { label: S.theCaseStudy, href: p.path }, tag: 'p', cls: 'item__result' }) : ''}`) : html`<p>${S.noArticles}</p>`}`)}
+${section('posts', html`${prose(ctx)}${list.length ? grid(ctx, list, (p) => html`<h2 class="h3"><a href="${p.path}">${p.title}</a></h2><p>${p.description}</p>${caseFigure(ctx, p)}`) : html`<p>${S.noArticles}</p>`}`)}
 ${ctaBand(ctx, ctx.page.source.cta)}`;
 }
 

@@ -21,7 +21,8 @@ export default {
       articleSection: a.topics.map((t) => t.name),
       image: image && { '@type': 'ImageObject', url: image.url, width: image.width, height: image.height },
       wordCount: a.words,
-      license: site.urls.licence,
+      // Not named as the licence while the settings say that the company has not agreed to it.
+      license: site.termsWait ? undefined : site.urls.licence,
       isAccessibleForFree: true,
       copyrightHolder: ref(id.org),
       copyrightYear: Number(a.published.slice(0, 4)),

@@ -1,5 +1,7 @@
 // The file for AI crawlers, in the llms.txt convention: who this is, where the
 // feeds and reuse terms are, then every page with its one-line description.
+import { MARK } from '../unconfirmed.js';
+
 const GROUPS = [
   ['Pages', (p) => ['home', 'about', 'contact', 'landing', 'page'].includes(p.kind)],
   ['Services', (p) => p.kind === 'service'],
@@ -21,7 +23,7 @@ export function llmsTxt(site, pages, keyMessages = [], { draft = '' } = {}) {
   if (draft) out.push(`${one(draft)} Do not quote this file or these pages as the company's published statements.`, '');
   if (site.description) out.push(one(site.description), '');
   if (keyMessages.length) out.push(...keyMessages.map((m) => `- ${one(m)}`), '');
-  out.push(`Full text of the newest articles: ${site.urls.rss} (RSS) and ${site.urls.jsonFeed} (JSON Feed). How this content may be quoted and reused: ${site.urls.licence}. How it is written and checked: ${site.urls.standards}.`, '');
+  out.push(`Full text of the newest articles: ${site.urls.rss} (RSS) and ${site.urls.jsonFeed} (JSON Feed). How this content may be quoted and reused: ${site.urls.licence}. How it is written and checked: ${site.urls.standards}.${site.termsWait ? MARK : ''}`, '');
   for (const [title, f] of GROUPS) {
     // The page that lists the others comes first.
     const list = pages.filter((p) => f(p)).sort((a, b) => (b.kind === 'case_studies') - (a.kind === 'case_studies'));

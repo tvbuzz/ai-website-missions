@@ -30,6 +30,7 @@ export const S = {
   formSuccess: 'Thank you. We have your details and will be in touch.',
   formError: 'That did not go through. Please try again, or write to us directly.',
   toConfirm: 'to confirm',
+  draftTitle: 'Draft · ',
   draftNotice: 'Draft, not for publication. Anything marked "to confirm" waits for the company\'s word.',
   source: 'Source',
   caseStudy: 'Case study',

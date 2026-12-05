@@ -152,7 +152,8 @@ export function loadSite(siteDir, { allowDraft = false } = {}) {
     problems.push(...typed);
     for (const k of ['title', 'description', 'updated']) if (!meta[k]) problems.push(`${rel}: front matter needs "${k}"`);
     if (typeof meta.updated === 'string') try { toDate(meta.updated); } catch { problems.push(`${rel}: "updated" is not a date`); }
-    return { ...meta, body, source: rel, raw };
+    // "source" names the file from here on; a page's own source line (label, href) is kept beside it.
+    return { ...meta, body, source: rel, sourceGiven: meta.source, raw };
   };
 
   const home = read('home')('content/home.md');
