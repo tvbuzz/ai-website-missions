@@ -587,6 +587,9 @@ export async function startFakeCloudflare({
   }
 
   // The call itself: PATCH .../workers/{id or name}/versions/latest.
+  // UNDOCUMENTED: that the Worker may be named by its id here. Cloudflare's
+  // tool names it by name; "ID or name" is what the SDK's types say of the
+  // calls that get and delete a version.
   function patchLatest(target, request, raw) {
     // The tool sends "Content-Type": "application/merge-patch+json".
     // UNDOCUMENTED: whether Cloudflare refuses another type. The fake does.

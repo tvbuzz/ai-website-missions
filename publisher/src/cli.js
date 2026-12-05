@@ -187,8 +187,8 @@ export async function run(argv, { env = process.env, out = (text) => process.std
       secrets.push(...adminSecretsOf(env));
       const storeUrl = options['store-url'];
       if (!storeUrl) throw new Error('store-token needs --store-url <address>: where the lead store\'s admin interface answers');
-      if (!adminMayGoTo(storeUrl)) {
-        throw new Error('--store-url takes an https address with no name, password or query in it (or an address on this machine, for tests): the admin token must go to the lead store or nowhere');
+      if (!adminMayGoTo(storeUrl, { not: [apiBase] })) {
+        throw new Error('--store-url takes an https address with no name, password or query in it (or an address on this machine, for tests), and never Cloudflare\'s own interface: the admin token must go to the lead store or nowhere');
       }
       if (readAdminToken(env) === null) {
         throw new Error(`The environment variable ${ADMIN_TOKEN_VARIABLE} is not set, so nothing was sent and nothing was saved`);

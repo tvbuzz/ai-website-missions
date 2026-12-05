@@ -3,8 +3,8 @@
 // A site's form function keeps an enquiry only if two things reach it at
 // Cloudflare: a link to the lead store's Worker (a service binding), and the
 // site's own write token for that store (a secret). The publisher names the
-// first in every version it uploads, and has Cloudflare carry the second over
-// from the version before. In "publish", "live" and "back" it never holds the
+// first in every version it uploads but a draft's, and has Cloudflare carry
+// the second over from the version before. In "publish", "live" and "back" it never holds the
 // token: they cannot send one, read one or print one. They only learn whether
 // there was one to carry: from Cloudflare's refusal, or from the bindings that
 // its yes lists for the new version, by name and type. (One step does hold a

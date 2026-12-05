@@ -9,6 +9,7 @@
 import assert from 'node:assert/strict';
 import { cp, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { inspect } from 'node:util';
 import { setUp, localOnlyFetch, noWait, SAMPLE_SITE, DOMAIN } from './helpers.js';
 import { storeSettings, STORE, NAME } from './with-store.js';
 import { startFakeLeadStore } from './fake-lead-store.js';
@@ -90,18 +91,21 @@ export async function draftBuild(work, name = 'draft', text = 'a draft') {
 // ---- The search -----------------------------------------------------------
 
 // The forms a secret could be written in: whole, in pieces of sixteen
-// characters, and whole in base64, base64url, hex and as a web address
-// writes it.
+// characters, and whole in base64, base64url, hex (in small and in capital
+// letters) and as a web address writes it.
 export function tracesOf(secret) {
-  const traces = new Set([secret, Buffer.from(secret).toString('base64'), Buffer.from(secret).toString('base64url'), Buffer.from(secret).toString('hex'), encodeURIComponent(secret)]);
+  const hex = Buffer.from(secret).toString('hex');
+  const traces = new Set([secret, Buffer.from(secret).toString('base64'), Buffer.from(secret).toString('base64url'), hex, hex.toUpperCase(), encodeURIComponent(secret)]);
   for (let at = 0; at + 16 <= secret.length; at += 1) traces.add(secret.slice(at, at + 16));
   return [...traces];
 }
 export const holds = (text, secret) => tracesOf(secret).some((trace) => text.includes(trace));
 
+// Every file under a folder, with its bytes as text. A folder that cannot be
+// read fails the search: nothing is passed over in silence.
 async function everyFile(dir) {
   const found = [];
-  for (const entry of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
     const at = join(dir, entry.name);
     if (entry.isDirectory()) found.push(...(await everyFile(at)));
     else found.push([at, (await readFile(at)).toString('latin1')]);
@@ -109,13 +113,15 @@ async function everyFile(dir) {
   return found;
 }
 
-// An error as text, with everything that hangs on it.
+// An error as text, with everything that hangs on it: its message and stack,
+// its cause and that one's, and every field of each, however deep, also
+// those that are not listed when an error is printed.
 export function errorText(error) {
   const seen = new Set();
   const parts = [];
   for (let at = error; at && typeof at === 'object' && !seen.has(at); at = at.cause) {
     seen.add(at);
-    parts.push(String(at.message), String(at.stack), JSON.stringify(at, Object.getOwnPropertyNames(at)));
+    parts.push(String(at.message), String(at.stack), inspect(at, { depth: 12, showHidden: true, getters: false, breakLength: Infinity, maxStringLength: Infinity, maxArrayLength: Infinity }));
   }
   return parts.join('\n');
 }
@@ -136,11 +142,24 @@ export async function setUpStep(t, { settings: overrides = {} } = {}) {
     const entry = { to: new URL(String(input)).host === new URL(store.url).host ? 'store' : 'cloudflare', method: methodOf(init), url: String(input), headers: JSON.stringify(init.headers ?? {}), body: init.body === undefined ? '' : Buffer.from(init.body).toString('latin1'), answer: null };
     wire.push(entry);
     const response = await inner(input, init);
-    entry.answer = await response.clone().text();
+    // An answer that breaks off while it is read is for the caller to meet.
+    entry.answer = await response.clone().text().catch(() => '<an answer that broke off>');
     return response;
   };
-  // Everything that this side said, returned or threw.
-  const said = { logs: made.logs, returned: [], thrown: [], printed: [] };
+  // Everything that this side said, returned or threw. A test empties
+  // made.logs between its steps to read the lines of one run; the search
+  // reads every line that was ever logged, so each goes into a second list
+  // that nothing empties.
+  const everyLog = [...made.logs];
+  const push = made.logs.push.bind(made.logs);
+  Object.defineProperty(made.logs, 'push', {
+    enumerable: false,
+    value: (...lines) => {
+      everyLog.push(...lines);
+      return push(...lines);
+    },
+  });
+  const said = { logs: everyLog, returned: [], thrown: [], printed: [] };
 
   const connect = (other = {}) => made.connect({ settings, env, ...other, fetch: watched(other.fetch) });
   const publisher = connect();
@@ -186,14 +205,18 @@ export async function setUpStep(t, { settings: overrides = {} } = {}) {
   const record = async () => JSON.parse(await readFile(join(made.stateDir, SITE, 'record.json'), 'utf8'));
   const noted = async () => (await record()).storeToken ?? null;
 
-  // The search that the brief asks for: none of the tokens that the store
-  // ever showed, and neither of the two keys, is in anything this side
-  // wrote. Of all that this side sends, a token may be in one place only:
-  // the body of the one call that sets it at Cloudflare. Of what comes back,
-  // in the store's answer that showed it. The admin token may be in the header of a request to the
-  // store; Cloudflare's key in the header of a request to Cloudflare.
+  // The search: none of the tokens that the store ever showed, and neither
+  // of the two keys, is in anything this side wrote. Of all that this side
+  // sends, a token may be in one place only: the body of the call that sets
+  // it at Cloudflare, and that call goes out once for a token. Of what comes
+  // back, which is the other side's text: in the store's answer that showed
+  // it, and in Cloudflare's answer to the call that carried it (a test has
+  // Cloudflare quote the request back). The admin token may be in the header
+  // of a request to the store; Cloudflare's key in the header of a request
+  // to Cloudflare.
   async function searched() {
     const files = await everyFile(made.work);
+    assert.ok(files.length > 0, 'the search found no file to read under the test\'s folder');
     const texts = [
       ...said.logs.map((line, i) => [`log line ${i + 1}`, line]),
       ...said.returned.map((value, i) => [`returned value ${i + 1}`, JSON.stringify(value)]),
@@ -216,6 +239,8 @@ export async function setUpStep(t, { settings: overrides = {} } = {}) {
         if (!mayAnswer) assert.equal(holds(entry.answer ?? '', token), false, `a token is in the answer to ${where}`);
         if (!maySend) assert.equal(holds(entry.body, token), false, `a token is in the body of ${where}`);
       }
+      const sent = wire.filter((entry) => holds(entry.body, token)).length;
+      assert.ok(sent <= 1, `a token went out in ${sent} calls: it is sent once and never again`);
     }
     for (const [name, key, home] of [['the store\'s admin token', store.adminToken, 'store'], ['Cloudflare\'s key', made.key, 'cloudflare']]) {
       for (const [where, text] of texts) assert.equal(holds(text, key), false, `${name} is in ${where}`);

@@ -31,10 +31,11 @@ export function connectPublisher({ settings, stateDir, apiBase = REAL_API_BASE, 
 // wired to Cloudflare as the publisher is, and to the lead store's admin
 // interface at storeUrl. Two keys are read from env, each at the moment of a
 // call: Cloudflare's, which goes to Cloudflare's interface or to this machine
-// only, and the store's admin token, which goes to storeUrl only.
+// only, and the store's admin token, which goes to storeUrl only, and never
+// to the address that the calls to Cloudflare go to.
 export function connectStoreToken({ settings, stateDir, apiBase = REAL_API_BASE, storeUrl, env = process.env, fetch = globalThis.fetch, log, clock, sleep, newRun }) {
   const transport = createFetchTransport({ env, fetch, sleep });
   const client = createCloudflareClient({ accountId: settings.accountId, apiBase, transport });
-  const store = createLeadStoreAdmin({ baseUrl: storeUrl, env, fetch });
+  const store = createLeadStoreAdmin({ baseUrl: storeUrl, env, fetch, notAt: [apiBase] });
   return createStoreTokenStep({ settings, stateDir, client, store, log, clock, newRun });
 }

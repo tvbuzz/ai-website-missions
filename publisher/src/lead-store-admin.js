@@ -16,8 +16,10 @@
 // Two secrets pass through here. The admin token is read from one environment
 // variable at the moment of each call, travels in one header, and is blanked
 // from every message. A site's new write token arrives in the answer to
-// mintWriteToken and is handed to the caller, and to nobody else: nothing of
-// that answer is ever put into a message, whether the call succeeds or fails.
+// mintWriteToken and is handed to the caller, and to nobody else: of that
+// answer nothing is ever put into a message, whether the call succeeds or
+// fails, but the store's own short word for a refusal, and that only if it
+// is one of a fixed list (STORE_WORDS).
 //
 // The address is the caller's to give. The store's own readme says that it
 // should have no public address at all; where its admin interface answers for
@@ -35,11 +37,27 @@ const TOKEN_SHAPE = /^[A-Za-z0-9_-]{20,200}$/;
 const TOKEN_ID = /^[0-9a-f]{12}$/;
 export const STORE_SITE_ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
+// Cloudflare's own interface. The store's admin token never goes there,
+// whatever address the step is given for the store.
+const CLOUDFLARE_HOSTS = /(^|\.)api\.cloudflare\.com\.?$/i;
+
+const hostOf = (url) => {
+  try {
+    return new URL(url).host.toLowerCase();
+  } catch {
+    return null;
+  }
+};
+
 // The only places the admin token may travel to: an https address with no
 // name or password in it, or this machine (the tests' stand-in). An address
 // that is not the store's would be handed the token for every site's leads,
 // so a plain http address anywhere else is refused before anything is sent.
-export function adminMayGoTo(url) {
+// And never to Cloudflare's interface, or to an address in "not": the one
+// that this run's calls to Cloudflare go to. That is one wrong address
+// caught, the one most easily pasted beside the right one. Any other https
+// address is taken as it is given (the readme, "Not built").
+export function adminMayGoTo(url, { not = [] } = {}) {
   let parsed;
   try {
     parsed = new URL(url);
@@ -47,6 +65,8 @@ export function adminMayGoTo(url) {
     return false;
   }
   if (parsed.username || parsed.password || parsed.search || parsed.hash) return false;
+  if (CLOUDFLARE_HOSTS.test(parsed.hostname)) return false;
+  if (not.some((other) => hostOf(other) === parsed.host.toLowerCase())) return false;
   if (parsed.protocol === 'https:') return true;
   return parsed.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname);
 }
@@ -88,16 +108,23 @@ export function adminSecretsOf(env) {
 
 const sha256Hex = (text) => createHash('sha256').update(text).digest('hex');
 
-export function createLeadStoreAdmin({ baseUrl, env = process.env, fetch: fetcher = globalThis.fetch, timeoutMs = 30_000 }) {
+// The short words that the store answers a refusal with (lead-store/src/
+// app.js).
+const STORE_WORDS = ['bad_format', 'bad_request', 'bad_site', 'failed', 'forbidden', 'invalid', 'no_site', 'not_configured', 'not_found', 'rate_limited', 'too_large', 'unauthorized'];
+
+// notAt: addresses that the admin token must not go to, whatever baseUrl
+// says: where this run's calls to Cloudflare go.
+export function createLeadStoreAdmin({ baseUrl, env = process.env, fetch: fetcher = globalThis.fetch, timeoutMs = 30_000, notAt = [] }) {
   const base = String(baseUrl ?? '').replace(/\/+$/, '');
   const siteUrl = (site) => `${base}/v1/admin/sites/${encodeURIComponent(site)}`;
 
   // quiet: nothing of the answer's body goes into a message, not even on a
-  // refusal. For the one call whose answer holds a token.
+  // refusal, but one of the store's own short words. For the one call whose
+  // answer holds a token.
   async function call({ step, method, url, body, allow = [], quiet = false }) {
-    if (!adminMayGoTo(base)) {
+    if (!adminMayGoTo(base, { not: notAt })) {
       throw new LeadStoreError(
-        `"${step}" was addressed to a lead store at an address that is neither https nor on this machine, or that holds a name, a password or a query, so nothing was sent. The address of the store's admin interface is given whole, like "https://store.example".`,
+        `"${step}" was addressed to a lead store at an address that is neither https nor on this machine, that holds a name, a password or a query, or that is Cloudflare's interface and not the store, so nothing was sent. The address of the store's admin interface is given whole, like "https://store.example".`,
         { step },
       );
     }
@@ -133,8 +160,10 @@ export function createLeadStoreAdmin({ baseUrl, env = process.env, fetch: fetche
     const ok = response.status >= 200 && response.status <= 299;
     if (ok || allow.includes(response.status)) return { status: response.status, data };
     // The store's own short word for the refusal, if it is one, and its
-    // sentence. Neither for a quiet call.
-    const code = typeof data?.error === 'string' && /^[a-z_]{1,40}$/.test(data.error) ? data.error : null;
+    // sentence. Of a quiet call only the word, and that only if it is one of
+    // the store's own: nothing that an answer could carry a token in.
+    const word = typeof data?.error === 'string' && /^[a-z_]{1,40}$/.test(data.error) && scrub(data.error, secrets) === data.error ? data.error : null;
+    const code = quiet && !STORE_WORDS.includes(word) ? null : word;
     const said = !quiet && typeof data?.message === 'string' ? scrub(data.message, secrets).slice(0, 300) : '';
     throw new LeadStoreError(`The lead store refused "${step}" (HTTP ${response.status})${code ? `: ${code}` : ''}${said ? `. ${said}` : ''}`, {
       status: response.status,

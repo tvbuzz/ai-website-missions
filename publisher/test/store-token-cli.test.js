@@ -12,7 +12,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { callLines, localOnlyFetch, noWait, madeUpKey, SAMPLE_SITE } from './helpers.js';
 import { WITH_STORE } from './with-store.js';
-import { setUpStep, cutWhere, cloudflareSays, holds, isSetSecret, isMint, AT_STORE, SITE, STORE, NAME } from './with-store-token.js';
+import { setUpStep, cutWhere, cloudflareSays, holds, isSetSecret, isVersionList, isMint, AT_STORE, SITE, STORE, NAME } from './with-store-token.js';
 import { madeUpAdminToken } from './fake-lead-store.js';
 import { run } from '../src/cli.js';
 import { createLeadStoreAdmin, LeadStoreError, adminMayGoTo, ADMIN_TOKEN_VARIABLE, createCloudflareClient, createFetchTransport, CloudflareError } from '../src/index.js';
@@ -135,8 +135,8 @@ test('what "store-token" is refused for before anything is sent', async (t) => {
   await one(['store-token', ...local, '--store-url', store.url], /CLOUDFLARE_API_TOKEN is not set, so nothing was sent and nothing was saved/, { [ADMIN_TOKEN_VARIABLE]: store.adminToken });
   // The store's address, and where the admin token may go.
   await one(['store-token', ...local], /store-token needs --store-url <address>: where the lead store's admin interface answers/);
-  for (const address of ['http://store.example', 'http://10.0.0.5:8787', 'https://someone:pass@store.example', 'https://store.example/?token=x', 'ftp://store.example', 'store.example', `https://store.example/#${store.adminToken}`]) {
-    await one(['store-token', ...local, '--store-url', address], /--store-url takes an https address with no name, password or query in it \(or an address on this machine, for tests\): the admin token must go to the lead store or nowhere/);
+  for (const address of ['http://store.example', 'http://10.0.0.5:8787', 'https://someone:pass@store.example', 'https://store.example/?token=x', 'ftp://store.example', 'store.example', `https://store.example/#${store.adminToken}`, 'https://api.cloudflare.com/client/v4', fake.apiBase, new URL(fake.apiBase).origin]) {
+    await one(['store-token', ...local, '--store-url', address], /--store-url takes an https address with no name, password or query in it \(or an address on this machine, for tests\), and never Cloudflare's own interface: the admin token must go to the lead store or nowhere/);
   }
   // The admin token: from its variable, and of the store's shape.
   await one(['store-token', ...local, '--store-url', store.url], /LEAD_STORE_ADMIN_TOKEN is not set, so nothing was sent and nothing was saved/, { CLOUDFLARE_API_TOKEN: ctx.key });
@@ -151,7 +151,7 @@ test('what "store-token" is refused for before anything is sent', async (t) => {
   await writeFile(join(work, 'list.json'), '[1]');
   await one(['store-token', ...local, '--store-url', store.url, '--store-site', join(work, 'list.json')], /must be one JSON object/);
   // The store's flags belong to this command alone.
-  for (const command of [['publish', SAMPLE_SITE], ['live', '1'], ['back'], ['status'], ['list'], ['dry-run', SAMPLE_SITE]]) {
+  for (const command of [['publish', SAMPLE_SITE], ['live', '1'], ['back'], ['status'], ['list'], ['dry-run', SAMPLE_SITE], ['preview', '1'], ['verify', '1'], ['export', '1', join(work, 'out')]]) {
     await one([...command, ...local, '--store-url', store.url], /--store-url and --store-site go with "store-token" only: no other command talks to the lead store\./);
     await one([...command, ...local, '--store-site', siteFile], /--store-url and --store-site go with "store-token" only/);
   }
@@ -177,6 +177,12 @@ test('where the admin token may go', () => {
   for (const no of ['http://store.example', 'http://127.0.0.2:8787', 'http://10.1.2.3', 'https://a:b@store.example', 'https://a@store.example', 'https://store.example/?x=1', 'https://store.example/#x', 'ws://127.0.0.1', 'file:///etc/hosts', '', 'store', null, undefined]) {
     assert.equal(adminMayGoTo(no), false, String(no));
   }
+  // Never Cloudflare's own interface, and never the address that this run's
+  // calls to Cloudflare go to: the address most easily pasted in its place.
+  for (const no of ['https://api.cloudflare.com', 'https://api.cloudflare.com/client/v4', 'https://API.Cloudflare.com./client/v4', 'https://eu.api.cloudflare.com/client/v4']) assert.equal(adminMayGoTo(no), false, no);
+  assert.equal(adminMayGoTo('https://store.example/admin', { not: ['https://store.example/client/v4'] }), false);
+  assert.equal(adminMayGoTo('http://127.0.0.1:8787', { not: ['http://127.0.0.1:8787/client/v4'] }), false);
+  assert.equal(adminMayGoTo('http://127.0.0.1:8787', { not: ['http://127.0.0.1:8788/client/v4', 'not an address', undefined] }), true);
 });
 
 test('the store\'s client sends nothing to an address the admin token may not go to, and nothing without the token', async () => {
@@ -191,6 +197,11 @@ test('the store\'s client sends nothing to an address the admin token may not go
     for (const call of [() => client.getSite(SITE), () => client.putSite(SITE, AT_STORE), () => client.listTokens(SITE), () => client.mintWriteToken(SITE, 'x'), () => client.revokeToken(SITE, '0123456789ab')]) {
       await assert.rejects(call(), (error) => error instanceof LeadStoreError && /neither https nor on this machine.*so nothing was sent/.test(error.message) && !holds(error.message, token));
     }
+  }
+  // Not to Cloudflare, whatever the address given for the store says.
+  for (const [baseUrl, notAt] of [['https://api.cloudflare.com/client/v4', []], ['http://127.0.0.1:8787', ['http://127.0.0.1:8787/client/v4']]]) {
+    const client = createLeadStoreAdmin({ baseUrl, notAt, env: { [ADMIN_TOKEN_VARIABLE]: token }, fetch });
+    await assert.rejects(client.getSite(SITE), (error) => error instanceof LeadStoreError && /or that is Cloudflare's interface and not the store, so nothing was sent/.test(error.message) && !holds(error.message, token));
   }
   const keyless = createLeadStoreAdmin({ baseUrl: 'https://store.example', env: {}, fetch });
   await assert.rejects(keyless.getSite(SITE), /LEAD_STORE_ADMIN_TOKEN is not set, so nothing was sent to the lead store/);
@@ -299,14 +310,20 @@ test('set a secret, list the versions: the calls as they are sent, and what the 
   // The list, in pages, every page read. Each version cut down to id, number and tag.
   sent.length = 0;
   const listed = await client.listVersions(id, { perPage: 2 });
-  assert.deepEqual(sent.map((call) => call.url.slice(call.url.indexOf('/versions'))), ['/versions?page=1&per_page=2', '/versions?page=2&per_page=2']);
+  assert.deepEqual(sent.map((call) => call.url.slice(call.url.indexOf('/versions'))), ['/versions?page=1&per_page=2', '/versions?page=2&per_page=2', '/versions?page=3&per_page=2']);
   assert.deepEqual(listed, [
     { id: ctx.versions()[2].id, number: 3, tag: 'store-token-test-2' },
     { id: ctx.versions()[1].id, number: 2, tag: 'store-token-test' },
     { id: ctx.versions()[0].id, number: 1, tag: 'build-1' },
   ]);
   assert.equal((await client.listVersions(id)).length, 3);
-  await assert.rejects(client.listVersions(id, { perPage: 1, maxPages: 2 }), (error) => error instanceof CloudflareError && /more than 2 versions listed, more than this reads; nothing was changed/.test(error.message));
+  await assert.rejects(client.listVersions(id, { perPage: 1, maxPages: 2 }), (error) => error instanceof CloudflareError && /did not end within 2 pages, more than this reads; nothing was changed/.test(error.message));
+  // A Cloudflare that takes no notice of the page asked for and answers the
+  // whole list each time: a page that repeats what was read is the end.
+  const deaf = cutWhere(isVersionList, async (_send, input) => localOnlyFetch(String(input).replace(/\?.*$/, '?page=1&per_page=100'), { method: 'GET', headers: { authorization: `Bearer ${key}` } }));
+  const same = createCloudflareClient({ accountId: ctx.settings.accountId, apiBase: fake.apiBase, transport: createFetchTransport({ env: { CLOUDFLARE_API_TOKEN: key }, fetch: deaf.fetch, sleep: noWait }) });
+  assert.deepEqual(await same.listVersions(id, { perPage: 2 }), listed);
+  assert.equal(deaf.hits(), 2);
   assert.equal(holds(JSON.stringify(listed), value), false);
 
   // A refusal that quotes the request does not show the value, and the call
@@ -321,7 +338,7 @@ test('set a secret, list the versions: the calls as they are sent, and what the 
   await assert.rejects(odd.setSecret(id, { name: 'LEAD_STORE_TOKEN', text: value, message: '', tag: 'x' }), /Cloudflare took the secret but returned no id for the new version/);
 });
 
-test('the fake\'s side of a secret: what it refuses, as Cloudflare\'s own tool expects it', async (t) => {
+test('the fake\'s side of a secret: what it refuses', async (t) => {
   const ctx = await setUpStep(t);
   const { fake, key, settings } = ctx;
   const at = (worker, rest = '/versions/latest') => `${fake.apiBase}/accounts/${settings.accountId}/workers/workers/${worker}${rest}`;

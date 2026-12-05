@@ -6,8 +6,9 @@
 // The key never enters a description: a description says only which token a
 // call carries.
 //
-// The calls, in the order of a first publish. The readme lists the page each
-// was written from, with its date.
+// The calls, in the order of a first publish. The readme lists what each was
+// written from, with its date: a page of Cloudflare's documentation for the
+// first ten, and for the last two no page at all.
 //
 //   getWorker           GET   /workers/workers/{name}                        Workers (beta)
 //   createWorker        POST  /workers/workers                               Workers (beta)
@@ -24,8 +25,8 @@
 // site's token for the lead store. Both name the Worker by its id, not its
 // name, so that the secret can reach no Worker but the one in the record:
 //
-//   setSecret           PATCH /workers/workers/{id}/versions/latest          as Cloudflare's own tool sends it
-//   listVersions        GET   /workers/workers/{id}/versions                 Workers (beta), versions
+//   setSecret           PATCH /workers/workers/{id}/versions/latest          the code of Cloudflare's own tool, which names the Worker by name
+//   listVersions        GET   /workers/workers/{id}/versions                 the types of Cloudflare's SDK
 
 import { randomBytes } from 'node:crypto';
 import { encodeMultipart } from './multipart.js';
@@ -357,10 +358,13 @@ export function createCloudflareClient({ accountId, apiBase = REAL_API_BASE, tra
     //
     // The secret's text is in the body of this one call and nowhere else: it
     // is in no description that is shown or kept ("show" holds a placeholder),
-    // it is blanked from the text of any failure of the call ("hide"), and of
-    // the answer only the id, the number and each binding's name and type
-    // leave this function. The call is sent once: whether a call that got no
-    // answer arrived is for the caller to find out, not for a second try.
+    // it is blanked from whatever comes back for the call, a failure or a
+    // yes ("hideAlways"), and of the answer only the id, the number and each
+    // binding's name and type leave this function. The call is sent once
+    // ("once"), also when Cloudflare says that it is busy: whether a call
+    // that got no answer arrived is for the caller to find out, and a call
+    // that was turned away is for the caller to send again, not for a second
+    // try from here with the secret in it.
     async setSecret(workerId, { name, text, message, tag }) {
       const annotations = { 'workers/message': cut(message, 1000), 'workers/tag': cut(tag, 100) };
       const step = "set the Worker's secret";
@@ -371,9 +375,10 @@ export function createCloudflareClient({ accountId, apiBase = REAL_API_BASE, tra
         token: 'api',
         contentType: 'application/merge-patch+json',
         body: JSON.stringify({ env: { [name]: { type: 'secret_text', text } }, annotations }),
-        hide: [text],
+        hideAlways: [text],
         show: { env: { [name]: { type: 'secret_text', text: '<the secret, which is never shown>' } }, annotations },
         retry: false,
+        once: true,
       });
       if (typeof result?.id !== 'string') {
         throw new CloudflareError('Cloudflare took the secret but returned no id for the new version', { step });
@@ -389,12 +394,14 @@ export function createCloudflareClient({ accountId, apiBase = REAL_API_BASE, tra
     // pages (page, per_page), and a version has its id, its number, when it
     // was created, and its annotations, "workers/tag" among them.
     // ASSUMED: the order of the list, which nothing here rests on (every page
-    // is read), and that a page shorter than was asked for is the last.
+    // is read, up to one that adds nothing), and that a page past the end is
+    // empty or repeats what came before.
     // Answers each version cut down to id, number and tag; of a version's
     // bindings nothing is read here.
     async listVersions(workerId, { perPage = 100, maxPages = 20 } = {}) {
       const step = "list the Worker's versions";
       const found = [];
+      const seen = new Set();
       for (let page = 1; ; page += 1) {
         const { result } = await call({
           step,
@@ -404,15 +411,26 @@ export function createCloudflareClient({ accountId, apiBase = REAL_API_BASE, tra
           retry: true,
         });
         if (!Array.isArray(result)) throw new CloudflareError("Cloudflare's answer holds no list of versions", { step });
+        let added = 0;
         for (const entry of result) {
           const tag = typeof entry?.annotations?.['workers/tag'] === 'string' ? entry.annotations['workers/tag'] : null;
           // A tag is compared with the one a run left: it is of use only whole.
           if (tag !== null) whole(tag, "a version's tag", step);
-          found.push({ id: typeof entry?.id === 'string' ? entry.id : null, number: Number.isInteger(entry?.number) ? entry.number : null, tag });
+          const id = typeof entry?.id === 'string' ? entry.id : null;
+          // A version that an earlier page listed already is not listed twice.
+          if (id !== null && seen.has(id)) continue;
+          if (id !== null) seen.add(id);
+          found.push({ id, number: Number.isInteger(entry?.number) ? entry.number : null, tag });
+          added += 1;
         }
-        if (result.length < perPage) return found;
+        // The end of the list is a page that adds nothing: an empty one, or
+        // one that repeats what was read. A page that is merely shorter than
+        // was asked for is not taken as the last, since Cloudflare may give
+        // fewer a page than it is asked for, and a list cut short would read
+        // as "that version is not there".
+        if (added === 0) return found;
         if (page >= maxPages) {
-          throw new CloudflareError(`The Worker has more than ${perPage * maxPages} versions listed, more than this reads; nothing was changed`, { step });
+          throw new CloudflareError(`The list of the Worker's versions did not end within ${maxPages} pages, more than this reads; nothing was changed`, { step });
         }
       }
     },
@@ -476,7 +494,10 @@ export function createFetchTransport({ env = process.env, fetch: fetcher = globa
     // tokens begin alike, as tokens of one kind do: blanking the one that was
     // sent, and every run of 16 characters it shares, would cut the one that
     // came back, and the next call would be refused.
-    const keyOnly = [apiKey, env[TOKEN_VARIABLE]];
+    // "hideAlways" is for a value that no answer has any business repeating,
+    // a secret that the call sets: it is blanked from an answer that succeeds
+    // as well.
+    const keyOnly = [apiKey, env[TOKEN_VARIABLE], ...(description.hideAlways ?? [])];
     const secrets = [...keyOnly, description.tokenValue, ...(description.hide ?? [])];
     // The address of a call holds the account's id and the Worker's name, and
     // Cloudflare's answers repeat both. A value in the variable that shares 16
@@ -509,7 +530,7 @@ export function createFetchTransport({ env = process.env, fetch: fetcher = globa
       } catch (error) {
         // The request may or may not have arrived, so only a call that is safe
         // to repeat is sent again.
-        if (description.retry && attempt < attempts) {
+        if (description.retry && !description.once && attempt < attempts) {
           await sleep(250 * 2 ** attempt);
           continue;
         }
@@ -518,14 +539,26 @@ export function createFetchTransport({ env = process.env, fetch: fetcher = globa
           { step: description.step },
         );
       }
-      // 429: Cloudflare did not take the request, so any call may be sent again.
-      const tryAgain = response.status === 429 || (description.retry && response.status >= 502 && response.status <= 504);
+      // 429: Cloudflare did not take the request, so any call may be sent
+      // again, unless it is one that goes out once and no more ("once").
+      const tryAgain = !description.once && (response.status === 429 || (description.retry && response.status >= 502 && response.status <= 504));
       if (tryAgain && attempt < attempts) {
         await response.arrayBuffer().catch(() => {});
         await sleep((response.status === 429 ? 1000 : 250) * 2 ** attempt);
         continue;
       }
-      const text = await response.text();
+      let text;
+      try {
+        text = await response.text();
+      } catch (error) {
+        // The answer began and broke off. Cloudflare has the request, and
+        // what it did with it is not known: no status goes with this failure,
+        // so no caller reads it as a refusal.
+        throw new CloudflareError(
+          scrub(`Cloudflare's answer for "${description.step}" broke off: ${error?.cause?.message ?? error?.message ?? 'unknown error'}`, secrets),
+          { step: description.step },
+        );
+      }
       let parsed = null;
       try {
         // Every string of the answer is blanked before the module sees it, so

@@ -15,6 +15,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { callLines, siteCopy, SAMPLE_SITE, DOMAIN } from './helpers.js';
 import { ASSETS, LINK, storeSettings } from './with-store.js';
 import { setUpStep, draftBuild, cutWhere, isNewVersion, isMint, AT_STORE, SECRET, SITE, STORE, NAME } from './with-store-token.js';
@@ -82,7 +84,7 @@ test('a new site goes from its first publish to a form that keeps an enquiry, wi
   // In the record: the token's id at the store and the version, never the
   // token. Nothing is left open.
   const note = await noted();
-  assert.deepEqual(note, { set: { run: runName, label: token.label, tokenId: set.tokenId, at: note.set.at, cloudflareVersionId: set.cloudflareVersionId, shown: true } });
+  assert.deepEqual(note, { set: { run: runName, label: token.label, tokenId: set.tokenId, at: note.set.at, uploads: 1, cloudflareVersionId: set.cloudflareVersionId, shown: true } });
   assert.deepEqual(logs, [
     `Added site "${SITE}" to the lead store.`,
     `The lead store's token for site "${SITE}" is set at Cloudflare, as the secret LEAD_STORE_TOKEN of the Worker "${NAME}", in a new version that is not live. It was shown to nobody and is written nowhere; the store lists it as ${set.tokenId}. Run "live 1": the version goes up once more, carries the token, and goes live.`,
@@ -252,6 +254,24 @@ test('a draft first published after the token is set does not reach the lead sto
   await searched();
 });
 
+test('a draft that an earlier publisher sent up with the link: the record does not call it unlinked, and what is said of it says that it would reach the store', async (t) => {
+  const { publisher, stateDir, work, logs, record, searched } = await setUpStep(t);
+  await publisher.publish(SAMPLE_SITE);
+  const folder = await draftBuild(work);
+  await publisher.publish(folder, { draftForPreview: true });
+  // The record as an earlier publisher left it: no word on the link.
+  const data = await record();
+  for (const copy of data.versions[1].cloudflare) delete copy.leadStoreLink;
+  await writeFile(join(stateDir, SITE, 'record.json'), `${JSON.stringify(data, null, 2)}\n`);
+
+  await assert.rejects(publisher.makeLive(2), /and its form would reach the real lead store "lead-store": a copy of it went up before drafts were kept off the store\./);
+  logs.length = 0;
+  const again = await publisher.publish(folder, { draftForPreview: true });
+  assert.equal(again.leadStore.linked, undefined, 'a copy that went up with the link is not called unlinked');
+  assert.ok(logs.some((line) => /A copy of it went up before drafts were kept off the lead store, and is linked to the lead store "lead-store": once the Worker has the store's token, an enquiry sent from that copy's form is kept in the real store\./.test(line)), logs.join('\n'));
+  await searched();
+});
+
 test('the step run while a draft is the newest version: the token is set, the draft still reaches no store, and the real version goes live with it', async (t) => {
   const { publisher, store, work, run, submit, versions, attachDomain, searched } = await setUpStep(t);
   await publisher.publish(SAMPLE_SITE);
@@ -281,7 +301,8 @@ test('the step run while a draft is the newest version: the token is set, the dr
 });
 
 test('what the step needs before it asks anybody anything', async (t) => {
-  const { publisher, fake, store, step, run, failing, searched } = await setUpStep(t);
+  const ctx = await setUpStep(t);
+  const { publisher, fake, store, step, run, failing, searched } = ctx;
   const quiet = () => {
     assert.deepEqual(store.calls, []);
     assert.equal(fake.calls.length, calls);
@@ -313,13 +334,26 @@ test('what the step needs before it asks anybody anything', async (t) => {
   assert.deepEqual(store.calls, [`GET /v1/admin/sites/${SITE} 404`]);
   assert.deepEqual(callLines(fake, calls), [`GET /workers/${NAME} 200`]);
   // What the store itself refuses of a new site is said in the store's words.
-  await failing(run({}, { siteSettings: { name: 'No Address' } }), /^The lead store refused "add the site to the lead store" \(HTTP 422\): invalid\. A site needs its address/);
+  await failing(run({}, { siteSettings: { name: 'No Address' } }), /^The lead store refused "add the site to the lead store" \(HTTP 422\): invalid\. The origin is the site's address, like https:\/\/www\.example\.com, and nothing after it\.$/);
   assert.equal(store.hasSite(SITE), false);
   assert.equal(await step().noted(), null);
   assert.equal(fake.inspect(NAME).versions.length, 1);
 
+  // The address given for the store is the one that this run's calls to
+  // Cloudflare go to: the admin token is sent to neither, also when the step
+  // is used without the command line, which refuses that address itself.
+  calls = fake.calls.length;
+  store.calls.length = 0;
+  const before = ctx.wire.length;
+  for (const storeUrl of [fake.apiBase, new URL(fake.apiBase).origin]) {
+    await failing(run({ storeUrl }), /or that is Cloudflare's interface and not the store, so nothing was sent/);
+  }
+  assert.deepEqual(store.calls, []);
+  assert.deepEqual(ctx.wire.slice(before).filter((entry) => entry.headers.includes(store.adminToken)), []);
+  assert.deepEqual(callLines(fake, calls), [`GET /workers/${NAME} 200`, `GET /workers/${NAME} 200`]);
+
   // A site that the store has already is left exactly as it is.
-  const theirs = { name: 'Set Up By Somebody', origin: 'https://www.example.com', notify_to: ['them@example.com'] };
+  const theirs ={ name: 'Set Up By Somebody', origin: 'https://www.example.com', notify_to: ['them@example.com'] };
   store.addSite(SITE, theirs);
   store.calls.length = 0;
   const set = await run({}, {});
@@ -349,6 +383,11 @@ test('a write token that somebody else made is in use: the step makes no second 
   // Withdrawn at the store, as the refusal says, the way is free. A token
   // that only reads and deletes for the client is no token of the form's.
   store.withdrawByHand(SITE, theirs.id);
+  // A run's name is looked for at the store and at Cloudflare, so only one
+  // that both keep as it is will do. Refused before anything is asked for.
+  await failing(run({ newRun: () => 'Two Words!' }), /^A run of "store-token" needs a name of lower-case letters, digits and "-", 40 at most\. Nothing was changed\.$/);
+  assert.equal(store.given().length, 2);
+  assert.equal(await noted(), null);
   const set = await run();
   assert.equal(set.token, 'set');
   assert.deepEqual(store.inUse(SITE), [set.tokenId]);
@@ -374,6 +413,80 @@ test('the token that the step set is withdrawn at the store, or the site removed
   store.removeSite(SITE);
   await failing(run(), stopped);
   assert.equal(store.hasSite(SITE), false, 'a site that was removed is not added again behind anybody\'s back');
+  await searched();
+});
+
+test('the store lists more write tokens for the site than the one the step set: the step says which, and changes nothing', async (t) => {
+  const { publisher, store, logs, run, searched } = await setUpStep(t);
+  await publisher.publish(SAMPLE_SITE);
+  const set = await run();
+  const theirs = store.mintByHand(SITE);
+  logs.length = 0;
+  const again = await run();
+  assert.deepEqual(again, { site: SITE, worker: NAME, leadStore: STORE, token: 'already set', changed: false, tokenId: set.tokenId, cloudflareVersionId: set.cloudflareVersionId, otherWriteTokensInUse: [theirs.id], nextLive: 1 });
+  assert.match(logs[0], new RegExp(`The store has 1 more write token in use for this site that this step did not set \\(${theirs.id}\\)\\.$`));
+  assert.deepEqual(store.inUse(SITE), [set.tokenId, theirs.id]);
+  await searched();
+});
+
+test('the record says that copies carry a token, and the store has none in use: the step sets no "first" token over them', async (t) => {
+  const { publisher, fake, store, run, failing, noted, submit, attachDomain, searched } = await setUpStep(t);
+  await publisher.publish(SAMPLE_SITE);
+  attachDomain();
+  // Somebody set a token by hand, and version 1 went live carrying it.
+  store.addSite(SITE);
+  const theirs = store.mintByHand(SITE);
+  fake.setSecret(NAME, 'LEAD_STORE_TOKEN', theirs.token);
+  assert.deepEqual((await publisher.makeLive(1)).leadStore, { service: STORE, token: 'carried' });
+  assert.equal((await submit()).status, 200);
+  // Then the token is withdrawn at the store. The live copy still holds it.
+  store.withdrawByHand(SITE, theirs.id);
+  const from = fake.calls.length;
+  const stopped = /^The record of site "sample-site" says that version 1 went up carrying a token for the lead store, and the store at the address given has no write token in use for the site\. Either that token was withdrawn or the site removed there, and the form on those versions keeps nothing; or this is not the store they were set up against\. This step sets a new site's first token and does not replace one: nothing was changed at the store or at Cloudflare\./;
+  await failing(run(), stopped);
+  // Nothing was made, set or noted: a fresh token would have left the live
+  // copy as it is, with "carried" in the record and a form that keeps nothing.
+  assert.equal(store.given().length, 1);
+  assert.deepEqual(callLines(fake, from), [`GET /workers/${NAME} 200`]);
+  assert.equal(await noted(), null);
+  // The same at a store that does not have the site at all: it is not added.
+  store.removeSite(SITE);
+  await failing(run(), stopped);
+  assert.equal(store.hasSite(SITE), false);
+  await searched();
+});
+
+test('a copy that went up after the token was set went up without it: the step says that the chain is broken, and makes no second token', async (t) => {
+  const { publisher, fake, store, run, failing, connect, noted, submit, attachDomain, searched } = await setUpStep(t);
+  await publisher.publish(SAMPLE_SITE);
+  attachDomain();
+  const set = await run();
+  const note = await noted();
+  // The next upload comes back without the secret: Cloudflare did not carry
+  // it. "live" stops, and says to set the token.
+  const without = cutWhere(isNewVersion, async (send) => {
+    const response = await send();
+    const body = await response.json();
+    body.result.bindings = body.result.bindings.filter((binding) => binding.name !== 'LEAD_STORE_TOKEN');
+    return new Response(JSON.stringify(body), { status: response.status, headers: { 'content-type': 'application/json' } });
+  }, { times: 1 });
+  await assert.rejects(connect({ fetch: without.fetch }).makeLive(1), /Version 1 was not made live/);
+  // The step does not answer "already set" to that: the two would point at
+  // each other for ever.
+  const from = fake.calls.length;
+  await failing(
+    run(),
+    new RegExp(`^The token that this step set for site "sample-site" is in use at the lead store \\(${set.tokenId}\\), and yet the copy that went up last, of version 1, went up without it\\. Cloudflare carries a secret from the most recent upload only: an upload in between named no lead store, or the version that should hold the secret does not hold it\\. Versions that went up before may still hold the token, so it was not withdrawn; and this step sets no second token beside one that is in use, so nothing was changed\\.`),
+  );
+  assert.deepEqual(callLines(fake, from), [`GET /workers/${NAME} 200`]);
+  assert.deepEqual(store.inUse(SITE), [set.tokenId]);
+  assert.equal(store.given().length, 1);
+  assert.deepEqual(await noted(), note);
+  // Here the secret was there all along, and the next upload shows it: the
+  // step is content again.
+  assert.deepEqual((await publisher.makeLive(1)).leadStore, { service: STORE, token: 'carried' });
+  assert.equal((await run()).token, 'already set');
+  assert.equal((await submit()).status, 200);
   await searched();
 });
 

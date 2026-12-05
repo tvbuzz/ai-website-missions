@@ -11,7 +11,11 @@
 // Written from the store's own code as it is in this repository (lead-store/
 // src/app.js): the addresses, the statuses, the words of each refusal, what a
 // token looks like, and that the store keeps a token's hash and lists its
-// first twelve characters as the token's id. The step is tried against that
+// first twelve characters as the token's id. Three things it does not copy,
+// none of which the step rests on: of a new site's settings it checks the
+// name and the address only; a withdrawn token stays in its list for good,
+// where the store clears it after a while; and a removed site's tokens stay
+// in the list as withdrawn, where the store deletes them. The step is tried against that
 // code itself in store-token-whole-path.test.js; this file is
 // for the many cases where a test has to cut a line or look inside the store.
 //
@@ -58,8 +62,10 @@ export async function startFakeLeadStore({ adminToken = madeUpAdminToken() } = {
       if (method === 'PUT') {
         if (body === undefined) return refuse(400, 'bad_request', 'The body is not JSON.');
         const errors = {};
-        if (typeof body?.name !== 'string' || !body.name.trim()) errors.name = 'A site needs a name.';
-        if (typeof body?.origin !== 'string' || !/^https:\/\/[^/]+$/.test(body.origin)) errors.origin = 'A site needs its address, like https://www.example.com.';
+        // The store checks more of a site's settings than this (lead-store/
+        // src/validate.js). These two, in the store's words.
+        if (typeof body?.name !== 'string' || !body.name.trim() || body.name.length > 100 || /[<>"]/.test(body.name)) errors.name = 'A site needs a name of at most 100 characters, without < > or ".';
+        if (typeof body?.origin !== 'string' || !/^https:\/\/[^/?#@]+\/?$/.test(body.origin)) errors.origin = 'The origin is the site\'s address, like https://www.example.com, and nothing after it.';
         if (Object.keys(errors).length > 0) return json(422, { ok: false, error: 'invalid', message: Object.values(errors).join(' '), fields: errors });
         sites.set(id, { ...body });
         return json(before ? 200 : 201, { ok: true, site: { id, ...body } });

@@ -315,7 +315,7 @@ test('publish, store-token, live: a built site keeps an enquiry in the lead stor
     for (const file of files) assert.equal(holds(fs.readFileSync(file).toString('latin1'), secret), false, file);
     for (const entry of wire) {
       assert.equal(holds(`${entry.url}\n${entry.body}\n${entry.answer}`, secret), false);
-      if (!entry.url.startsWith(home)) assert.equal(holds(entry.headers, secret), false, `a key went to the other service: ${entry.url}`);
+      if (new URL(entry.url).host !== new URL(home).host) assert.equal(holds(entry.headers, secret), false, `a key went to the other service: ${entry.url}`);
     }
   }
 });
