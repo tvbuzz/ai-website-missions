@@ -112,6 +112,8 @@ export const QUIET_MS = 5 * 60_000;
 
 const newRunName = () => randomBytes(8).toString('hex');
 
+const BY_HAND = 'The readme says what is then left to do by hand ("Not built").';
+
 // The settings of a site that the store does not have yet: one JSON object,
 // as the store's readme lists it (name, origin, notify_to, offers and the
 // rest). The store checks every field itself; here only that it is an object
@@ -185,9 +187,10 @@ export function createStoreTokenStep({ settings, stateDir, client, store, clock 
       // copies or one that the record cannot match to a copy of its own
       // (unknown): a version made by hand, one whose answer the record never
       // got, or the run's own with its tag lost. The list shows that the
-      // run's version is NOT there (whole) only if none is unknown. A copy of
-      // the record's own that goes up later does not change that: an unknown
-      // version stays in the list, and stays unknown.
+      // run's version is NOT there (whole) only if none is unknown, and no
+      // two versions from the base on share a number. A copy of the record's
+      // own that goes up later does not change that: an unknown version
+      // stays in the list, and stays unknown.
       const readList = (versions, count) => {
         const not = { whole: false, unknown: [] };
         if (versions.length === 0 || versions.some((version) => version.id === null || version.number === null)) return not;
@@ -208,7 +211,10 @@ export function createStoreTokenStep({ settings, stateDir, client, store, clock 
           .filter((version) => version.number > baseAt.number && !since.some((copy) => copy.id === version.id))
           .map((version) => version.number)
           .sort((a, b) => a - b);
-        return { whole: unknown.length === 0 && lastAt.number === highest && versions.filter((version) => version.number === highest).length === 1, unknown };
+        // No two versions under one number, from the base on: a twin of one
+        // of the record's copies would pass for none.
+        const from = versions.filter((version) => version.number >= baseAt.number);
+        return { whole: unknown.length === 0 && lastAt.number === highest && new Set(from.map((version) => version.number)).size === from.length, unknown };
       };
       // Whether a note is so young that the call it was written for may still
       // be under way, and until when. Not so a note that says the call is
@@ -403,10 +409,17 @@ export function createStoreTokenStep({ settings, stateDir, client, store, clock 
                   `Nothing was changed. Run this again after ${wait}.`,
               );
             }
-            const read = readList(versions, open.uploads ?? 0);
             // A note with no count of uploads (none is written so by this
-            // step as it stands) cannot say which copies went up since.
-            if (Number.isInteger(open.uploads) && carriedSince(open.uploads)) {
+            // step as it stands) cannot say which copies went up since: for
+            // it neither the list nor a later copy is read.
+            if (!Number.isInteger(open.uploads)) {
+              throw new Error(
+                `An earlier run of this step for site "${site}" was cut off after the lead store had made a token (${open.tokenId}), and whether Cloudflare took it cannot be told. Its list of the Worker's versions shows none under that run's tag ("${TAG_PREFIX}${open.run}"), and that run's note does not say how many copies the site had sent up when the token went out, so neither the list nor a later copy can be read for it. ` +
+                  `The token was left valid, since Cloudflare may hold it, and nothing was changed. ${BY_HAND}`,
+              );
+            }
+            const read = readList(versions, open.uploads);
+            if (carriedSince(open.uploads)) {
               // A copy that went up after the token was sent carries a token,
               // by Cloudflare's own answer for it, and the list shows no
               // version under the run's tag. When the token was made, the
@@ -420,7 +433,7 @@ export function createStoreTokenStep({ settings, stateDir, client, store, clock 
               if (others.length > 0) {
                 throw new Error(
                   `An earlier run of this step for site "${site}" was cut off after the lead store had made a token (${open.tokenId}), and what happened to it cannot be told: Cloudflare's list of the Worker's versions shows none under that run's tag, a copy that went up since carries a token, and the lead store has ${others.length === 1 ? 'another write token' : `${others.length} more write tokens`} in use for the site (${others.map((token) => token.id).join(', ')}), so which one the copy carries cannot be told. ` +
-                    'Both were left valid, since a copy may hold either, and nothing was changed. Withdraw at the lead store the one that is set nowhere, and run this again.',
+                    `${others.length === 1 ? 'Both were left valid, since a copy may hold either' : 'All were left valid, since a copy may hold any of them'}, and nothing was changed. Withdraw at the lead store ${others.length === 1 ? 'the one that is' : 'those that are'} set nowhere, and run this again.`,
                 );
               }
               state.set = { run: open.run, label: open.label, tokenId: open.tokenId, at: open.at, uploads: open.uploads ?? 0, cloudflareVersionId: null, shown: null, foundAfterCut: true, ...(open.store === undefined ? {} : { store: open.store }) };
@@ -440,28 +453,32 @@ export function createStoreTokenStep({ settings, stateDir, client, store, clock 
               // Cloudflare's answer does not show whether they hold one. Such
               // a copy may hold this token (it went live with the word to go
               // on without one, or on the way back), whatever "live" says of
-              // the Worker's newest version later.
-              const unseen = [
-                ...new Set(
-                  data.versions.flatMap((version) =>
-                    version.cloudflare.filter((copy) => (copy.order ?? 0) > (open.uploads ?? 0) && (copy.leadStoreToken === TOKEN_NOT_CONFIRMED || copy.tokenLeftOut === true)).map(() => version.number),
-                  ),
-                ),
-              ];
+              // the Worker's newest version later. Every version with such a
+              // copy is named, and whether visitors get one. Not a draft's:
+              // its form has no way to the store, whatever its copy holds,
+              // and it cannot go live.
+              const isUnseen = (copy) => (copy.order ?? 0) > open.uploads && (copy.leadStoreToken === TOKEN_NOT_CONFIRMED || copy.tokenLeftOut === true);
+              const unseen = data.versions.filter((version) => version.draft !== true && version.cloudflare.some(isUnseen)).map((version) => version.number);
+              const servedUnseen = Boolean(served) && isUnseen(served);
               throw new Error(
                 `An earlier run of this step for site "${site}" was cut off after the lead store had made a token (${open.tokenId}), and whether Cloudflare took it cannot be told. Its list of the Worker's versions shows none under that run's tag ("${TAG_PREFIX}${open.run}"), and the list cannot be taken to show that there is none: ` +
                   (read.unknown.length > 0
-                    ? `it shows ${read.unknown.length === 1 ? `a version (number ${read.unknown[0]})` : `versions (numbers ${read.unknown.join(', ')})`}, made after the site's last copy before the token was sent, that the site's record cannot match to a copy of its own, and ${read.unknown.length === 1 ? 'it' : 'one of them'} may be that run's with its tag lost. `
-                    : 'it has an entry that cannot be read, or the site\'s record does not say which copy went up last before the token was sent, or the list does not show that copy and every copy that went up since, each once and under the tag it went up with, with the last of them as its newest version. ') +
+                    ? `it shows ${read.unknown.length === 1 ? `a version (number ${read.unknown[0]})` : `versions (numbers ${read.unknown.join(', ')})`}, made after the site's last copy before the token was sent, that the site's record cannot match to a copy of its own: ${read.unknown.length === 1 ? 'it' : 'each'} may be a copy whose answer never came back, a version made by hand, or that run's with its tag lost. `
+                    : 'it has an entry that cannot be read, or two of its versions share a number, or the site\'s record does not say which copy went up last before the token was sent, or the list does not show that copy and every copy that went up since, each once and under the tag it went up with, with the last of them as its newest version. ') +
                   'The token was left valid, since Cloudflare may hold it, and nothing was changed. ' +
                   (unseen.length > 0
-                    ? `A copy of version ${unseen.at(-1)} that went up since was sent with the token asked for, and Cloudflare's answer for it does not show whether it holds one. It may hold this token, also if "live" says later that there is no token to carry: the token is not to be withdrawn on that. `
+                    ? (unseen.length === 1
+                        ? `A copy of version ${unseen[0]} that went up since was sent with the token asked for, and Cloudflare's answer for it does not show whether it holds one. It`
+                        : `Copies of versions ${unseen.join(', ')} that went up since were sent with the token asked for, and Cloudflare's answers for them do not show whether they hold one. Any of them`) +
+                      ' may hold this token, also if "live" says later that there is no token to carry: the token is not to be withdrawn on that. ' +
+                      (servedUnseen ? 'The copy that visitors get is such a copy. ' : '') +
+                      BY_HAND
                     : nextLive === null || !nextNamesStore
-                      ? 'Publish the site\'s build with the settings that name the lead store, then run this again: it then says what "live" for that version tells. '
+                      ? 'Publish the site\'s build with the settings that name the lead store, then run this again: it then goes by what Cloudflare answers for that copy.'
                       : `"live ${nextLive}" tells: it asks Cloudflare to carry the Worker's token into a copy of its own. If the version goes live with it, a token is at Cloudflare, and the next run of this step keeps this one. ` +
                         `If "live ${nextLive}" stops and says that there is no token to carry, the Worker's newest version holds none, and no copy of this site can get one from an older version: withdraw the token at the lead store, and the next run of this step clears its note and starts afresh. ` +
-                        `If "live ${nextLive}" stops and says that Cloudflare's answer does not show the token, or that Cloudflare left it out, a version may hold it all the same: do not withdraw it. `) +
-                  'The readme says what is then left to do by hand ("Not built").',
+                        `If "live ${nextLive}" stops and says that Cloudflare's answer does not show the token, or that Cloudflare left it out, a version may hold it all the same: do not withdraw it. ` +
+                        BY_HAND),
               );
             } else {
               await withdraw(open.tokenId);
