@@ -17,7 +17,7 @@
 //
 // The store is called by servers only. It answers no browser: there are no cross-origin
 // headers, and every route wants a token.
-import { json, refuse, ownHeaders, now, sha256hex, sameText, randomToken, readJson, isEmail, safeReason, iso } from './util.js';
+import { json, refuse, ownHeaders, now, sha256hex, sameText, randomToken, readJson, isEmail, tidyEmail, safeReason, iso } from './util.js';
 import { checkLead, checkSite, SITE_ID, LEAD_ID, DEFAULT_LIMITS } from './validate.js';
 import { SiteLeads } from './site-leads.js';
 import { deliver, maintain, retryFailed, mailNotReady, siteFromRow, unannouncedBySite, OLDEST } from './deliveries.js';
@@ -176,7 +176,7 @@ export function createLeadStore({ mailer = null, crm = [], clock = Date.now, log
     }
     if (rest === '/erase' && method === 'POST') {
       const body = await readJson(request, MAX_BODY);
-      const email = String(body.value?.email ?? '').trim().toLowerCase();
+      const email = tidyEmail(body.value?.email);
       if (!isEmail(email)) return refuse(422, 'invalid', 'Name the address whose leads are to be deleted: { "email": "..." }.');
       return json(200, { ok: true, deleted: await leads.erase(email) });
     }

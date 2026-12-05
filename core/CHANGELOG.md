@@ -4,6 +4,12 @@ Every site records the core version it was built with, in its `build.json` and i
 
 How versions move: a patch for a fix that changes no page's meaning; a minor version for something added to every site (a schema type, a head tag, a check); a major version when a site's folder must change to build again.
 
+## Not yet numbered
+
+Left for the join to number, with the lead store's line it came with.
+
+- The form function takes off the two ends of an email address what shows as nothing, as it took off blanks: an unseen mark (zero-width, turning, the soft hyphen, selectors and tags), a control character, the braille blank and the fillers. A pasted address often brings one along, and the visitor could not see why the form refused it. Inside the address the same letters are still refused. The lead store holds the same rule, word for word, and a test keeps the two so.
+
 ## 0.8.0
 
 Four lines of work that were built apart, each from 0.5.0, are one core here. While they were apart, three of them numbered their own work: two wrote 0.6.0 and one went on to 0.7.0. No core ever held all of what those numbers named; this is the first that does, and its number is one step above every line's own. Each line's entry stands below as it was written, under a heading that says which number it gave itself. Where an entry says "0.6.0", or "as 0.6.0 did", it means the forms line's own 0.6.0, the second heading below; "this core" under the third heading is the generator line's.

@@ -230,9 +230,10 @@ test('campaign tags and offer names come from the visitor: the notice marks them
     assert.ok(theirs.some((l) => l.includes(chosen)), `${chosen} is shown`);
     assert.ok(!ours.some((l) => l.includes(chosen)), `${chosen} stands on no line of ours`);
   }
-  // A line break in a tag starts no line of its own; the long line is folded by us, each part marked.
-  assert.equal(theirs.filter((l) => /Campaign|refit/.test(l)).map((l) => l.slice(2)).join(' '), `Campaign:  utm_source=${tag}, utm_campaign=spring Asked for: A free refit`);
-  assert.equal(theirs.filter((l) => /Named as an offer|constructor/.test(l)).map((l) => l.slice(2)).join(' '), 'Named as an offer, and not one of this site\'s: free-prize-claim-now, constructor');
+  // A line break in a tag starts no line of its own; the long line is folded by us, each part
+  // marked, and each part after the first standing in under the label.
+  assert.equal(theirs.filter((l) => /Campaign|refit/.test(l)).map((l, i) => (i ? l.replace(/^> {12}(?! )/, '') : l.slice(2))).join(' '), `Campaign:  utm_source=${tag}, utm_campaign=spring Asked for: A free refit`);
+  assert.equal(theirs.filter((l) => /Named as an offer|constructor/.test(l)).map((l, i) => (i ? l.replace(/^> {12}(?! )/, '') : l.slice(2))).join(' '), 'Named as an offer, and not one of this site\'s: free-prize-claim-now, constructor');
   assert.ok(theirs.includes('> Page:      https://www.harbourlane.example/services/staircases/'));
   // The marked lines sit under a line that says whose they are, and the foot says it again.
   assert.equal(lines[lines.indexOf('> Page:      https://www.harbourlane.example/services/staircases/') - 1], 'Sent along by the visitor\'s browser:');
