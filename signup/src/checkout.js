@@ -67,7 +67,10 @@ export function checkoutParams({ signup, quote, settings, origin }) {
     metadata: marks,
     success_url: `${origin}/sign-up/done?session={CHECKOUT_SESSION_ID}`,
     cancel_url: `${origin}/sign-up/back?signup=${encodeURIComponent(signup.id)}`,
-    expires_at: signup.attempt_at + settings.payment_page_seconds,
+    // Stripe takes a time "from 30 minutes to 24 hours after Checkout Session creation",
+    // by its own clock. Five minutes are kept clear of each end, since our clock and
+    // Stripe's need not agree and the request itself takes time.
+    expires_at: signup.attempt_at + Math.min(Math.max(settings.payment_page_seconds, 35 * 60), 86400 - 300),
   };
   if (settings.stripe_collects_tax) params.automatic_tax = { enabled: true };
   return params;

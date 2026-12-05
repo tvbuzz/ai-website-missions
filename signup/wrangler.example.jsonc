@@ -12,8 +12,9 @@
     { "binding": "DB", "database_name": "ai-website-signup", "database_id": "<the id Cloudflare gives>", "migrations_dir": "migrations" }
   ],
 
-  // The timer: every five minutes it settles a payment whose event never came, and once
-  // a day it reads each subscription again.
+  // The timer: every five minutes it settles a payment whose event never came, sends a
+  // welcome mail that could not be sent and starts the fee of a live site whose go-live
+  // call failed. Once a day it reads each subscription again.
   "triggers": { "crons": ["*/5 * * * *"] },
 
   "vars": {

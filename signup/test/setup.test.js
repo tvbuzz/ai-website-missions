@@ -2,7 +2,7 @@
 // set-up, real money taken with no terms, tools for one's own machine left on.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { setupProblems } from '../src/app.js';
+import { setupProblems, wentLive } from '../src/app.js';
 import { settings } from '../src/settings.js';
 import { startWorld, MIRA } from './helpers.js';
 
@@ -15,7 +15,7 @@ const LIVE = shaped('sk', 'live');
 const LIVE_NARROW = shaped('rk', 'live');
 const db = {};
 const standInEnv = { DB: db, STRIPE_MODE: 'stand-in', STRIPE_SECRET_KEY: 'standin-not-a-key', STRIPE_WEBHOOK_SECRET: 'standin-signing', STRIPE_API_BASE: 'http://127.0.0.1:9', STRIPE_PAGES_ORIGIN: 'http://127.0.0.1:9', MAILER: 'stand-in', DEV_TOOLS: 'on' };
-const sandboxEnv = { DB: db, STRIPE_MODE: 'sandbox', STRIPE_SECRET_KEY: SANDBOX, STRIPE_WEBHOOK_SECRET: 'whsec_shape', PUBLIC_ORIGIN: 'https://signup.example', MAILER: 'stand-in' };
+const sandboxEnv = { DB: db, STRIPE_MODE: 'sandbox', STRIPE_SECRET_KEY: SANDBOX, STRIPE_WEBHOOK_SECRET: shaped('whsec'), PUBLIC_ORIGIN: 'https://signup.example', MAILER: 'stand-in' };
 const problems = (env, s = settings) => setupProblems(env, s);
 const has = (list, pattern) => list.some((line) => pattern.test(line));
 
@@ -32,6 +32,19 @@ test('stand-in mode never talks to Stripe and never holds a real key', () => {
   assert.ok(has(problems({ ...standInEnv, STRIPE_API_BASE: undefined }), /address of the stand-in/));
   assert.ok(has(problems({ ...standInEnv, STRIPE_API_BASE: 'https://api.stripe.com/' }), /address of the stand-in/));
   for (const key of [SANDBOX, SANDBOX_NARROW, LIVE, LIVE_NARROW]) assert.ok(has(problems({ ...standInEnv, STRIPE_SECRET_KEY: key }), /must not be given a real Stripe key/), key.slice(0, 7));
+  // However Stripe's address or a key is written.
+  for (const base of ['https://API.stripe.com', 'https://api.stripe.com:443/', 'https://api.stripe.com/v1', 'http://stripe.com', 'not an address']) assert.ok(problems({ ...standInEnv, STRIPE_API_BASE: base }).length > 0, base);
+  for (const key of [` ${LIVE}`, `${LIVE}\n`, `Bearer ${LIVE}`, LIVE.toUpperCase()]) assert.ok(problems({ ...standInEnv, STRIPE_SECRET_KEY: key }).length > 0, 'a key in disguise');
+});
+
+test('no route past the rules: "the site went live" starts no fee on a set-up that is refused', async () => {
+  const calls = [];
+  const fetchSpy = async (...args) => { calls.push(args); return new Response('{}'); };
+  // A live key where it must not be, with Stripe's own address in reach.
+  for (const env of [{ ...standInEnv, STRIPE_SECRET_KEY: LIVE, STRIPE_API_BASE: undefined }, { ...sandboxEnv, STRIPE_SECRET_KEY: LIVE }, { ...sandboxEnv, STRIPE_MODE: 'live', STRIPE_SECRET_KEY: LIVE }]) {
+    assert.deepEqual(await wentLive(env, 'site_any', { fetch: fetchSpy }), { result: 'not_set_up' });
+  }
+  assert.equal(calls.length, 0);
 });
 
 test('a trial in Stripe\'s test area takes a test key only, talks to Stripe only, and has the tools off', () => {
@@ -41,6 +54,8 @@ test('a trial in Stripe\'s test area takes a test key only, talks to Stripe only
   assert.ok(has(problems({ ...sandboxEnv, STRIPE_API_BASE: 'http://127.0.0.1:9' }), /must talk to Stripe itself/));
   assert.ok(has(problems({ ...sandboxEnv, DEV_TOOLS: 'on' }), /DEV_TOOLS must be off/));
   assert.ok(has(problems({ ...sandboxEnv, PUBLIC_ORIGIN: undefined }), /PUBLIC_ORIGIN/));
+  assert.ok(has(problems({ ...sandboxEnv, PUBLIC_ORIGIN: 'http://signup.example' }), /https/), 'links and the sign-in cookie go over https only');
+  assert.ok(has(problems({ ...sandboxEnv, STRIPE_PAGES_ORIGIN: 'http://127.0.0.1:9' }), /Stripe\'s own pages/));
 });
 
 test('real money: refused without terms, a privacy notice and a real mailer, so today it cannot be switched on', () => {

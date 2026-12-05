@@ -12,6 +12,8 @@ import { cleanEmail, cleanLine, fromOurOwnPage, newId, nowSeconds, page, plain, 
 const STRIPE_PAGE_ORIGINS = ['https://checkout.stripe.com', 'https://billing.stripe.com'];
 const LIVE_KEY = /^(sk|rk)_live_/;
 const TEST_KEY = /^(sk|rk)_test_/;
+// Anything that looks like a key of Stripe's, wherever it stands in the text.
+const KEY_SHAPE = /(sk|rk|pk)_(live|test)_/i;
 
 // What stands in the way of taking a payment, as a list of plain reasons. Empty means
 // ready. The point of each line is a quiet fault that it stops: a live key on a trial
@@ -26,17 +28,24 @@ export function setupProblems(env, settings = fileSettings) {
   }
   const key = typeof env.STRIPE_SECRET_KEY === 'string' ? env.STRIPE_SECRET_KEY : '';
   if (!key) problems.push('STRIPE_SECRET_KEY is not set');
+  if (key !== key.trim() || /\s/.test(key)) problems.push('STRIPE_SECRET_KEY has a space or a line break in it');
   if (!env.STRIPE_WEBHOOK_SECRET) problems.push('STRIPE_WEBHOOK_SECRET is not set');
-  const base = env.STRIPE_API_BASE ? String(env.STRIPE_API_BASE).replace(/\/+$/, '') : STRIPE_API_BASE;
+  // The address is read as a browser would read it, so that no way of writing Stripe's
+  // own address (a port, capital letters, a path) passes for another host.
+  let host = null;
+  try { host = new URL(env.STRIPE_API_BASE || STRIPE_API_BASE).hostname.toLowerCase(); } catch { problems.push('STRIPE_API_BASE is not an address'); }
+  const stripesOwn = host === 'stripe.com' || Boolean(host?.endsWith('.stripe.com'));
 
   if (mode === 'stand-in') {
-    if (base === STRIPE_API_BASE) problems.push('stand-in mode needs STRIPE_API_BASE, the address of the stand-in');
-    if (LIVE_KEY.test(key) || TEST_KEY.test(key)) problems.push('stand-in mode must not be given a real Stripe key');
+    if (!env.STRIPE_API_BASE || stripesOwn) problems.push('stand-in mode needs STRIPE_API_BASE, the address of the stand-in');
+    if (KEY_SHAPE.test(key)) problems.push('stand-in mode must not be given a real Stripe key');
     if (!env.STRIPE_PAGES_ORIGIN) problems.push('stand-in mode needs STRIPE_PAGES_ORIGIN, where the stand-in serves its pages');
   } else {
-    if (base !== STRIPE_API_BASE) problems.push(`${mode} mode must talk to Stripe itself: unset STRIPE_API_BASE`);
+    if (env.STRIPE_API_BASE) problems.push(`${mode} mode must talk to Stripe itself: unset STRIPE_API_BASE`);
+    if (env.STRIPE_PAGES_ORIGIN) problems.push(`${mode} mode sends clients to Stripe's own pages: unset STRIPE_PAGES_ORIGIN`);
     if (env.DEV_TOOLS === 'on') problems.push('DEV_TOOLS must be off outside stand-in mode');
     if (!env.PUBLIC_ORIGIN) problems.push('PUBLIC_ORIGIN, the address of this service, is not set');
+    else if (!/^https:\/\/[^/]+$/.test(String(env.PUBLIC_ORIGIN).replace(/\/+$/, ''))) problems.push('PUBLIC_ORIGIN must be an https address with no path');
     if (mode === 'sandbox' && !TEST_KEY.test(key)) problems.push('sandbox mode needs a sandbox key (sk_test_ or rk_test_)');
     if (mode === 'live') {
       if (!LIVE_KEY.test(key)) problems.push('live mode needs a live key');
@@ -67,6 +76,9 @@ function makeContext(env, request, options = {}) {
   let client = null;
   Object.defineProperty(ctx, 'stripe', {
     get() {
+      // The last door before Stripe. Whatever route led here, no call is made with a
+      // set-up that the rules above refuse: a live key on a trial, say.
+      if (!client && setupProblems(env, settings).length > 0) throw new StripeError('this set-up may not call Stripe', { status: 0 });
       client ||= stripeClient({ base: env.STRIPE_API_BASE || STRIPE_API_BASE, key: env.STRIPE_SECRET_KEY, fetch: options.fetch });
       return client;
     },
@@ -111,10 +123,16 @@ async function startPayment(ctx, request) {
   if (!form) return plain('Bad request', 400);
   const choice = choiceFrom(form, ctx.settings);
   const quoted = quoteFor(choice, ctx.settings);
-  if (!quoted.ok) return show(ctx, pages.signUpPage(ctx, { choice, quote: quoteFor(choiceFrom({}, ctx.settings), ctx.settings).quote, problem: quoted.problem }), { status: 422 });
+  if (!quoted.ok) return plain('Bad request', 400);
   const { quote } = quoted;
   const email = cleanEmail(form.email);
   const company = cleanLine(form.company || '', 120);
+  // The form carries the sum it showed. If the settings file changed while the page was
+  // open, or the plan it names is gone, nothing is asked of Stripe: the client sees the
+  // new sum first. What is charged is what was shown.
+  if (form.shown !== pages.shownSum(quote) || form.tier !== quote.tier) {
+    return show(ctx, pages.signUpPage(ctx, { choice, quote, problem: 'Our prices or plans changed while this page was open. Please check the sum below, then go on.', values: { company, email: email || '' } }), { status: 409 });
+  }
   if (!email) return show(ctx, pages.signUpPage(ctx, { choice, quote, problem: 'Please give an email address we can write to.', values: { company } }), { status: 422 });
 
   if (setupProblems(ctx.env, ctx.settings).length > 0) return notOpen(ctx);
@@ -136,12 +154,18 @@ async function startPayment(ctx, request) {
   if (signup && signup.state === 'open' && signup.stripe_session_id) {
     let settled;
     try { settled = await settleSession(ctx, signup.stripe_session_id); } catch (error) { ctx.log({ stripe: 'could not read a payment page', status: error?.status ?? null }); return stripeDown(ctx); }
-    if (settled.result === 'made' || settled.result === 'already' || settled.result === 'not_paid' || settled.result === 'second_payment') {
+    // Only a page that is still open, or one that ran out, lets a new payment begin.
+    // Every other state means money is there or on its way: no second page.
+    if (settled.result !== 'open' && settled.result !== 'expired') {
       return redirect(`/sign-up/done?session=${encodeURIComponent(signup.stripe_session_id)}`);
     }
     const sameChoice = signup.tier === quote.tier && signup.billing === quote.billing && signup.yomli_experts === quote.yomli_experts && signup.quote === JSON.stringify(quote);
     const url = settled.result === 'open' ? stripePage(ctx, settled.url || signup.stripe_session_url) : null;
-    if (url && sameChoice && signup.session_expires_at > now + 60) return redirect(url);
+    if (url && sameChoice && signup.session_expires_at > now + 60) {
+      // The company is whatever was typed last, by whoever goes on to pay.
+      await ctx.db.prepare("UPDATE signups SET company = ?, updated_at = ? WHERE id = ? AND state = 'open'").bind(company, now, signup.id).run();
+      return redirect(url);
+    }
     if (settled.result === 'open') {
       // Another choice, or a page about to close: close the old page before a new one
       // opens, so that two pages can never both be paid.
@@ -185,17 +209,23 @@ async function startPayment(ctx, request) {
     session = await ctx.stripe.createCheckoutSession(checkoutParams({ signup, quote, settings: ctx.settings, origin: ctx.origin }), `signup:${signup.id}:${signup.attempt}`);
   } catch (error) {
     ctx.log({ stripe: 'could not open a payment page', status: error?.status ?? null, code: error?.code ?? null });
-    await ctx.db.prepare("UPDATE signups SET state = 'failed', updated_at = ? WHERE id = ? AND state = 'new'").bind(ctx.now(), signup.id).run();
+    await ctx.db.prepare("UPDATE signups SET state = 'failed', updated_at = ? WHERE id = ? AND state = 'new' AND attempt = ?").bind(ctx.now(), signup.id, signup.attempt).run();
     return stripeDown(ctx);
   }
   const url = stripePage(ctx, session.url);
   if (!url || typeof session.id !== 'string') {
     ctx.log({ stripe: 'the payment page has an address that is not Stripe\'s' });
-    await ctx.db.prepare("UPDATE signups SET state = 'failed', updated_at = ? WHERE id = ?").bind(ctx.now(), signup.id).run();
+    await ctx.db.prepare("UPDATE signups SET state = 'failed', updated_at = ? WHERE id = ? AND state = 'new' AND attempt = ?").bind(ctx.now(), signup.id, signup.attempt).run();
     return stripeDown(ctx);
   }
-  await ctx.db.prepare("UPDATE signups SET stripe_session_id = ?, stripe_session_url = ?, session_expires_at = ?, state = 'open', updated_at = ? WHERE id = ?")
-    .bind(session.id, url, Number.isInteger(session.expires_at) ? session.expires_at : signup.attempt_at + ctx.settings.payment_page_seconds, ctx.now(), signup.id).run();
+  // Only the request that still holds this attempt may record its page. One that stalled
+  // and was taken over closes the page it made, so that two can never both be paid.
+  const kept = await ctx.db.prepare("UPDATE signups SET stripe_session_id = ?, stripe_session_url = ?, session_expires_at = ?, state = 'open', updated_at = ? WHERE id = ? AND state = 'new' AND attempt = ?")
+    .bind(session.id, url, Number.isInteger(session.expires_at) ? session.expires_at : signup.attempt_at + ctx.settings.payment_page_seconds, ctx.now(), signup.id, signup.attempt).run();
+  if (kept.meta.changes !== 1) {
+    try { await ctx.stripe.expireCheckoutSession(session.id); } catch (error) { ctx.log({ stripe: 'could not close a payment page that lost its turn', status: error?.status ?? null }); }
+    return oneMoment();
+  }
   return redirect(url);
 }
 
@@ -206,6 +236,10 @@ async function done(ctx, url) {
   const id = url.searchParams.get('session') || '';
   if (!/^cs_[A-Za-z0-9_]{1,200}$/.test(id)) return show(ctx, pages.donePage(ctx, { result: 'none' }));
   if (setupProblems(ctx.env, ctx.settings).length > 0) return notOpen(ctx);
+  // Stripe is asked only about a page that we opened ourselves. A made-up address costs
+  // one look in our own database and no call to Stripe.
+  const known = await ctx.db.prepare('SELECT 1 AS ok FROM signups WHERE stripe_session_id = ? UNION ALL SELECT 1 FROM accounts WHERE stripe_session_id = ? LIMIT 1').bind(id, id).first();
+  if (!known) return show(ctx, pages.donePage(ctx, { result: 'none' }));
   let settled;
   try { settled = await settleSession(ctx, id); } catch (error) {
     if (error instanceof StripeError && error.status === 404) return show(ctx, pages.donePage(ctx, { result: 'none' }));
@@ -418,7 +452,9 @@ export async function tick(env, options = {}) {
 // For the module that publishes a site: "this site went live", and "may this client
 // still edit, should this site still be up?".
 export async function wentLive(env, siteId, options = {}) {
-  return siteWentLive(makeContext(env, null, options), siteId);
+  const ctx = makeContext(env, null, options);
+  if (setupProblems(env, ctx.settings).length > 0) return { result: 'not_set_up' };
+  return siteWentLive(ctx, siteId);
 }
 export async function standingOf(env, accountId, options = {}) {
   const ctx = makeContext(env, null, options);

@@ -234,6 +234,10 @@ test('a payment with no account: paid twice by the same client is one account, a
   assert.equal(flagged.kind, 'second_payment');
   assert.equal(flagged.ref, sessionIdFrom(second.location));
   assert.equal(JSON.parse(flagged.detail).amount_cents, 590000);
+  // The note names the second subscription, which would bill beside the first if left.
+  const secondSub = standIn.view.session(sessionIdFrom(second.location)).subscription;
+  assert.equal(JSON.parse(flagged.detail).subscription, secondSub);
+  assert.notEqual(secondSub, (await world.one('SELECT stripe_subscription_id AS s FROM accounts')).s);
   const landing = await b.get(paidTwice.location);
   assert.match(landing.text, /You already have an account/);
   // Sent again, the second payment is still one flag.
@@ -278,6 +282,7 @@ test('an account with no payment: a made-up address of the landing page makes no
     assert.equal(page.status, 404, address);
     assert.match(page.text, /We could not confirm a payment/);
   }
+  assert.equal(standIn.state.requests.length, 0, 'a made-up address costs Stripe no call');
   // A page that exists and is still open: no account either.
   const started = await b.signUp();
   const open = await b.get(`/sign-up/done?session=${sessionIdFrom(started.location)}`);
@@ -303,11 +308,17 @@ test('an account with no payment: a bank debit opens the account only when the m
 test('an account with no payment: a bank debit that bounces opens nothing', async () => {
   const { sessionId } = await signUpAndPay(world, { paysBy: 'bank' });
   await standIn.settleBank(sessionId, false);
-  assert.deepEqual(await world.counts(), NOTHING);
+  assert.deepEqual(await world.counts(), { ...NOTHING, attention: 1 });
   assert.equal((await world.one('SELECT state FROM signups')).state, 'failed');
+  // A person is told, with the subscription that Stripe made beside the failed payment.
+  const flagged = await world.one('SELECT kind, detail FROM attention');
+  assert.equal(flagged.kind, 'bank_payment_failed');
+  assert.match(JSON.parse(flagged.detail).subscription, /^sub_/);
   await world.run('UPDATE signups SET attempt_at = attempt_at - 600');
   await world.tick();
-  assert.deepEqual(await world.counts(), NOTHING);
+  assert.deepEqual(await world.counts(), { ...NOTHING, attention: 1 });
+  // And the address is free to sign up again.
+  assert.equal((await world.browser().signUp()).status, 303);
 });
 
 test('an account with no payment: the payment of another product on the same Stripe account is passed over', async () => {
@@ -423,4 +434,110 @@ test('a sign-up whose request died before its payment page was recorded can be t
   assert.ok(results.some((r) => r.status === 303));
   assert.equal([...standIn.sessions.values()].filter((s) => s.status === 'open').length, 1);
   assert.equal((await world.one('SELECT attempt FROM signups')).attempt, 2);
+});
+
+test('more open payment pages than the timer takes in one round: a paid one behind them still gets its account', async () => {
+  standIn.state.hold = true;
+  const b = world.browser();
+  let last;
+  for (let i = 0; i < 27; i += 1) last = await b.signUp({ email: `client${i}@many-clients.example`, tier: 'solo', yomli_experts: 0 });
+  // The newest of them pays, its events are lost, and the client is gone.
+  await standIn.pay(sessionIdFrom(last.location));
+  await world.run('UPDATE signups SET attempt_at = attempt_at - 600 - (27 - rowid)');
+  await world.tick();
+  await world.tick();
+  assert.equal((await world.counts()).accounts, 1, 'within two rounds, not after the 26 older pages have run out');
+  assert.equal((await world.one('SELECT email FROM accounts')).email, 'client26@many-clients.example');
+});
+
+test('a bank payment that never arrives, and whose failure we were never told: after two weeks the address is free and a person is told', async () => {
+  standIn.state.hold = true;
+  const { sessionId } = await signUpAndPay(world, { paysBy: 'bank' });
+  const b = world.browser();
+  assert.equal((await b.signUp()).location, `/sign-up/done?session=${sessionId}`, 'while it waits, no second payment is opened');
+  await world.run('UPDATE signups SET attempt_at = attempt_at - 600');
+  await world.tick();
+  assert.equal((await world.one('SELECT state FROM signups')).state, 'open', 'a young one waits');
+
+  standIn.sessions.get(sessionId).created -= 15 * 86400;
+  await world.tick();
+  assert.equal((await world.one('SELECT state FROM signups')).state, 'failed');
+  assert.equal((await world.one('SELECT kind FROM attention')).kind, 'payment_never_arrived');
+  assert.deepEqual(await world.counts(), { ...NOTHING, attention: 1 });
+  assert.equal((await b.signUp()).status, 303);
+  // If the money does come after all, the account is still made.
+  await standIn.deliverHeld(() => []);
+  standIn.state.hold = false;
+  await standIn.settleBank(sessionId, true);
+  assert.equal((await world.counts()).accounts, 1);
+});
+
+test('a paid page that cannot become an account: a person is told, and the client is not led to pay again', async () => {
+  standIn.state.hold = true;
+  const b = world.browser();
+  const started = await b.signUp();
+  const sessionId = sessionIdFrom(started.location);
+  await standIn.pay(sessionId);
+  standIn.sessions.get(sessionId).paid_email = null;       // Stripe reports no address for the payer
+  await standIn.deliverHeld();
+  assert.deepEqual(await world.counts(), { ...NOTHING, attention: 1 });
+  assert.equal((await world.one('SELECT kind FROM attention')).kind, 'paid_but_unusable');
+
+  const again = await b.signUp();
+  assert.equal(again.location, `/sign-up/done?session=${sessionId}`, 'no new payment page');
+  const page = await b.get(again.location);
+  assert.match(page.text, /You do not need to pay again/);
+  assert.equal(standIn.sessions.size, 1);
+});
+
+test('a completed page on which nothing was due makes no account, and a person is told', async () => {
+  standIn.state.hold = true;
+  const { sessionId } = await signUpAndPay(world);
+  standIn.sessions.get(sessionId).payment_status = 'no_payment_required';
+  await standIn.deliverHeld();
+  assert.deepEqual(await world.counts(), { ...NOTHING, attention: 1 });
+  assert.equal((await world.one('SELECT kind FROM attention')).kind, 'nothing_was_due');
+});
+
+test('the prices change while a sign-up page is open: the client sees the new sum before anything is asked of Stripe', async () => {
+  const b = world.browser();
+  // The form still carries the old sum, or a plan that is gone.
+  const stale = await b.signUp({ change: { shown: '100.100.monthly' } });
+  assert.equal(stale.status, 409);
+  assert.match(stale.text, /Our prices or plans changed while this page was open/);
+  assert.match(stale.text, /Go to payment: \$5,900 today/);
+  assert.ok(stale.text.includes(MIRA), 'the address they typed is kept');
+  const gone = await b.signUp({ change: { tier: 'platinum' } });
+  assert.equal(gone.status, 409);
+  const none = await b.signUp({ change: { shown: '' } });
+  assert.equal(none.status, 409);
+  assert.equal(standIn.state.requests.length, 0);
+  assert.equal((await world.one('SELECT COUNT(*) AS n FROM signups')).n, 0);
+});
+
+test('someone else starts a sign-up with a client\'s address: the account carries what the client typed, not the stranger', async () => {
+  const stranger = world.browser();
+  const seeded = await stranger.signUp({ email: MIRA, company: 'Not Her Company' });
+  const mira = world.browser();
+  const hers = await mira.signUp({ email: MIRA, company: 'Northgate Advisory' });
+  assert.equal(hers.location, seeded.location, 'one payment page for one address');
+  await mira.post(hers.location, { pays_by: 'card' });
+  assert.equal((await world.one('SELECT company FROM accounts')).company, 'Northgate Advisory');
+});
+
+test('a form whose browser will not say where it comes from is refused', async () => {
+  const post = (headers) => fetch(`${world.origin}/sign-in`, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded', ...headers }, body: `email=${encodeURIComponent(MIRA)}` });
+  assert.equal((await post({ origin: 'null' })).status, 403);
+  assert.equal((await post({ 'sec-fetch-site': 'cross-site', origin: world.origin })).status, 403);
+  assert.equal((await post({ 'sec-fetch-site': 'same-site' })).status, 403);
+  assert.equal((await post({ 'sec-fetch-site': 'same-origin', origin: 'null' })).status, 200);
+  assert.equal((await post({ origin: world.origin })).status, 200);
+});
+
+test('a body larger than a form or an event can be is cut off, whatever length it claims', async () => {
+  const big = (bytes) => new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(`email=${'a'.repeat(bytes)}`)); controller.close(); } });
+  const form = await fetch(`${world.origin}/sign-in`, { method: 'POST', duplex: 'half', headers: { 'content-type': 'application/x-www-form-urlencoded', origin: world.origin }, body: big(200_000) });
+  assert.equal(form.status, 400);
+  const event = await fetch(`${world.origin}/stripe/webhook`, { method: 'POST', duplex: 'half', headers: { 'content-type': 'application/json', 'stripe-signature': 't=1,v1=00' }, body: big(900_000) });
+  assert.equal(event.status, 413);
 });

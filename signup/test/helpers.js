@@ -3,6 +3,7 @@
 // the two values that Stripe would give are made afresh, at random, for each run.
 import fs from 'node:fs';
 import path from 'node:path';
+import net from 'node:net';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { Miniflare } from 'miniflare';
@@ -28,7 +29,12 @@ export async function startWorld({ env = {}, withStandIn = true } = {}) {
   const standIn = createStandIn({ webhookSecret });
   const stripeOrigin = withStandIn ? await standIn.start() : 'http://127.0.0.1:9';
   const logs = [];
+  // Our own address is fixed before the Worker starts, as it is when deployed: the timer
+  // has no request to read it from, and puts it in the links it mails.
+  const port = await new Promise((resolve) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const { port: free } = s.address(); s.close(() => resolve(free)); }); });
   const mf = new Miniflare({
+    port,
+    host: '127.0.0.1',
     modules: true,
     modulesRoot: root,
     scriptPath: path.join(root, 'src', 'worker.js'),
@@ -47,6 +53,7 @@ export async function startWorld({ env = {}, withStandIn = true } = {}) {
       STRIPE_WEBHOOK_SECRET: webhookSecret,
       MAILER: 'stand-in',
       DEV_TOOLS: 'on',
+      PUBLIC_ORIGIN: `http://127.0.0.1:${port}`,
       ...env,
     },
   });
@@ -108,13 +115,25 @@ export function browser(world) {
     jar,
     get: (address) => send('GET', address),
     post: (address, form = {}) => send('POST', address, form),
-    // Sends the sign-up form and returns where it leads: Stripe's payment page.
-    async signUp({ email = MIRA, tier = 'team', billing = 'monthly', yomli_experts, company = 'Northgate Advisory' } = {}) {
-      const form = { email, tier, billing, company };
-      if (yomli_experts !== undefined) form.yomli_experts = String(yomli_experts);
+    // Fills in the sign-up form as a browser does: it opens the form for the chosen plan,
+    // and sends back what the form holds, with the address. Returns where that leads:
+    // Stripe's payment page.
+    async signUp({ email = MIRA, tier = 'team', billing = 'monthly', yomli_experts, company = 'Northgate Advisory', change = {} } = {}) {
+      const query = new URLSearchParams({ tier, billing });
+      if (yomli_experts !== undefined) query.set('yomli_experts', String(yomli_experts));
+      const page = await send('GET', `/sign-up?${query}`);
+      const form = { email, company, ...hiddenFields(page.text, '/sign-up'), ...change };
       return send('POST', '/sign-up', form);
     },
   };
+}
+
+// The hidden fields of the form on a page that posts to `action`.
+export function hiddenFields(text, action) {
+  const form = new RegExp(`<form method="post" action="${action}">([\\s\\S]*?)</form>`).exec(text);
+  const fields = {};
+  for (const [, name, value] of (form ? form[1] : '').matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)">/g)) fields[name] = value;
+  return fields;
 }
 
 export const sessionIdFrom = (payUrl) => new URL(payUrl).pathname.split('/').pop();

@@ -1,12 +1,12 @@
 // The pages. Plain HTML, no script, one small stylesheet inline.
 //
-// The words on the sales page are a working draft for the owner, taken from the pricing
-// proposal. Where a page needs terms or a privacy notice it shows a marked gap: no legal
-// text is written here.
+// The words on the sales page are a working draft. Where a page needs terms or a privacy
+// notice it shows a marked gap: no legal text is written here.
 import { html, maskEmail } from './util.js';
 import { money } from './settings.js';
 
-const CSS = `
+// Made with `html` so that it goes into the page as written: a stylesheet is not text.
+const CSS = html`
 :root{--ink:#16202a;--soft:#51606e;--line:#d9dee3;--paper:#fff;--wash:#f5f7f8;--mark:#0b5cab;--warn:#8a4b00;--warnbg:#fff4e0}
 *{box-sizing:border-box}
 body{margin:0;font:17px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--ink);background:var(--paper)}
@@ -139,6 +139,10 @@ ${s.stripe_collects_tax ? html`<p class="note">Tax, where it applies, is added o
 </div>`;
 }
 
+// The sum a sign-up form showed, carried by the form itself. The form is refused if it no
+// longer matches the settings file, so what is charged is what was shown.
+export const shownSum = (quote) => `${quote.due_today_cents}.${quote.recurring_cents}.${quote.billing}`;
+
 export function signUpPage(ctx, { choice, quote, problem = null, values = {} }) {
   const s = ctx.settings;
   const tier = s.tiers[choice.tier];
@@ -164,6 +168,7 @@ ${summary(ctx, quote)}
   <input type="hidden" name="tier" value="${quote.tier}">
   <input type="hidden" name="billing" value="${quote.billing}">
   <input type="hidden" name="yomli_experts" value="${quote.yomli_experts}">
+  <input type="hidden" name="shown" value="${shownSum(quote)}">
   ${problem ? html`<p class="problem" role="alert">${problem}</p>` : ''}
   <label for="email">Your work email</label>
   <input id="email" name="email" type="email" autocomplete="email" required maxlength="254" value="${values.email || ''}">
@@ -214,6 +219,12 @@ export function donePage(ctx, { result, email }) {
     return messagePage(ctx, {
       title: 'We are waiting for your payment',
       lines: ['Your bank has not confirmed the payment yet. That can take a few days with some ways of paying.', 'Your account opens, and your sign-in link is sent, as soon as it arrives. You do not need to pay again.'],
+    });
+  }
+  if (result === 'unusable' || result === 'wrong_mode') {
+    return messagePage(ctx, {
+      title: 'Your payment arrived, but your account is not open yet',
+      lines: ['Something about this payment needs a person to look at it. We have been told, and we will write to you.', 'You do not need to pay again.'],
     });
   }
   if (result === 'second_payment') {

@@ -7,6 +7,7 @@
 // stand-in for Stripe beside it. Nothing leaves the machine: no Stripe, no mail, no
 // Cloudflare account. Everything is forgotten when it stops.
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -20,6 +21,9 @@ export async function startLocal({ port = 8787, standInPort = 8788, quiet = fals
   const webhookSecret = `standin-signing-${randomBytes(18).toString('hex')}`;
   const standIn = createStandIn({ webhookSecret });
   const stripeOrigin = await standIn.start(standInPort);
+  // Our own address is fixed before the Worker starts, as it is when deployed: it goes
+  // into the links that are mailed. Port 0 means "any free one".
+  if (!port) port = await new Promise((resolve) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const { port: free } = s.address(); s.close(() => resolve(free)); }); });
   const mf = new Miniflare({
     port,
     host: '127.0.0.1',
@@ -41,6 +45,7 @@ export async function startLocal({ port = 8787, standInPort = 8788, quiet = fals
       STRIPE_WEBHOOK_SECRET: webhookSecret,
       MAILER: 'stand-in',
       DEV_TOOLS: 'on',
+      PUBLIC_ORIGIN: `http://127.0.0.1:${port}`,
     },
   });
   const origin = String(await mf.ready).replace(/\/+$/, '');

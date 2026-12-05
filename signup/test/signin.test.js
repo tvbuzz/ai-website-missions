@@ -199,3 +199,34 @@ test('a welcome mail that could not be sent is tried again by the next delivery'
   assert.equal((await world.standIn.deliver(completed)).status, 200);
   assert.equal((await world.counts()).mails, 1);
 });
+
+test('a welcome mail that could not be sent when the payment was settled is sent by the timer', async () => {
+  await signUpAndPay(world);
+  // As it stands after a mail service's outage: the account is there, the mail is not.
+  await world.run('UPDATE accounts SET welcome_mail_at = NULL, created_at = created_at - 120');
+  await world.run('DELETE FROM outbox');
+  await world.run('DELETE FROM signin_links');
+  await world.tick();
+  assert.equal((await world.counts()).mails, 1);
+  const link = await linkMailedTo(world, MIRA);
+  assert.ok(link.url.startsWith(`${world.origin}/sign-in/link?t=`), 'and its link leads to us');
+  await world.tick();
+  assert.equal((await world.counts()).mails, 1, 'once');
+  const b = world.browser();
+  assert.equal((await b.post('/sign-in/link', { t: link.secret })).status, 303);
+  assert.equal(await signedInAs(b), MIRA);
+});
+
+test('with no address of our own to put in it, no link is mailed, and the mail stays owed', async () => {
+  await signUpAndPay(world);
+  await world.run('UPDATE accounts SET welcome_mail_at = NULL');
+  await world.run('DELETE FROM outbox');
+  await world.run('DELETE FROM signin_links');
+  const stale = await world.one('SELECT * FROM accounts');
+  const clock = () => Math.floor(Date.now() / 1000);
+  const ctx = { db: world.db, now: clock, settings, origin: '', mailer: standInMailer(world.db, clock), log() {} };
+  assert.equal(await sendWelcome(ctx, stale), false);
+  assert.equal((await world.counts()).mails, 0);
+  assert.equal((await world.one('SELECT COUNT(*) AS n FROM signin_links')).n, 0);
+  assert.equal((await world.one('SELECT welcome_mail_at AS at FROM accounts')).at, null);
+});

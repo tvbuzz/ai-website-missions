@@ -117,9 +117,23 @@ export async function readForm(request, limit = 16 * 1024) {
 export async function readText(request, limit) {
   const declared = Number(request.headers.get('content-length') || 0);
   if (declared > limit) return null;
-  const buffer = await request.arrayBuffer();
-  if (buffer.byteLength > limit) return null;
-  return new TextDecoder().decode(buffer);
+  if (!request.body) return '';
+  // Counted as it arrives: a body that claims no length, or a false one, is dropped at
+  // the limit and not held whole first.
+  const reader = request.body.getReader();
+  const chunks = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > limit) { try { await reader.cancel(); } catch { /* already closed */ } return null; }
+    chunks.push(value);
+  }
+  const all = new Uint8Array(size);
+  let at = 0;
+  for (const chunk of chunks) { all.set(chunk, at); at += chunk.byteLength; }
+  return new TextDecoder().decode(all);
 }
 
 const SECURITY_HEADERS = {
@@ -144,15 +158,15 @@ export function plain(text, status = 200, headers = {}) {
   return new Response(text, { status, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', ...headers } });
 }
 
-// A form post must come from our own pages. Browsers send Origin with every form post
-// to another origin, and Sec-Fetch-Site where they know it.
+// A form post must come from our own pages. A browser says so itself, in Sec-Fetch-Site
+// where it knows that header and in Origin otherwise.
 export function fromOurOwnPage(request) {
-  const url = new URL(request.url);
-  const origin = request.headers.get('origin');
-  if (origin && origin !== 'null') return origin === url.origin;
   const site = request.headers.get('sec-fetch-site');
-  if (site) return site === 'same-origin' || site === 'none';
-  // No Origin and no Sec-Fetch-Site: not a browser of the last years. The cookie is
-  // SameSite=Lax, so another site's form could not carry it anyway.
+  if (site) return site === 'same-origin';
+  const origin = request.headers.get('origin');
+  // "null" is what a browser sends when it will not say: nobody's origin, so not ours.
+  if (origin) return origin === new URL(request.url).origin;
+  // Neither header: not a browser. The cookie is SameSite=Lax, so another site's form
+  // could not carry it anyway.
   return true;
 }

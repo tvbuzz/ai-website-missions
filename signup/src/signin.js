@@ -11,6 +11,9 @@ import { randomToken, readCookie, sha256Hex } from './util.js';
 import { signInMail, welcomeMail } from './mail.js';
 
 async function makeLink(ctx, account) {
+  // The timer runs with no request to take our own address from: without PUBLIC_ORIGIN
+  // it has none, and a link that leads nowhere is not sent.
+  if (!ctx.origin) throw new Error('no address of our own to put in a link');
   const secret = randomToken(32);
   const now = ctx.now();
   await ctx.db.prepare('INSERT INTO signin_links (token_hash, account_id, email, created_at, expires_at) VALUES (?, ?, ?, ?, ?)')

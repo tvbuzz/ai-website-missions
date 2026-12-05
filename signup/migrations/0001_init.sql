@@ -13,6 +13,7 @@ CREATE TABLE signups (
   quote               TEXT NOT NULL,          -- what the form showed, as JSON, in cents
   attempt             INTEGER NOT NULL DEFAULT 1,   -- which payment page of this sign-up
   attempt_at          INTEGER NOT NULL,
+  checked_at          INTEGER NOT NULL DEFAULT 0,   -- when the timer last looked at its page
   stripe_session_id   TEXT UNIQUE,
   stripe_session_url  TEXT,
   session_expires_at  INTEGER,
@@ -59,6 +60,7 @@ CREATE TABLE sites (
   account_id    TEXT NOT NULL UNIQUE REFERENCES accounts (id),
   state         TEXT NOT NULL DEFAULT 'empty' CHECK (state IN ('empty', 'in_progress', 'live')),
   went_live_at  INTEGER,
+  fee_attempt   INTEGER NOT NULL DEFAULT 0,   -- how often starting the fee was answered with a failure
   created_at    INTEGER NOT NULL
 );
 

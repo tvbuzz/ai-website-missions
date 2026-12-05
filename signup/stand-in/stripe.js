@@ -12,7 +12,8 @@
 //   - idempotency keys: the same key and body give the first answer back, the same key
 //     with another body is an error
 //   - the checks a session is refused for: no recurring line, mixed intervals, a trial
-//     under one day, a lifetime outside 30 minutes to 24 hours, an unknown field
+//     under one day, a lifetime outside 30 minutes to 24 hours (to the second), an
+//     unknown field
 //   - the signature header, with a `v0` entry and an unknown entry beside `v1`, as in
 //     Stripe's own example
 //
@@ -75,6 +76,8 @@ export function createStandIn({ webhookUrl = null, webhookSecret, clock = () => 
     deliveries: [],      // every POST to the receiver, with its answer
     hold: false,         // true: events are made but not sent, as if Stripe were slow
     failApi: null,       // a function (method, path) => status, to play Stripe being down
+    failSaved: null,     // the same, but the failure is kept under the request's idempotency key,
+                         // as Stripe keeps a 500 that came after its work began
     origin: null,
     webhookUrl,
   };
@@ -301,7 +304,7 @@ export function createStandIn({ webhookUrl = null, webhookSecret, clock = () => 
     if (data.billing_mode && !['classic', 'flexible'].includes(data.billing_mode.type)) throw new Refused(400, 'Invalid billing_mode[type].');
     const now = clock();
     const expires = p.expires_at === undefined ? now + 86400 : Number(p.expires_at);
-    if (!Number.isInteger(expires) || expires < now + 30 * 60 - 5 || expires > now + 86400 + 5) throw new Refused(400, 'expires_at can be anywhere from 30 minutes to 24 hours after Checkout Session creation.');
+    if (!Number.isInteger(expires) || expires < now + 30 * 60 || expires > now + 86400) throw new Refused(400, 'expires_at can be anywhere from 30 minutes to 24 hours after Checkout Session creation.');
     return { lines, expires };
   }
 
@@ -332,8 +335,10 @@ export function createStandIn({ webhookUrl = null, webhookSecret, clock = () => 
       if (!sub) throw new Refused(404, `No such subscription: '${m[1]}'`, 'invalid_request_error', 'resource_missing');
       if (method === 'GET') return subscriptionView(sub);
       if (method === 'POST') {
-        for (const key of Object.keys(form)) if (key !== 'trial_end') throw new Refused(400, `The stand-in knows only trial_end here, not ${key}.`);
+        for (const key of Object.keys(form)) if (!['trial_end', 'proration_behavior', 'off_session'].includes(key)) throw new Refused(400, `The stand-in knows only trial_end, proration_behavior and off_session here, not ${key}.`);
         if (form.trial_end !== 'now') throw new Refused(400, 'The stand-in knows only trial_end=now.');
+        if (form.proration_behavior !== undefined && !['always_invoice', 'create_prorations', 'none'].includes(form.proration_behavior)) throw new Refused(400, 'Invalid proration_behavior.');
+        if (form.off_session !== undefined && !['true', 'false'].includes(form.off_session)) throw new Refused(400, 'Invalid boolean: off_session');
         if (sub.status !== 'trialing') throw new Refused(400, 'This subscription is not in a trial.');
         // "immediately charge the customer using the new price, and reset the billing date"
         return renew(sub.id).then(() => subscriptionView(sub));
@@ -410,13 +415,20 @@ ${portal.return_url ? `<p><a href="${esc(portal.return_url)}">Back</a></p>` : ''
           if (first.body !== text) return json(400, { error: { type: 'idempotency_error', message: 'Keys for idempotent requests can only be used with the same parameters they were first used with.' } });
           return json(first.status, first.answer);
         }
+        const broke = state.failSaved?.(req.method, url.pathname);
+        if (broke) {
+          const answer = { error: { type: 'api_error', message: 'The stand-in is playing a failure that Stripe keeps.' } };
+          if (req.method === 'POST' && key) idempotency.set(key, { body: text, status: broke, answer });
+          return json(broke, answer);
+        }
         let status = 200;
         let answer;
         try { answer = await api(req.method, url.pathname, req.method === 'POST' ? parseForm(text) : {}); } catch (error) {
           if (!(error instanceof Refused)) throw error;
           status = error.status; answer = error.body;
         }
-        if (req.method === 'POST' && key) idempotency.set(key, { body: text, status, answer });
+        // A request refused for its form is not kept: "we don't save the idempotent result".
+        if (req.method === 'POST' && key && status !== 400) idempotency.set(key, { body: text, status, answer });
         return json(status, answer);
       }
       if ((m = /^\/c\/pay\/([A-Za-z0-9_]+)$/.exec(url.pathname))) {
@@ -461,7 +473,7 @@ ${portal.return_url ? `<p><a href="${esc(portal.return_url)}">Back</a></p>` : ''
     // Forgets everything, as a new Stripe account would.
     reset() {
       for (const map of [sessions, subscriptions, invoices, customers, portals, idempotency]) map.clear();
-      state.hold = false; state.failApi = null;
+      state.hold = false; state.failApi = null; state.failSaved = null;
       state.requests.length = 0; state.events.length = 0; state.deliveries.length = 0;
     },
     // What happens at Stripe, driven by a test or by the pages above.

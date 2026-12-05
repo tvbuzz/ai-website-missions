@@ -1,4 +1,4 @@
-// The settings file: that the working prices add up to the pricing proposal's own sums,
+// The settings file: that the working prices add up to the sums they were set from,
 // that a file which does not add up is refused, and that each of the three money rules
 // turns with one setting.
 import test from 'node:test';
@@ -16,8 +16,8 @@ const quote = (choice, s = settings) => {
   return q.quote;
 };
 
-test('the working prices are the pricing proposal\'s', () => {
-  // The table of 4 December 2026: setup, the site each month, and the month in all.
+test('the working prices are the ones on the table', () => {
+  // Setup, the site each month, and the month in all.
   const solo = quote({ tier: 'solo', billing: 'monthly', yomli_experts: 1 });
   const team = quote({ tier: 'team', billing: 'monthly', yomli_experts: 1 });
   const firm = quote({ tier: 'firm', billing: 'monthly', yomli_experts: 4 });
@@ -27,7 +27,7 @@ test('the working prices are the pricing proposal\'s', () => {
   assert.equal(settings.yomli.monthly_per_expert_cents, 9900);
 });
 
-test('a first year costs what the proposal says, monthly and yearly', () => {
+test('a first year costs what the table says, monthly and yearly', () => {
   const firstYear = (tier, experts, billing) => {
     const q = quote({ tier, billing, yomli_experts: experts });
     return q.setup_fee_cents + q.recurring_cents * (billing === 'yearly' ? 1 : 12);

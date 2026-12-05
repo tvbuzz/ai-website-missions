@@ -18,6 +18,7 @@ import { STRIPE_API_VERSION, formEncode, stripeClient, StripeError } from '../sr
 import { STAND_IN_API_VERSION, parseForm } from '../stand-in/stripe.js';
 import { settings, quoteFor } from '../src/settings.js';
 import { checkoutParams } from '../src/checkout.js';
+import { GO_LIVE } from '../src/accounts.js';
 
 // The version that Stripe's library pins. The library needs a key to be made and uses
 // none here. Not a key.
@@ -60,6 +61,15 @@ test('the request for the payment page says what the client was shown', () => {
 
   const soloNoYomli = paramsFor({ tier: 'solo', billing: 'monthly', yomli_experts: 0 });
   assert.equal(soloNoYomli.line_items.length, 2);
+});
+
+test('the payment page is asked to stay open inside Stripe\'s limits, with room on both sides', () => {
+  // Stripe: "from 30 minutes to 24 hours after Checkout Session creation", by Stripe's clock.
+  const at = signup.attempt_at;
+  const lifetime = (minutes) => checkoutParams({ signup, quote: quoteFor({ tier: 'team', billing: 'monthly', yomli_experts: 1 }).quote, settings: { ...settings, payment_page_seconds: minutes * 60 }, origin: 'https://app.example' }).expires_at - at;
+  assert.equal(lifetime(1440), 86400 - 300, 'a day in the settings file is five minutes short of Stripe\'s most');
+  assert.equal(lifetime(30), 35 * 60, 'half an hour is five minutes over Stripe\'s least');
+  assert.equal(lifetime(120), 7200);
 });
 
 test('an id that is not an id never reaches an address', async () => {
@@ -111,7 +121,7 @@ test('Stripe\'s own mock accepts the form of every request we make', { skip: moc
   assert.equal((await client.expireCheckoutSession('cs_shape')).object, 'checkout.session');
   const sub = await client.getSubscription('sub_shape');
   assert.equal(sub.object, 'subscription');
-  assert.equal((await client.updateSubscription('sub_shape', { trial_end: 'now' }, 'shape:live')).object, 'subscription');
+  assert.equal((await client.updateSubscription('sub_shape', GO_LIVE, 'shape:live')).object, 'subscription');
   const invoice = await client.getInvoice('in_shape');
   assert.equal(invoice.object, 'invoice');
   assert.equal((await client.createPortalSession({ customer: 'cus_shape', return_url: 'https://app.example/account' })).object, 'billing_portal.session');

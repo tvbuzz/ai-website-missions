@@ -5,8 +5,7 @@
 // form and the request to Stripe's payment page are all made from this file, so what a
 // client is shown and what a client is charged cannot differ.
 //
-// Every figure is a WORKING figure from the team's pricing proposal of 4 December 2026.
-// None is the owner's decision yet. Amounts are whole US dollars.
+// Every figure is a WORKING figure, not a decided price. Amounts are whole US dollars.
 //
 // A change here reaches new sign-ups only. A client who already pays keeps the price they
 // signed up at, until someone changes their subscription in Stripe.
@@ -23,8 +22,8 @@ export default {
   //   site_monthly   the site, each month
   //   yomli_experts  how many experts publish from Yomli: the fewest a client of this
   //                  tier can choose, the number the form starts at, and the most
-  //   includes       the lines shown on the sales page. They are the pricing proposal's
-  //                  suggestion of what each tier holds, and the owner's to confirm.
+  //   includes       the lines shown on the sales page: a working draft of what each
+  //                  tier holds, to be confirmed.
   // ---------------------------------------------------------------------------------
   tiers: {
     solo: {
@@ -86,11 +85,9 @@ export default {
 
   // ---------------------------------------------------------------------------------
   // Yomli: weekday LinkedIn posts, and a weekly article that also publishes to the site.
-  //   monthly_per_expert  Yomli's own public price. A higher figure sends the buyer to
-  //                       Yomli directly.
+  //   monthly_per_expert  the price of Yomli for one expert, each month.
   //   billed_here         true: Yomli is a second line on this subscription.
   //                       false: the form does not offer it, and Yomli bills it itself.
-  //                       Which of the two is one of the owner's open price choices.
   // ---------------------------------------------------------------------------------
   yomli: {
     billed_here: true,
@@ -113,8 +110,7 @@ export default {
   //                        recorded on the account as still due at approval.
   //                        NOT BUILT: nothing here charges that rest. Whoever builds the
   //                        approval step has to raise it, or it is never collected.
-  // Only Team's deposit figure comes from the pricing proposal. The other two are
-  // placeholders that nobody chose.
+  // The deposit figures are placeholders until the deposit is switched on.
   // ---------------------------------------------------------------------------------
   setup_fee: {
     deposit: {

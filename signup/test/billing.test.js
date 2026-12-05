@@ -39,8 +39,8 @@ test('the fee starts the day the site goes live, and only once', async () => {
   const fee = invoicesOf(sub).at(-1);
   assert.deepEqual([invoicesOf(sub).length, fee.amount_due, fee.status], [2, 49800, 'paid'], 'the first monthly fee: $399 and $99');
   const call = standIn.state.requests.find((r) => r.method === 'POST' && r.path === `/v1/subscriptions/${sub}`);
-  assert.equal(call.body, 'trial_end=now');
-  assert.match(call.idempotencyKey, /^site-live:site_/);
+  assert.equal(call.body, 'trial_end=now&proration_behavior=always_invoice&off_session=true');
+  assert.match(call.idempotencyKey, /^site-live:site_[A-Za-z0-9_-]+:0$/);
 
   // Told again, and twice at once: no second fee.
   await b.post('/dev/site-live');
@@ -205,4 +205,61 @@ test('when Stripe cannot be reached, the billing button says so and the account 
   assert.equal(billing.status, 503);
   assert.match(billing.text, /We could not open the billing page/);
   assert.equal((await b.get('/account')).status, 200);
+});
+
+test('Stripe fails when the site is published: the site is live, and the timer starts the fee', async () => {
+  const { b, sub } = await client();
+  // Stripe answers 500 after its work began, and keeps that answer under the request's key.
+  standIn.state.failSaved = (method, path) => (method === 'POST' && path === `/v1/subscriptions/${sub}` ? 500 : 0);
+  await b.post('/dev/site-live');
+  assert.equal((await world.one('SELECT state FROM sites')).state, 'live');
+  assert.equal((await account()).subscription_status, 'trialing', 'the fee has not started');
+  assert.equal(invoicesOf(sub).length, 1);
+
+  // Stripe is well again. The same request under the same key would get the kept 500
+  // back, for a day: the next try takes a new key.
+  standIn.state.failSaved = null;
+  await world.tick();
+  assert.equal((await account()).subscription_status, 'active');
+  assert.equal(invoicesOf(sub).length, 2);
+  const keys = standIn.state.requests.filter((r) => r.method === 'POST' && r.path === `/v1/subscriptions/${sub}`).map((r) => r.idempotencyKey.split(':').pop());
+  assert.deepEqual(keys, ['0', '1']);
+
+  await world.tick();
+  assert.equal(invoicesOf(sub).length, 2, 'and the next round starts nothing more');
+});
+
+test('Stripe cannot be reached when the site is published: the timer starts the fee later, under the same key', async () => {
+  const { b, sub } = await client();
+  standIn.state.failApi = (method) => (method === 'POST' ? 503 : 0);
+  await b.post('/dev/site-live');
+  assert.equal((await account()).subscription_status, 'trialing');
+  standIn.state.failApi = null;
+  await world.tick();
+  assert.equal((await account()).subscription_status, 'active');
+  assert.equal(invoicesOf(sub).length, 2);
+});
+
+test('a client who cancelled while the site was built: going live starts no fee, and a person is told', async () => {
+  const { b, sub } = await client();
+  await standIn.cancel(sub);
+  await b.post('/dev/site-live');
+  assert.equal(invoicesOf(sub).length, 1, 'no fee was started');
+  assert.equal(standIn.state.requests.some((r) => r.method === 'POST' && r.path === `/v1/subscriptions/${sub}`), false);
+  const flagged = await world.one('SELECT kind, detail FROM attention');
+  assert.equal(flagged.kind, 'live_without_subscription');
+  assert.equal(JSON.parse(flagged.detail).status, 'canceled');
+  await world.tick();
+  assert.equal((await world.counts()).attention, 1);
+});
+
+test('"invoice created" is answered at once, even when Stripe cannot be read', async () => {
+  const { sub } = await client();
+  // Stripe holds an invoice back until this event is answered with success.
+  standIn.state.failApi = () => 503;
+  const invoice = standIn.view.invoice(standIn.view.subscription(sub).latest_invoice);
+  const sent = await standIn.deliver(standIn.makeEvent('invoice.created', invoice));
+  assert.deepEqual([sent.status, sent.text], [200, 'ok']);
+  // "Payment failed" in the same outage is not swallowed: Stripe is asked to send it again.
+  assert.equal((await standIn.deliver(standIn.makeEvent('invoice.payment_failed', invoice))).status, 500);
 });
