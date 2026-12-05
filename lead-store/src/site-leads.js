@@ -15,9 +15,11 @@ export const NOTICE_GRACE = 3600;
 export const untold = (n) => `announced_at IS NULL AND (received_at <= ?${n} OR NOT EXISTS (SELECT 1 FROM deliveries AS d WHERE d.site_id = leads.site_id AND d.lead_id = leads.id AND d.kind = 'notice' AND d.status IN ('waiting', 'sending')))`;
 // How many letters of a visitor's text a notice is built from, for the row `d` of what has
 // to go out: the lengths of the lead's message, name, address, page, campaign tags and offer
-// keys, added up. Nothing for a row that is no notice (no other mail holds what a visitor
-// typed), and nothing where the lead is gone. It reads lengths and no word of a lead, and it
-// finds the lead through the row's own site, like every other read of one.
+// keys, added up. Nothing for a row that is no notice, and nothing where the lead is gone. A
+// download mail holds nothing a visitor typed. A hand-over to a CRM is given the whole lead
+// and builds no mail here; no adapter exists yet, and one that builds much from the text
+// will have to be counted too. It reads lengths and no word of a lead, and it finds the lead
+// through the row's own site, like every other read of one.
 // The database counts whole characters; one that a script holds as two halves counts once.
 // The tags and the keys are counted as they are kept, with their brackets and quotes, which
 // is a little more than the notice shows of them. Both lists of keys count: the site's own

@@ -1,17 +1,21 @@
-// A sending run is bound by the size of the text it has to build.
+// A timed sending run is bound by the size of the text it has to build.
 //
-// One notice is quick whatever a visitor typed, and forty of the longest hostile ones in one
-// run were not: more than the processor time a run has on Cloudflare's free plan. A run that
-// is cut off costs every mail it had in hand one of its seven tries, real notices among
-// them. So a run counts the letters of what it would build before it takes anything on, and
-// takes only what fits (RUN_LETTERS in deliveries.js). These tests hold:
+// One notice is quick whatever a visitor typed. Forty of the longest hostile ones in one run
+// were not: measured in Node on one machine, they took more than the 10 ms of processor time
+// that Cloudflare's free plan gives a run. A run that is cut off costs every mail it had in
+// hand one of its seven tries, real notices among them. So a timed run counts the letters of
+// what it would build before it takes anything on, and takes only what fits (RUN_LETTERS in
+// deliveries.js). These tests hold:
 //   - forty full-length hostile notices: a run builds what fits and leaves the rest as they
 //     were, to the last column, and later runs send them, the head of the line first;
 //   - forty ordinary enquiries still go in one run;
-//   - the first notice always goes, and a mail that holds nothing a visitor typed is never held;
-//   - short enquiries behind long ones go with the same run;
+//   - the first notice always goes, and a download or a hand-over to a CRM is never held;
+//   - ordinary enquiries behind long ones go with the same run, another site's too, and
+//     the long ones do not use up their room;
 //   - a notice that was passed over is, to everything else in the store, a notice no run has
-//     looked at: marked as seen, moved to a new address or deleted like any other.
+//     looked at: marked as seen, moved to a new address or deleted like any other;
+//   - the pass right after a lead is kept is not bound: one lead's notices go at once.
+// They measure no time.
 // Every person, company and address here is made up.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -19,7 +23,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { RUN_LETTERS, runLetters } from '../src/deliveries.js';
 import { noticeLetters } from '../src/site-leads.js';
-import { makeStore, joinery, lead, here } from './helpers.js';
+import { makeStore, joinery, dental, lead, here } from './helpers.js';
 
 const OLD = 'enquiries@harbourlane.example';
 const NEW = 'workshop@harbourlane.example';
@@ -28,8 +32,9 @@ const BLANK = '\u{2800}';
 const filled = (unit, n) => unit.repeat(Math.ceil(n / unit.length)).slice(0, n);
 const TAGS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content'];
 
-// The longest lead a form can bring, each field of a kind that is slow to build: a blank
-// or an unseen mark on every one of 2,500 lines of the message, and the like in the rest.
+// A lead with every field as long as a form can bring it, each of a kind that is slow to
+// build: a blank or an unseen mark on every one of 2,500 lines of the message, and the like
+// in the rest. (Tags full of quotes would count a few hundred letters more.)
 function hostile(i) {
   const line = [`${BLANK}\n`, `${UNSEEN}\n`, `${UNSEEN} \n`][i % 3];
   const head = `x${i} `;
@@ -60,9 +65,9 @@ const byHand = (row) => points(row.message) + points(row.name) + points(row.emai
 // A store whose leads all wait for the timer: the mailer fails once for each as it comes
 // in, so every notice has one try behind it and is due again a minute later. The leads
 // arrive a second apart, so the line has them in the order they came.
-async function waiting(leads, options) {
+async function waiting(leads, options, site = joinery) {
   const s = await makeStore(options);
-  const a = await s.addSite('harbour-lane', joinery);
+  const a = await s.addSite('harbour-lane', site);
   s.mailer.failNext(leads.length);
   for (const one of leads) {
     assert.equal((await s.call(a.write, 'POST', '/v1/leads', one)).status, 201, 'the store takes this lead');
@@ -135,20 +140,103 @@ test('forty ordinary enquiries, each a paragraph long, still go in one run', asy
   assert.deepEqual(s.logs.slice(said).filter((l) => /wait/.test(l)), []);
 });
 
-test('short enquiries behind long ones go with the same run, and are not kept waiting by them', async () => {
-  // Forty of the longest hostile leads at the head of the line, twelve ordinary enquiries
-  // behind them: past the forty things a run takes, and within the two hundred it looks at.
+test('ordinary enquiries behind long ones go with the same run, another site\'s too, and the long ones do not use up their room', async () => {
+  // Forty of the longest hostile leads for one site at the head of the line, and behind
+  // them forty enquiries of a paragraph each for another site: past the forty things a run
+  // takes, and within the two hundred rows it looks at.
+  const s = await makeStore();
+  const a = await s.addSite('harbour-lane', joinery);
+  const b = await s.addSite('northfield', dental);
   const long = Array.from({ length: 40 }, (_, i) => hostile(i));
-  const short = Array.from({ length: 12 }, (_, i) => lead({ sender: `sender-short-${String(i).padStart(4, '0')}` }));
-  const { s } = await waiting([...long, ...short]);
-  assert.deepEqual(await run(s), { sent: 15, waiting: 37, failed: 0, dropped: 0, moved: 0 });
-  assert.deepEqual(s.mailer.sent.map(leadOf), [...long.slice(0, 3), ...short].map((l) => l.id));
-  // And a run that could take them all does: the bound keeps back text, not a count of mails.
+  const plain = Array.from({ length: 40 }, (_, i) => ({ ...ordinary(i), site: 'www.northfield.example' }));
+  s.mailer.failNext(80);
+  for (const one of long) { assert.equal((await s.call(a.write, 'POST', '/v1/leads', one)).status, 201); s.forward(1); }
+  for (const one of plain) { assert.equal((await s.call(b.write, 'POST', '/v1/leads', one)).status, 201); s.forward(1); }
+  assert.deepEqual(s.mailer.sent, []);
+  s.forward(120);
+  // What should go: the long notice at the head of the line, which always goes, and then
+  // as many of the enquiries as the rest of the bound holds, in their order. Were the long
+  // ones taken in the order of the line first, three of them would leave room for six.
+  const sizes = counted(s);
+  let room = RUN_LETTERS - sizes.get(long[0].id);
+  let fit = 0;
+  while (fit < 40 && sizes.get(plain[fit].id) <= room) { room -= sizes.get(plain[fit].id); fit += 1; }
+  assert.ok(fit >= 30 && fit < 40, `${fit} enquiries fit beside one long notice`);
+  assert.deepEqual(await run(s), { sent: 1 + fit, waiting: 80 - 1 - fit, failed: 0, dropped: 0, moved: 0 });
+  assert.deepEqual(s.mailer.sent.map(leadOf), [long[0], ...plain.slice(0, fit)].map((l) => l.id));
+  assert.ok(s.mailer.sent.slice(1).every((m) => m.to === 'frontdesk@northfield.example'));
+  // The next run sends the rest of the enquiries, and with the room that is left more of
+  // the long ones than the one at the head: so the enquiries waited one run, not seven.
   s.forward(300);
-  assert.deepEqual(await run(s), { sent: 3, waiting: 34, failed: 0, dropped: 0, moved: 0 });
+  const second = await run(s);
+  assert.equal(s.mailer.sent.filter((m) => m.to === 'frontdesk@northfield.example').length, 40);
+  assert.deepEqual(s.mailer.sent.slice(1 + fit).map(leadOf), [long[1], long[2], ...plain.slice(fit)].map((l) => l.id));
+  assert.deepEqual(second, { sent: 2 + 40 - fit, waiting: 37, failed: 0, dropped: 0, moved: 0 });
 });
 
-test('the first notice always goes, however small the bound, and a mail with nothing of a visitor in it is never held', async () => {
+test('a run takes forty things at most, also when more would fit its bound', async () => {
+  // Two long notices at the head of the line and thirty-nine short enquiries behind them:
+  // forty-one things of some 20,000 letters, which is within the bound. The run takes the
+  // first long one and the thirty-nine; the second long one waits, untouched, for the next.
+  const long = [hostile(0), hostile(1)];
+  const short = Array.from({ length: 39 }, (_, i) => lead({ sender: `sender-short-${String(i).padStart(4, '0')}` }));
+  const { s } = await waiting([...long, ...short]);
+  const sizes = counted(s);
+  assert.ok([...sizes.values()].reduce((n, letters) => n + letters, 0) <= RUN_LETTERS);
+  assert.deepEqual(await run(s), { sent: 40, waiting: 1, failed: 0, dropped: 0, moved: 0 });
+  assert.deepEqual(s.mailer.sent.map(leadOf), [long[0], ...short].map((l) => l.id));
+  assert.deepEqual(notices(s).filter((d) => d.status === 'waiting').map((d) => [d.lead_id, d.attempts]), [[long[1].id, 1]]);
+  s.forward(300);
+  assert.deepEqual(await run(s), { sent: 1, waiting: 0, failed: 0, dropped: 0, moved: 0 });
+});
+
+test('the bound and the share of an ordinary notice hold to the letter', async () => {
+  // Leads of a known size: the same text gives the same count in every store.
+  const first = () => lead({ message: 'f'.repeat(700), sender: 'sender-first-0001' });
+  const second = () => lead({ message: 's'.repeat(900), sender: 'sender-second-001' });
+  const probe = await waiting([first(), second(), hostile(0), lead({ message: 'm'.repeat(100), sender: 'sender-third-0001' })]);
+  const [a, b, long, hundred] = notices(probe.s).map((d) => counted(probe.s).get(d.lead_id));
+  // Two notices whose letters together are the bound, to the letter: both go.
+  const exact = await waiting([first(), second()], { env: { RUN_LETTERS: String(a + b) } });
+  assert.deepEqual(await run(exact.s), { sent: 2, waiting: 0, failed: 0, dropped: 0, moved: 0 });
+  // One letter less, and the second waits.
+  const tight = await waiting([first(), second()], { env: { RUN_LETTERS: String(a + b - 1) } });
+  assert.deepEqual(await run(tight.s), { sent: 1, waiting: 1, failed: 0, dropped: 0, moved: 0 });
+
+  // An ordinary notice is one of up to an even share of the bound, a fortieth. With a bound
+  // of three long notices and a hundred letters, a notice of just that share goes before
+  // the long ones behind the head, and takes the room of the third of them. One letter more
+  // and it is a long one itself, which goes after them if room is left: there is none.
+  const bound = 3 * long + 100;
+  const share = Math.floor(bound / 40);
+  for (const [extra, want] of [[0, [0, 1, 4]], [1, [0, 1, 2]]]) {
+    const leads = [hostile(0), hostile(1), hostile(2), hostile(3), lead({ message: 'm'.repeat(share - (hundred - 100) + extra), sender: 'sender-third-0001' })];
+    const { s } = await waiting(leads, { env: { RUN_LETTERS: String(bound) } });
+    assert.equal(counted(s).get(leads[4].id), share + extra);
+    assert.deepEqual(await run(s), { sent: 3, waiting: 2, failed: 0, dropped: 0, moved: 0 });
+    assert.deepEqual(s.mailer.sent.map(leadOf), want.map((i) => leads[i].id), `a notice of ${share + extra} letters, the share being ${share}`);
+  }
+});
+
+test('a run looks at the first two hundred rows that are due, and no further', async () => {
+  // A bound of 2,000 letters, and two hundred notices of some 1,650 at the head of the
+  // line: the first goes and no second one fits. A short enquiry behind them would fit,
+  // but it is row 201, and this run does not see it. This is the limit the read-me names.
+  const long = Array.from({ length: 200 }, (_, i) => lead({ message: `${String(i).padStart(4, '0')} ${'w'.repeat(1495)}`, sender: `sender-long-${String(i).padStart(5, '0')}` }));
+  const short = lead({ sender: 'sender-short-0000' });
+  const { s } = await waiting([...long, short], { env: { RUN_LETTERS: '2000' } }, { ...joinery, limits: { per_site_hour: 1000 } });
+  const sizes = counted(s);
+  assert.ok(sizes.get(long[0].id) + sizes.get(short.id) <= 2000 && sizes.get(long[0].id) * 2 > 2000);
+  // It counts as waiting what it looked at and passed over: 199, not 200.
+  assert.deepEqual(await run(s), { sent: 1, waiting: 199, failed: 0, dropped: 0, moved: 0 });
+  assert.deepEqual(s.mailer.sent.map(leadOf), [long[0].id]);
+  // With one long notice gone, the short enquiry is row 200: the next run sees and sends it.
+  s.forward(300);
+  assert.deepEqual(await run(s), { sent: 2, waiting: 198, failed: 0, dropped: 0, moved: 0 });
+  assert.deepEqual(s.mailer.sent.map(leadOf), [long[0].id, long[1].id, short.id]);
+});
+
+test('the first notice always goes, however small the bound, and a download or a hand-over to a CRM is never held', async () => {
   // The smallest bound there is: one letter. A site with a download and a CRM beside its notices.
   const s = await makeStore({ env: { RUN_LETTERS: '1' } });
   const a = await s.addSite('harbour-lane', { ...joinery, crm: { adapter: 'stand-in', settings: {} } });
@@ -159,7 +247,7 @@ test('the first notice always goes, however small the bound, and a mail with not
   assert.deepEqual([s.mailer.sent.length, s.crm.forwarded.length], [0, 0]);
   s.forward(120);
   // One run: the first notice, though it is longer than the bound, and every download and
-  // every hand-over, which are built from nothing a visitor typed. Two notices wait.
+  // every hand-over, which build no notice. Two notices wait.
   assert.deepEqual(await run(s), { sent: 7, waiting: 2, failed: 0, dropped: 0, moved: 0 });
   assert.deepEqual(s.mailer.sent.filter((m) => m.key.startsWith('notice/')).map(leadOf), [leads[0].id]);
   assert.equal(s.mailer.sent.filter((m) => m.key.startsWith('download/')).length, 3);
@@ -174,23 +262,30 @@ test('the first notice always goes, however small the bound, and a mail with not
   assert.deepEqual(notices(s).map((d) => [d.status, d.attempts]), [['sent', 2], ['sent', 2], ['sent', 2]]);
 });
 
-test('the bound holds for the pass right after a lead is kept too, and what it passes over goes with the timer', async () => {
+test('the pass right after a lead is kept is not bound: one lead\'s notices go to every address at once', async () => {
   // One lead of the longest kind for a site with five addresses: five notices of the same
-  // text. Three fit; two wait, with no try behind them, and the next timed run sends them.
+  // text, more letters than a timed run takes. They all go with the lead, as they did
+  // before there was a bound, and nothing is left for the timer.
   const notify = Array.from({ length: 5 }, (_, i) => `office-${i}@harbourlane.example`);
   const s = await makeStore();
   const a = await s.addSite('harbour-lane', { ...joinery, notify_to: notify });
   const one = hostile(0);
   assert.equal((await s.call(a.write, 'POST', '/v1/leads', one)).status, 201);
-  assert.deepEqual(s.mailer.sent.map((m) => m.to), notify.slice(0, 3));
-  assert.deepEqual(notices(s).map((d) => [d.target, d.status, d.attempts]), [...notify.slice(0, 3).map((to) => [to, 'sent', 1]), ...notify.slice(3).map((to) => [to, 'waiting', 0])]);
-  assert.deepEqual(await run(s), { sent: 2, waiting: 0, failed: 0, dropped: 0, moved: 0 });
+  assert.ok(counted(s).get(one.id) * 5 > RUN_LETTERS);
   assert.deepEqual(s.mailer.sent.map((m) => m.to), notify);
-  // An ordinary enquiry goes to all five at once.
+  assert.deepEqual(notices(s).map((d) => [d.target, d.status, d.attempts]), notify.map((to) => [to, 'sent', 1]));
+  assert.deepEqual(s.logs.filter((l) => /wait for a later run/.test(l)), []);
+  assert.deepEqual(await run(s), { sent: 0, waiting: 0, failed: 0, dropped: 0, moved: 0 });
+  // Where they did not go at once, the timer takes them by its bound: three, then two.
   const t = await makeStore();
   const b = await t.addSite('harbour-lane', { ...joinery, notify_to: notify });
-  assert.equal((await t.call(b.write, 'POST', '/v1/leads', ordinary(0))).status, 201);
-  assert.deepEqual(t.mailer.sent.map((m) => m.to), notify);
+  t.mailer.failNext(5);
+  assert.equal((await t.call(b.write, 'POST', '/v1/leads', hostile(0))).status, 201);
+  t.forward(120);
+  assert.deepEqual(await run(t), { sent: 3, waiting: 2, failed: 0, dropped: 0, moved: 0 });
+  t.forward(300);
+  assert.deepEqual(await run(t), { sent: 2, waiting: 0, failed: 0, dropped: 0, moved: 0 });
+  assert.deepEqual(t.mailer.sent.map((m) => m.to).sort(), notify);
 });
 
 test('mail that cannot go yet is put off as before: the bound keeps back only what a run would build', async () => {
@@ -203,7 +298,8 @@ test('mail that cannot go yet is put off as before: the bound keeps back only wh
   const said = s.logs.length;
   assert.deepEqual(await run(s), { sent: 0, waiting: 6, failed: 0, dropped: 0, moved: 0 });
   assert.deepEqual(s.logs.slice(said).filter((l) => /wait for a later run/.test(l)), []);
-  assert.ok(s.db.peek('SELECT attempts, last_error FROM deliveries').every((d) => d.attempts === 0 && d.last_error === 'no mailer is set'));
+  const later = Math.floor(s.time.ms / 1000) + 900;
+  assert.deepEqual(s.db.peek('SELECT attempts, last_error, next_try_at FROM deliveries'), Array.from({ length: 6 }, () => ({ attempts: 0, last_error: 'no mailer is set', next_try_at: later })));
 });
 
 test('a notice that a run passed over is marked as seen, moved or deleted like one that no run has looked at', async () => {
@@ -241,7 +337,7 @@ test('a notice that a run passed over is marked as seen, moved or deleted like o
   assert.deepEqual(s.mailer.sent.map((m) => [leadOf(m), m.to]), [...leads.slice(0, 3).map((l) => [l.id, OLD]), [fifth.id, NEW]]);
   assert.equal((await s.call(a.manage, 'GET', '/v1/leads/unannounced')).data.count, 0);
 
-  // A lead deleted while its notice was passed over takes the notice with it.
+  // A lead deleted after a run passed its notice over takes the notice with it.
   const again = Array.from({ length: 4 }, (_, i) => hostile(i));
   const u = await waiting(again);
   assert.deepEqual(await run(u.s), { sent: 3, waiting: 1, failed: 0, dropped: 0, moved: 0 });
@@ -292,7 +388,7 @@ test('the store counts the letters of the text a notice is built from, and reads
     const units = row.message.length + row.name.length + row.email.length + row.page.length + row.campaign.length + row.offers.length + row.offers_unlisted.length;
     assert.ok(sizes.get(row.id) <= units && sizes.get(row.id) * 2 >= units);
   }
-  // A download mail and a CRM hand-over count nothing: neither is built from a visitor's text.
+  // A download mail and a hand-over to a CRM count nothing: neither builds a notice.
   const others = s.db.peek(`SELECT d.kind, ${noticeLetters('d')} AS letters FROM deliveries AS d WHERE d.kind <> 'notice'`);
   assert.deepEqual(others.map((d) => [d.kind, d.letters]).sort(), [...kinds.map(() => ['crm', 0]), ['download', 0]].sort());
   // Nor does a notice whose lead is gone (past the store, which deletes the two together).
@@ -306,29 +402,31 @@ test('the store counts the letters of the text a notice is built from, and reads
   assert.deepEqual(named.filter(([, inLength]) => inLength).map(([, , column]) => column), ['message', 'name', 'email', 'page', 'campaign', 'offers', 'offers_unlisted']);
   assert.deepEqual(named.filter(([, inLength]) => !inLength).map(([, , column]) => column), ['site_id', 'id']);
   assert.match(text, /FROM leads AS l WHERE l\.site_id = d\.site_id AND l\.id = d\.lead_id\)/);
-  // And it is the only text outside site-leads.js's own statements that reaches a lead's
-  // words at all: the sending pass puts it into the list of what is due, twice.
+  // The sending pass puts it into one statement, the timer's list of what is due.
   const source = fs.readFileSync(path.join(here, '..', 'src', 'deliveries.js'), 'utf8');
   assert.equal(source.split("${noticeLetters('d')}").length - 1, 1);
-  assert.equal(source.split('SELECT ${columns} FROM deliveries AS d WHERE').length - 1, 2);
+  assert.ok(source.includes("SELECT d.site_id, d.lead_id, d.kind, d.target, d.attempts, ${noticeLetters('d')} AS letters FROM deliveries AS d WHERE d.status = 'waiting' AND d.next_try_at <= ?1 ORDER BY d.next_try_at LIMIT ?2"));
 });
 
-test('the list of what is due is still read by its index, and each lead\'s size by the lead\'s own key', async () => {
+test('the timer\'s list of what is due is still read by its index, and each lead\'s size by the lead\'s own key', async () => {
   const s = await makeStore();
   const a = await s.addSite('harbour-lane', joinery);
   const caught = new Set();
+  const asked = [];
   const prepare = s.db.prepare.bind(s.db);
-  s.db.prepare = (sql) => { if (/^SELECT d\.site_id[\s\S]* AS letters FROM deliveries AS d WHERE/.test(sql)) caught.add(sql); return prepare(sql); };
+  s.db.prepare = (sql) => { asked.push(sql); if (/ AS letters FROM deliveries AS d WHERE/.test(sql)) caught.add(sql); return prepare(sql); };
   assert.equal((await s.call(a.write, 'POST', '/v1/leads', lead())).status, 201);
+  // The pass right after a lead is kept asks as it did before there was a bound.
+  assert.equal(caught.size, 0);
+  assert.ok(asked.includes("SELECT site_id, lead_id, kind, target, attempts FROM deliveries WHERE site_id = ?1 AND lead_id = ?2 AND status = 'waiting' AND next_try_at <= ?3 ORDER BY kind, target LIMIT ?4"));
   await s.tick();
   s.db.prepare = prepare;
-  assert.equal(caught.size, 2, 'the pass after a lead is kept, and the timer\'s');
+  assert.equal(caught.size, 1, 'the timer\'s');
   for (const sql of caught) {
     const plan = s.db.peek(`EXPLAIN QUERY PLAN ${sql}`).map((r) => r.detail);
-    // The line by its own index or key, with no sorting of what was found, and no reading
-    // of every row; the lead by its key.
-    const first = /lead_id = \?2/.test(sql) ? 'SEARCH d USING PRIMARY KEY (site_id=? AND lead_id=?)' : 'SEARCH d USING INDEX deliveries_due (status=? AND next_try_at<?)';
-    assert.equal(plan[0], first, plan.join(' | '));
+    // The line by its own index, with no sorting of what was found, and no reading of
+    // every row; the lead by its key.
+    assert.equal(plan[0], 'SEARCH d USING INDEX deliveries_due (status=? AND next_try_at<?)', plan.join(' | '));
     assert.ok(plan.includes('SEARCH l USING PRIMARY KEY (site_id=? AND id=?)'), plan.join(' | '));
     assert.ok(!plan.some((step) => /SCAN|TEMP B-TREE/.test(step)), plan.join(' | '));
   }
@@ -342,4 +440,11 @@ test('a plain setting may give another bound, and anything that is no whole numb
   // With a bound for a plan that has the time, forty of the longest go in one run as before.
   const { s } = await waiting(Array.from({ length: 40 }, (_, i) => hostile(i)), { env: { RUN_LETTERS: '1000000' } });
   assert.deepEqual(await run(s), { sent: 40, waiting: 0, failed: 0, dropped: 0, moved: 0 });
+  assert.deepEqual(s.logs.filter((l) => /RUN_LETTERS/.test(l)), []);
+  // A setting that cannot be used is not passed over in silence: each run says so, and
+  // goes by the store's own number.
+  const mistyped = await waiting(Array.from({ length: 4 }, (_, i) => hostile(i)), { env: { RUN_LETTERS: '60,000' } });
+  assert.deepEqual(mistyped.s.logs.filter((l) => /RUN_LETTERS/.test(l)), [], 'the pass after a lead has no bound to speak of');
+  assert.deepEqual(await run(mistyped.s), { sent: 3, waiting: 1, failed: 0, dropped: 0, moved: 0 });
+  assert.deepEqual(mistyped.s.logs.filter((l) => /RUN_LETTERS/.test(l)), [`the setting RUN_LETTERS is no whole number from 1: a run builds notices from at most ${RUN_LETTERS} letters, the store's own number`]);
 });

@@ -4,7 +4,7 @@
 //   DB                  the D1 database (migrations/0001_init.sql)
 //   ADMIN_TOKEN_SHA256  secret: the SHA-256 of the admin token, as 64 hex characters
 //   MAIL_FROM           the address notices are sent from
-//   RUN_LETTERS         optional: how many letters of visitors' text one sending run builds
+//   RUN_LETTERS         optional: how many letters of visitors' text one timed run builds
 //                       notices from, in place of the store's own number (deliveries.js)
 //   MAIL_STANDIN        trials only: the stand-in mailer, as a service binding
 import { createLeadStore } from './app.js';

@@ -19,39 +19,46 @@ export const MAX_ATTEMPTS = BACKOFF.length + 1;
 const STALE_CLAIM = 1800;
 // With no mailer or no sender's address yet, look again this often. It costs no attempt.
 const NOT_READY_WAIT = 900;
-// One run builds notices from at most this many letters of visitors' text. The time to build
-// a notice grows with the letters of what the visitor typed, and a run has little processor
-// time (10 ms on Cloudflare's free plan), which a Worker cannot measure for itself: its clock
-// stands still while it computes. So the run counts letters, before it takes anything on:
-// the list of what is due says for each notice how long its lead's text is, and the run
-// claims only what fits. A notice that does not fit is not touched at all: it keeps its
-// place in the line, its tries and its next time, and a later run takes it.
+// One timed run builds notices from at most this many letters of visitors' text. The time to
+// build a notice grows with the letters of what the visitor typed, and a run has little
+// processor time (10 ms on Cloudflare's free plan), which a Worker cannot measure for
+// itself: its clock stands still while it computes. So the run counts letters, before it
+// takes anything on: the list of what is due says for each notice how long its lead's text
+// is, and the run claims only what fits. A notice that does not fit is not touched at all:
+// it keeps its place in the line, its tries and its next time, and a later run takes it.
 //
 // How the number was chosen: from whole runs measured on one machine, in Node, each in a
 // process that had sent nothing before, counting the run's own script and not the database's
-// time (the read-me has the figures, and what they leave open). Forty ordinary enquiries of
-// 350 to 550 letters took 5 to 6 ms. With no bound, forty of the longest hostile leads a
-// form can bring took 15 to 23. With the bound at 24,000, the worst lines of waiting notices
-// we could make took 6 to 7 ms: up to a millisecond over the ordinary run. A lower bound
-// made the worst run no quicker that we could measure (5.5 to 7 ms at 8,000), since forty
-// notices of any kind cost about that much; a higher one cost about 0.07 ms for each further
-// 1,000 letters (7.5 to 9 ms at 40,000, about 10 at 80,000). So 24,000 is about the most of
-// a stranger's text that can be let in before it shows in a run's time. It is three of the
-// longest leads (5,000 letters of message and some 1,900 around it), or forty enquiries of
-// up to 600 letters each.
+// time; each figure is the middle of nine or twenty-one such runs, and single runs lay up to
+// half as much again above it (the read-me has the figures, and what they leave open).
+// Forty ordinary enquiries of 350 to 550 letters took 5 to 6 ms. With no bound, forty of
+// the longest hostile leads a form can bring took 16 to 30. With the bound at 24,000, the
+// worst lines of waiting notices we could make took 6 to 7 ms: up to a millisecond over the
+// ordinary run. A lower bound made the worst run no quicker that we could measure (6 to
+// 6.6 ms at 8,000), since forty notices of any kind cost about that much; a higher one cost
+// about 0.07 ms for each further 1,000 letters (7.5 to 8.5 ms at 40,000, 10 to 11 at 80,000).
+// So 24,000 is about the most of a stranger's text that can be let in before it shows in a
+// run's time. It is three notices of the longest leads (5,000 letters of message and some
+// 1,900 around it), or forty notices of up to 600 letters each.
 export const RUN_LETTERS = 24000;
 // The bound of this store: a plain setting of the same name may give another whole number,
-// for a plan with more processor time. Anything else leaves the number above.
+// for a plan with more processor time. Anything else leaves the number above, and the run
+// says so in its log. A small number is taken as it is: a run then sends few notices.
 export function runLetters(env) {
   const set = env?.RUN_LETTERS;
   const n = typeof set === 'number' ? set : (typeof set === 'string' && /^[0-9]{1,12}$/.test(set.trim()) ? Number(set.trim()) : 0);
   return Number.isSafeInteger(n) && n >= 1 ? n : RUN_LETTERS;
 }
-// How far down the line a pass looks. A timed run takes at most forty things, but it looks
-// at the first two hundred that are due: where long texts at the head of the line do not
+const settingRefused = (env) => {
+  const set = env?.RUN_LETTERS;
+  return set !== undefined && set !== null && set !== '' && runLetters(env) !== Number(typeof set === 'string' ? set.trim() : set);
+};
+// How far down the line a timed run looks. It takes at most forty things, but it looks at
+// the first two hundred rows that are due: where long texts at the head of the line do not
 // fit, the shorter ones behind them still go with this run and are not kept waiting by
-// them. Two hundred is what one site takes in an hour at its limit as it comes. The rows
-// are short: each names a lead and holds nothing of it.
+// them. The number is a choice and was not measured: it is five runs' worth of rows, or the
+// notices of forty leads for a site with five addresses. Each row names a lead and holds
+// nothing of it, and to count them the database reads up to two hundred leads.
 const LOOK = 200;
 
 export function siteFromRow(row) {
@@ -115,33 +122,51 @@ export async function deliver(env, { mailer, crm, clock, log, only = null, limit
     ]);
   }
   const size = Math.min(100, Math.max(1, Math.trunc(Number(limit)) || 25));
-  // Each row comes with the letters of its lead's text, if it is a notice: see RUN_LETTERS.
-  const columns = `d.site_id, d.lead_id, d.kind, d.target, d.attempts, ${noticeLetters('d')} AS letters`;
+  // The timer's rows come with the letters of their lead's text, if they are notices: see
+  // RUN_LETTERS. The pass right after a lead is kept is not bound and asks as it always did:
+  // it sends one lead's mail, at most five notices of one text, which cost a run less here
+  // than forty ordinary enquiries cost the timer; and a notice it left behind would wait for
+  // the timer with no provider being down, behind whatever waits there.
   const due = only
-    ? await db.prepare(`SELECT ${columns} FROM deliveries AS d WHERE d.site_id = ?1 AND d.lead_id = ?2 AND d.status = 'waiting' AND d.next_try_at <= ?3 ORDER BY d.kind, d.target LIMIT ?4`).bind(only.site, only.lead, at, Math.max(size, LOOK)).all()
-    : await db.prepare(`SELECT ${columns} FROM deliveries AS d WHERE d.status = 'waiting' AND d.next_try_at <= ?1 ORDER BY d.next_try_at LIMIT ?2`).bind(at, Math.max(size, LOOK)).all();
+    ? await db.prepare("SELECT site_id, lead_id, kind, target, attempts FROM deliveries WHERE site_id = ?1 AND lead_id = ?2 AND status = 'waiting' AND next_try_at <= ?3 ORDER BY kind, target LIMIT ?4").bind(only.site, only.lead, at, size).all()
+    : await db.prepare(`SELECT d.site_id, d.lead_id, d.kind, d.target, d.attempts, ${noticeLetters('d')} AS letters FROM deliveries AS d WHERE d.status = 'waiting' AND d.next_try_at <= ?1 ORDER BY d.next_try_at LIMIT ?2`).bind(at, Math.max(size, LOOK)).all();
   if (!due.results.length) return done;
 
-  // What this pass takes on, in the order of the line: at most `size` things, and notices
-  // only while the text they are built from stays within the bound. The first notice always
-  // goes, however long its text, so every run makes headway and the head of the line never
-  // waits for good. A notice that does not fit is passed over, and the pass looks on for
-  // shorter ones. Nothing is written for it: its row stays as it is, to the last column,
+  // What this pass takes on: at most `size` things, and notices only while the text they are
+  // built from stays within the bound. It goes down the line twice.
+  //   First, in the order of the line: every row with no text of a visitor's to build, the
+  //   first notice it comes to, however long (so every run makes headway, and a notice at
+  //   the head of the line never waits for good), and every notice of ordinary length that
+  //   still fits. Ordinary is an even share of the bound for each place in the run: 600
+  //   letters. So a line of long texts cannot use up the room of the enquiries behind it.
+  //   Then, with the room that is left, the longer ones in the order of the line.
+  // A notice that is not taken is not written to: its row stays as it is, to the last column,
   // so it loses no try and no place, and it reads to everything else in the store (a lead
   // marked as seen, a site's new address, a deleted lead) like a notice no run has looked at.
   // Mail that cannot go yet is put off below and built by nobody, so it counts no letters.
   const isMail = (d) => d.kind === 'notice' || d.kind === 'download';
-  const bound = runLetters(env);
-  const taken = [];
+  const bound = only ? Infinity : runLetters(env);
+  if (!only && settingRefused(env)) log(`the setting RUN_LETTERS is no whole number from 1: a run builds notices from at most ${bound} letters, the store's own number`);
+  const share = Math.floor(bound / size);
+  const textOf = (d) => (isMail(d) && why ? 0 : Number(d.letters) || 0);
+  const picked = new Set();
+  const passed = [];
   let letters = 0;
-  let held = 0;
   for (const d of due.results) {
-    if (taken.length === size) break;
-    const text = isMail(d) && why ? 0 : Number(d.letters) || 0;
-    if (text && letters && letters + text > bound) { held += 1; continue; }
+    if (picked.size === size) break;
+    const text = textOf(d);
+    if (text && letters && (text > share || letters + text > bound)) { passed.push(d); continue; }
     letters += text;
-    taken.push(d);
+    picked.add(d);
   }
+  let held = 0;
+  for (const d of passed) {
+    const text = textOf(d);
+    if (picked.size === size || letters + text > bound) { held += 1; continue; }
+    letters += text;
+    picked.add(d);
+  }
+  const taken = due.results.filter((d) => picked.has(d));
   if (held) {
     done.waiting += held;
     // Counts only: nothing of a site or a person.
