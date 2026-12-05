@@ -205,6 +205,7 @@ test('the check command exits 0 on the second site, asks no outside host, and sa
   assert.match(run.stdout, /Head tags: icons, licence, social preview and the rest\s+\| all 27, every page\s+\| 27 of 27\s+\| 27 of 27/);
   assert.match(run.stdout, /Every article has a social image of its own[^|]*\| pass/);
   assert.match(run.stdout, /The RSS feed lists the newest article first\s+\| pass/);
+  assert.match(run.stdout, /Lead form: the campaign tags of a page with no form reach the form sent later from another page\s+\| pass\s+\| landed on \/about\/, sent from \/contact\//);
   assert.doesNotMatch(run.stdout, /Reference home page|could not be reached/);
 });
 

@@ -4,6 +4,15 @@ Every site records the core version it was built with, in its `build.json` and i
 
 How versions move: a patch for a fix that changes no page's meaning; a minor version for something added to every site (a schema type, a head tag, a check); a major version when a site's folder must change to build again.
 
+## 0.6.0
+
+A lead keeps its campaign tags when the visitor landed on a page with no form. Before, the tags were read only by the form's script, so a visitor who came from a campaign to a case study, the about page or any other page with no form, and wrote later from the contact page, reached the lead store with none.
+
+- Every page with no form loads `campaign.js`, deferred: a few lines, under 600 bytes, one more request, for a file that a browser may keep for a year. Where the address carries campaign tags and none are kept yet, it keeps them in the tab's own storage (`sessionStorage`, key `lead-campaign`), where the form's script has always kept them. It sets no cookie, keeps nothing in any place that outlasts the tab, and sends nothing.
+- The form's script, where nothing was kept, also looks in the tab's list of this site's addresses, oldest first, where the browser gives one, and in the address of the page that led to the form. So the tags arrive in a browser that refuses storage too, if it gives that list; one with neither carries them a single step, from the page it landed on to a form on the next.
+- The tags are those of the first address of the visit that had any. Before, a first page with a form and no tags fixed "none" for the whole visit, and an empty entry was kept; now nothing is kept for a visit with no tags.
+- The check sends a form after landing on a page with no form, as a browser with no such list would, and names a site where the tags are lost.
+
 ## 0.5.0
 
 The generator builds a brief exactly as the intake's interview writes it. A site folder that built with 0.2.0 may be refused where its brief is not in the intake's format, each time by name.

@@ -333,6 +333,8 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
   const inlineCss = asFile ? tokens : tokens + css;
   const cssHref = asFile ? assets.generated('site.css', css) : null;
   const formsScript = assets.generated('forms.js', read('foundation/forms/client.js'));
+  // A page with no form gets the few lines that keep a visitor's campaign tags for the form they may send from another page.
+  const campaignScript = assets.generated('campaign.js', read('foundation/forms/campaign.js'));
   const consentScript = site.tags.length ? assets.generated('consent.js', gateScript()) : null;
   const consentData = site.tags.length ? {
     'consent-config': { mode: site.consentMode, tags: site.tags, privacy: site.urls.privacyPath, words: { title: S.privacyChoices, text: S.consentText, textOn: S.consentTextOn, more: 'Privacy', accept: S.accept, decline: S.decline } },
@@ -374,7 +376,7 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
       const minimal = page.source.chrome === 'minimal' ? true : undefined;
       const head = buildHead(page, site, {
         css: inlineCss, cssHref, graph: registry.graph(page, site), coreVersion: core.version, data: consentData,
-        scripts: [consentScript, page.forms ? formsScript : null].filter(Boolean),
+        scripts: [consentScript, page.forms ? formsScript : campaignScript].filter(Boolean),
       });
       page.html = shell({
         lang: site.language, head, main: markLinks(main, marks), draft: draftNotice,

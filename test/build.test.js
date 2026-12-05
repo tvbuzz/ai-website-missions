@@ -128,10 +128,10 @@ test('styles: in the page by default, with their hash in the security header; on
   assert.ok(fs.existsSync(path.join(filed.pub, href)));
 });
 
-test('scripts: none on a page without a form; no tag script unless the site sets a tag', async () => {
+test('scripts: on a page without a form only the few lines that keep campaign tags; no tag script unless the site sets a tag', async () => {
   const b = await built(minimal);
   const legal = read(b, 'privacy/index.html');
-  assert.ok(!/<script(?! type="application\/ld\+json")/.test(legal), 'a page with no form ships a script');
+  assert.deepEqual((legal.match(/<script(?! type="application\/ld\+json")[^>]*>/g) || []).map((tag) => tag.replace(/\.[0-9a-f]+\.js/, '.js')), ['<script src="/assets/campaign.js" defer>'], 'a page with no form ships another script than the one that keeps campaign tags');
   const contact = read(b, 'contact/index.html');
   assert.match(contact, /<script src="\/assets\/forms\.[0-9a-f]+\.js" defer><\/script>/);
   assert.ok(!/consent\.[0-9a-f]+\.js|consent-config/.test(contact), 'no consent script without a tag');

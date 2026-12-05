@@ -267,6 +267,31 @@ try {
       `on ${formPage.path}; status line: "${shown.slice(0, 60)}"`);
     await ctx.close();
 
+    // A campaign can point at a page with no form: a case study, the about page. Its tags must
+    // reach the form the visitor sends later from another page. Tried as an older Safari
+    // or Firefox would do it, which gives a page no list of the tab's earlier addresses: there,
+    // only the small script on the page they landed on can have kept them.
+    const landing = ['case_study', 'about', 'page'].map((kind) => manifest.pages.find((p) => p.kind === kind && !p.forms)).find(Boolean)
+      || manifest.pages.find((p) => !p.forms && !['notfound', 'thanks'].includes(p.kind));
+    if (landing) {
+      const old = await browser.newContext({ viewport: { width: 1366, height: 900 }, timezoneId: 'Europe/London' });
+      await old.addInitScript(() => { Object.defineProperty(window, 'navigation', { get: () => undefined, configurable: true }); });
+      const lp = await old.newPage();
+      await lp.goto(`${server.url}${landing.path}?utm_source=check&utm_campaign=landing`);
+      await lp.goto(`${server.url}${formPage.path}`);
+      const later = lp.locator('form[data-lead-form]').first();
+      await later.locator('input[name="name"]').fill('Check Runner');
+      await later.locator('input[name="email"]').fill('check.landing@example.org');
+      await lp.waitForTimeout(1600);
+      await later.locator('button[type="submit"]').click();
+      await later.locator('[data-form-status]').waitFor({ state: 'visible', timeout: 8000 }).catch(() => {});
+      const arrived = server.leads.find((l) => l.email === 'check.landing@example.org');
+      ok('Lead form: the campaign tags of a page with no form reach the form sent later from another page',
+        arrived?.page === formPage.path && arrived.campaign?.utm_source === 'check' && arrived.campaign?.utm_campaign === 'landing',
+        `landed on ${landing.path}, sent from ${formPage.path}${arrived ? `; tags ${JSON.stringify(arrived.campaign)}` : '; no lead arrived'}`);
+      await old.close();
+    } else ok('Lead form: the campaign tags of a page with no form reach the form sent later from another page', true, 'not tried: this site has no page without a form for a campaign to point at');
+
     const action = site.forms.action;
     const post = (body, headers = {}) => fetch(server.url + action, { method: 'POST', redirect: 'manual', headers: { origin: server.url, 'content-type': 'application/x-www-form-urlencoded', ...headers }, body: new URLSearchParams(body).toString() });
     const before = server.leads.length;
