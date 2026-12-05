@@ -196,10 +196,10 @@ Without it those tests fail by name rather than pass untried; `SKIP_RUNTIME_TEST
 
 `wrangler.example.jsonc` is a sketch of the store's settings, written from Cloudflare's pages and never tried. In order: create the D1 database (in the EU jurisdiction if that is wanted), apply `migrations/0001_init.sql`, set the secret `ADMIN_TOKEN_SHA256`, deploy with no public address, add each site (`PUT /v1/admin/sites/{id}`), make its write token, and give the site's Worker that token as a secret and the store as a service binding.
 
-Two things stand in the way today:
+One thing stands in the way today, and one step is by hand:
 
-- **The go-live module (pull request 2) uploads a site's script with the files binding only.** A script uploaded that way has no `LEAD_STORE` and no `LEAD_STORE_TOKEN`, so the form answers 503. The upload has to name the service binding and carry the secret over from the version before (Cloudflare's upload takes a binding of type `inherit` for that), or the token is lost at each release.
 - **No mailer.** See "Email".
+- **The site's token is set at Cloudflare by hand, once, after the site's first publish.** The go-live module names the service binding in every version it uploads, and has Cloudflare carry the secret over from the version before (a binding of type `inherit`), so a release does not lose it. It never takes the token itself. Until the token is set, the form tells each visitor to write directly, and the go-live module does not make the site live unless told to. Its read-me has the steps, under "The lead store".
 
 ## What only a real trial on Cloudflare settles
 

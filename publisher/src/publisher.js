@@ -18,12 +18,21 @@
 // touches no other. And it notes each switch before asking Cloudflare for it,
 // so that a switch whose answer was lost is found again and the record never
 // stays behind what visitors get.
+//
+// For a site whose settings name a lead store, every version names the link
+// to it, and Cloudflare carries the store's token over from the version
+// before (lead-store-link.js). A first version has none to carry: it goes up
+// without, and says so. Once the token is set at Cloudflare, "live" (or
+// "publish" again) sends the same copy once more, and it carries it. "live"
+// stops at a version that would go live with a form that keeps nothing,
+// unless it is told to go on.
 
 import { lstat, mkdir, readdir, writeFile } from 'node:fs/promises';
 import { dirname, resolve, sep } from 'node:path';
 import { readBuild, buildDigest } from './build.js';
 import { openRecord, sha256Hex } from './record.js';
-import { sendBuild } from './upload.js';
+import { sendBuild, shapeOf } from './upload.js';
+import { LEAD_STORE_TOKEN_BINDING, TOKEN_CARRIED, TOKEN_NOT_SET } from './lead-store-link.js';
 import { MAX_FILES, SPECIAL_FILES } from './cloudflare-rules.js';
 import { CloudflareError } from './cloudflare-client.js';
 import { scrub } from './redact.js';
@@ -41,6 +50,10 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
     return version;
   };
   const lastUpload = (version) => version.cloudflare.at(-1) ?? null;
+  // A version that is linked to the lead store, and whose copy at Cloudflare
+  // went up while the Worker had no token for the store (or never went up).
+  const waitsForToken = (version) => Boolean(version.shape.leadStore) && lastUpload(version)?.leadStoreToken !== TOKEN_CARRIED;
+  const howToSetToken = `Set it at Cloudflare as the secret ${LEAD_STORE_TOKEN_BINDING} of the Worker "${workerName}"; the readme says how. The publisher never takes the token itself`;
 
   // For the commands that only read our record: it is read, and held to its
   // Worker like everywhere else, so that settings which name another Worker
@@ -64,6 +77,9 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
       live: data.live?.number === version.number,
       cloudflareVersionId: upload?.versionId ?? null,
       previewUrl: upload?.urls?.[0] ?? null,
+      // Only for a site that names a lead store: the store, and whether the
+      // copy at Cloudflare carries the site's token for it.
+      ...(version.shape.leadStore ? { leadStore: { service: version.shape.leadStore.service, token: upload?.leadStoreToken ?? null } } : {}),
       ...extra,
     };
   }
@@ -201,8 +217,22 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
     return 'other';
   }
 
+  // The lead store that the settings name must be on the account before a
+  // version is linked to it. Looked at, never changed: it is not this site's.
+  async function leadStoreMustBeThere() {
+    const { service } = settings.leadStore;
+    if (await client.workerIsThere(service)) return;
+    throw new Error(
+      `The settings name the lead store "${service}", and this Cloudflare account has no Worker of that name. ` +
+        'A site\'s form reaches the store by that name, so nothing was sent and nothing was created. Put the lead store there first, or correct "leadStore.service" in the settings.',
+    );
+  }
+
   // Sends version n from our own copy, and notes Cloudflare's id for it.
-  async function send(data, version) {
+  // tokenOrNothing: for a copy that is sent again only so that it carries the
+  // lead store's token. If Cloudflare has none to carry, nothing goes up, and
+  // the answer is null.
+  async function send(data, version, { tokenOrNothing = false } = {}) {
     const build = await record.readBuild(version.number);
     // What goes up must be what was saved: the copy is checked against the
     // version's digest here, and each file against its own hash as it is read.
@@ -220,7 +250,9 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
       readBytes: (file) => record.readBlob(file.sha256),
       message: version.message,
       tag: `build-${version.number}`,
+      tokenOrNothing,
     });
+    if (result.versionId === null) return null;
     version.cloudflare.push({
       versionId: result.versionId,
       versionNumber: result.versionNumber,
@@ -228,10 +260,20 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
       uploadedAt: record.now(),
       filesSent: result.sent,
       filesReused: result.reused,
+      // Whether this copy carries the lead store's token: "carried" or "not
+      // set". Never the token, which the publisher does not have.
+      ...(version.shape.leadStore ? { leadStoreToken: result.leadStoreToken } : {}),
     });
     version.status = 'uploaded';
     await record.write(data);
     log(`Version ${version.number} is on Cloudflare (${result.sent} files sent, ${result.reused} already there)`);
+    if (result.leadStoreToken === TOKEN_NOT_SET) {
+      log(
+        `Version ${version.number} went up without a token for the lead store "${version.shape.leadStore.service}": Cloudflare had none to carry over from the version before. ` +
+          `As it stands, its form tells each visitor to write to you directly, and keeps nothing. ${howToSetToken}. ` +
+          `Then run "live ${version.number}": the version goes up once more and carries it.`,
+      );
+    }
     return result;
   }
 
@@ -241,12 +283,7 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
       maxFiles: limit,
       tooMany: `a ${settings.plan} Cloudflare plan takes ${limit} files a version`,
     });
-    const shape = {
-      compatibilityDate: settings.compatibilityDate,
-      htmlHandling: settings.htmlHandling,
-      notFoundHandling: settings.notFoundHandling,
-      handlerPaths: settings.worker.paths ? [...settings.worker.paths] : null,
-    };
+    const shape = shapeOf(settings);
     const digest = buildDigest({ files, special, workerSource: settings.worker.source, shape });
 
     return record.withLock(async () => {
@@ -255,8 +292,23 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
       if (data.worker) assertSameWorker(data.worker, settings);
       const latest = data.versions.at(-1);
       if (latest && latest.digest === digest && latest.status === 'uploaded') {
-        log(`This build is the same as version ${latest.number}; nothing was sent`);
-        return describe(data, latest, { unchanged: true });
+        if (!waitsForToken(latest)) {
+          log(`This build is the same as version ${latest.number}; nothing was sent`);
+          return describe(data, latest, { unchanged: true });
+        }
+        // The same build, and its copy at Cloudflare went up while the Worker
+        // had no token for the lead store. Publishing it again asks: is there
+        // one now? If so the same copy goes up once more and carries it. If
+        // not, nothing goes up.
+        await ensureWorker(data);
+        if (data.pending) await settle(data, { onOther: 'drop' });
+        const again = await send(data, latest, { tokenOrNothing: true });
+        if (!again) {
+          log(`This build is the same as version ${latest.number}, and the Worker still has no token for the lead store; nothing was sent. ${howToSetToken}.`);
+          return describe(data, latest, { unchanged: true });
+        }
+        log(`This build is the same as version ${latest.number}. The Worker has a token for the lead store now, so version ${latest.number} went up once more and carries it`);
+        return describe(data, latest, { unchanged: true, sentAgain: true, filesSent: again.sent, filesReused: again.reused });
       }
 
       let version;
@@ -287,6 +339,9 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
         await record.write(data);
       }
 
+      // Before the site's own Worker is looked up or created: a publish that
+      // stops for a missing lead store has changed nothing at Cloudflare.
+      if (settings.leadStore) await leadStoreMustBeThere();
       await ensureWorker(data);
       if (data.pending) await settle(data, { onOther: 'drop' });
       const sent = await send(data, version);
@@ -315,7 +370,14 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
   // note is taken out again only when Cloudflare has answered, either way. A
   // run that is cut off in between leaves the note, and settle() reads what is
   // live at the next run.
-  async function switchTo(data, version, action, { message, force }) {
+  //
+  // A version that is linked to the lead store, and whose copy went up while
+  // the Worker had no token for the store, is sent again first if there is a
+  // token now: the only way to learn that is to ask Cloudflare to carry it
+  // over. If there is still none, "make live" stops, unless it was told to go
+  // on (withoutToken); "take back" goes on and says so, since a way back must
+  // not wait for anything.
+  async function switchTo(data, version, action, { message, force, withoutToken = false }) {
     let reuploaded = false;
     // The Worker was looked at when this run began. "No such version" and a
     // refusal of the switch are what a site's own Worker answers for a
@@ -324,9 +386,17 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
     // again, for either reason, the Worker's id is compared with the record
     // once more; and once more after the copy went, before the switch.
     const sameWorkerStill = () => sameWorkerAgain({ client, settings, recorded: data.worker });
-    const sendAgain = async () => {
+    // tokenOrNothing: the copy goes up only if Cloudflare has the lead
+    // store's token to carry over to it. Answers whether a copy went up.
+    const sendAgain = async ({ tokenOrNothing = false } = {}) => {
       await sameWorkerStill();
-      await send(data, version);
+      if (!(await send(data, version, { tokenOrNothing }))) {
+        // Nothing went up. The Worker is looked at all the same: if it is
+        // another one by now, that is why it had no token, and the run must
+        // stop for that and not for the token.
+        await sameWorkerStill();
+        return false;
+      }
       reuploaded = true;
       try {
         await sameWorkerStill();
@@ -345,12 +415,32 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
             'Nothing was made live, and this record does not count the copy.',
         );
       }
+      return true;
     };
+    let askedForToken = false;
     const held = lastUpload(version);
     if (!held || !(await client.versionExists(workerName, held.versionId))) {
       log(`Cloudflare does not hold version ${version.number}; sending our copy again`);
       await sendAgain();
+      askedForToken = true;
     }
+    if (waitsForToken(version) && !askedForToken) {
+      log(`Version ${version.number} went up while this Worker had no token for the lead store; asking Cloudflare whether there is one to carry over now`);
+      if (await sendAgain({ tokenOrNothing: true })) log(`The Worker has a token for the lead store now: version ${version.number} went up once more and carries it`);
+    }
+    // Looked at before each time Cloudflare is asked for the switch.
+    const tokenGate = () => {
+      if (!waitsForToken(version)) return;
+      const store = version.shape.leadStore.service;
+      if (action === 'make-live' && !withoutToken) {
+        throw new Error(
+          `Version ${version.number} was not made live: its form could keep no enquiry. The Worker "${workerName}" has no token for the lead store "${store}", so Cloudflare had none to carry into the version. ` +
+            `${howToSetToken}. Then run this again. ` +
+            'To go live without it, say so in so many words ("--form-without-token"): the form then tells each visitor to write to you directly, and keeps nothing.',
+        );
+      }
+      log(`Version ${version.number} goes live without a token for the lead store "${store}": its form tells each visitor to write to you directly, and keeps nothing. ${howToSetToken}.`);
+    };
     const text = message || `${action === 'take-back' ? 'Take back to' : 'Make live:'} version ${version.number}`;
     const from = data.live?.number ?? null;
     const ask = async () => {
@@ -370,6 +460,7 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
       }
     };
     let deployment;
+    tokenGate();
     try {
       deployment = await ask();
     } catch (error) {
@@ -377,6 +468,7 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
       if (reuploaded || !refusedThisVersion) throw error;
       log(`Cloudflare would not deploy its copy of version ${version.number}; sending our copy again`);
       await sendAgain();
+      tokenGate();
       deployment = await ask();
     }
     await noteSwitch(data, version, {
@@ -430,7 +522,9 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
     return alreadyDone(data, was);
   }
 
-  async function makeLive(number, { message = '', force = false } = {}) {
+  // withoutToken: go live even if the version's form has no token for the
+  // lead store, and so keeps nothing.
+  async function makeLive(number, { message = '', force = false, withoutToken = false } = {}) {
     return record.withLock(async () => {
       const data = await record.read();
       const version = findVersion(data, number);
@@ -439,7 +533,7 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
       // unexpected live does not stop it.
       const was = data.pending;
       if (was && (await settle(data, { onOther: 'drop' })) === 'made' && was.to === number) return answerRepeatedNamed(data, was);
-      return switchTo(data, version, 'make-live', { message, force });
+      return switchTo(data, version, 'make-live', { message, force, withoutToken });
     });
   }
 

@@ -10,7 +10,8 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { readBuild, buildDigest } from './build.js';
 import { createCloudflareClient, REAL_API_BASE } from './cloudflare-client.js';
-import { sendBuild } from './upload.js';
+import { sendBuild, shapeOf } from './upload.js';
+import { INHERIT_REFUSED, LEAD_STORE_TOKEN_BINDING, TOKEN_CARRIED, TOKEN_NOT_SET } from './lead-store-link.js';
 import { openRecord } from './record.js';
 import { scrub, TOKEN_VARIABLE } from './redact.js';
 import { MAX_FILES, runsWorkerFirst } from './cloudflare-rules.js';
@@ -32,6 +33,11 @@ export async function planPublish({ buildDir, settings, stateDir = null, apiBase
   let recorded = null;
   let unchanged = null;
   let nextNumber = 1;
+  // For a site with a lead store: whether the newest copy that our record
+  // says went up carried the store's token. Only then does the plan assume
+  // that Cloudflare has one to carry over again.
+  let tokenCarried = false;
+  let unchangedWaitsForToken = false;
   if (stateDir) {
     const record = openRecord({ stateDir, site: settings.site });
     const data = await record.read();
@@ -43,14 +49,14 @@ export async function planPublish({ buildDir, settings, stateDir = null, apiBase
     // sends nothing if that one went up, and is taken up under its own number
     // if it was saved and never sent.
     const latest = data.versions.at(-1);
-    const shape = {
-      compatibilityDate: settings.compatibilityDate,
-      htmlHandling: settings.htmlHandling,
-      notFoundHandling: settings.notFoundHandling,
-      handlerPaths: settings.worker.paths ? [...settings.worker.paths] : null,
-    };
-    const same = latest && latest.digest === buildDigest({ files, special, workerSource: settings.worker.source, shape });
+    const same = latest && latest.digest === buildDigest({ files, special, workerSource: settings.worker.source, shape: shapeOf(settings) });
     if (same && latest.status === 'uploaded') unchanged = latest.number;
+    const newest = data.versions
+      .flatMap((version) => version.cloudflare)
+      .sort((a, b) => String(a.uploadedAt).localeCompare(String(b.uploadedAt)))
+      .at(-1);
+    tokenCarried = newest?.leadStoreToken === TOKEN_CARRIED;
+    unchangedWaitsForToken = unchanged !== null && Boolean(latest.shape.leadStore) && latest.cloudflare.at(-1)?.leadStoreToken !== TOKEN_CARRIED;
     nextNumber = same ? latest.number : (latest?.number ?? 0) + 1;
     for (const version of data.versions.filter((entry) => entry.status === 'uploaded')) {
       for (const file of (await record.readBuild(version.number)).files) sentBefore.add(file.assetHash);
@@ -76,13 +82,28 @@ export async function planPublish({ buildDir, settings, stateDir = null, apiBase
         return ok({ enabled: settings.workersDev, previews_enabled: settings.previews });
       case 'create the Worker':
         return ok({ id: '<id of the new Worker>', subdomain: { enabled: settings.workersDev, previews_enabled: settings.previews } });
+      case 'look up the lead store':
+        // The plan assumes the lead store that the settings name is there.
+        return ok({ id: '<id of the lead store>' });
       case 'register the file list': {
         const wanted = [...new Set(files.map((file) => file.assetHash))].filter((hash) => !sentBefore.has(hash));
         return wanted.length === 0 ? ok({ jwt: COMPLETION_TOKEN, buckets: [] }) : ok({ jwt: UPLOAD_TOKEN, buckets: [wanted] });
       }
       case 'upload files':
+        // From here on Cloudflare has these files: a file list registered
+        // again in the same run is answered with nothing left to send.
+        for (const file of files) sentBefore.add(file.assetHash);
         return ok({ jwt: COMPLETION_TOKEN }, 201);
       case 'create a version':
+        // Asked to carry the lead store's token over, Cloudflare refuses when
+        // the version before has none: the plan assumes that, unless our
+        // record says the newest copy carried one.
+        if (!tokenCarried && description.show.bindings.some((binding) => binding.type === 'inherit')) {
+          return {
+            status: 400,
+            json: { success: false, errors: [{ code: INHERIT_REFUSED, message: `inherit binding '${LEAD_STORE_TOKEN_BINDING}' is invalid` }], messages: [], result: null },
+          };
+        }
         return ok({ id: VERSION_ID, number: null, urls: [] });
       case 'make a version live':
         return ok({ id: '<id of the new deployment>' });
@@ -102,9 +123,17 @@ export async function planPublish({ buildDir, settings, stateDir = null, apiBase
       bytes: files.reduce((sum, file) => sum + file.size, 0),
       filesToSend: 0,
       calls: [],
-      notes: [`This build is the same as version ${unchanged}, which our record says went up. A real publish sends nothing.`],
+      notes: [
+        unchangedWaitsForToken
+          ? `This build is the same as version ${unchanged}, which our record says went up without a token for the lead store. A real publish asks Cloudflare whether the Worker has one now: if so, the same copy goes up once more and carries it; if not, nothing is sent.`
+          : `This build is the same as version ${unchanged}, which our record says went up. A real publish sends nothing.`,
+      ],
     };
   }
+  // As a real publish: the lead store is looked up first, before the site's
+  // own Worker is looked up or created.
+  if (settings.leadStore) await client.workerIsThere(settings.leadStore.service);
+  const storeCalls = calls.length;
   if (workerKnown) {
     // As a real publish: an address the settings newly ask for is switched on.
     const addresses = !(recorded.asked?.previews === settings.previews && recorded.asked?.workersDev === settings.workersDev);
@@ -114,12 +143,7 @@ export async function planPublish({ buildDir, settings, stateDir = null, apiBase
   const sent = await sendBuild({
     client,
     workerName: settings.workerName,
-    shape: {
-      compatibilityDate: settings.compatibilityDate,
-      htmlHandling: settings.htmlHandling,
-      notFoundHandling: settings.notFoundHandling,
-      handlerPaths: settings.worker.paths,
-    },
+    shape: shapeOf(settings),
     files,
     special,
     workerSource: settings.worker.source,
@@ -160,6 +184,22 @@ export async function planPublish({ buildDir, settings, stateDir = null, apiBase
     notes.push('The settings name no handler, so the built-in script goes up: it only hands a request to the files.');
   }
 
+  if (settings.leadStore) {
+    const store = settings.leadStore.service;
+    notes.push(
+      `The settings name the lead store "${store}". It is looked up, never changed: a real publish stops, with nothing sent, if the account has no Worker of that name. The plan assumes it is there. ` +
+        `Every version names the link to it (${JSON.stringify({ type: 'service', name: 'LEAD_STORE', service: store })}).`,
+    );
+    notes.push(
+      sent.leadStoreToken === TOKEN_NOT_SET
+        ? `The store's token is never sent: Cloudflare is asked to carry it over from the version before. ${
+            stateDir ? 'Our record shows no copy that carried one' : 'No record was named'
+          }, so the plan assumes that Cloudflare refuses (error ${INHERIT_REFUSED}); the file list is then registered again and the version goes up without the token. ` +
+          `Until the token is set at Cloudflare, as the secret ${LEAD_STORE_TOKEN_BINDING} of the Worker "${settings.workerName}", the form tells each visitor to write to you directly, and "live" stops unless it is told to go on. The readme says how to set it.`
+        : `The store's token is never sent: Cloudflare is asked to carry it over from the version before. Our record says the newest copy carried one, so the plan assumes that it does so again.`,
+    );
+  }
+
   return {
     site: settings.site,
     workerName: settings.workerName,
@@ -170,7 +210,7 @@ export async function planPublish({ buildDir, settings, stateDir = null, apiBase
     calls: calls.map((description, index) => ({
       number: index + 1,
       part: index < uploadEnd ? 'publish' : 'make live',
-      setup: index < publishCalls && !workerKnown,
+      setup: index >= storeCalls && index < publishCalls && !workerKnown,
       step: description.step,
       method: description.method,
       url: description.url,

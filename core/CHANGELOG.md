@@ -4,6 +4,12 @@ Every site records the core version it was built with, in its `build.json` and i
 
 How versions move: a patch for a fix that changes no page's meaning; a minor version for something added to every site (a schema type, a head tag, a check); a major version when a site's folder must change to build again.
 
+## 0.3.1
+
+A fix to the form's function for a site that is published before its token for the lead store is set. No page changes.
+
+- With the lead store bound (`LEAD_STORE`) and no token (`LEAD_STORE_TOKEN`), a form is answered at once with "write to us directly" (503, `not_configured`), the same answer as with no store at all, and the host's log names the missing token. Before, the store was asked twice without a token, refused both, and the visitor was told to try again, which could not work. A store reached by address (`LEAD_STORE_URL`) is asked as before.
+
 ## 0.3.0
 
 The lead form gets a real destination. The form's function (`foundation/forms/lead-handler.js`) is now one file with no imports that is also the whole of a site's Worker script, and it passes each lead to the lead store (`lead-store/` at the top of the repository). No page changes; a built site's `worker/` folder does.

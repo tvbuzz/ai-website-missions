@@ -12,6 +12,7 @@
 //   getWorker           GET   /workers/workers/{name}                        Workers (beta)
 //   createWorker        POST  /workers/workers                               Workers (beta)
 //   setSubdomain        POST  /workers/scripts/{name}/subdomain              Script subdomain
+//   workerIsThere       GET   /workers/workers/{name}                        Workers (beta); the lead store, if named
 //   startUploadSession  POST  /workers/scripts/{name}/assets-upload-session  Direct upload guide
 //   uploadFiles         POST  /workers/assets/upload?base64=true             Direct upload guide
 //   createVersion       POST  /workers/workers/{name}/versions               Workers (beta), versions
@@ -183,6 +184,21 @@ export function createCloudflareClient({ accountId, apiBase = REAL_API_BASE, tra
       const next = { enabled: now.workersDev || workersDev, previews: now.previews || previews };
       await client.setSubdomain(name, next);
       return { previews: next.previews, workersDev: next.enabled, workersDevUrl: next.enabled ? now.url : null, changed: true };
+    },
+
+    // Whether a Worker of this name is on the account. For the lead store that
+    // a site's settings name: a look at a Worker that is not the site's own.
+    // Nothing of the answer is kept, and nothing is ever sent to that Worker.
+    async workerIsThere(name) {
+      const { status } = await call({
+        step: 'look up the lead store',
+        method: 'GET',
+        url: worker(name),
+        token: 'api',
+        allow: [404],
+        retry: true,
+      });
+      return status !== 404;
     },
 
     // Phase 1. Answers { jwt, buckets }.

@@ -16,6 +16,11 @@
 //                      leave it out for a site with files only
 //   handlerPaths       the paths the script runs for first, like ["/api/forms/*"];
 //                      every other address is answered from the files
+//   leadStore          { "service": "<name>" }: the lead store's Worker, which the
+//                      script reaches to keep an enquiry. Every version then names
+//                      that link, and carries the site's token for the store over
+//                      from the version before (lead-store-link.js). Leave it out
+//                      for a site with no form to keep
 //   htmlHandling       how addresses of HTML pages are written (Cloudflare's names)
 //   notFoundHandling   what an unknown address gets (Cloudflare's names)
 //   plan               "free" or "paid": which file-count limit applies
@@ -24,6 +29,7 @@ import { readFile, lstat, realpath } from 'node:fs/promises';
 import { dirname, resolve, sep } from 'node:path';
 import { assertNoKeys } from './redact.js';
 import { PASS_THROUGH_SCRIPT } from './upload.js';
+import { checkLeadStore } from './lead-store-link.js';
 import {
   HTML_HANDLING,
   NOT_FOUND_HANDLING,
@@ -46,6 +52,7 @@ const KNOWN = new Set([
   'compatibilityDate',
   'handler',
   'handlerPaths',
+  'leadStore',
   'htmlHandling',
   'notFoundHandling',
   'plan',
@@ -145,6 +152,8 @@ export async function checkSettings(raw, { baseDir = process.cwd(), env = proces
     throw new Error('Settings: "handlerPaths" needs a "handler"');
   }
 
+  const leadStore = checkLeadStore(raw.leadStore, { workerName, hasHandler: !worker.builtIn });
+
   return {
     site,
     workerName,
@@ -157,6 +166,7 @@ export async function checkSettings(raw, { baseDir = process.cwd(), env = proces
     notFoundHandling,
     plan,
     worker,
+    leadStore,
   };
 }
 

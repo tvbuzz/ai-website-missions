@@ -17,8 +17,10 @@ const HELP = `publisher: puts a built static site on Cloudflare, as a Worker wit
       Send the folder up as a new version. It is not live yet.
   publisher preview <n> --settings <file> --state <dir>
       Print the address where version n can be seen before it is live.
-  publisher live <n> --settings <file> --state <dir> --real
-      Make version n the live site.
+  publisher live <n> --settings <file> --state <dir> [--form-without-token] --real
+      Make version n the live site. For a site with a lead store it stops if
+      the version's form has no token for the store, and so could keep no
+      enquiry; --form-without-token says to go live all the same.
   publisher back [--to <n>] --settings <file> --state <dir> --real
       Take the live site back to the version before, or to version n.
   publisher list --settings <file> --state <dir>
@@ -42,7 +44,7 @@ A publish stops at a Worker of the settings' name that this site's record did
 not create. "adoptWorker": true in the settings says that it is this site's.`;
 
 const FLAGS_WITH_VALUE = new Set(['--settings', '--state', '--message', '--to', '--url', '--api-base']);
-const FLAGS = new Set(['--real', '--json', '--force', '--help']);
+const FLAGS = new Set(['--real', '--json', '--force', '--help', '--form-without-token']);
 
 function parse(argv) {
   const positional = [];
@@ -149,7 +151,13 @@ export async function run(argv, { env = process.env, out = (text) => process.std
         say(await publisher.previewUrl(wholeNumber(rest[0], 'preview <n>')));
         return 0;
       case 'live':
-        print(await publisher.makeLive(wholeNumber(rest[0], 'live <n>'), { message: options.message ?? '', force: Boolean(options.force) }));
+        print(
+          await publisher.makeLive(wholeNumber(rest[0], 'live <n>'), {
+            message: options.message ?? '',
+            force: Boolean(options.force),
+            withoutToken: Boolean(options['form-without-token']),
+          }),
+        );
         return 0;
       case 'back':
         print(

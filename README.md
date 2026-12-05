@@ -13,7 +13,7 @@ npm install          # four small libraries, see "Dependencies"
 npm run build        # sites/sample  ->  dist/sample
 npm run serve        # http://127.0.0.1:8080, with the lead form working against a store kept in memory
 npm run check        # build, serve, score in Chromium, print tables, exit 1 on any miss. Asks no host but this machine
-npm test             # 222 tests: the core, the lead form's function, the lead store and the check itself.
+npm test             # 226 tests: the core, the lead form's function, the lead store, a published site's form, and the check itself.
                      # The end-to-end ones need Cloudflare's local runtime first: see "The lead form"
 ```
 
@@ -128,7 +128,7 @@ For a form it checks that the post comes from the site itself, stops reading at 
 
 The lead store is a service of its own for all sites, in `lead-store/`: it keeps each lead under its site, so that one site can never read another's, has export and delete for the client, lets old leads expire, limits how often one sender can send, and sends a notice to the client's address through one small mail interface. [Its read-me](lead-store/README.md) says what is kept and for how long, what a privacy page would have to state, and what only a real trial on Cloudflare settles.
 
-**None of it has run on Cloudflare.** The tests run it on this machine: in Node, and end to end in Cloudflare's own local runtime with a built sample site, a second site, the store and a local database (`test/lead-capture.test.js`). The runtime is not a dependency. Install it for a run, or the end-to-end tests fail by name (`SKIP_RUNTIME_TESTS=1` leaves them out on purpose):
+**None of it has run on Cloudflare.** The tests run it on this machine: in Node, and end to end in Cloudflare's own local runtime with a built sample site, a second site, the store and a local database (`test/lead-capture.test.js`). A site that went up through the go-live module's own upload path is tried the same way, against that module's stand-in for Cloudflare and then in the local runtime from what was uploaded (`test/published-lead.test.js`). The runtime is not a dependency. Install it for a run, or the end-to-end tests fail by name (`SKIP_RUNTIME_TESTS=1` leaves them out on purpose):
 
 ```
 npm install --no-save miniflare@4     # tried with 4.20260730.0
@@ -142,7 +142,7 @@ npm test
 - a challenge such as Turnstile for when the trap and the limits are not enough;
 - a "Not you?" control on the page, and offers that change for a returning visitor: the function can tell and forget a browser, and no page asks it to yet;
 - a record of consent to marketing, where the law wants one;
-- a deploy: both `wrangler.example.jsonc` files are sketches and not tried, and the go-live module does not yet give a site's script the store or its token.
+- a deploy: both `wrangler.example.jsonc` files are sketches and not tried. The go-live module now names the store in each version it uploads and has Cloudflare carry the site's token from one version to the next; the token itself is set at Cloudflare after a site's first publish, by a person or a later step, never by the go-live module ([its read-me](publisher/README.md#the-lead-store) says how, and `test/published-lead.test.js` tries it on this machine).
 
 ## The check
 

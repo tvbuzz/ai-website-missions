@@ -14,7 +14,9 @@
 //   LEAD_STORE_TOKEN  this site's write token for the store, sent as a bearer token.
 //                     The store reads the site from the token alone, so a site can
 //                     only ever add to its own leads. It also keys the visitor cookie
-//                     and the sender's fingerprint, so without it neither exists
+//                     and the sender's fingerprint, so without it neither exists.
+//                     With LEAD_STORE bound and no token, a form is answered "write
+//                     to us directly" at once, and the store is not asked
 //   LEAD_LIMITER      optional: a Cloudflare rate limit binding, a first fence against bursts
 //   ALLOWED_ORIGIN    the site's origin, when this handler runs on another host
 //                     than the pages; it then answers the browser's cross-origin
@@ -270,6 +272,13 @@ export async function handleLead(request, env = {}, deps = {}) {
   // A lead is never dropped quietly: with nowhere to put it, the visitor is told to write instead.
   if (!storeUrl) {
     log('lead not kept: no lead store is set (LEAD_STORE or LEAD_STORE_URL)');
+    return fail(503, 'not_configured', 'We could not take your details just now. Please write to us directly.');
+  }
+  // The same when the store is bound and this site's token for it is not set: a site that was
+  // published before its token was put in place. The store takes nothing without the token, so
+  // it is not asked, and the visitor is not told to try again, which could not work.
+  if (env.LEAD_STORE && !key) {
+    log('lead not kept: the lead store is bound, and this site\'s token for it is not set (LEAD_STORE_TOKEN)');
     return fail(503, 'not_configured', 'We could not take your details just now. Please write to us directly.');
   }
 

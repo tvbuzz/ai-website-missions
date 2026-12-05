@@ -10,7 +10,13 @@
 // "what only a real run can show".
 //
 // It also plays the edge: siteFetch() answers requests for a site's addresses
-// (the live one, a version's preview address) from what was uploaded.
+// (the live one, a version's preview address) from what was uploaded. A
+// version's script gets in its env what the version's bindings say: the files,
+// a link to another Worker of the account, a secret.
+//
+// A secret never comes in through a call that the publisher makes: the fake
+// refuses one there. It is set as a person would set it with Cloudflare's own
+// tool (setSecret below), and the fake alone holds its text.
 
 import http from 'node:http';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -338,6 +344,80 @@ export async function startFakeCloudflare({
     }
   }
 
+  // The bindings of a version, as the fake keeps them: what the call named,
+  // with each "inherit" binding replaced by the binding it stands for.
+  //
+  //   assets   { "type": "assets", "name": "<VARIABLE_NAME>" }
+  //   service  { name, service, type: "service" }, "service: Name of Worker to
+  //            bind to"; entrypoint and environment are optional
+  //   inherit  { name, type: "inherit" }, with old_name and version_id
+  //            optional: "version_id: Identifier for the version to inherit
+  //            the binding from. This can be a version ID, or the literal
+  //            "latest" to inherit from the most recently uploaded version,
+  //            which may not be the deployed version. Defaults to "latest"."
+  //
+  // The fake knows no other kind. A secret (secret_text) is a kind the real
+  // call takes; the fake refuses it, since the publisher must never send one.
+  function checkBindings(target, bindings, useUpToken) {
+    if (!Array.isArray(bindings)) throw new Refusal(400, 10021, 'bindings must be a list');
+    const kept = [];
+    const names = new Set();
+    const has = (binding, required, optional = []) => {
+      const fields = Object.keys(binding ?? {});
+      return required.every((name) => typeof binding[name] === 'string') && fields.every((name) => required.includes(name) || optional.includes(name));
+    };
+    for (const binding of bindings) {
+      if (!binding || typeof binding !== 'object' || typeof binding.name !== 'string' || !/^[A-Za-z_$][\w$]*$/.test(binding.name)) {
+        throw new Refusal(400, 10021, 'a binding needs a name that a script can read from its env');
+      }
+      if (names.has(binding.name)) throw new Refusal(400, 10021, `two bindings are named ${binding.name}`);
+      names.add(binding.name);
+      if (binding.type === 'assets') {
+        if (!has(binding, ['name', 'type']) || kept.some((other) => other.type === 'assets')) {
+          throw new Refusal(400, 10021, 'the assets binding is { "type": "assets", "name": "<VARIABLE_NAME>" }, once');
+        }
+        kept.push({ type: 'assets', name: binding.name });
+      } else if (binding.type === 'service') {
+        if (!has(binding, ['name', 'type', 'service'], ['entrypoint', 'environment'])) {
+          throw new Refusal(400, 10021, 'a service binding is { "type": "service", "name": "<VARIABLE_NAME>", "service": "<Worker name>" }');
+        }
+        if (binding.entrypoint !== undefined || binding.environment !== undefined) {
+          throw new Refusal(400, 10021, 'the fake knows a service binding to a Worker\'s default entry point only');
+        }
+        // UNDOCUMENTED: whether, and how, the call refuses a link to a Worker
+        // that is not on the account. The fake refuses, so that a publisher
+        // which did not look first is caught here.
+        if (!workers.has(binding.service)) throw new Refusal(400, 10021, `service binding ${binding.name} names a Worker that is not on this account`);
+        kept.push({ type: 'service', name: binding.name, service: binding.service });
+      } else if (binding.type === 'inherit') {
+        if (!has(binding, ['name', 'type'], ['old_name', 'version_id']) || [binding.old_name, binding.version_id].some((value) => value !== undefined && typeof value !== 'string')) {
+          throw new Refusal(400, 10021, 'an inherit binding is { "type": "inherit", "name": "<VARIABLE_NAME>" }, with old_name and version_id optional');
+        }
+        // "If an inherit binding cannot be resolved, the upload fails with
+        // error 10057", when "The version does not exist" or "The version has
+        // no binding with the inherited name."
+        const all = [...target.versions.values()];
+        const key = binding.version_id ?? 'latest';
+        const from = key === 'latest' ? all.at(-1) : all.find((version) => version.id === key);
+        const found = from?.bindings.find((other) => other.name === (binding.old_name ?? binding.name));
+        if (!found) {
+          // UNDOCUMENTED: the status of this refusal, its wording (taken here
+          // from what Cloudflare's own command-line tool looks for), and
+          // whether the refused call uses up the completion token. The fake
+          // picks "used up", the harder answer for a caller that tries again.
+          useUpToken();
+          throw new Refusal(400, 10057, `inherit binding '${binding.name}' is invalid`);
+        }
+        kept.push({ ...found, name: binding.name });
+      } else if (binding.type === 'secret_text') {
+        throw new Refusal(400, 10021, 'the fake takes no secret through this call: the publisher never sends one');
+      } else {
+        throw new Refusal(400, 10021, `the fake knows the assets, service and inherit bindings; not ${JSON.stringify(binding.type)}`);
+      }
+    }
+    return kept;
+  }
+
   function createVersion(target, url, body) {
     for (const name of Object.keys(body ?? {})) {
       if (!VERSION_FIELDS.has(name)) throw new Refusal(400, 10021, `${name} is not a field the fake knows for a version`);
@@ -394,14 +474,7 @@ export async function startFakeCloudflare({
     const config = assets.config ?? {};
     checkAssetConfig(config);
 
-    // The assets binding: { "type": "assets", "name": "<VARIABLE_NAME>" }.
-    const bindings = body.bindings ?? [];
-    if (!Array.isArray(bindings) || bindings.length > 1) throw new Refusal(400, 10021, 'the fake takes at most the one assets binding');
-    for (const binding of bindings) {
-      if (Object.keys(binding).sort().join(',') !== 'name,type' || binding.type !== 'assets' || !/^[A-Za-z_$][\w$]*$/.test(binding.name)) {
-        throw new Refusal(400, 10021, 'the fake knows only the assets binding: { "type": "assets", "name": "<VARIABLE_NAME>" }');
-      }
-    }
+    const bindings = checkBindings(target, body.bindings ?? [], () => completions.delete(assets.jwt));
 
     const annotations = body.annotations ?? {};
     for (const [name, value] of Object.entries(annotations)) {
@@ -433,7 +506,8 @@ export async function startFakeCloudflare({
       config,
       rules: { _headers: modules.get('_headers')?.text ?? null, _redirects: modules.get('_redirects')?.text ?? null },
       moduleSource: main.text,
-      assetsBinding: bindings[0]?.name ?? null,
+      bindings,
+      assetsBinding: bindings.find((binding) => binding.type === 'assets')?.name ?? null,
       compatibility_date: body.compatibility_date,
       main_module: body.main_module,
     };
@@ -460,6 +534,8 @@ export async function startFakeCloudflare({
       annotations: version.annotations,
       compatibility_date: version.compatibility_date,
       main_module: version.main_module,
+      // "Reads omit secret values."
+      bindings: version.bindings.map((binding) => (binding.type === 'secret_text' ? { type: binding.type, name: binding.name } : { ...binding })),
     };
   }
 
@@ -683,10 +759,31 @@ export async function startFakeCloudflare({
       version.module = (await import(pathToFileURL(file).href)).default;
     }
     const env = {};
-    // "env.ASSETS.fetch(request) returns a response using the configured HTML
-    // handling and missing-asset fallbacks."
-    if (version.assetsBinding) env[version.assetsBinding] = { fetch: async (input) => assetResponse(version, input instanceof Request ? input : new Request(input)) };
+    for (const binding of version.bindings) {
+      if (binding.type === 'assets') {
+        // "env.ASSETS.fetch(request) returns a response using the configured
+        // HTML handling and missing-asset fallbacks."
+        env[binding.name] = { fetch: async (input) => assetResponse(version, input instanceof Request ? input : new Request(input)) };
+      } else if (binding.type === 'service') {
+        // A link to another Worker of the account: its fetch reaches that
+        // Worker, whatever host the address names.
+        env[binding.name] = { fetch: async (input, init) => serviceFetch(binding.service, new Request(input, init)) };
+      } else if (binding.type === 'secret_text') {
+        env[binding.name] = binding.text;
+      }
+    }
     return version.module.fetch(request, env, { waitUntil() {}, passThroughOnException() {} });
+  }
+
+  // What a linked Worker answers: its own handler, if a test gave it one, or
+  // else its live version.
+  async function serviceFetch(name, request) {
+    const target = workers.get(name);
+    if (!target) throw new Error(`The fake has no Worker "${name}" for a service binding to reach`);
+    if (target.handler) return target.handler(request);
+    const live = target.versions.get(target.deployments[0]?.versions[0]?.version_id);
+    if (!live) throw new Error(`The Worker "${name}" has nothing live for a service binding to reach`);
+    return serve(live, request);
   }
 
   async function serve(version, request) {
@@ -754,8 +851,43 @@ export async function startFakeCloudflare({
     // What a person would have set up in Cloudflare beforehand, or what time
     // does to an account. None of this is a call the publisher makes.
     // A Worker that was there before the publisher came.
-    addWorker(name, { previewsEnabled = true, subdomainEnabled = false, hideSwitches = false } = {}) {
-      makeWorker(name, { subdomainEnabled, previewsEnabled }).hideSwitches = hideSwitches;
+    // handler: what the Worker answers when another Worker reaches it over a
+    // service binding, for a Worker whose own code is not the fake's business
+    // (the lead store).
+    addWorker(name, { previewsEnabled = true, subdomainEnabled = false, hideSwitches = false, handler = null } = {}) {
+      const made = makeWorker(name, { subdomainEnabled, previewsEnabled });
+      made.hideSwitches = hideSwitches;
+      made.handler = handler;
+    },
+    // A person setting a secret of a Worker with Cloudflare's own tool
+    // ("wrangler versions secret put"). As that tool's code has it: a new
+    // version is made from the most recently uploaded one, with the secret
+    // added; it is the latest from then on, and it is not live. A Worker with
+    // no version yet is refused ("Please upload a version before modifying a
+    // secret", error 10222). With deploy: true it is "wrangler secret put",
+    // which makes the new version live at once.
+    setSecret(workerName, name, text, { deploy = false } = {}) {
+      const target = worker(workerName);
+      const latest = [...target.versions.values()].at(-1);
+      if (!latest) throw new Refusal(400, 10222, 'Please upload a version before modifying a secret.');
+      const id = randomUUID();
+      const { module: _module, scriptRuns: _runs, ...copied } = latest;
+      const version = {
+        ...copied,
+        id,
+        number: target.nextNumber++,
+        created_on: new Date(clock()).toISOString(),
+        annotations: { 'workers/triggered_by': 'secret' },
+        bindings: [...latest.bindings.filter((binding) => binding.name !== name), ...(text === null ? [] : [{ type: 'secret_text', name, text }])],
+      };
+      target.versions.set(id, version);
+      if (deploy) createDeployment(workerName, { strategy: 'percentage', versions: [{ percentage: 100, version_id: id }] });
+      return id;
+    },
+    // The same tool taking a secret away again ("wrangler versions secret
+    // delete"): a new version without it.
+    removeSecret(workerName, name) {
+      return this.setSecret(workerName, name, null);
     },
     hasWorker: (name) => workers.has(name),
     // A person deleting a Worker in the dashboard.

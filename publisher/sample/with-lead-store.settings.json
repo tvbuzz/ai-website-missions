@@ -1,0 +1,13 @@
+{
+  "site": "sample-site",
+  "workerName": "site-sample-site",
+  "accountId": "00000000000000000000000000000000",
+  "previews": true,
+  "compatibilityDate": "2026-12-01",
+  "handler": "./lead-form-to-store.js",
+  "handlerPaths": ["/api/forms/*"],
+  "leadStore": { "service": "lead-store" },
+  "htmlHandling": "auto-trailing-slash",
+  "notFoundHandling": "404-page",
+  "plan": "paid"
+}

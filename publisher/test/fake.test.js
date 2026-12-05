@@ -241,3 +241,100 @@ test('the fake\'s edge serves a version only where it should', async (t) => {
   assert.equal(moved.status, 307);
   assert.equal(moved.headers.get('location'), '/');
 });
+
+test('a version\'s bindings are the three kinds the fake knows, and a secret never comes in through the call', async (t) => {
+  const { version, call, fake } = await withVersion(t);
+  const ASSETS = { type: 'assets', name: 'ASSETS' };
+  const bound = async (...more) => version({ bindings: [ASSETS, ...more] });
+  // "service: Name of Worker to bind to." The Worker must be on the account.
+  assert.equal((await bound({ type: 'service', name: 'STORE', service: 'store-a' })).status, 400);
+  fake.addWorker('store-a');
+  const linked = await bound({ type: 'service', name: 'STORE', service: 'store-a' });
+  assert.equal(linked.status, 200);
+  assert.deepEqual(linked.json.result.bindings, [ASSETS, { type: 'service', name: 'STORE', service: 'store-a' }]);
+  assert.equal((await bound({ type: 'service', name: 'STORE' })).status, 400);
+  assert.equal((await bound({ type: 'service', name: 'STORE', service: 'store-a', token: 'x' })).status, 400);
+  assert.equal((await bound({ type: 'service', name: 'ASSETS', service: 'store-a' })).status, 400, 'two bindings of one name');
+  assert.equal((await bound(ASSETS)).status, 400);
+  assert.equal((await bound({ type: 'kv_namespace', name: 'KV', namespace_id: 'x' })).status, 400);
+  assert.equal((await version({ bindings: 'ASSETS' })).status, 400);
+  // The real call takes a secret's text; the fake refuses it, since nothing
+  // that the publisher sends may hold one.
+  assert.equal((await bound({ type: 'secret_text', name: 'SECRET', text: 'x' })).status, 400);
+
+  // "If an inherit binding cannot be resolved, the upload fails with error
+  // 10057": "The version has no binding with the inherited name."
+  const none = await bound({ type: 'inherit', name: 'SECRET' });
+  assert.equal(none.status, 400);
+  assert.deepEqual(none.json.errors.map((error) => error.code), [10057]);
+  assert.equal((await bound({ type: 'inherit', name: 'SECRET', version_id: 'latest' })).json.errors[0].code, 10057);
+  // "The version does not exist."
+  assert.equal((await bound({ type: 'inherit', name: 'SECRET', version_id: '00000000-0000-4000-8000-000000000000' })).json.errors[0].code, 10057);
+  assert.equal((await bound({ type: 'inherit', name: 'SECRET', text: 'x' })).status, 400);
+
+  // A secret is set as a person sets it, with Cloudflare's own tool: a new
+  // version from the latest one, which is not live.
+  const before = fake.inspect('site-a').versions.length;
+  const id = fake.setSecret('site-a', 'SECRET', 'made-up-secret-text');
+  const after = fake.inspect('site-a');
+  assert.equal(after.versions.length, before + 1);
+  assert.equal(after.versions.at(-1).id, id);
+  assert.equal(after.deployments.length, 0);
+  // Now there is something to inherit, from "the most recently uploaded
+  // version", and under another name too ("old_name").
+  const carried = await bound({ type: 'inherit', name: 'SECRET' });
+  assert.equal(carried.status, 200);
+  assert.equal((await bound({ type: 'inherit', name: 'RENAMED', old_name: 'SECRET' })).status, 200);
+  assert.equal((await bound({ type: 'inherit', name: 'SECRET', version_id: id })).status, 200);
+  // "Reads omit secret values."
+  assert.deepEqual(carried.json.result.bindings, [ASSETS, { type: 'secret_text', name: 'SECRET' }]);
+  const read = await call('GET', `/workers/site-a/versions/${carried.json.result.id}`);
+  assert.equal(JSON.stringify(read.json).includes('made-up-secret-text'), false);
+  // A version that did not ask for it does not have it, and is the latest
+  // from then on: there is nothing to inherit after it.
+  assert.equal((await bound()).status, 200);
+  assert.equal((await bound({ type: 'inherit', name: 'SECRET' })).json.errors[0].code, 10057);
+  // Taken away again: a new version without it.
+  fake.setSecret('site-a', 'SECRET', 'made-up-secret-text');
+  fake.removeSecret('site-a', 'SECRET');
+  assert.equal((await bound({ type: 'inherit', name: 'SECRET' })).json.errors[0].code, 10057);
+});
+
+test('a secret cannot be set on a Worker with no version, and a refused inherit uses the completion token up', async (t) => {
+  const { call, body, completion, fake } = await withVersion(t);
+  // "Please upload a version before modifying a secret" (error 10222).
+  assert.throws(() => fake.setSecret('site-a', 'SECRET', 'made-up-secret-text'), /upload a version before modifying a secret/);
+  const jwt = await completion();
+  const ask = async (bindings) => call('POST', '/workers/site-a/versions?deploy=false', { body: { ...(await body()), assets: { jwt }, bindings } });
+  assert.equal((await ask([{ type: 'assets', name: 'ASSETS' }, { type: 'inherit', name: 'SECRET' }])).json.errors[0].code, 10057);
+  const second = await ask([{ type: 'assets', name: 'ASSETS' }]);
+  assert.equal(second.status, 400);
+  assert.match(second.json.errors[0].message, /not a completion token/);
+});
+
+test('a script gets what its version\'s bindings say: the files, a linked Worker, a secret', async (t) => {
+  const { version, completion, fake } = await withVersion(t);
+  const script = `export default { async fetch(request, env) {
+    const linked = env.STORE ? await (await env.STORE.fetch('https://any-host.invalid/hello')).text() : null;
+    return Response.json({ keys: Object.keys(env).sort(), linked, secret: env.SECRET ?? null });
+  } };`;
+  const modules = [{ name: 'worker.js', content_type: 'application/javascript+module', content_base64: Buffer.from(script).toString('base64') }];
+  const config = { run_worker_first: ['/ask'] };
+  fake.addWorker('store-a', { handler: async (request) => new Response(`store-a saw ${new URL(request.url).pathname}`) });
+  const made = async (bindings) => {
+    const { json } = await version({ modules, bindings, assets: { jwt: await completion(), config } });
+    return (await fake.siteFetch(`${json.result.urls[0]}/ask`)).json();
+  };
+  assert.deepEqual(await made([{ type: 'assets', name: 'ASSETS' }]), { keys: ['ASSETS'], linked: null, secret: null });
+  assert.deepEqual(await made([{ type: 'assets', name: 'ASSETS' }, { type: 'service', name: 'STORE', service: 'store-a' }]), {
+    keys: ['ASSETS', 'STORE'],
+    linked: 'store-a saw /hello',
+    secret: null,
+  });
+  fake.setSecret('site-a', 'SECRET', 'made-up-secret-text');
+  assert.deepEqual(await made([{ type: 'assets', name: 'ASSETS' }, { type: 'service', name: 'STORE', service: 'store-a' }, { type: 'inherit', name: 'SECRET' }]), {
+    keys: ['ASSETS', 'SECRET', 'STORE'],
+    linked: 'store-a saw /hello',
+    secret: 'made-up-secret-text',
+  });
+});

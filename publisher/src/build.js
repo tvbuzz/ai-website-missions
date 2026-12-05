@@ -142,5 +142,10 @@ export function buildDigest({ files, special = {}, workerSource, shape }) {
   for (const name of Object.keys(special).sort()) hash.update(`special\0${name}\0${sha256Hex(special[name])}\n`);
   hash.update(`worker\0${sha256Hex(workerSource)}\n`);
   hash.update(`shape\0${JSON.stringify([shape.compatibilityDate, shape.htmlHandling, shape.notFoundHandling, shape.handlerPaths])}\n`);
+  // Which lead store a version is linked to is part of what it is. The line is
+  // there only for a site that names one, so every digest made before the link
+  // existed still holds. The store's token is no part of any digest: the
+  // publisher never has it.
+  if (shape.leadStore) hash.update(`lead-store\0${shape.leadStore.service}\n`);
   return hash.digest('hex');
 }

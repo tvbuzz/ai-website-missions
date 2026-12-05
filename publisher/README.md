@@ -2,7 +2,7 @@
 
 Puts a built static site on Cloudflare with no person in the loop: a folder of files goes up as a new version, can be looked at on an address of its own, is made live, and can be taken back to an earlier version, byte for byte.
 
-A site is one Cloudflare Worker with static files. The lead-form function travels with it as the Worker's script.
+A site is one Cloudflare Worker with static files. The lead-form function travels with it as the Worker's script. For a site that keeps its enquiries in the lead store, each version also names the link to the store, and Cloudflare carries the store's token from one version to the next: [The lead store](#the-lead-store).
 
 **Nothing here has touched Cloudflare.** The module was written from Cloudflare's documentation as it stood on 4 December 2026 and is tested against a local fake written from the same pages. The section [What only a real run can show](#what-only-a-real-run-can-show) lists what that leaves open.
 
@@ -16,7 +16,7 @@ Node 22 or later. No dependencies, so there is nothing to install.
 
 ```
 cd publisher
-npm test          # 117 tests against the local fake; no network beyond this machine, no key
+npm test          # 147 tests against the local fake; no network beyond this machine, no key
 npm run dry-run   # prints every call a publish of sample/site would make; no network, no key
 ```
 
@@ -92,6 +92,7 @@ One small JSON file per site, with no key in it. A settings file that has any fi
 | `compatibilityDate` | The Workers runtime date the script is written for. |
 | `handler` | Path of the Worker's script, relative to the settings file, and inside that file's folder: no link on the way, and no second name for a file that lies elsewhere. One regular file of at most 10 MiB, an ES module with a default export, no imports. Leave it out for a site with files only: a built-in script that only hands requests to the files goes up in its place, since a version needs a script. |
 | `handlerPaths` | The paths the script runs first for, like `["/api/forms/*"]`. Up to 100, each starting with `/` or `!/`. |
+| `leadStore` | For a site whose form keeps its enquiries in the lead store: `{ "service": "lead-store" }`, the name of the store's Worker on the same account. Needs a `handler`. Leave it out for a site with no lead store: such a site is published exactly as before. The store's token is not a setting, and has no place in this file. See [The lead store](#the-lead-store). |
 | `htmlHandling` | Cloudflare's `html_handling`. Default `auto-trailing-slash`. |
 | `notFoundHandling` | Cloudflare's `not_found_handling`. Default `404-page`. |
 | `plan` | `free` or `paid`: 20,000 or 100,000 files a version. Default `paid`. |
@@ -117,13 +118,47 @@ The script runs first for the paths in `handlerPaths`. For every other address C
 
 One thing to build the real form function to: per Cloudflare's pages, when a Worker has a script, an address that matches no file goes to the script too ("With default asset-first routing, a missing asset goes to the selected version's fetch() handler if you have a Worker script"). So the function must end by handing anything that is not its own to the files, `return env.ASSETS.fetch(request)`, or the site's not-found page is never served. The stand-in does this.
 
+## The lead store
+
+A site's form function keeps an enquiry only if two things reach it at Cloudflare: a link to the lead store's Worker, which it reads as `env.LEAD_STORE`, and the site's own write token for the store, the secret `env.LEAD_STORE_TOKEN`. With `"leadStore": { "service": "<the store's Worker>" }` in a site's settings, the publisher sees to both, in two different ways.
+
+**The link is named in every version.** The body of "create a version" lists it beside the files: `{"type": "service", "name": "LEAD_STORE", "service": "<the store's Worker>"}`. Before a version is linked, the publisher looks whether a Worker of that name is on the account, and stops with nothing sent and nothing created if not. It never changes that Worker. The store's name is part of what a version is: it is in the digest, so a change of store is a new version, and a version that goes up again later goes up with the store it was saved with.
+
+**The token is never the publisher's to hold.** It is not in the settings, the environment, the record, a log line or any call. Each version asks Cloudflare to carry it over from the version before: `{"type": "inherit", "name": "LEAD_STORE_TOKEN", "version_id": "latest"}`. "Latest" is the most recently uploaded version of the Worker, live or not. Cloudflare answers yes, and the version has the token; or it refuses with its error 10057, "an inherit binding could not be resolved", and the publisher then knows only that there was none to carry. So the one thing the record holds about the token is, for each upload, `carried` or `not set`. `list` and every command's answer show it as `leadStore.token`.
+
+### The first publish
+
+A first version has no version before it, and Cloudflare takes no secret for a Worker that has no version yet (its own tool says: "Please upload a version before modifying a secret"). So the order is fixed:
+
+1. `publish`. Cloudflare refuses to carry a token, the file list is registered once more, and the version goes up with the link alone. The log says so, and the answer has `"token": "not set"`.
+2. **Somebody who holds the site's write token sets it at Cloudflare**, as the secret `LEAD_STORE_TOKEN` of the site's Worker. Not the publisher: a person, or a later provisioning step that gets the token from the lead store. With Cloudflare's own command-line tool that is `wrangler versions secret put LEAD_STORE_TOKEN --name <the site's Worker>`, which asks for the value. As that tool's code has it, this makes a new version from the latest one with the secret added, and deploys nothing.
+3. `live 1`, or `publish` of the same build again. The publisher asks once more for the token to be carried over, and now the same bytes go up as a new copy of version 1 that has it. From then on every later version carries it at the first try.
+
+Use the form of the tool that does not deploy. `wrangler secret put`, and a secret saved with "Deploy" in the dashboard, make their new version live at once: for a site with nothing live that publishes it, and for a live site it puts something live that the record does not know, which `status` then reports as not in step. `live <n>` puts that right.
+
+### Until the token is set
+
+- **The form tells each visitor to write to you directly**, at once: 503, `not_configured`, "We could not take your details just now. Please write to us directly." The store is not asked, nothing is kept, and the host's log names the missing token. This is the form function's own rule (core 0.3.1), the same answer as with no store at all. Before, it asked the store without a token, was refused twice, and told the visitor to try again, which could not work.
+- **`live` stops** at a version whose form could keep nothing, and says how to set the token. A site should not go live with a form that looks as if it worked. `live <n> --form-without-token` (in code: `makeLive(n, { withoutToken: true })`) goes live all the same, for a site that is wanted up before its store is ready; the log then says what that means.
+- **`back` never stops for it.** A way back must not wait for anything. It asks for the token like `live` does, and if there is none it switches and says so.
+
+Why this way and not another: the publisher could have taken the token and sent it as a secret of the version. Then it would pass through the publisher's process, its environment and its calls, and every redaction rule of [The key](#the-key) would have to hold for a second secret, one that belongs to another system. Carried over by Cloudflare, it is in none of them, and the tests search for it everywhere the publisher writes.
+
+### What it does not do
+
+- **A version keeps the token it went up with.** If the token is replaced at Cloudflare, later versions carry the new one, and versions that went up before still hold the old one. Taking the site back to one of those brings the old token back with it; if the store no longer takes that token, the form answers "try again, or write to us directly" until a newer version is live again. The publisher cannot see this, since it never sees a token.
+- **It sends no plain settings to the script.** The form function also reads `LEAD_PATH`, `THANKS_PATH`, `ALLOWED_ORIGIN` and `VISITOR_COOKIE`, and an optional rate-limit binding. None is sent, so the function's own defaults hold: the form's address is `/api/lead`, and the thank-you page comes from the form itself. A site whose form has another address cannot be published as it is.
+- **It does not put the lead store on the account**, add a site to it or make a token. Those are the lead store's own steps (`lead-store/README.md`).
+
+`sample/with-lead-store.settings.json` is the sample site with a lead store named, and `sample/lead-form-to-store.js` a stand-in form function that passes an enquiry on to it. `node bin/publisher.js dry-run sample/site --settings sample/with-lead-store.settings.json` prints the calls of its first publish.
+
 ## The command line
 
 ```
 publisher dry-run <folder> --settings <file> [--state <dir>] [--json]
 publisher publish <folder> --settings <file> --state <dir> [--message <text>] --real
 publisher preview <n>      --settings <file> --state <dir>
-publisher live <n>         --settings <file> --state <dir> --real
+publisher live <n>         --settings <file> --state <dir> [--form-without-token] --real
 publisher back [--to <n>]  --settings <file> --state <dir> --real
 publisher list             --settings <file> --state <dir>
 publisher status           --settings <file> --state <dir> --real
@@ -178,6 +213,7 @@ Nothing in this repository sets the variable. The tests use a made-up string, ne
 3. **The account's id**, in the settings. It is not a secret.
 4. **A `workers.dev` subdomain on the account**, if versions are to have preview addresses. Without one, Cloudflare gives a version no address and `preview` says so.
 5. **Their yes to each deploy.** `publish` creates things on the account (the Worker the first time, and a version each time) and puts a version on a public preview address. `live` and `back` change what visitors see. None of the three is run without that yes.
+6. **For a site with a lead store: the store on the same account, and the site's write token set at Cloudflare** after the first publish, by somebody who is not the publisher. See [The first publish](#the-first-publish). The key of point 1 must also be able to look up the store's Worker and to link a version to it; whether a key for chosen Workers can do either is not known.
 
 ## The calls, and the pages they were written from
 
@@ -187,10 +223,11 @@ All paths are under `https://api.cloudflare.com/client/v4/accounts/{account_id}`
 |---|---|---|---|---|
 | 1 | `GET /workers/workers/{name}` | Before a first version: is a Worker of that name there? On every later run: is it still the one in the record, by its id? | key | API reference, Workers (beta), "Get Worker" |
 | 2 | `POST /workers/workers` | Only when none is there: create it, with nothing live: `{name, subdomain: {enabled, previews_enabled}}` | key | API reference, Workers (beta), "Create Worker"; the Infrastructure as Code guide |
+| 1a | `GET /workers/workers/{lead store}` | Only for a site with a lead store, before each new version: is the store's Worker on the account? Looked at, never changed. | key | The same page as call 1 |
 | 2a | `POST /workers/scripts/{name}/subdomain` | Only for a Worker taken up on purpose, or the site's own when the settings ask for another address: switch that address on | key | API reference, script subdomain |
 | 3 | `POST /workers/scripts/{name}/assets-upload-session` | The whole file list: `{"manifest": {"/path": {"hash", "size"}}}`. Answers an upload token and the groups of files Cloudflare lacks. | key | Direct upload guide; API reference |
 | 4 | `POST /workers/assets/upload?base64=true` | One request per group: a form, one field per file, named by its hash, the file as base64. The last one answers a completion token. | upload token | Direct upload guide; API reference |
-| 5 | `POST /workers/workers/{name}/versions?deploy=false` | A version: the script as a module, `_headers` and `_redirects` as text modules, the completion token, the file settings. Answers the version's id and its addresses. | key | API reference, Workers (beta), "Create Worker Version"; the Infrastructure as Code guide |
+| 5 | `POST /workers/workers/{name}/versions?deploy=false` | A version: the script as a module, `_headers` and `_redirects` as text modules, the completion token, the file settings. Answers the version's id and its addresses. For a site with a lead store, the bindings also name the link to the store and ask for its token to be carried over; if Cloudflare refuses that with error 10057, call 3 and this call are made once more, without the token. | key | API reference, Workers (beta), "Create Worker Version"; the Infrastructure as Code guide. The two lead store bindings: [not from the reference](#the-lead-store-bindings-and-what-they-were-written-from) |
 | 6 | `POST /workers/scripts/{name}/deployments` | All traffic to one version: `{"strategy": "percentage", "versions": [{"percentage": 100, "version_id"}]}`. Going live and going back. | key | API reference, deployments; the rollbacks guide |
 | 7 | `GET /workers/workers/{name}/versions/{id}` | Before a switch: does Cloudflare still have that version? | key | API reference, Workers (beta), "Get Version" |
 | 8 | `GET /workers/scripts/{name}/deployments` | What is live? For `status`, for `back` with no number, and to settle a switch that was cut off. "The first deployment in the list is the latest deployment actively serving traffic." | key | API reference, deployments |
@@ -224,6 +261,16 @@ All on developers.cloudflare.com, read on 4 December 2026. The date is each page
 | API reference: Workers (beta) create and get Worker, create and get version; scripts: assets upload session, assets upload, subdomain, deployments (create, list, get, delete), versions (create, list, get), script upload | no date printed | Paths, fields, and the permissions each call accepts |
 
 Four reference pages came back cut off, so their ends were not read: "Create Worker Version" (beta) before its answer, "Upload Version" before its example, "Upload Worker" inside its settings, and the scripts overview. What the publisher needs from the first of these, the version's `id` and `urls`, was read from the version model on a neighbouring page.
+
+### The lead store bindings, and what they were written from
+
+Cloudflare's API reference was not read for the service link or the carried-over secret: its site could not be reached from where this was written, on 5 December 2026. Three things of Cloudflare's own stood in for it, and `src/lead-store-link.js` marks each line it rests on as read, with its source, or as assumed:
+
+| Source | Used for |
+|---|---|
+| The types of Cloudflare's own SDK, generated from the same API description: npm package `cloudflare` 7.5.0, the beta Workers versions | The fields of a `service` binding ("service: Name of Worker to bind to") and of an `inherit` binding; that `version_id` "can be a version ID, or the literal "latest" to inherit from the most recently uploaded version, which may not be the deployed version"; "Reads omit secret values"; that inherit bindings are how a secret is meant to travel to a copied version |
+| The code of Cloudflare's own command-line tool: npm package `wrangler` 4.171.0 | What `versions secret put` sends (a patch of the latest version with the one secret, nothing deployed); error 10222 for a Worker with no version; that `secret put` deploys at once; that the tool reads error 10057 for an inherit binding that failed |
+| Cloudflare's documentation search, which returns pieces of a page: /workers/observability/errors/, /workers/configuration/secrets/ | "If an inherit binding cannot be resolved, the upload fails with error 10057", for the beta versions call when "The version does not exist" or "The version has no binding with the inherited name" |
 
 ## Where the plan and the pages differ
 
@@ -281,6 +328,18 @@ The fake is written from the pages, so it can only agree with them. The first li
 - That a version made this way serves its files on its own address.
 - That the beta calls still stand as documented.
 
+**The lead store's link and token**
+
+None of this was read in the API reference; see [what it was written from](#the-lead-store-bindings-and-what-they-were-written-from). A first real run of a site with a lead store settles it, and should end with an enquiry sent through the live form and found in the store.
+- That the beta "create a version" call takes the `service` and the `inherit` binding as the SDK's types describe them.
+- That an inherit binding with nothing to carry is refused with error 10057 and a 4xx status, and that the refused call creates nothing. Another code or status stops the publish with Cloudflare's own words and no version made. The dangerous case is the other one: if Cloudflare made the version and silently left the binding out, the record would say `carried` for a version without a token. The form would still tell visitors to write, so nothing would be lost unseen; but only an enquiry sent through the form shows it.
+- Whether a refused "create a version" uses up the completion token. The publisher does not rest on it: it registers the file list again, which answers a token of its own. The fake picks "used up".
+- That "latest" counts a version made by setting a secret, so that the next upload after `wrangler versions secret put` carries the secret.
+- That `wrangler versions secret put` works on a Worker that this module made through the beta calls, with no project file of the tool's own beside it, and that the version it makes keeps the files and the link.
+- What the call answers when the `service` names a Worker that is not on the account. The publisher looks first.
+- Whether the key can link a version to another Worker, and look that Worker up. For the account-wide key nothing suggests otherwise. A key for the site's Worker alone (step 8 of the first real run) may be refused at either, and the publish then stops before anything is sent.
+- That a link made this way reaches the store with no public address on the store, as a service binding is described.
+
 **Going live and going back**
 - That a deployment naming an earlier version is accepted as the way back, and what blocks it. The rollbacks guide lists blocks that do not apply to a site of files and one script. `--force` sends the documented `force=true` if one does.
 - What Cloudflare answers for a version outside the 100 most recent.
@@ -311,7 +370,9 @@ On a throwaway Worker, with the owner's yes to each step that deploys. The accou
 
 `test/fake-cloudflare.js` is a real HTTP server on this machine that speaks the calls above, so the publisher's client talks to it as it would to Cloudflare. Where a page states a rule, the fake enforces it, and is stricter than Cloudflare may be: it refuses unknown fields, wrong hashes and sizes, files outside their group, tokens older than an hour, a completion token used twice or for another Worker, percentages that do not total 100. `test/fake.test.js` sends it what the pages rule out and expects each refusal.
 
-It also plays Cloudflare's edge: `siteFetch()` answers a site's addresses from what was uploaded, running the uploaded script where the settings say so.
+It also plays Cloudflare's edge: `siteFetch()` answers a site's addresses from what was uploaded, running the uploaded script where the settings say so. The script gets in its `env` what its version's bindings say and nothing else: the files, a link to another Worker of the account, a secret.
+
+A secret never comes in through a call: the fake refuses a binding that holds a value, which the real call takes, since nothing the publisher sends may hold one. It is set on the fake as a person sets it at Cloudflare, with `setSecret()`, which does what `wrangler versions secret put` does: a new version from the latest one with the secret added, not live. The fake alone holds its text, and leaves it out of every answer.
 
 Where the pages are silent the fake had to pick. Each pick is marked `UNDOCUMENTED` in its source, and each is in the lists above:
 
@@ -324,13 +385,15 @@ Where the pages are silent the fake had to pick. Each pick is marked `UNDOCUMENT
 - the two tokens of an upload are in JWT form, with the same header and a payload that opens the same way, so that they begin alike for some 80 characters, as two tokens from one issuer do; the pages call both JWTs and show none;
 - a version's address starts with the first eight characters of its id;
 - a version outside the deployable window is refused with a 400;
+- a refused inherit binding answers 400, in the words that Cloudflare's command-line tool looks for, and uses the completion token up, the harder answer for a caller that tries again;
+- a link to a Worker that is not on the account is refused;
 - the redirects behind `html_handling`, and the glob matching of script paths.
 
 The review found further places, not marked, where the fake and the client simply share an assumption; they are in the numbered list above. Two things the fake does not do at all: it stores `_headers` and `_redirects` and never applies them, and it never answers 429, a server error or a page that is not JSON unless a test puts one in. Making it do either would test only the fake's own guess.
 
 ## The tests
 
-`npm test` runs 128 tests in ten files:
+`npm test` runs 147 tests in eleven files:
 
 | File | What it holds |
 |---|---|
@@ -343,7 +406,8 @@ The review found further places, not marked, where the fake and the client simpl
 | `key.test.js` | No key, a wrong key; a key pasted with a space or a line break; a value that cannot be a key; the key in no file, log, error or output, also when an answer echoes it; a value that must go on, with the key inside it; the tokens of an upload in a refusal, a page or a broken connection that repeats them, whole or in pieces; a long token; a value in the variable that is a piece of the Worker's name; the module sends the key to no other address; the dry run reads none. |
 | `cli.test.js` | The dry run's output, also for a later publish, set beside what the real one then does; the guard words; up and back through the commands alone. |
 | `build.test.js` | What a build folder and a settings file may hold; a record that was tampered with; where `export` may write. |
-| `fake.test.js` | The fake refuses what the pages rule out. |
+| `fake.test.js` | The fake refuses what the pages rule out, and gives a script what its version's bindings say. |
+| `lead-store-link.test.js` | What an upload names for a site with a lead store, and that a site without one is published as before: the same body, calls and digest. A first publish with no token to carry; `live` stopping, and going on when told; the token set at the fake and carried into the same copy, the next version and the way back; two sites on one store, each with its own token; the token in no call, answer, record file, log or output; a store that is not on the account; a Worker swapped while the token is asked for; which refusals count as "no token"; the settings; the dry run; the commands. With the link taken out of the upload, nine of its sixteen tests fail. |
 
 As the tests stood at the third commit: run against the first commit's source, with only the test folder exchanged, all 13 tests of `takeover.test.js` failed, and 21 of the 38 in `cut-off.test.js`. The 17 that passed there were 14 of the 15 on a first publish, which recovered before too, as the review's own cuts had shown, and three early cuts of `back`. Not each failure shows a fault of its own: these tests also count requests, and read a field of `status` that the first commit lacks. The faults of the first commit that they do show are the Worker taken over, the record left behind what is live after a switch whose answer was lost, `back` then reading that stale record, `back` going on when something else is live than the record says, and a lock that does not say how to clear it.
 
@@ -453,4 +517,5 @@ Run against the source of the commit the second look was made at, with only the 
 - **Deleting** a Worker or old versions.
 - **Gradual switches** between two versions. `status` reports one if someone made it by hand, as not in step.
 - **Workers for Platforms**, the plan's later stage. The plan expects the same upload calls under another path; that was not read here.
-- **The real form function.** `sample/lead-form.js` stores nothing and sends nothing.
+- **The real form function.** `sample/lead-form.js` stores nothing and sends nothing, and `sample/lead-form-to-store.js` is a stand-in too. The real one, with the real lead store, is tried with this module in `test/published-lead.test.js` at the top of the repository: a site built by the generator goes up through this module's upload path to the fake, and then runs in Cloudflare's local runtime from what was uploaded.
+- **Setting the lead store's token**, putting the store on the account, and plain settings for the script. See [What it does not do](#what-it-does-not-do).
