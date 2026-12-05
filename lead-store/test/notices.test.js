@@ -130,9 +130,12 @@ test('after seven tries over a day and a half a notice is given up and said so; 
   }
   assert.deepEqual(deliveries(s).map((d) => [d.status, d.attempts]), [['failed', MAX_ATTEMPTS]]);
   assert.equal(s.mailer.sent.length, 0);
-  assert.equal(s.logs.length, 1);
-  assert.match(s.logs[0], new RegExp(`delivery failed for good: notice \\(site harbour-lane, lead ${one.id}\\)`));
-  assert.ok(!/mira|visitor\.example|enquiries@/i.test(s.logs[0]), 'the log names the lead, not the person');
+  // Beside this line the timer says, at each run, how many leads have reached nobody yet.
+  const givenUp = s.logs.filter((l) => l.startsWith('delivery failed for good'));
+  assert.equal(givenUp.length, 1);
+  assert.match(givenUp[0], new RegExp(`delivery failed for good: notice \\(site harbour-lane, lead ${one.id}\\)`));
+  assert.ok(s.logs.every((l) => l.startsWith('delivery failed for good') || /reached nobody yet/.test(l)), 'and nothing else is logged');
+  assert.ok(!/mira|visitor\.example|enquiries@/i.test(s.logs.join('\n')), 'the log names the lead, not the person');
   s.forward(7 * 86400);
   await s.tick();
   assert.equal(s.mailer.sent.length, 0, 'a failed one is not tried for ever');

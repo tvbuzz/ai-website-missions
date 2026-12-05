@@ -6,7 +6,7 @@
 //   }
 //
 //   lead      one lead, as the export gives it (id, received_at, name, email, message,
-//             offers, page, campaign, host, returning_visitor)
+//             offers, page, campaign, host, returning_visitor, announced_at)
 //   site      { id, name, origin }
 //   settings  what the site's settings hold under crm.settings: plain values only, such as
 //             a pipeline's name. Never a key: an adapter reads its secret from `env`, the

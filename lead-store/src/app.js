@@ -20,7 +20,7 @@
 import { json, refuse, ownHeaders, now, sha256hex, sameText, randomToken, readJson, isEmail, safeReason, iso } from './util.js';
 import { checkLead, checkSite, SITE_ID, LEAD_ID, DEFAULT_LIMITS } from './validate.js';
 import { SiteLeads } from './site-leads.js';
-import { deliver, maintain, retryFailed, mailNotReady, siteFromRow } from './deliveries.js';
+import { deliver, maintain, retryFailed, mailNotReady, siteFromRow, unannouncedBySite } from './deliveries.js';
 import { crmRegistry } from './crm.js';
 
 const MAX_BODY = 32 * 1024;
@@ -43,8 +43,9 @@ const csvCell = (v) => {
   if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
   return `"${s.replace(/"/g, '""')}"`;
 };
-const CSV_HEAD = ['id', 'received_at', 'expires_at', 'name', 'email', 'message', 'offers', 'page', ...CAMPAIGN, 'host', 'returning_visitor'];
-const csvRow = (l) => [l.id, l.received_at, l.expires_at, l.name, l.email, l.message, l.offers.join(' '), l.page, ...CAMPAIGN.map((k) => l.campaign[k] || ''), l.host, l.returning_visitor ? 'yes' : 'no'].map(csvCell).join(',');
+// The last column is empty for a lead that nobody has been told of yet.
+const CSV_HEAD = ['id', 'received_at', 'expires_at', 'name', 'email', 'message', 'offers', 'page', ...CAMPAIGN, 'host', 'returning_visitor', 'announced_at'];
+const csvRow = (l) => [l.id, l.received_at, l.expires_at, l.name, l.email, l.message, l.offers.join(' '), l.page, ...CAMPAIGN.map((k) => l.campaign[k] || ''), l.host, l.returning_visitor ? 'yes' : 'no', l.announced_at || ''].map(csvCell).join(',');
 
 // An export is written page by page as it is read, so a site with many leads does not have
 // to fit in memory at once.
@@ -125,6 +126,10 @@ export function createLeadStore({ mailer = null, crm = [], clock = Date.now, log
       return refuse(403, 'no_site', 'This token belongs to no site.');
     }
 
+    // A site with no address for notices: the lead is kept and no mail will say so. It is on
+    // the list of leads nobody was told of from this moment, and the log says it once.
+    if (!site.notify_to.length) log(`lead kept, and nobody is told: site ${siteId} has no address for notices (lead ${lead.id})`);
+
     // The answer does not wait for the mail where the runtime can finish it afterwards.
     const work = deliver(env, { ...deps(env), only: { site: siteId, lead: lead.id } }).catch((e) => log(`delivery pass failed (site ${siteId}, lead ${lead.id}): ${safeReason(e)}`));
     if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(work); else await work;
@@ -143,6 +148,17 @@ export function createLeadStore({ mailer = null, crm = [], clock = Date.now, log
       const format = url.searchParams.get('format') || 'csv';
       if (format !== 'csv' && format !== 'json') return refuse(400, 'bad_format', 'An export is csv or json.');
       return exportResponse(leads, siteId, format, now(clock));
+    }
+    // The leads nobody has been told of: no notice went out for them, and nobody marked them as seen.
+    if (rest === '/unannounced' && method === 'GET') {
+      return json(200, { ok: true, ...(await leads.unannounced({ at: now(clock), limit: Number(url.searchParams.get('limit')) || 50 })) });
+    }
+    // Whoever read them says so, lead by lead, and they leave that list.
+    if (rest === '/seen' && method === 'POST') {
+      const body = await readJson(request, MAX_BODY);
+      const ids = Array.isArray(body.value?.ids) ? body.value.ids.map((id) => String(id).toLowerCase()) : null;
+      if (!ids || !ids.length || ids.length > 500 || ids.some((id) => !LEAD_ID.test(id))) return refuse(422, 'invalid', 'Name the leads that were read: { "ids": ["..."] }, at most 500.');
+      return json(200, { ok: true, marked: await leads.markSeen(ids, now(clock)) });
     }
     if (rest === '/erase' && method === 'POST') {
       const body = await readJson(request, MAX_BODY);
@@ -176,6 +192,8 @@ export function createLeadStore({ mailer = null, crm = [], clock = Date.now, log
         sites: await db.prepare('SELECT count(*) AS n FROM sites').first('n'),
         leads: await db.prepare('SELECT count(*) AS n FROM leads').first('n'),
         deliveries: Object.fromEntries(counts.results.map((r) => [r.status, r.n])),
+        // Leads nobody has been told of, over all sites. Which sites: GET /v1/admin/unannounced.
+        unannounced: (await unannouncedBySite(env, { clock })).total,
         oldest_waiting_seconds: oldest === null ? null : Math.max(0, at - oldest),
         mailer: Boolean(deps(env).mailer),
         mail_from: Boolean(mailNotReady(env, true).from),
@@ -183,6 +201,7 @@ export function createLeadStore({ mailer = null, crm = [], clock = Date.now, log
         crm_adapters: registry.names(),
       });
     }
+    if (path === '/unannounced' && method === 'GET') return json(200, { ok: true, ...(await unannouncedBySite(env, { clock })) });
     if (path === '/maintain' && method === 'POST') return json(200, { ok: true, ...(await maintain(env, deps(env))) });
     // What was given up after the last try goes back in line, for all sites or for ?site=<id>.
     if (path === '/retry-failed' && method === 'POST') {
@@ -282,7 +301,8 @@ export function createLeadStore({ mailer = null, crm = [], clock = Date.now, log
       if (who.scope !== 'manage') return forbidden();
       const site = await loadSite(env, who.site);
       if (!site) return forbidden();
-      answer = json(200, { ok: true, site: { ...site, leads: await new SiteLeads(env.DB, who.site).count() } });
+      const leads = new SiteLeads(env.DB, who.site);
+      answer = json(200, { ok: true, site: { ...site, leads: await leads.count(), unannounced: await leads.countUnannounced(now(clock)) } });
     } else if (path === '/v1/leads' || path.startsWith('/v1/leads/')) {
       if (who.scope !== 'manage') return forbidden();
       answer = await siteLeads(request, env, who.site, path.slice('/v1/leads'.length), url);

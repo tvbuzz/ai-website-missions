@@ -52,6 +52,7 @@ For each enquiry:
 | time received, time it expires | order, and deletion |
 | a random visitor number | so the client sees "returning visitor: yes" on a second enquiry. It comes from the cookie below and is never shown or exported as a number |
 | a digest of site, address and message | to spot the same form sent twice within two minutes |
+| the time somebody was first told of it | empty until a notice went out or the lead was marked as seen, so that an enquiry no notice reached can be found (see "An enquiry that no notice reached") |
 
 Beside it: one row for each thing that has to go out (the notice, a download mail, a CRM hand-over) with its state, tries and the provider's reference; and, for the rate limit, one row per enquiry with the sender's keyed fingerprint and the time.
 
@@ -120,7 +121,9 @@ All under `/v1`, all with `Authorization: Bearer <token>`, all JSON.
 | With | Address | Does |
 |---|---|---|
 | write | `POST /v1/leads` | keeps a lead. 201 with its id; 200 `duplicate` for the same id, or the same words from the same address within two minutes; 422 with the fields at fault; 429 with `retry-after` and `scope` (`sender` or `site`) |
-| manage | `GET /v1/site` | the site's settings and its number of leads |
+| manage | `GET /v1/site` | the site's settings, its number of leads, and how many of them nobody has been told of (`unannounced`) |
+| manage | `GET /v1/leads/unannounced?limit=` | the leads nobody has been told of, the longest wait first, each with `why` (`no_address`, `failed` or `late`), and their `count` |
+| manage | `POST /v1/leads/seen` `{ "ids": ["…"] }` | marks up to 500 named leads as read: they leave that list |
 | manage | `GET /v1/leads?limit=&before=` | newest first, at most 500 a page, with a cursor |
 | manage | `GET /v1/leads/export?format=csv\|json` | every lead of the site, written out page by page |
 | manage | `GET /v1/leads/{id}`, `DELETE /v1/leads/{id}` | one lead |
@@ -129,6 +132,7 @@ All under `/v1`, all with `Authorization: Bearer <token>`, all JSON.
 | admin | `GET`, `POST /v1/admin/sites/{id}/tokens`, `DELETE …/tokens/{id}` | list, make (`{ "scope": "write" \| "manage" }`, shown once) and withdraw tokens |
 | admin | `…/sites/{id}/leads…` | the same as the manage addresses, for our tooling |
 | admin | `GET /v1/admin/health`, `POST /v1/admin/maintain`, `GET /v1/admin/sites` | counts and what is waiting; run the timer's work now |
+| admin | `GET /v1/admin/unannounced` | which sites have leads nobody has been told of: for each its count and the oldest one's time, and the total. Nothing of a person |
 | admin | `POST /v1/admin/retry-failed`, or `…?site={id}` | puts what was given up back in line, after a provider was down for longer than the tries last |
 
 The admin token is refused at a site's addresses, and a site's token at the admin's.
@@ -162,10 +166,20 @@ Sending goes through one interface, `mailer.send(message)` in `src/mail.js`, and
 - **No provider is built, and none is chosen.** A deployed store has no mailer until an adapter is added in `mailerFromEnv` (about twenty lines: one HTTPS call, the provider's token read from a Worker secret, the provider's faults mapped to temporary or not). Until then every notice waits in the database and is looked at again every fifteen minutes without using up a try, so nothing is lost between going live and choosing. The same holds while `MAIL_FROM` is missing or is not one plain address.
 - A lead and the list of what has to go out for it are written in one step. Sending happens afterwards from that list: right after the lead is kept, and again on the timer. A provider that is down delays a notice; it never makes the visitor's form fail. A send is tried seven times: at once, then after 1, 5 and 30 minutes, 2, 6 and 24 hours. After that it is marked failed and logged, the lead itself stays in the store and in the export, and `POST /v1/admin/retry-failed` puts it back in line.
 - **A mail goes out at least once, not exactly once.** If the database cannot record a send even at a second try, or a run is cut off between sending and recording, the mail is sent again later. Each message carries a `key` that stays the same across tries, for a provider that can refuse a second copy.
-- The timer sends at most forty things a run. That keeps one run under what the free plan allows it: fifty calls out, and fifty questions to the database (a batch counts as one; a run asks six, and one more for each thing it sends).
+- The timer sends at most forty things a run. That keeps one run under what the free plan allows it: fifty calls out, and fifty questions to the database (a batch counts as one; a run asks seven, and one more for each thing it sends).
 - The notice's reply-to is the address the visitor typed. A client's automatic reply (an out-of-office note) will go to that address.
 - The notice goes to the client's addresses with the visitor's address as reply-to. The download mail goes to the visitor, for an offer whose settings hold a `download_url`, and holds nothing that the sender typed.
 - `MAIL_FROM` is the address mail is sent from. Each provider wants that address's domain verified with DNS records first.
+
+### An enquiry that no notice reached
+
+A lead can be kept while nobody is told of it: the site has no address for notices, the provider refused the notice for good, every try failed, or, as today, there is no provider at all and the notice waits. The store has no second way to send a warning, so it does the simplest thing that needs none. Each lead holds the time somebody was first told of it (`announced_at`), and the leads where that is empty can be counted and listed.
+
+- A lead is **unannounced** when no notice for it has gone out and nobody has marked it as seen. A notice still on its way is given an hour before its lead counts; the first four tries fall within that hour. That a notice went out is written on the lead in one step with the notice's own row.
+- **The client's side** (manage token): `GET /v1/site` carries the count, `GET /v1/leads/unannounced` the leads themselves with the reason for each, and `POST /v1/leads/seen` takes the named leads off the list once someone has read them. A site's control should show the count whenever the client opens their site.
+- **Our side** (admin token): `GET /v1/admin/unannounced` names the sites with their counts, `GET /v1/admin/health` has the total, and the timer writes one log line at each run while the total is not zero ("3 enquiries have reached nobody yet: …"). A lead that comes in for a site with no address is logged at once. None of these holds a name, an address or a message.
+- **It is a list to look at, not a message that arrives.** Until a provider is chosen, somebody or something has to look: the client through their site's control, and we by a daily read of the overview or an alert on the log line. With no provider, every lead is on the list an hour after it came in.
+- A lead leaves the list when its notice goes out after all (`retry-failed`, a mended address, a provider that is back), when it is marked as seen, or when it is deleted.
 
 ## CRM
 
@@ -176,7 +190,7 @@ Sending goes through one interface, `mailer.send(message)` in `src/mail.js`, and
 Needs Node 22.13 or newer (for `node:sqlite`).
 
 ```
-cd lead-store && npm test         # 64 tests in Node, against test/d1-standin.js
+cd lead-store && npm test         # 70 tests in Node, against test/d1-standin.js
 ```
 
 From the repository's root, `npm test` runs these too, and with them `test/lead-capture.test.js`: a built sample site, a second site and the store in Cloudflare's local runtime with a local D1 database, plus one pass in a real browser. The runtime is not a dependency. Install it for a run:
@@ -190,7 +204,7 @@ Without it those tests fail by name rather than pass untried; `SKIP_RUNTIME_TEST
 
 `test/d1-standin.js` is written from Cloudflare's pages on the D1 binding (prepare, bind, run, all, first, raw, batch as one transaction, no `BEGIN`, a wrong number of values refused). The end-to-end test runs the same statements against the runtime's D1 and against the stand-in and compares the answers. The stand-in can also be told to fail a statement, which is how the tests reach what happens when the database stumbles, and it counts how often it is asked.
 
-`test/review-findings.test.js` holds what two independent reads of the code found, each with the test that would have caught it.
+`test/review-findings.test.js` holds what two independent reads of the code found, each with the test that would have caught it. `test/second-review.test.js` holds what the second review asked to be mended, each with the test that fails when the mend is taken out.
 
 ## Deploying, one day
 

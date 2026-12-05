@@ -41,6 +41,9 @@ CREATE TABLE IF NOT EXISTS leads (
   host TEXT NOT NULL DEFAULT '',
   visitor TEXT NOT NULL DEFAULT '',
   fingerprint TEXT NOT NULL,
+  -- When somebody was first told of this lead: a notice to the client went out, or someone
+  -- with the site's manage token marked it as seen. Empty until then: nobody knows of it yet.
+  announced_at INTEGER,
   PRIMARY KEY (site_id, id)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS leads_by_time ON leads (site_id, received_at, id);
@@ -50,6 +53,9 @@ CREATE INDEX IF NOT EXISTS leads_by_expiry ON leads (expires_at);
 -- For "has this browser enquired before": without it, each lead shown would read every
 -- earlier lead of its site.
 CREATE INDEX IF NOT EXISTS leads_by_visitor ON leads (site_id, visitor, received_at);
+-- For "which leads has nobody been told of": it holds those leads only, so the count costs
+-- by how many there are and not by how many leads the site has.
+CREATE INDEX IF NOT EXISTS leads_unannounced ON leads (site_id, received_at, id) WHERE announced_at IS NULL;
 
 -- What still has to go out for a lead: the notice to the client, a download to the
 -- visitor, a hand-over to a CRM. A row names the lead and holds nothing of the person.

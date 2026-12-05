@@ -51,6 +51,7 @@ test('lead capture, end to end in Cloudflare\'s local runtime', { skip, timeout:
   const b = await built(minimal);
   const mails = [];
   let mailDown = false;
+  let mailRefuses = false;
   // How a site's files are set up: as the go-live module does it, with the form's address
   // listed as the one path the script takes first (run_worker_first: ["/api/lead"]).
   const files = (dir, listed) => ({
@@ -78,6 +79,7 @@ test('lead capture, end to end in Cloudflare\'s local runtime', { skip, timeout:
         serviceBindings: {
           MAIL_STANDIN: async (request) => {
             if (mailDown) return new Response('down', { status: 503 });
+            if (mailRefuses) return new Response('refused', { status: 400 });
             mails.push(await request.json());
             return Response.json({ id: `kept-${mails.length}` });
           },
@@ -329,6 +331,34 @@ test('lead capture, end to end in Cloudflare\'s local runtime', { skip, timeout:
     await (await mf.getWorker('lead-store')).scheduled({ cron: '*/5 * * * *' });
     await until(() => mails.some((m) => m.text.includes('Noor Haddad')), 'the late notice');
     await until(async () => (await rows("SELECT count(*) AS n FROM deliveries WHERE status <> 'sent'"))[0].n === 0, 'every delivery to be sent');
+  });
+
+  await t.test('a notice the provider refuses for good: the lead is on the list of those nobody was told of, until it is marked as seen', async () => {
+    assert.equal((await store(manage.a, 'GET', '/v1/leads/unannounced')).data.count, 0, 'every notice so far went out');
+    mailRefuses = true;
+    const res = await postJson(A, { name: 'Odile Brandt', email: 'odile@visitor.example', message: 'Sent while the provider refused the client\'s address', page: '/contact/', [TRAP_FIELD]: '', elapsed_ms: 4000 }, from('203.0.113.40'));
+    assert.equal(res.status, 200, 'the visitor\'s form still succeeds');
+    const failed = await until(async () => (await rows("SELECT * FROM deliveries WHERE status = 'failed'"))[0], 'the notice to be given up');
+    mailRefuses = false;
+    assert.equal(failed.attempts, 1);
+    assert.ok(!mails.some((m) => m.text.includes('Odile Brandt')));
+    const list = (await store(manage.a, 'GET', '/v1/leads/unannounced')).data;
+    assert.deepEqual([list.count, list.leads.map((l) => [l.name, l.why, l.announced_at])], [1, [['Odile Brandt', 'failed', null]]]);
+    assert.equal((await store(manage.a, 'GET', '/v1/site')).data.site.unannounced, 1);
+    assert.equal((await store(manage.b, 'GET', '/v1/leads/unannounced')).data.count, 0, 'the other site sees none of it');
+    const overview = (await admin('GET', '/unannounced')).data;
+    assert.deepEqual([overview.total, overview.sites.map((x) => [x.id, x.count])], [1, [['larkfield', 1]]]);
+    assert.equal((await admin('GET', '/health')).data.unannounced, 1);
+    // The timer's run counts it too, on the runtime's own D1.
+    assert.equal((await admin('POST', '/maintain')).data.unannounced, 1);
+    // The other site cannot mark it; its own site can, and then the list is empty.
+    assert.deepEqual((await store(manage.b, 'POST', '/v1/leads/seen', { ids: [list.leads[0].id] })).data, { ok: true, marked: 0 });
+    assert.deepEqual((await store(manage.a, 'POST', '/v1/leads/seen', { ids: [list.leads[0].id] })).data, { ok: true, marked: 1 });
+    assert.equal((await store(manage.a, 'GET', '/v1/leads/unannounced')).data.count, 0);
+    assert.equal((await admin('GET', '/unannounced')).data.total, 0);
+    // Every lead whose notice went out says when.
+    const told = await rows("SELECT count(*) AS n FROM leads AS l WHERE l.announced_at IS NULL AND EXISTS (SELECT 1 FROM deliveries AS d WHERE d.site_id = l.site_id AND d.lead_id = l.id AND d.kind = 'notice' AND d.status = 'sent')");
+    assert.equal(told[0].n, 0);
   });
 
   await t.test('the client exports and deletes through the runtime, and old leads expire on the timer', async () => {

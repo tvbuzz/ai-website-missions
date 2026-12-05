@@ -62,7 +62,7 @@ test('the export holds every lead of the site, as CSV or JSON, and survives awkw
   assert.match(csv.headers.get('content-type'), /^text\/csv/);
   assert.equal(csv.headers.get('content-disposition'), 'attachment; filename="leads-harbour-lane-2026-03-02.csv"');
   const rows = parseCsv(csv.text);
-  assert.deepEqual(rows[0], ['id', 'received_at', 'expires_at', 'name', 'email', 'message', 'offers', 'page', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'host', 'returning_visitor']);
+  assert.deepEqual(rows[0], ['id', 'received_at', 'expires_at', 'name', 'email', 'message', 'offers', 'page', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'host', 'returning_visitor', 'announced_at']);
   assert.equal(rows.length, 3);
   const row = Object.fromEntries(rows[0].map((k, i) => [k, rows.find((r) => r[0] === awkward.id)[i]]));
   assert.equal(row.name, 'Ilse "the fixer", van Dam');
@@ -70,6 +70,7 @@ test('the export holds every lead of the site, as CSV or JSON, and survives awkw
   assert.equal(row.offers, 'survey-call audit-checklist');
   assert.equal(row.utm_content, 'footer');
   assert.equal(row.returning_visitor, 'no');
+  assert.equal(row.announced_at, '2026-03-02T09:00:00.000Z', 'its notice went out, so the export says when');
 
   const asJson = await s.call(a.manage, 'GET', '/v1/leads/export?format=json');
   assert.match(asJson.headers.get('content-type'), /^application\/json/);

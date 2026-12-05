@@ -6,12 +6,21 @@ import { parse, sha256hex } from './util.js';
 import { DEFAULT_LIMITS, SITE_ID } from './validate.js';
 
 const PAGE = 500;
+// A notice that is still on its way is given this long before its lead counts as one that
+// nobody was told of. The first four tries fall within it.
+export const NOTICE_GRACE = 3600;
+// "Nobody has been told of this lead": no notice for it went out and nobody marked it as
+// seen, and no notice is still on its way within the hour of grace. `n` is the number of
+// the bound value that holds the time an hour ago.
+export const untold = (n) => `announced_at IS NULL AND (received_at <= ?${n} OR NOT EXISTS (SELECT 1 FROM deliveries AS d WHERE d.site_id = leads.site_id AND d.lead_id = leads.id AND d.kind = 'notice' AND d.status IN ('waiting', 'sending')))`;
+const NOTICES = "SELECT count(*) FROM deliveries AS d WHERE d.site_id = leads.site_id AND d.lead_id = leads.id AND d.kind = 'notice'";
+const stamp = (seconds) => new Date(seconds * 1000).toISOString();
 
 function shape(row) {
   return {
     id: row.id,
-    received_at: new Date(row.received_at * 1000).toISOString(),
-    expires_at: new Date(row.expires_at * 1000).toISOString(),
+    received_at: stamp(row.received_at),
+    expires_at: stamp(row.expires_at),
     name: row.name,
     email: row.email,
     message: row.message,
@@ -20,10 +29,12 @@ function shape(row) {
     campaign: parse(row.campaign, {}),
     host: row.host,
     returning_visitor: Boolean(row.returning_visitor),
+    // When somebody was first told of it, by a notice or by marking it as seen; null until then.
+    announced_at: row.announced_at ? stamp(row.announced_at) : null,
   };
 }
 
-const COLUMNS = `id, received_at, expires_at, name, email, message, offers, page, campaign, host,
+const COLUMNS = `id, received_at, expires_at, name, email, message, offers, page, campaign, host, announced_at,
   (visitor <> '' AND EXISTS (SELECT 1 FROM leads AS earlier WHERE earlier.site_id = leads.site_id AND earlier.visitor = leads.visitor AND earlier.received_at < leads.received_at)) AS returning_visitor`;
 
 export class SiteLeads {
@@ -144,6 +155,38 @@ export class SiteLeads {
 
   async count() {
     return this.db.prepare('SELECT count(*) AS n FROM leads WHERE site_id = ?1').bind(this.site).first('n');
+  }
+
+  // The leads nobody has been told of, the longest wait first, and how many there are.
+  // Each says why: the site had no address for notices ("no_address"), the notice was given
+  // up ("failed"), or it has been on its way for more than an hour ("late").
+  async unannounced({ at, limit = 50 }) {
+    const size = Math.min(PAGE, Math.max(1, Math.trunc(Number(limit)) || 50));
+    const [count, rows] = await this.db.batch([
+      this.db.prepare(`SELECT count(*) AS n FROM leads WHERE site_id = ?1 AND ${untold(2)}`).bind(this.site, at - NOTICE_GRACE),
+      this.db.prepare(`SELECT ${COLUMNS}, (${NOTICES}) AS notices, (${NOTICES} AND d.status IN ('waiting', 'sending')) AS notices_open
+        FROM leads WHERE site_id = ?1 AND ${untold(2)} ORDER BY received_at, id LIMIT ?3`).bind(this.site, at - NOTICE_GRACE, size),
+    ]);
+    const why = (row) => (row.notices === 0 ? 'no_address' : (row.notices_open ? 'late' : 'failed'));
+    return { count: count.results[0].n, leads: rows.results.map((row) => ({ ...shape(row), why: why(row) })) };
+  }
+
+  async countUnannounced(at) {
+    return this.db.prepare(`SELECT count(*) AS n FROM leads WHERE site_id = ?1 AND ${untold(2)}`).bind(this.site, at - NOTICE_GRACE).first('n');
+  }
+
+  // Someone has read these leads: they leave the list of those nobody was told of. Only the
+  // leads that are named, so that one that came in a moment ago is never marked unread.
+  async markSeen(ids, at) {
+    const done = await this.db.prepare('UPDATE leads SET announced_at = ?2 WHERE site_id = ?1 AND announced_at IS NULL AND id IN (SELECT value FROM json_each(?3))')
+      .bind(this.site, at, JSON.stringify(ids)).run();
+    return done.meta.changes;
+  }
+
+  // The statement that writes down that a notice for this lead went out, for the caller to
+  // run in one step with the notice's own row. The first notice counts; later ones change nothing.
+  announcing(id, at) {
+    return this.db.prepare('UPDATE leads SET announced_at = ?3 WHERE site_id = ?1 AND id = ?2 AND announced_at IS NULL').bind(this.site, id, at);
   }
 
   async remove(id) {

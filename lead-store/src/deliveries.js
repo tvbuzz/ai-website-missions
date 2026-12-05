@@ -5,7 +5,7 @@
 // timer for whatever did not go through. So a mail provider that is down delays a notice;
 // it never loses one, and it never makes the visitor's form fail.
 import { now, parse, safeReason, isEmail } from './util.js';
-import { SiteLeads } from './site-leads.js';
+import { SiteLeads, NOTICE_GRACE, untold } from './site-leads.js';
 import { noticeMessage, downloadMessage } from './notify.js';
 import { checkMessage } from './mail.js';
 
@@ -40,6 +40,9 @@ async function settle(statement, log, what) {
   try { await statement.run(); return true; } catch { /* once more */ }
   try { await statement.run(); return true; } catch (e) { log(`${what}: ${safeReason(e)}`); return false; }
 }
+
+// Two writes that belong together, as one thing to settle: both are kept or neither.
+const together = (db, statements) => ({ run: () => db.batch(statements) });
 
 // Why no mail can go out yet, or nothing when it can. A sender's address that is no plain
 // address is a fault in our settings, not in any one mail: the mails wait for it to be
@@ -139,8 +142,12 @@ export async function deliver(env, { mailer, crm, clock, log, only = null, limit
       // at once. If it cannot be written down even at the second try, the row stays claimed
       // and is tried again later: a second copy is then possible, and each mail carries a
       // key by which a provider can refuse one.
-      await settle(db.prepare(`UPDATE deliveries SET status = 'sent', done_at = ?5, reference = ?6, last_error = '', claimed_at = NULL WHERE ${ONE}`)
-        .bind(...one, at, String(reference || '').slice(0, 200)), log, `sent, but that could not be written down, so a second copy may go out: ${tag}`);
+      const sent = db.prepare(`UPDATE deliveries SET status = 'sent', done_at = ?5, reference = ?6, last_error = '', claimed_at = NULL WHERE ${ONE}`)
+        .bind(...one, at, String(reference || '').slice(0, 200));
+      // A notice that went out means the client was told: the lead says so from now on, in
+      // one step with the notice's own row, so the two can never disagree.
+      await settle(d.kind === 'notice' ? together(db, [sent, new SiteLeads(db, d.site_id).announcing(d.lead_id, at)]) : sent,
+        log, `sent, but that could not be written down, so a second copy may go out: ${tag}`);
       done.sent += 1;
       continue;
     }
@@ -187,10 +194,26 @@ export async function expire(env, { clock }) {
   return { leads: leads.meta.changes, sends: sends.meta.changes };
 }
 
+// The leads nobody has been told of, counted for each site that has any: for our own
+// backend's overview and the timer's log line. Counts and times only, nothing of a person.
+export async function unannouncedBySite(env, { clock }) {
+  const rows = await env.DB.prepare(`SELECT site_id, count(*) AS n, min(received_at) AS oldest FROM leads WHERE ${untold(1)} GROUP BY site_id ORDER BY site_id LIMIT 1000`)
+    .bind(now(clock) - NOTICE_GRACE).all();
+  const sites = rows.results.map((r) => ({ id: r.site_id, count: r.n, oldest: new Date(r.oldest * 1000).toISOString() }));
+  return { total: sites.reduce((sum, s) => sum + s.count, 0), sites };
+}
+
 export async function maintain(env, deps) {
   const expired = await expire(env, deps);
   // Forty a run: on the free plan a run may call out fifty times and ask the database fifty
-  // times. Forty mails are forty calls out, and forty-six questions with the six around them.
+  // times. Forty mails are forty calls out, and forty-seven questions with the seven around them.
   const delivered = await deliver(env, { ...deps, limit: 40 });
-  return { expired, delivered };
+  // With no mail that reaches the client, the log is where we hear of it: one line for each
+  // run while any lead has reached nobody. It names sites and counts, and no person.
+  const unannounced = await unannouncedBySite(env, deps);
+  if (unannounced.total) {
+    const shown = unannounced.sites.slice(0, 20).map((s) => `${s.id} (${s.count})`).join(', ');
+    deps.log(`${unannounced.total} ${unannounced.total === 1 ? 'enquiry has' : 'enquiries have'} reached nobody yet: ${shown}${unannounced.sites.length > 20 ? ', and more' : ''}. Read them at /v1/admin/sites/{id}/leads/unannounced`);
+  }
+  return { expired, delivered, unannounced: unannounced.total };
 }

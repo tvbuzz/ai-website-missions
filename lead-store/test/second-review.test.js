@@ -1,0 +1,175 @@
+// What the second review of lead capture asked to be mended before a client's form goes
+// live, each with the test that fails when the mend is taken out again.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { makeStore, joinery, dental, lead } from './helpers.js';
+import { createLeadStore } from '../src/app.js';
+import { memoryMailer } from '../src/mail.js';
+import { NOTICE_GRACE } from '../src/site-leads.js';
+
+const deliveries = (s, where = '1=1') => s.db.peek(`SELECT lead_id, kind, target, status, attempts, last_error FROM deliveries WHERE ${where} ORDER BY kind, target`);
+const unannounced = async (s, token) => (await s.call(token, 'GET', '/v1/leads/unannounced')).data;
+const noPerson = (text) => assert.ok(!/mira|okafor|visitor\.example|enquiries@|frontdesk@|staircase/i.test(text), 'counts, sites and ids only: nothing of a person');
+
+// --- 1. An enquiry that no notice reached: somebody has to find out ------------------------
+
+test('a notice refused for good puts its lead on a list that the client and we can read', async () => {
+  const s = await makeStore();
+  const a = await s.addSite('harbour-lane', joinery);
+  const b = await s.addSite('northfield', dental);
+  s.mailer.failNext(1, { temporary: false, message: 'recipient refused' });
+  const lost = lead();
+  const told = lead();
+  assert.equal((await s.call(a.write, 'POST', '/v1/leads', lost)).status, 201, 'the enquiry is kept');
+  assert.equal((await s.call(a.write, 'POST', '/v1/leads', told)).status, 201);
+  assert.deepEqual(deliveries(s).map((d) => d.status).sort(), ['failed', 'sent']);
+
+  // The client's side, with the site's manage token: the count where the site is read, and the list.
+  assert.equal((await s.call(a.manage, 'GET', '/v1/site')).data.site.unannounced, 1);
+  const list = await unannounced(s, a.manage);
+  assert.equal(list.count, 1);
+  assert.deepEqual(list.leads.map((l) => [l.id, l.why, l.announced_at]), [[lost.id, 'failed', null]]);
+  assert.equal(list.leads[0].email, 'mira.okafor@visitor.example', 'the whole enquiry, so the client can answer it');
+  // The one whose notice went out says when, and is not on the list.
+  const fine = (await s.call(a.manage, 'GET', `/v1/leads/${told.id}`)).data.lead;
+  assert.equal(fine.announced_at, '2026-03-02T09:00:00.000Z');
+
+  // Our side: which sites, how many, since when. No person is in it.
+  const overview = await s.admin('GET', '/unannounced');
+  assert.deepEqual(overview.data, { ok: true, total: 1, sites: [{ id: 'harbour-lane', count: 1, oldest: '2026-03-02T09:00:00.000Z' }] });
+  assert.equal((await s.admin('GET', '/health')).data.unannounced, 1);
+  assert.equal((await s.admin('GET', '/sites/harbour-lane/leads/unannounced')).data.count, 1, 'and the same list, for our tooling');
+  noPerson(overview.text);
+
+  // The timer says it in the log at every run, for as long as it is so.
+  const run = (await s.admin('POST', '/maintain')).data;
+  assert.equal(run.unannounced, 1);
+  await s.tick();
+  const lines = s.logs.filter((l) => /reached nobody yet/.test(l));
+  assert.equal(lines.length, 2);
+  assert.match(lines[0], /^1 enquiry has reached nobody yet: harbour-lane \(1\)\. Read them at \/v1\/admin\/sites\/\{id\}\/leads\/unannounced$/);
+  noPerson(s.logs.join('\n'));
+
+  // Nobody else reads it: not the site's own write token, not another site, not a stranger.
+  assert.equal((await s.call(a.write, 'GET', '/v1/leads/unannounced')).status, 403);
+  assert.deepEqual(await unannounced(s, b.manage), { ok: true, count: 0, leads: [] });
+  assert.equal((await s.call(b.manage, 'GET', '/v1/site')).data.site.unannounced, 0);
+  assert.equal((await s.call(a.manage, 'GET', '/v1/admin/unannounced')).status, 403);
+  assert.equal((await s.call(null, 'GET', '/v1/leads/unannounced')).status, 401);
+
+  // Put back in line and sent after all, it leaves the list, and the log falls silent.
+  assert.equal((await s.admin('POST', '/retry-failed?site=harbour-lane')).data.requeued, 1);
+  await s.tick();
+  assert.equal(s.mailer.sent.length, 2);
+  assert.deepEqual(await unannounced(s, a.manage), { ok: true, count: 0, leads: [] });
+  assert.equal((await s.admin('GET', '/unannounced')).data.total, 0);
+  const before = s.logs.length;
+  await s.tick();
+  assert.equal(s.logs.length, before, 'with nothing to say, the timer says nothing');
+});
+
+test('a site with no address for notices: its lead is kept, is on the list at once, and the log says so', async () => {
+  const s = await makeStore();
+  const a = await s.addSite('harbour-lane', { ...joinery, notify_to: [] });
+  const one = lead();
+  assert.equal((await s.call(a.write, 'POST', '/v1/leads', one)).status, 201);
+  assert.equal(s.mailer.sent.length, 0);
+  assert.deepEqual(s.logs, [`lead kept, and nobody is told: site harbour-lane has no address for notices (lead ${one.id})`]);
+  const list = await unannounced(s, a.manage);
+  assert.deepEqual([list.count, list.leads.map((l) => [l.id, l.why])], [1, [[one.id, 'no_address']]]);
+  assert.deepEqual((await s.admin('GET', '/unannounced')).data.sites.map((x) => [x.id, x.count]), [['harbour-lane', 1]]);
+  // A site that has an address logs no such line.
+  const t = await makeStore();
+  const b = await t.addSite('northfield', dental);
+  await t.call(b.write, 'POST', '/v1/leads', lead());
+  assert.deepEqual(t.logs, []);
+});
+
+test('a notice still on its way is given an hour; with no mailer at all, every lead ends up on the list', async () => {
+  // This is the store as it stands today: no email provider is chosen, so every notice waits.
+  const s = await makeStore({ mailer: null });
+  const a = await s.addSite('harbour-lane', joinery);
+  const one = lead();
+  await s.call(a.write, 'POST', '/v1/leads', one);
+  assert.equal((await unannounced(s, a.manage)).count, 0, 'a moment after it came in, its notice is simply on its way');
+  s.forward(NOTICE_GRACE - 1);
+  await s.tick();
+  assert.equal((await unannounced(s, a.manage)).count, 0);
+  assert.equal(s.logs.filter((l) => /reached nobody/.test(l)).length, 0);
+  s.forward(1);
+  const late = await unannounced(s, a.manage);
+  assert.deepEqual([late.count, late.leads.map((l) => [l.id, l.why])], [1, [[one.id, 'late']]]);
+  assert.equal((await s.admin('GET', '/health')).data.unannounced, 1);
+  await s.tick();
+  assert.match(s.logs.at(-1), /^1 enquiry has reached nobody yet: harbour-lane \(1\)/);
+
+  // A mailer arrives, the notice goes out, and the lead leaves the list.
+  const mailer = memoryMailer();
+  const withMail = createLeadStore({ mailer, clock: () => s.time.ms, log: (l) => s.logs.push(l) });
+  s.forward(900);
+  await withMail.scheduled({}, s.env);
+  assert.equal(mailer.sent.length, 1);
+  assert.equal((await unannounced(s, a.manage)).count, 0);
+  assert.ok((await s.call(a.manage, 'GET', `/v1/leads/${one.id}`)).data.lead.announced_at);
+});
+
+test('whoever read an enquiry marks it as seen: the named leads leave the list, and no others', async () => {
+  const s = await makeStore();
+  const a = await s.addSite('harbour-lane', joinery);
+  const b = await s.addSite('northfield', dental);
+  s.mailer.failNext(3, { temporary: false });
+  const [a1, a2, b1] = [lead(), lead(), lead()];
+  await s.call(a.write, 'POST', '/v1/leads', a1);
+  await s.call(a.write, 'POST', '/v1/leads', a2);
+  await s.call(b.write, 'POST', '/v1/leads', b1);
+  assert.equal((await s.admin('GET', '/unannounced')).data.total, 3);
+
+  // The first site names one of its own and one of the other site's: only its own is marked.
+  s.forward(60);
+  const seen = await s.call(a.manage, 'POST', '/v1/leads/seen', { ids: [a1.id, b1.id] });
+  assert.deepEqual(seen.data, { ok: true, marked: 1 });
+  assert.deepEqual((await unannounced(s, a.manage)).leads.map((l) => l.id), [a2.id]);
+  assert.equal((await unannounced(s, b.manage)).count, 1, 'the other site\'s lead is still unread');
+  assert.equal((await s.call(a.manage, 'GET', `/v1/leads/${a1.id}`)).data.lead.announced_at, '2026-03-02T09:01:00.000Z');
+  assert.deepEqual((await s.call(a.manage, 'POST', '/v1/leads/seen', { ids: [a1.id] })).data, { ok: true, marked: 0 }, 'marking twice changes nothing');
+
+  // It takes ids and nothing else, and a write token cannot do it.
+  for (const body of [{}, { ids: [] }, { ids: 'all' }, { all: true }, { ids: ['not-an-id'] }, { ids: Array.from({ length: 501 }, () => a2.id) }]) {
+    assert.equal((await s.call(a.manage, 'POST', '/v1/leads/seen', body)).status, 422, JSON.stringify(body).slice(0, 40));
+  }
+  assert.equal((await s.call(a.write, 'POST', '/v1/leads/seen', { ids: [a2.id] })).status, 403);
+  assert.equal((await unannounced(s, a.manage)).count, 1);
+  // Our tooling can, for one site, by naming that site.
+  assert.deepEqual((await s.admin('POST', '/sites/northfield/leads/seen', { ids: [b1.id, a2.id] })).data, { ok: true, marked: 1 });
+  assert.deepEqual((await s.admin('GET', '/unannounced')).data.sites.map((x) => [x.id, x.count]), [['harbour-lane', 1]]);
+});
+
+test('that a notice went out is written on the lead in one step with the notice\'s own row', async () => {
+  // If the two could part, a lead could be "told" with no notice sent, or the other way round.
+  const s = await makeStore();
+  const a = await s.addSite('harbour-lane', joinery);
+  s.db.failNext(/UPDATE leads SET announced_at/, 2);
+  const one = lead();
+  await s.call(a.write, 'POST', '/v1/leads', one);
+  assert.equal(s.mailer.sent.length, 1);
+  assert.deepEqual(deliveries(s).map((d) => d.status), ['sending'], 'the notice\'s row was not marked as sent on its own');
+  assert.equal(s.db.peek('SELECT announced_at FROM leads')[0].announced_at, null);
+  s.forward(1801);
+  await s.tick();
+  assert.deepEqual(deliveries(s).map((d) => d.status), ['sent']);
+  assert.equal(s.db.peek('SELECT announced_at FROM leads')[0].announced_at, Math.floor(s.time.ms / 1000));
+  // A download or a CRM hand-over tells the client nothing, so it marks nothing.
+  const t = await makeStore();
+  const b = await t.addSite('harbour-lane', { ...joinery, notify_to: [], crm: { adapter: 'stand-in', settings: {} } });
+  await t.call(b.write, 'POST', '/v1/leads', lead({ offers: ['audit-checklist'] }));
+  assert.deepEqual(deliveries(t).map((d) => [d.kind, d.status]), [['crm', 'sent'], ['download', 'sent']]);
+  assert.equal(t.db.peek('SELECT announced_at FROM leads')[0].announced_at, null);
+  assert.equal((await unannounced(t, b.manage)).count, 1);
+});
+
+test('the count of leads nobody was told of reads its own small index, not every lead', async () => {
+  const s = await makeStore();
+  const plan = (sql) => s.db.peek(`EXPLAIN QUERY PLAN ${sql}`).map((r) => r.detail).join(' ');
+  assert.match(plan("SELECT count(*) FROM leads WHERE site_id = 'a' AND announced_at IS NULL AND received_at <= 5"), /leads_unannounced/);
+  assert.match(plan('SELECT site_id, count(*) FROM leads WHERE announced_at IS NULL GROUP BY site_id'), /leads_unannounced/);
+});
