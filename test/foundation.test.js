@@ -89,7 +89,8 @@ test('schema checker: accepts a wired graph, and names each kind of fault', () =
   assert.match(problems([org, site, { ...org }]), /share the id/);
   assert.match(problems([org, { ...site, url: '/relative/' }]), /not an absolute address/);
   assert.match(problems([org]), /no WebSite node/);
-  assert.match(problems([org, site, { '@type': 'BlogPosting', '@id': 'https://s.example/a/#article', headline: 'H', datePublished: 'last week' }]), /not an ISO date|is missing/);
+  assert.match(problems([org, site, { '@type': 'BlogPosting', '@id': 'https://s.example/a/#article', headline: 'H', datePublished: 'last week' }]), /"datePublished" is not an ISO date \(last week\)/);
+  assert.match(problems([org, site, { '@type': 'BlogPosting', '@id': 'https://s.example/a/#article', headline: 'H' }]), /"datePublished" is missing/);
   assert.match(problems([org, site, { '@type': 'BreadcrumbList', '@id': 'https://s.example/a/#breadcrumb', itemListElement: [{ '@type': 'ListItem', position: 2, name: 'Home', item: 'https://s.example/' }] }]), /positions must run/);
   assert.match(problems([org, site, { '@type': 'FAQPage', '@id': 'https://s.example/a/#faq', mainEntity: [{ '@type': 'Question', name: 'Q?' }] }]), /each question needs/);
   assert.match(validateGraph({ '@graph': [org, site] }).join('\n'), /@context/);

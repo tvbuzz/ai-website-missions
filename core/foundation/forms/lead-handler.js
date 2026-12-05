@@ -21,6 +21,10 @@ const EMAIL = /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]{2,}$/;
 const CONTROL = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028\u2029]/g;
 const SAFE_PATH = /^\/(?!\/)[A-Za-z0-9/_-]{0,300}$/;
 const CAMPAIGN = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content'];
+// The trap field's name. Neither it nor its label is a word a browser fills in by itself
+// ("website", "company", "address", "url"): a filled trap drops the lead without a word,
+// so a browser's autofill must never be what fills it.
+export const TRAP_FIELD = 'hold_blank';
 
 const text = (v, max) => String(v ?? '').replace(/\r\n?/g, '\n').replace(CONTROL, '').trim().slice(0, max);
 
@@ -75,6 +79,7 @@ export function validateLead(input) {
 
 export async function handleLead(request, env = {}, deps = {}) {
   const send = deps.fetch || fetch;
+  const log = deps.log || ((line) => console.error(line));
   const url = new URL(request.url);
   const type = (request.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
   const wantsJson = type === 'application/json' || (request.headers.get('accept') || '').includes('application/json');
@@ -113,7 +118,7 @@ export async function handleLead(request, env = {}, deps = {}) {
   const thanks = typeof input.thanks === 'string' && SAFE_PATH.test(input.thanks) ? input.thanks : (env.THANKS_PATH || '/');
 
   // The trap: a field people never see. A filled one gets an answer that looks like success, and nothing is kept.
-  if (String(input.website ?? '').trim() !== '') return answer(200, { ok: true, thanks });
+  if (String(input[TRAP_FIELD] ?? '').trim() !== '') return answer(200, { ok: true, thanks });
 
   // A form filled faster than a person can type. The sender is told, so a real person can try again.
   if (input.elapsed_ms !== undefined && !(Number(input.elapsed_ms) >= MIN_FILL_MS)) return fail(422, 'too_fast', 'That was quick. Please send the form once more.');
@@ -124,7 +129,10 @@ export async function handleLead(request, env = {}, deps = {}) {
   }
 
   // A lead is never dropped quietly: with nowhere to put it, the visitor is told to write instead.
-  if (!env.LEAD_STORE_URL) return fail(503, 'not_configured', 'We could not take your details just now. Please write to us directly.');
+  if (!env.LEAD_STORE_URL) {
+    log('lead not kept: no lead store is set (LEAD_STORE_URL)');
+    return fail(503, 'not_configured', 'We could not take your details just now. Please write to us directly.');
+  }
 
   const lead = {
     id: crypto.randomUUID(),
@@ -140,7 +148,11 @@ export async function handleLead(request, env = {}, deps = {}) {
       signal: AbortSignal.timeout(8000),
     });
     if (!res.ok) throw new Error(`store answered ${res.status}`);
-  } catch {
+  } catch (e) {
+    // The visitor is told; the host's log is told too, or a store that is down loses leads unseen.
+    // The line names the lead's id, the page and the reason, and nothing of the person.
+    // An address in the reason is left out: it may be the store's own, which the log's readers need not hold.
+    log(`lead not delivered: ${String(e?.message || e).replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, '(an address)').slice(0, 120)} (lead ${lead.id}, page ${lead.page}, site ${lead.site})`);
     return fail(502, 'not_delivered', 'We could not take your details just now. Please try again, or write to us directly.');
   }
   return answer(200, { ok: true, thanks });

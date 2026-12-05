@@ -115,7 +115,7 @@
     "forms": {
       "type": "object", "required": ["action", "thanks"], "additionalProperties": false,
       "properties": {
-        "action": { "type": "string", "pattern": "^(/[A-Za-z0-9/_-]+|https://.+)$", "description": "Where every lead form posts. A path on the site itself, or a full https address." },
+        "action": { "type": "string", "pattern": "^(/[A-Za-z0-9/_-]+|https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(:[0-9]{1,5})?/[A-Za-z0-9/_.~-]*)$", "description": "Where every lead form posts. A path on the site itself, or a full https address with a plain host name: the host is written into the security header." },
         "thanks": { "$ref": "#/$defs/path" },
         "privacy_note": { "type": "string" }
       }
@@ -127,7 +127,7 @@
           "type": "array",
           "items": {
             "type": "object", "required": ["id", "src"], "additionalProperties": false,
-            "properties": { "id": { "type": "string", "pattern": "^[a-z0-9-]+$" }, "src": { "type": "string", "pattern": "^https://.+" } }
+            "properties": { "id": { "type": "string", "pattern": "^[a-z0-9-]+$" }, "src": { "type": "string", "pattern": "^https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(:[0-9]{1,5})?/[A-Za-z0-9._~/?&=%+@:,-]*$", "description": "The tag's script: https, a plain host name, then a path. The host is written into the security header." } }
           }
         },
         "consent": { "enum": ["ask_in_europe", "ask_everyone"], "default": "ask_in_europe" }
@@ -139,7 +139,7 @@
     },
     "social_image": {
       "type": "object", "required": ["src", "alt"], "additionalProperties": false,
-      "properties": { "src": { "$ref": "#/$defs/asset" }, "alt": { "type": "string" } }
+      "properties": { "src": { "$ref": "#/$defs/asset" }, "alt": { "type": "string", "minLength": 1 } }
     },
     "icons": {
       "type": "object", "required": ["svg", "png48", "png192", "apple"], "additionalProperties": false,
@@ -148,6 +148,12 @@
     "styles": {
       "type": "object", "additionalProperties": false,
       "properties": { "delivery": { "enum": ["auto", "inline", "file"], "default": "auto" } }
+    },
+    "security": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "hsts_include_subdomains": { "type": "boolean", "default": false, "description": "Extend transport security to every subdomain of the site's host, for a year. Only when all of them are served over https." }
+      }
     },
     "redirects": {
       "type": "array",

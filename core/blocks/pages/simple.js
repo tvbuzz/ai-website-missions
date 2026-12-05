@@ -37,7 +37,7 @@ export function contact(ctx) {
   const s = page.source;
   const where = [site.address?.street, site.address?.locality, site.address?.region, site.address?.postal_code].filter(Boolean).join(', ');
   return html`${opening(ctx)}
-${s.routes?.length ? section('routes', grid(ctx, s.routes, (r) => html`<h2 class="h3">${r.title}</h2><p>${r.text}</p><p>${a({ href: r.href, label: r.label }, page)}</p>`)) : ''}
+${s.routes?.length ? section('routes', grid(ctx, s.routes, (r) => html`<h2 class="h3">${r.title}</h2>${r.text ? html`<p>${r.text}</p>` : ''}<p>${a({ href: r.href, label: r.label }, page)}</p>`)) : ''}
 ${section('contact_form', html`<div class="split"><div>${sectionHead({ heading: s.form_heading || 'Send us a message' })}${prose(ctx)}
 <address class="contact-lines">${site.email ? html`<a href="mailto:${site.email}">${site.email}</a><br>` : ''}${site.telephone ? html`<a href="tel:${site.telephone.replace(/[^+\d]/g, '')}">${site.telephone}</a><br>` : ''}${where}</address></div>
 ${leadForm(ctx, { offers: [].concat(s.lead_offers || []), enquiry: true, button: s.button })}</div>`, { cls: 'tint' })}

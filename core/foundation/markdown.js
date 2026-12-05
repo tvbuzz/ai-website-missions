@@ -7,15 +7,29 @@ import { isExternal } from './urls.js';
 
 // A guess at how much Markdown fills the first screen of a wide window.
 const FIRST_SCREEN = 1500;
-const SAFE = /^(https?:|mailto:|tel:|\/|#)/i;
+const SCHEME = /^(https?:|mailto:|tel:|\/|#)/i;
+// A link is kept only if a browser reads it as it is written. A backslash is read as a slash
+// ("/\host/" leaves the site), and tabs and line breaks are dropped, so neither may be in one.
+const SAFE = { test: (href) => typeof href === 'string' && SCHEME.test(href) && !/[\\\u0000-\u001f\u007f]/.test(href) && !/^\/\//.test(href) };
 
-export function renderMarkdown(md, { img } = {}) {
-  const used = new Map();
+// Plain words between marks are always escaped here. The library leaves text alone after a
+// literal <kbd>, <code>, <pre> or <script> tag (it takes what follows for raw HTML), which let
+// "<a/href=...>" and "<svg/onload=...>" through as real tags. Entities an author typed stay as typed.
+const TEXT = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+const escText = (s) => String(s ?? '').replace(/[<>"']|&(?!(#\d{1,7}|#[Xx][a-fA-F0-9]{1,6}|\w+);)/g, (c) => TEXT[c]);
+function text(token) { return token.tokens ? this.parser.parseInline(token.tokens) : escText(token.text); }
+
+// Ids the page's own frame uses. A heading with the same words gets a number, so the skip link and the offer link keep their targets.
+const RESERVED = ['main', 'offer'];
+
+export function renderMarkdown(md, { img, reserved = RESERVED } = {}) {
+  const used = new Map(reserved.map((id) => [id, 1]));
   const headings = [];
   const marked = new Marked({
     gfm: true,
     renderer: {
       html({ text }) { return esc(text); },
+      text,
       heading({ tokens, depth }) {
         const inner = this.parser.parseInline(tokens);
         const level = Math.max(2, depth);
@@ -32,6 +46,15 @@ export function renderMarkdown(md, { img } = {}) {
         const ext = isExternal(href) && !/^(mailto|tel):/i.test(href) ? ' rel="noopener noreferrer" target="_blank"' : '';
         return `<a href="${esc(href)}"${t}${ext}>${inner}</a>`;
       },
+      // A picture is a figure, and a figure cannot sit inside a paragraph: a browser closes the
+      // paragraph before it and opens an empty one after it. So a paragraph that holds a picture
+      // gives the figure a line of its own, and keeps its words in paragraphs around it.
+      paragraph({ tokens }) {
+        const inner = this.parser.parseInline(tokens);
+        if (!inner.includes('<figure')) return `<p>${inner}</p>\n`;
+        if (/<(a|em|strong|del|code)\b[^>]*>(?:(?!<\/\1>)[\s\S])*<figure/.test(inner)) return `<div class="figure-row">${inner}</div>\n`; // a linked or emphasised picture stays whole
+        return `${inner.split(/(<figure\b[\s\S]*?<\/figure>)/).map((part) => (part.startsWith('<figure') ? part : part.trim() && `<p>${part.trim()}</p>`)).filter(Boolean).join('\n')}\n`;
+      },
       image({ href, text, raw: source }) {
         if (!img) return esc(text);
         // An image near the top of the text is probably on the first screen, where
@@ -42,7 +65,14 @@ export function renderMarkdown(md, { img } = {}) {
       },
     },
   });
-  return { html: marked.parse(md || '').trim(), headings };
+  try {
+    return { html: marked.parse(md || '').trim(), headings };
+  } catch (e) {
+    // The Markdown library adds "Please report this to ..." to any error raised while it works,
+    // also to this build's own, such as a missing image. That would send a writer to the wrong place.
+    if (typeof e?.message === 'string') e.message = e.message.replace(/\s*Please report this to https:\/\/github\.com\/markedjs\/marked\.?\s*$/, '');
+    throw e;
+  }
 }
 
 // One line of text: emphasis, code and links, never a list, a heading or a second paragraph.
@@ -50,6 +80,7 @@ const inlineOnly = new Marked({
   gfm: true,
   renderer: {
     html({ text }) { return esc(text); },
+    text,
     image({ text }) { return esc(text); },
     br() { return ' '; },
     link({ href, tokens }) {

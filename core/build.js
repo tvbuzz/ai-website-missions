@@ -1,6 +1,7 @@
 // The build: one site's brief, settings and content go in; a folder of static
 // files comes out, with the core's version recorded in it.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadSite, tokenTable } from './foundation/load.js';
@@ -19,9 +20,10 @@ import { llmsTxt } from './foundation/outputs/llms.js';
 import { headersFile, redirectsFile } from './foundation/outputs/headers.js';
 import { gateScript } from './foundation/consent/gate.js';
 import { evaluateRules, avoidedWords } from './foundation/rules.js';
+import { saidIn, findLeaks, strings, proseOf, markdownLeft } from './foundation/leaks.js';
 import { S } from './foundation/strings.js';
 import { pagePath, fileFor } from './foundation/urls.js';
-import { BuildError, hash, sha256b64, isoFull, longDate, wordCount, readingMinutes, toDate } from './foundation/util.js';
+import { BuildError, esc, hash, sha256b64, isoFull, longDate, wordCount, readingMinutes, toDate } from './foundation/util.js';
 import { resolveTheme, themeCss, directionsDistinct } from './theme/resolve.js';
 import { header, footer } from './blocks/frame.js';
 import { home } from './blocks/pages/home.js';
@@ -31,6 +33,47 @@ import * as articlePages from './blocks/pages/articles.js';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const read = (rel) => fs.readFileSync(path.join(here, rel), 'utf8');
 export const core = JSON.parse(read('package.json'));
+
+// The version is typed by hand, so it can stay the same through a change. The digest cannot:
+// it is a hash of every file of the core, and a build records both.
+function digestOf(dir) {
+  const files = fs.readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((f) => f.isFile() && !f.parentPath.split(path.sep).includes('node_modules'))
+    .map((f) => path.join(f.parentPath, f.name)).sort((a, b) => (path.relative(dir, a) < path.relative(dir, b) ? -1 : 1));
+  const all = files.map((f) => `${path.relative(dir, f).split(path.sep).join('/')}\0${hash(fs.readFileSync(f), 64)}`).join('\n');
+  return hash(all, 12);
+}
+export const coreDigest = digestOf(here);
+
+// A build empties its output folder before it writes. So it only ever empties a folder
+// that is new, empty, or was written by a build (it leaves a marker there), and never
+// one that holds the site, the generator, the folder the command runs in or a home folder.
+export const MARKER = '.ai-website-build';
+function claimOutput(outDir, siteDir) {
+  const out = path.resolve(outDir);
+  const lstat = (p) => { try { return fs.lstatSync(p); } catch { return null; } };
+  const real = (p) => { // the true place of a path whose last parts may not exist yet
+    let at = path.resolve(p); const rest = [];
+    while (!fs.existsSync(at) && path.dirname(at) !== at) { rest.unshift(path.basename(at)); at = path.dirname(at); }
+    return path.join(fs.realpathSync(at), ...rest);
+  };
+  const st = lstat(out);
+  if (st?.isSymbolicLink()) throw new BuildError(`The output folder ${out} is a shortcut (a symbolic link). Name the folder itself`);
+  if (st && !st.isDirectory()) throw new BuildError(`The output "${out}" is a file, not a folder`);
+  const place = real(out);
+  const holds = (p) => p === place || p.startsWith(place.endsWith(path.sep) ? place : place + path.sep);
+  const kept = [['the site folder', real(siteDir)], ['the generator', real(path.join(here, '..'))], ['the folder this command runs in', real(process.cwd())], ['your home folder', real(os.homedir())]];
+  // By path, and by the folder itself: on a disk that ignores case, two spellings name one folder.
+  const same = (a, b) => { try { const x = fs.statSync(a), y = fs.statSync(b); return x.dev === y.dev && x.ino === y.ino && x.ino !== 0; } catch { return false; } };
+  const isOrHolds = (p) => { if (holds(p)) return true; if (!st) return false; for (let at = p; ; at = path.dirname(at)) { if (same(at, out)) return true; if (path.dirname(at) === at) return false; } };
+  for (const [what, p] of kept) if (isOrHolds(p)) throw new BuildError(`The output folder ${out} is, or holds, ${what}. A build empties its output folder, so it will not write there`);
+  if (place.startsWith(real(siteDir) + path.sep)) throw new BuildError(`The output folder ${out} is inside the site folder. Name a folder outside it`);
+  if (st) {
+    const there = fs.readdirSync(out);
+    if (there.length && !there.includes(MARKER)) throw new BuildError(`The output folder ${out} holds files that no build wrote (${there.slice(0, 3).join(', ')}${there.length > 3 ? ', ...' : ''}). A build empties its output folder, so it will not start. Name an empty or a new folder`);
+  }
+  return out;
+}
 const TEMPLATES = { home, ...simple, ...articlePages };
 const minify = (css) => css.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\s*\n\s*/g, '').replace(/\s*([{};,])\s*/g, '$1').replace(/;}/g, '}').trim();
 const newest = (list, floor) => list.reduce((m, p) => (p.modified > m ? p.modified : m), floor);
@@ -97,6 +140,19 @@ export async function buildSite({ siteDir, outDir, direction, draft = false, reg
   const input = loadSite(siteDir, { allowDraft: draft });
   const { brief, settings } = input;
   const warnings = [];
+  const out = claimOutput(outDir, input.dir); // before any work: a folder that may not be emptied is said at once
+  // An error that names no page gets the page it happened on.
+  const placed = (where, fn) => {
+    try { return fn(); } catch (e) {
+      if (e instanceof BuildError && e.unplaced) throw new BuildError(e.problems.map((m) => `${where}: ${m}`));
+      throw e;
+    }
+  };
+  // The words a page may quote: the brief, the settings, and every page's title and description.
+  const quoted = [...strings(brief), ...strings(settings), ...[input.home, ...input.pages, ...input.articles].flatMap((x) => [x.title, x.description, x.nav_title])].filter(Boolean).join('\n');
+  // Such a word in those texts cannot be told from a leaked one, on any page: the writer is told, and reads for it.
+  const loose = saidIn(quoted);
+  if (loose.length) warnings.push(`the brief, the settings or a title use ${loose.map((w) => `"${w}"`).join(', ')}, which is also what a fault in a template prints; the build cannot tell the two apart for ${loose.length > 1 ? 'these words' : 'this word'}, so read the pages for ${loose.length > 1 ? 'them' : 'it'}`);
 
   // Theme: the client's look.
   const table = tokenTable();
@@ -123,6 +179,7 @@ export async function buildSite({ siteDir, outDir, direction, draft = false, reg
       modified: isoFull(src.updated), modifiedLong: longDate(src.updated, site.language),
       source: src, breadcrumbs: [], noindex: false, ...extra,
     };
+    p.says = saidIn(quoted, src.raw);
     p.img = createImageHelper(assets, p);
     return p;
   };
@@ -137,7 +194,7 @@ export async function buildSite({ siteDir, outDir, direction, draft = false, reg
   for (const src of input.pages) {
     const p = make(src.template, src.path, src);
     p.noindex = src.template === 'thanks' || src.noindex === true;
-    p.bodyHtml = renderMarkdown(src.body, { img: p.img }).html;
+    p.bodyHtml = placed(src.source, () => renderMarkdown(src.body, { img: p.img }).html);
     if (src.template === 'service') {
       const offer = brief.offers.find((o) => o.id === src.offer);
       p.service = { name: offer?.name || src.title, type: src.service_type, description: offer?.one_liner };
@@ -155,7 +212,9 @@ export async function buildSite({ siteDir, outDir, direction, draft = false, reg
   const A = site.articles;
   const listCrumb = crumb(A.title, A.path);
   const person = (id) => site.people.find((x) => x.id === id) || null;
-  const articles = input.articles.map((src) => {
+  const articles = input.articles.map((src) => placed(src.source, () => {
+    // An article is listed in the feeds, the sitemap and the crawler files; one that hides from search engines would be in all of them still.
+    if (src.noindex !== undefined) throw new BuildError(`${src.source}: "noindex" is not read on an article: every article is listed in the feeds and the sitemap. Leave it out, or keep the file as a draft`);
     const p = make('article', `${A.path}${src.slug}/`, src);
     const topics = src.topics.map((slug) => site.topics.find((t) => t.slug === slug));
     topics.forEach((t) => { t.count += 1; });
@@ -163,7 +222,6 @@ export async function buildSite({ siteDir, outDir, direction, draft = false, reg
     const author = src.author && src.author !== 'team' ? person(src.author) : null;
     const inShort = src.in_short || null;
     const words = wordCount(body.html) + wordCount(inShort ? `${inShort.text} ${(inShort.points || []).join(' ')}` : '');
-    const esc = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     const feedHtml = [
       inShort ? `<p><strong>${esc(S.inShort)}:</strong> ${esc(inShort.text)}</p>${inShort.points?.length ? `<ul>${inShort.points.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}` : '',
       body.html,
@@ -179,10 +237,10 @@ export async function buildSite({ siteDir, outDir, direction, draft = false, reg
     if (toDate(src.updated) < toDate(src.date)) throw new BuildError(`${src.source}: "updated" is earlier than "date"`);
     const own = `social/${src.slug}.jpg`;
     if (src.image || assets.exists(own)) { const f = assets.file(src.image || own); p.image = { url: origin + f.url, width: f.width, height: f.height, alt: src.image_alt || src.title }; }
-    else warnings.push(`${src.source} has no social image of its own (assets/${own}); it shares the site's`);
+    else warnings.push(`${src.source} has no social image of its own (assets/${own}); it shares the site's. Draw it with the image script`);
     p.breadcrumbs = [homeCrumb, listCrumb, crumb(topics[0].name, topics[0].path), crumb(src.title, p.path)];
     return p;
-  }).sort((x, y) => (y.article.published.localeCompare(x.article.published)) || x.path.localeCompare(y.path));
+  })).sort((x, y) => (y.article.published.localeCompare(x.article.published)) || x.path.localeCompare(y.path));
   for (const a of articles) {
     const shares = (b) => b.article.topics.filter((t) => a.article.topics.includes(t)).length;
     a.article.related = articles.filter((b) => b !== a)
@@ -228,7 +286,7 @@ export async function buildSite({ siteDir, outDir, direction, draft = false, reg
   const formsScript = assets.generated('forms.js', read('foundation/forms/client.js'));
   const consentScript = site.tags.length ? assets.generated('consent.js', gateScript()) : null;
   const consentData = site.tags.length ? {
-    'consent-config': { mode: site.consentMode, tags: site.tags, privacy: site.urls.privacyPath, words: { title: S.privacyChoices, text: S.consentText, more: 'Privacy', accept: S.accept, decline: S.decline } },
+    'consent-config': { mode: site.consentMode, tags: site.tags, privacy: site.urls.privacyPath, words: { title: S.privacyChoices, text: S.consentText, textOn: S.consentTextOn, more: 'Privacy', accept: S.accept, decline: S.decline } },
   } : {};
 
   // One page at each address: a page, an article, a listing and a topic can all claim one.
@@ -246,18 +304,22 @@ export async function buildSite({ siteDir, outDir, direction, draft = false, reg
   for (const page of pages) {
     if (draft) page.noindex = true; // a draft is shown to the client, never to a search engine
     const ctx = { site, brief, theme, page, img: page.img, actions, proof, articles, servicePages, draft };
-    const main = TEMPLATES[page.kind](ctx);
-    const minimal = page.source.chrome === 'minimal' ? true : undefined;
-    const head = buildHead(page, site, {
-      css: inlineCss, cssHref, graph: registry.graph(page, site), coreVersion: core.version, data: consentData,
-      scripts: [consentScript, page.forms ? formsScript : null].filter(Boolean),
-    });
-    page.html = shell({
-      lang: site.language, head, main,
-      header: header(ctx, minimal ? { minimal } : undefined), footer: footer(ctx),
-      bodyClass: `page--${page.kind} scheme-${theme.scheme} density-${theme.density} motion-${theme.motion}`,
+    placed(page.source?.source || page.path, () => {
+      const main = TEMPLATES[page.kind](ctx);
+      const minimal = page.source.chrome === 'minimal' ? true : undefined;
+      const head = buildHead(page, site, {
+        css: inlineCss, cssHref, graph: registry.graph(page, site), coreVersion: core.version, data: consentData,
+        scripts: [consentScript, page.forms ? formsScript : null].filter(Boolean),
+      });
+      page.html = shell({
+        lang: site.language, head, main,
+        header: header(ctx, minimal ? { minimal } : undefined), footer: footer(ctx),
+        bodyClass: `page--${page.kind} scheme-${theme.scheme} density-${theme.density} motion-${theme.motion}`,
+      });
     });
     problems.push(...checkPage(page, page.html, site));
+    const typed = markdownLeft(proseOf(page.html));
+    if (typed) warnings.push(`${page.path} shows Markdown as it was typed (${typed.slice(0, 60)}): that field takes plain text`);
   }
 
   // The brief's own rules.
@@ -267,13 +329,7 @@ export async function buildSite({ siteDir, outDir, direction, draft = false, reg
   if (homePage.emptySections.length) warnings.push(`Home sections with nothing to show were left out: ${homePage.emptySections.join(', ')}`);
   if (problems.length) throw new BuildError(problems);
 
-  // Write.
-  const out = path.resolve(outDir);
-  const pub = path.join(out, 'public');
-  fs.rmSync(out, { recursive: true, force: true });
-  const write = (rel, data, base = pub) => { const f = path.join(base, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, data); };
-  for (const p of pages) write(p.file, p.html);
-  for (const [url, buf] of assets.out) write(url.slice(1), buf);
+  // The files beside the pages. They are read for program-words too: a feed reader shows them as a page does.
   const indexable = pages.filter((p) => !p.noindex);
   const files = {
     'feed.xml': rss(site, articles),
@@ -281,9 +337,29 @@ export async function buildSite({ siteDir, outDir, direction, draft = false, reg
     'sitemap.xml': sitemap(indexable),
     'robots.txt': robots(site, site.forms.action, { draft }),
     'llms.txt': llmsTxt(site, indexable, brief.content.key_messages),
-    '_headers': headersFile(site, { formAction: site.forms.action, tags: site.tags, styleHashes: [sha256b64(inlineCss)] }),
+    '_headers': headersFile(site, { formAction: site.forms.action, tags: site.tags, styleHashes: [sha256b64(inlineCss)], hstsSubdomains: settings.security?.hsts_include_subdomains === true }),
     '_redirects': redirectsFile(settings.redirects),
   };
+  const feedSays = saidIn(quoted, ...input.articles.map((a) => a.raw));
+  const plain = (markup) => String(markup).replace(/<!\[CDATA\[|\]\]>/g, ' ').replace(/<[^>]*>/g, ' ');
+  const words = {
+    'feed.xml': [plain(files['feed.xml']), feedSays],
+    'feed.json': [plain(strings(JSON.parse(files['feed.json'])).join('\n')), feedSays],
+    'llms.txt': [files['llms.txt'], saidIn(quoted)],
+    'sitemap.xml': [plain(files['sitemap.xml']), saidIn(quoted)],
+  };
+  for (const [name, [text, said]] of Object.entries(words)) {
+    for (const leak of findLeaks(text, said)) problems.push(`${name} shows "${leak.word}", which no text of the site holds: a field that is not text was printed (near "${leak.around}")`);
+  }
+  if (problems.length) throw new BuildError(problems);
+
+  // Write.
+  const pub = path.join(out, 'public');
+  fs.rmSync(out, { recursive: true, force: true });
+  const write = (rel, data, base = pub) => { const f = path.join(base, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, data); };
+  write(MARKER, 'Written by a build of the ai-website core, which empties this folder each time it builds.\n', out);
+  for (const p of pages) write(p.file, p.html);
+  for (const [url, buf] of assets.out) write(url.slice(1), buf);
   for (const [name, data] of Object.entries(files)) if (data) write(name, data);
 
   // The one part that is not static, in the Workers-with-static-assets layout. Written, never deployed.
@@ -299,13 +375,17 @@ export async function buildSite({ siteDir, outDir, direction, draft = false, reg
   }, null, 2)}\n`, out);
 
   const manifest = {
-    core: { name: core.name, version: core.version },
+    core: { name: core.name, version: core.version, digest: coreDigest },
     brief: { id: brief.brief_id, status: brief.status, schema_version: brief.schema_version },
     draft,
     theme: { direction: theme.direction, templates: theme.templates, section_order: theme.sectionOrder, settings: theme.settings, contrasts: theme.contrasts },
     schema_builders: registry.names(),
     home_sections: homePage.sections,
-    pages: pages.map((p) => ({ path: p.path, file: p.file, kind: p.kind, title: p.title, modified: p.modified, indexed: !p.noindex, forms: p.forms || 0, sha: hash(p.html, 12) })),
+    pages: pages.map((p) => ({
+      path: p.path, file: p.file, kind: p.kind, title: p.title, modified: p.modified, indexed: !p.noindex, forms: p.forms || 0, sha: hash(p.html, 12),
+      ...(p.kind === 'article' ? { social_image: p.image ? 'own' : 'shared' } : {}),
+      ...(p.says.length ? { says: p.says } : {}),
+    })),
     rules, proof_withheld: withheld, warnings,
   };
   write('build.json', `${JSON.stringify(manifest, null, 2)}\n`, out);

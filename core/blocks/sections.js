@@ -23,7 +23,7 @@ export const sections = {
 
   problem(ctx, d) {
     if (!d.items?.length) return null;
-    return section('problem', html`${sectionHead(d)}${grid(ctx, d.items, (it, i) => html`<p class="item__n" aria-hidden="true">${String(i + 1).padStart(2, '0')}</p><h3>${it.title}</h3><p>${inline(it.text)}</p>`)}`);
+    return section('problem', html`${sectionHead(d)}${grid(ctx, d.items, (it, i) => html`<p class="item__n" aria-hidden="true">${String(i + 1).padStart(2, '0')}</p><h3>${it.title}</h3>${it.text ? html`<p>${inline(it.text)}</p>` : ''}`)}`);
   },
 
   offers(ctx, d) {
@@ -36,7 +36,7 @@ export const sections = {
 
   method(ctx, d) {
     if (!d.steps?.length) return null;
-    return section('method', html`${sectionHead(d)}<ol class="steps" role="list">${d.steps.map((s) => html`<li><h3>${s.title}</h3><p>${inline(s.text)}</p></li>`)}</ol>`);
+    return section('method', html`${sectionHead(d)}<ol class="steps" role="list">${d.steps.map((s) => html`<li><h3>${s.title}</h3>${s.text ? html`<p>${inline(s.text)}</p>` : ''}</li>`)}</ol>`);
   },
 
   results(ctx, d) {

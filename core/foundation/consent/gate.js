@@ -18,16 +18,25 @@ export function decide({ mode, europe, gpc, stored }) {
   return 'load';
 }
 
+// The words of the panel. When it opens before anything loaded, nothing loads without a yes.
+// When a visitor reopens it after the tags loaded (outside Europe they load unasked), it says so.
+export function panelText({ loaded, words }) {
+  return loaded && words.textOn ? words.textOn : words.text;
+}
+
 export function gateScript() {
   return `// Consent gate. Built from core/foundation/consent/gate.js.
 (() => {
   ${inEurope.toString()}
   ${decide.toString()}
+  ${panelText.toString()}
   const config = JSON.parse(document.getElementById('consent-config').textContent);
   const KEY = 'consent';
   const read = () => { try { return localStorage.getItem(KEY); } catch { return null; } };
   const write = (v) => { try { localStorage.setItem(KEY, v); } catch { /* the choice lasts for this page only */ } };
+  let loaded = false;
   const load = () => {
+    loaded = true;
     for (const tag of config.tags) {
       if (document.querySelector('script[data-tag="' + tag.id + '"]')) continue;
       const s = document.createElement('script');
@@ -44,7 +53,7 @@ export function gateScript() {
     panel.setAttribute('role', 'dialog');
     panel.setAttribute('aria-label', config.words.title);
     const p = document.createElement('p');
-    p.textContent = config.words.text + ' ';
+    p.textContent = panelText({ loaded: loaded, words: config.words }) + ' ';
     const more = document.createElement('a');
     more.href = config.privacy; more.textContent = config.words.more;
     p.append(more);

@@ -6,30 +6,38 @@
 //   - two sizes of each drawing in art/*.svg, for the image helper's source set
 // Uses the Chromium that Playwright already has on this machine. Run it when
 // the icon, the theme or an article's title changes: npm run assets
-import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { loadSite, tokenTable } from '../core/foundation/load.js';
 import { resolveTheme } from '../core/theme/resolve.js';
-import { esc } from '../core/foundation/util.js';
+import { esc, BuildError } from '../core/foundation/util.js';
+import { siteRoot, readInside, writeInside, listInside } from '../core/foundation/files.js';
 
 const require = createRequire(import.meta.url);
 let chromium;
 try { ({ chromium } = require('playwright')); } catch { console.error('Playwright is not installed here. It is only needed for this script and for the check.'); process.exit(2); }
 
-const siteDir = path.resolve(process.argv[2] || 'sites/sample');
-const input = loadSite(siteDir, { allowDraft: true });
+// This script writes into the site's own folder. It reads and writes there through the same
+// guard as the build: a shortcut (symbolic link) named like a picture is refused, not written through.
+let siteDir, input;
+try {
+  siteDir = siteRoot(process.argv[2] || 'sites/sample');
+  input = loadSite(siteDir, { allowDraft: true });
+} catch (e) {
+  if (!(e instanceof BuildError)) throw e;
+  console.error(e.message); process.exit(1);
+}
 const theme = resolveTheme(input.brief, tokenTable());
 const v = theme.vars;
 const dark = { bg: v['--band-background'] || v['--bg'], ink: v['--band-ink'] || v['--ink'], muted: v['--band-muted'] || v['--muted'] };
-const assets = path.join(siteDir, 'assets');
-const save = (rel, buf) => { const f = path.join(assets, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, buf); console.log(`  ${rel}  ${(buf.length / 1024).toFixed(1)} KB`); };
-const dataUri = (file) => `data:image/svg+xml;base64,${fs.readFileSync(file).toString('base64')}`;
+const save = (rel, buf) => { writeInside(siteDir, `assets/${rel}`, buf); console.log(`  ${rel}  ${(buf.length / 1024).toFixed(1)} KB`); };
+const dataUri = (rel) => `data:image/svg+xml;base64,${readInside(siteDir, rel).toString('base64')}`;
 
 const browser = await chromium.launch();
+try {
 const page = await browser.newPage({ deviceScaleFactor: 1 });
 
-const icon = path.join(assets, 'icon.svg');
+const icon = 'assets/icon.svg';
 for (const [name, size] of [['icons/icon-48.png', 48], ['icons/icon-192.png', 192], ['icons/apple-touch-icon.png', 180]]) {
   await page.setViewportSize({ width: size, height: size });
   await page.setContent(`<body style="margin:0"><img src="${dataUri(icon)}" width="${size}" height="${size}" style="display:block">`);
@@ -50,16 +58,20 @@ for (const [name, kicker, title] of cards) {
   save(name, await page.screenshot({ type: 'jpeg', quality: 82 }));
 }
 
-const art = path.join(siteDir, 'art');
-for (const f of fs.existsSync(art) ? fs.readdirSync(art).filter((n) => n.endsWith('.svg')).sort() : []) {
-  const svg = fs.readFileSync(path.join(art, f), 'utf8');
+for (const f of listInside(siteDir, 'art').filter((e) => !e.dir && e.name.endsWith('.svg')).map((e) => e.name)) {
+  const svg = readInside(siteDir, `art/${f}`, 'utf8');
   const [, w, h] = /viewBox="0 0 (\d+) (\d+)"/.exec(svg) || [];
   if (!w) { console.error(`  ${f}: no viewBox, skipped`); continue; }
   for (const width of [640, 1280]) {
     const height = Math.round((width * h) / w);
     await page.setViewportSize({ width, height });
-    await page.setContent(`<body style="margin:0"><img src="${dataUri(path.join(art, f))}" width="${width}" height="${height}" style="display:block">`);
+    await page.setContent(`<body style="margin:0"><img src="${dataUri(`art/${f}`)}" width="${width}" height="${height}" style="display:block">`);
     save(`img/${path.basename(f, '.svg')}-${width}w.jpg`, await page.screenshot({ type: 'jpeg', quality: 78 }));
   }
 }
-await browser.close();
+} catch (e) {
+  if (!(e instanceof BuildError)) throw e;
+  console.error(e.message); process.exitCode = 1;
+} finally {
+  await browser.close();
+}

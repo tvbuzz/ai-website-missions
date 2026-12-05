@@ -6,14 +6,14 @@ This is the first working slice: a generator, the shared core that every site is
 
 ## Run it
 
-Needs Node 22. The check and the image script also need Playwright with its Chromium on the machine; they install no browser.
+Needs Node 22. The check, the image script and the tests of the check also need Playwright (1.50 or newer) with its Chromium on the machine; they install no browser. `package.json` declares it as an optional peer, so `npm install` does not fetch a second copy.
 
 ```
 npm install          # four small libraries, see "Dependencies"
 npm run build        # sites/sample  ->  dist/sample
 npm run serve        # http://127.0.0.1:8080, with the lead form working against a store kept in memory
-npm run check        # build, serve, score in Chromium, print tables, exit 1 on any miss
-npm test             # 67 tests for the core, the lead endpoint and the check itself
+npm run check        # build, serve, score in Chromium, print tables, exit 1 on any miss. Asks no host but this machine
+npm test             # 124 tests for the core, the lead endpoint and the check itself
 ```
 
 Any site folder works in place of the sample:
@@ -25,10 +25,14 @@ node bin/check.js <site folder> [--out <folder>] [--direction <id>] [--reference
 
 - `--direction` builds one of the brief's design directions. Without it the build takes the one the brief's approval names.
 - `--draft` builds from a brief that is not yet ready, shows proof marked "confirm first" with a visible mark, and keeps every page out of search engines.
-- `--reference` scores one live page with the same scorer and prints it beside the built site. `npm run check` passes the home page of provalytics.com. If the network refuses it, the check says so and goes on.
+- `--reference` is the one option that reaches outside this machine. It loads one live page, once, scores it with the same scorer and prints it beside the built site: `node bin/check.js sites/sample --reference https://<a live site>/`. It is off unless you type it; no script in `package.json` passes it, and a test keeps it so. If the network refuses the page, the check says so and goes on.
 - `--lighthouse` adds a Lighthouse run of the home page. Lighthouse is not a dependency: install it for one run with `npm install --no-save lighthouse`. It does run with the Chromium that Playwright installs (tried with Lighthouse 13.7.0).
 
 The check's report is also saved as `dist/<site>/check-report.md`.
+
+A build empties its output folder first. It does so only in a folder a build made (it leaves a marker file, `.ai-website-build`) or an empty one, and never in a folder that is or holds the site, this repository, the working folder or your home folder.
+
+The tests that open a browser fail where Playwright is missing, so a run cannot call the check tested when it was not. To leave them out on purpose: `SKIP_BROWSER_TESTS=1 npm test`; the run then lists each as skipped.
 
 ## What a site is
 
@@ -40,10 +44,14 @@ One folder for each site. The sample is `sites/sample`; a second, smaller one is
 | `site.json` | What a build needs and the intake brief has no place for: the site's address, navigation, people, the form's address, topics, lead offers, tracking tags, legal pages, icons, redirects (`core/schema/site.schema.json`). |
 | `content/home.md` | The home page's words, one block for each home section. |
 | `content/pages/*.md` | Service, about, contact, landing, legal and thank-you pages. Front matter names the template and the address. |
-| `content/articles/*.md` | Articles. Front matter: title, description, date, updated, topics, author. |
+| `content/articles/*.md` | Articles. Front matter: title, description, date, updated, topics, author. The type of every field a template reads is in `core/schema/content.schema.json`. |
 | `assets/` | Logo, icons, social images, pictures. `npm run assets` draws the icons and social images. |
 
 The generator refuses to build from one person's brief, from a brief with an open conflict, or from one that is not ready (unless `--draft`). It stops, with the file and the reason, on a missing description, an unknown topic, a missing or outside-hosted image, two pages at one address, text too faint to read, a colour or weight that is not one, a link that is a script, or a page that breaks one of the brief's own rules.
+
+It also stops on a field that should be text and is not. YAML reads `- Controls first: they cost least` as a name with a value, not as a sentence; printed, that is "[object Object]". The build names the file and the field and says to put the line in quotes. As a second net, every finished page, both feeds, the sitemap and `llms.txt` are searched for words only a program writes ("[object Object]", "undefined", "null", "NaN", "Invalid Date", "${"); one that no text of the site itself holds stops the build.
+
+A site is built only from plain files in its own folder. A shortcut (symbolic link) anywhere under it stops the build, wherever it points, and so does a pipe, a device or a file with a second name somewhere else on the machine (a hard link). The image script reads and writes by the same rule.
 
 Content, the brief and the site settings are treated as untrusted: Markdown's raw HTML is escaped, every value in a template is escaped, design tokens are checked before they reach the stylesheet, and every finished page is scanned for addresses, scripts and elements that a page built here never holds.
 
@@ -54,7 +62,9 @@ Everything shared is in `core/`, a package of its own (`@ai-website/core`, versi
 ```
 core/
   foundation/   what a visitor does not choose and a client does not style. Updates on its own.
-    head.js, shell.js         title, description, canonical, Open Graph, both feed links, skip link, main landmark
+    head.js, shell.js         title, description, canonical, icons, Open Graph, Twitter card, feed and licence links, skip link, main landmark
+    head-rules.js, leaks.js   what every head must carry; words only a program writes. Read by the build and by the check
+    files.js                  reading and writing inside one site's folder, never through a link
     jsonld/                   one schema graph a page, from one typed builder for each node
     outputs/                  RSS, JSON feed, sitemap, robots, llms.txt, security headers, redirects
     forms/                    the form, its small script, the lead handler and its Worker wrapper
@@ -68,11 +78,11 @@ core/
   build.js      puts them together
 ```
 
-- **Foundation** never reads a theme, so an update to it cannot change how a client's site looks.
+- **Foundation** decides nothing about how a site looks, but it is not blind to the theme: its rules file reads the theme's settings to test the brief's must-haves, and the base stylesheet uses the theme's values. So an update to it is meant to leave a client's design alone, and the check on each design direction is what shows that it did. Nothing enforces it beyond that.
 - **Theme** belongs to the client's site. It is computed from the brief's taste settings and the chosen direction, through the intake's own table (`core/schema/taste-tokens.json`): colours, type scale, spacing, density, radius, motion, and which first screen, grid and header to use.
 - **Blocks** are the fixed set that every design is put together from, so a core update reaches every site.
 
-Each build records the core's version: in `build.json` beside the pages, and in each page's `generator` tag.
+Each build records the core's version: in `build.json` beside the pages, and in each page's `generator` tag. The version is typed by hand in `core/package.json`, so `build.json` also holds a digest of the core's own files: two cores that differ have different digests even if nobody changed the number. A test fails if the changelog's newest entry, the lock file and the package file disagree.
 
 ### Add it once
 
@@ -96,7 +106,7 @@ dist/<site>/
                      robots.txt, llms.txt, 404.html, _headers, _redirects
   worker/            the lead endpoint, in the layout of Cloudflare Workers with static assets
   wrangler.example.jsonc
-  build.json         core version, brief, theme, pages, the brief's rules and their results
+  build.json         core version and digest, brief, theme, pages, the brief's rules and their results
 ```
 
 The same input builds the same bytes: no clock, no random value.
@@ -120,10 +130,14 @@ The endpoint is `core/foundation/forms/lead-handler.js`: a portable function tha
 `npm run check` builds the sample, serves it on this machine through the built Worker file, opens every page in headless Chromium and fails on any miss:
 
 - for each page: compressed HTML under 25 KB, at most 7 first-party requests, no render-blocking or inline script, largest paint within a second and never a lazy image, no layout shift, one valid schema graph, one h1, a main landmark, a skip link, canonical, description, sized images with alt text, both feed links, no console error, no outside request before consent, no sideways scroll at 390 pixels;
-- for the site: sitemap and RSS parsed by the browser, the JSON feed, robots, llms.txt listing every page, every sitemap address answering, no broken internal link or anchor, the trailing-slash redirect, the security header, social images;
-- the lead form from a real page to the store, with scripts off, with the trap filled, from another site, with a bad address, and a search of every served file for a key;
-- the consent gate as a visitor in Europe, one outside it, and one who sends Global Privacy Control;
-- the brief's own must-haves and must-nots.
+- for each page, the whole head, by one list the build uses too (`core/foundation/head-rules.js`): character set, viewport, four icons that are the site's own files, title, description, canonical, both feed links, the licence link, Open Graph with site name and image size, the Twitter card, article dates. A missing, doubled, empty or wrong tag is named, on every page;
+- for each page, what a visitor would see as broken: a word only a program writes, in the text, an attribute, the title or the schema; Markdown shown as typed; an empty heading, link, button, paragraph or list item; one id on two elements;
+- for the site: sitemap and RSS parsed by the browser, the JSON feed, robots, llms.txt listing every page, every sitemap address answering, no broken internal link or anchor, the security header with each rule once, social images, each article's own social image, feeds that list every article and hold no program's word, full addresses in the JSON feed;
+- that at least one page carries the lead form, then the form from a real page to the store, with scripts off, with the trap filled, from another site, with a bad address, and a search of every served file for a key;
+- the consent gate as a visitor in Europe, one outside it (who is told that counting is on when the panel is reopened), and one who sends Global Privacy Control;
+- the brief's own must-haves and must-nots. A rule whose words say "on every page" (or each page, all pages, everywhere, site-wide) must hold on every page; any other "must have" must hold on at least one. The brief format has no field for this, so it is read from the rule's words.
+
+Two of its answers come from the check's own stand-in server and say nothing about a real host: the redirect to a trailing slash, and the 404 for an unknown address. The report marks them.
 
 The targets come from the reference site as the project's notes recorded them. The numbers are a floor, not a public score: the pages are served over a loopback connection.
 
@@ -138,7 +152,7 @@ Four, all without native code, all used only at build time:
 | `ajv` | Validates the brief against the intake's JSON Schema (draft 2020-12), so the generator and the intake cannot drift apart unseen. |
 | `image-size` | Reads width and height from an image file's header, so every image states its size. |
 
-No client-side framework, no bundler, no template engine: pages are built with a small tagged template that escapes every value. Tests use Node's own runner. Playwright is expected on the machine and is not declared here.
+No client-side framework, no bundler, no template engine: pages are built with a small tagged template that escapes every value. Tests use Node's own runner. Playwright is expected on the machine and declared as an optional peer; nothing here installs it or a browser.
 
 ## Design directions: what there is, and what the full set needs
 
@@ -163,8 +177,8 @@ What the full template set would still take:
 Where the project's notes on the reference sites were silent, or showed a fault not to copy, this is what was chosen:
 
 - **Addresses** always end in a slash and are files named `index.html`. The reference mixes both forms.
-- **Hosting files.** `_headers`, `_redirects` and the Worker config follow Cloudflare's conventions as I know them; none was tried against Cloudflare.
-- **Consent** asks visitors in Europe and loads tags elsewhere unless Global Privacy Control is on, as the reference does. Europe is guessed from the browser's time zone; a zone that names no place is asked too. `site.json` can ask everyone instead. A choice made on the site outranks the browser's signal. Declining after accepting stops tags from the next page on, not ones already running. A tag that reports to a host other than its own is blocked by the security header until that host is added by hand. This is not legal advice.
+- **Hosting files.** `_headers`, `_redirects` and the Worker config follow Cloudflare's conventions as I know them; none was tried against Cloudflare. Strict transport security covers the site's own host only; `security.hsts_include_subdomains` in `site.json` extends it to a client's other subdomains, for a year.
+- **Consent** asks visitors in Europe and loads tags elsewhere unless Global Privacy Control is on, as the reference does. The footer's privacy-choices control is on every page of a site that sets a tracking tag, and on none of a site that sets none: there is then nothing to choose. Europe is guessed from the browser's time zone; a zone that names no place is asked too. `site.json` can ask everyone instead. A choice made on the site outranks the browser's signal. Declining after accepting stops tags from the next page on, not ones already running. A tag that reports to a host other than its own is blocked by the security header until that host is added by hand. This is not legal advice.
 - **Fonts** are system font stacks. No font is fetched from another host; self-hosted fonts are not built yet.
 - **Styles** are in the page (16 KB before compression) until a site passes 40 pages, then one shared file. The security header allows that one style block by its hash.
 - **Words the core writes** ("Skip to content", form labels, consent text) are English only.
@@ -177,4 +191,4 @@ Where the project's notes on the reference sites were silent, or showed a fault 
 
 ## Not here yet
 
-No deploy, no CI workflow, no CMS or editor, no site search, no multi-language sites, no image pipeline, no real lead store, and no way to take articles from another system: they are Markdown files in the site's folder. Social images are not made at build time; `npm run assets` draws them and they are committed.
+No deploy, no CI workflow, no CMS or editor, no site search, no multi-language sites, no image pipeline, no real lead store, and no way to take articles from another system: they are Markdown files in the site's folder. Social images are not made at build time; `npm run assets` draws them and they are committed. The build notes an article that has none of its own and the check fails on it; neither can tell an image that is out of date from one that is not.
