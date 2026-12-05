@@ -41,7 +41,7 @@ export async function planPublish({ buildDir, settings, stateDir = null, apiBase
   const draftNote = draft
     ? `This build is a draft (${word.reasons.join('; ')}), and it was asked for as a preview. It would go up as a version to look at; the record would say that it is a draft, and "live" and "back" refuse it. So the plan ends at the version and holds no call that makes it live. ` +
       (settings.previews ? "The version's address is public to whoever has it." : 'The settings switch version addresses off, so there would be no address to look at it on.') +
-      (settings.leadStore ? ` It would be linked to the lead store "${settings.leadStore.service}" like any version: once the Worker has the store's token, an enquiry sent from the draft's form is kept in the real store.` : '')
+      (settings.leadStore ? ` It would go up without the link to the lead store "${settings.leadStore.service}": a form sent from its address tells the visitor to write to you directly, keeps nothing, and reaches no store.` : '')
     : word.buildJson === 'final'
       ? `Not a draft: ${BUILD_JSON} beside the folder says "draft": false, and ${noStripWords(pageCount)}.`
       : `Not a draft, as far as the pages say: ${noStripWords(pageCount)}. There is no ${BUILD_JSON} beside the folder, so the generator's own word on it was not read.`;
@@ -184,6 +184,7 @@ export async function planPublish({ buildDir, settings, stateDir = null, apiBase
     readBytes: (file) => readFile(join(buildDir, file.diskPath)),
     message: message || `Build ${nextNumber}`,
     tag: `build-${nextNumber}`,
+    draft,
   });
   const uploadEnd = calls.length;
   // A draft is never made live, so its plan has no such call.
@@ -223,14 +224,16 @@ export async function planPublish({ buildDir, settings, stateDir = null, apiBase
     const store = settings.leadStore.service;
     notes.push(
       `The settings name the lead store "${store}". It is looked up, never changed: a real publish stops, with nothing sent, if the account has no Worker of that name. The plan assumes it is there. ` +
-        `Every version names the link to it (${JSON.stringify({ type: 'service', name: 'LEAD_STORE', service: store })}).`,
+        (draft
+          ? 'A version that can go live names the link to it; this one is a draft and names none.'
+          : `Every version that can go live names the link to it (${JSON.stringify({ type: 'service', name: 'LEAD_STORE', service: store })}).`),
     );
     notes.push(
       sent.leadStoreToken === TOKEN_NOT_SET
         ? `The store's token is never sent: Cloudflare is asked to carry it over from the version before. ${
             stateDir ? 'Our record shows no copy that carried one' : 'No record was named'
           }, so the plan assumes that Cloudflare refuses (error ${INHERIT_REFUSED}); the file list is then registered again and the version goes up without the token. ` +
-          `Until the token is set at Cloudflare, as the secret ${LEAD_STORE_TOKEN_BINDING} of the Worker "${settings.workerName}", the form tells each visitor to write to you directly, and "live" stops unless it is told to go on. The readme says how to set it.`
+          `Until the token is set at Cloudflare, as the secret ${LEAD_STORE_TOKEN_BINDING} of the Worker "${settings.workerName}", the form tells each visitor to write to you directly, and "live" stops unless it is told to go on. The command "store-token" sets it with no person, after the first publish; the readme says how to do it by hand.`
         : `The store's token is never sent: Cloudflare is asked to carry it over from the version before. Our record says the newest copy carried one, so the plan assumes that it does so again, and that its answer lists the token among the new version's bindings. A real publish reads that list: a version whose answer does not show the token is one that "live" stops at.`,
     );
   }

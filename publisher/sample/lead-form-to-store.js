@@ -6,8 +6,8 @@
 // reaches the lead store over a link named LEAD_STORE, and it shows the store
 // this site's token, LEAD_STORE_TOKEN. Neither is in this file or in the
 // site's settings. The link is named in each version that the publisher
-// uploads; the token is a secret of the Worker at Cloudflare, which the
-// publisher never holds.
+// uploads; the token is a secret of the Worker at Cloudflare, which no
+// upload ever holds.
 //
 // With the link or the token missing it keeps nothing, and says so to the
 // visitor, as the real one does.

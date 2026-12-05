@@ -21,11 +21,17 @@
 // so that a switch whose answer was lost is found again and the record never
 // stays behind what visitors get.
 //
-// For a site whose settings name a lead store, every version names the link
-// to it, and Cloudflare carries the store's token over from the version
-// before (lead-store-link.js). A first version has none to carry: it goes up
-// without, and says so. Once the token is set at Cloudflare, "live" (or
-// "publish" again) sends the same copy once more, and it carries it.
+// For a site whose settings name a lead store, every version that can go
+// live names the link to it, and Cloudflare carries the store's token over
+// from the version before (lead-store-link.js). A first version has none to
+// carry: it goes up without, and says so. Once the token is set at Cloudflare
+// (by the step in store-token.js, or by hand), "live" (or "publish" again)
+// sends the same copy once more, and it carries it. Nothing in this file ever
+// holds the token.
+//
+// A draft goes up without the link: its address is public, and a form on it
+// must not reach the real store. It still asks for the token to be carried,
+// so that the version published after it finds one to carry on.
 //
 // No version goes live with a form that keeps nothing, unless somebody said
 // so in so many words. That is one rule, in the one place every switch passes
@@ -88,7 +94,11 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
   // Worker had none, Cloudflare's answer did not show one, or it never went
   // up. The newest copy is the one a switch would make live.
   const waitsForToken = (version) => Boolean(version.shape.leadStore) && lastUpload(version)?.leadStoreToken !== TOKEN_CARRIED;
-  const howToSetToken = `Set it at Cloudflare as the secret ${LEAD_STORE_TOKEN_BINDING} of the Worker "${workerName}"; the readme says how. The publisher never takes the token itself`;
+  const howToSetToken = `Set it at Cloudflare as the secret ${LEAD_STORE_TOKEN_BINDING} of the Worker "${workerName}": the command "store-token" does that with no person, and the readme says how to do it by hand. "publish", "live" and "back" never take the token themselves`;
+  // A draft's copies name no link to the lead store (lead-store-link.js). A
+  // copy that an earlier publisher sent has no word on it, and went up with
+  // the link.
+  const linkedDraftCopy = (version) => version.cloudflare.some((copy) => copy.leadStoreLink !== false);
   // Whether the record's history shows that a version was live before.
   const wasLive = (data, version) => data.history.some((entry) => entry.to === version.number);
   // The copy of the live version that visitors get, as the record has it;
@@ -215,6 +225,9 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
               service: version.shape.leadStore.service,
               token: tokenOf(live ? servedCopy(data, version) : upload),
               ...(behind ? { tokenOfNewestCopy: tokenOf(upload) } : {}),
+              // Only for a draft: its copy names no link to the store, so its
+              // form reaches no store, with or without the token.
+              ...(version.draft === true && !linkedDraftCopy(version) ? { linked: false } : {}),
             },
           }
         : {}),
@@ -329,7 +342,7 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
   async function draftStop(data, version, action) {
     if (version.draft === false) return;
     const leadStore = version.shape?.leadStore?.service ?? null;
-    const refuse = (how) => refuseDraftSwitch({ site: settings.site, number: version.number, action, how, leadStore });
+    const refuse = (how) => refuseDraftSwitch({ site: settings.site, number: version.number, action, how, leadStore, linked: version.draft !== true || linkedDraftCopy(version) });
     if (version.draft === true) refuse(`It went up to be looked at and for nothing else; "list" shows it as a draft.`);
     if (action === 'take-back' && data.history.some((entry) => entry.to === version.number)) return;
     let pages;
@@ -385,7 +398,9 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
           ? `"preview ${version.number}" gives its address, which is public to whoever has it.`
           : 'Cloudflare gave it no address to look at it on: version addresses are off for this Worker, or the account has no workers.dev subdomain.') +
         (version.shape.leadStore
-          ? ` It is linked to the lead store "${version.shape.leadStore.service}" like any version: once the Worker has the store's token, an enquiry sent from the draft's form is kept in the real store.`
+          ? linkedDraftCopy(version)
+            ? ` A copy of it went up before drafts were kept off the lead store, and is linked to the lead store "${version.shape.leadStore.service}": once the Worker has the store's token, an enquiry sent from that copy's form is kept in the real store.`
+            : ` It is not linked to the lead store "${version.shape.leadStore.service}": a form sent from its address tells the visitor to write to you directly, keeps nothing, and reaches no store.`
           : ''),
     );
   }
@@ -494,6 +509,7 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
       message: version.message,
       tag: `build-${version.number}`,
       tokenOrNothing,
+      draft: version.draft === true,
     });
     if (result.versionId === null) return null;
     version.cloudflare.push({
@@ -510,6 +526,9 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
       // or "not confirmed" (lead-store-link.js). Never the token, which the
       // publisher does not have.
       ...(version.shape.leadStore ? { leadStoreToken: result.leadStoreToken } : {}),
+      // Only for a draft of a site with a lead store: this copy names no
+      // link to the store.
+      ...(version.shape.leadStore && version.draft === true ? { leadStoreLink: false } : {}),
       // Cloudflare made the copy, asked to carry the token, and left it out.
       ...(result.tokenLeftOut ? { tokenLeftOut: true } : {}),
     });
@@ -520,7 +539,7 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
       const store = version.shape.leadStore.service;
       const next =
         version.draft === true
-          ? 'It is a draft, which is never made live: the token matters for the version that is published after it.'
+          ? 'It is a draft, which is never made live and is not linked to the store: the token matters for the version that is published after it.'
           : `Then run "live ${version.number}": the version goes up once more and carries it.`;
       log(
         result.leadStoreToken === TOKEN_NOT_SET
@@ -562,13 +581,12 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
       const latest = data.versions.at(-1);
       if (latest && latest.digest === digest && latest.status === 'uploaded') {
         // A draft is not sent again to pick the token up. It is never made
-        // live, so it has no form that must keep an enquiry; and with the
-        // token, whatever is sent from its public address lands in the real
-        // store.
+        // live, so it has no form that must keep an enquiry, and its copy
+        // names no link to the store: a token would change nothing for it.
         if (!waitsForToken(latest) || latest.draft === true) {
           log(
             latest.draft === true && waitsForToken(latest)
-              ? `This build is the same as version ${latest.number}; nothing was sent. A draft is not sent again to pick up the lead store's token: it is never made live, and with the token an enquiry sent from its address would be kept in the real store`
+              ? `This build is the same as version ${latest.number}; nothing was sent. A draft is not sent again to pick up the lead store's token: it is never made live, and it has no use for one, since its form reaches no store`
               : `This build is the same as version ${latest.number}; nothing was sent`,
           );
           sayNewerCopyWaits(data, latest);

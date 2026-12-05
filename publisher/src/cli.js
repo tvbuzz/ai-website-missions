@@ -8,6 +8,10 @@ import { connectPublisher } from './index.js';
 import { REAL_API_BASE, keyMayGoTo } from './cloudflare-client.js';
 import { scrub, readKey, secretsOf, TOKEN_VARIABLE } from './redact.js';
 import { DRAFT_PREVIEW_FLAG } from './draft.js';
+import { readFile } from 'node:fs/promises';
+import { connectStoreToken } from './index.js';
+import { ADMIN_TOKEN_VARIABLE, adminMayGoTo, adminSecretsOf, readAdminToken } from './lead-store-admin.js';
+import { checkStoreSite } from './store-token.js';
 
 const HELP = `publisher: puts a built static site on Cloudflare, as a Worker with static files.
 
@@ -29,6 +33,18 @@ const HELP = `publisher: puts a built static site on Cloudflare, as a Worker wit
       the version's form has no token for the store, and so could keep no
       enquiry; --form-without-token says to go live all the same.
       A version that is a draft is refused, and no word changes that.
+  publisher store-token --settings <file> --state <dir> --store-url <address> [--store-site <file>] --real
+      For a site with a lead store, after its first publish: add the site to
+      the lead store if the store does not have it (--store-site <file> holds
+      its settings there: name, origin, notify_to and the rest), have the
+      store make the site's write token, and set that token at Cloudflare as
+      the Worker's secret, in a new version that is not live. The token is
+      shown to nobody and written nowhere. "live" then picks it up.
+      --store-url is the address where the lead store's admin interface
+      answers. Its admin token is read from the environment variable
+      ${ADMIN_TOKEN_VARIABLE} and from nowhere else.
+      Run again, it changes nothing once the token is set, and it first
+      settles what a run that was cut off left behind.
   publisher back [--to <n>] --settings <file> --state <dir> --real
       Take the live site back to the version before, or to version n.
       Never to a version that is a draft. To a version that was live before
@@ -55,7 +71,7 @@ taken, since the key must go to Cloudflare's interface or nowhere.
 A publish stops at a Worker of the settings' name that this site's record did
 not create. "adoptWorker": true in the settings says that it is this site's.`;
 
-const FLAGS_WITH_VALUE = new Set(['--settings', '--state', '--message', '--to', '--url', '--api-base']);
+const FLAGS_WITH_VALUE = new Set(['--settings', '--state', '--message', '--to', '--url', '--api-base', '--store-url', '--store-site']);
 const FLAGS = new Set(['--real', '--json', '--force', '--help', '--form-without-token', DRAFT_PREVIEW_FLAG]);
 const DRAFT_PREVIEW = DRAFT_PREVIEW_FLAG.slice(2);
 
@@ -127,6 +143,11 @@ export async function run(argv, { env = process.env, out = (text) => process.std
         '--form-without-token goes with "live" only. "back" needs no word to go back to a version that was live before, and takes none for a version that was never live: use "live <n> --form-without-token" for that.',
       );
     }
+    // The lead store's address and a site's settings there belong to the one
+    // command that talks to the store.
+    if ((options['store-url'] !== undefined || options['store-site'] !== undefined) && command !== 'store-token') {
+      throw new Error('--store-url and --store-site go with "store-token" only: no other command talks to the lead store.');
+    }
     if (!options.settings) throw new Error('--settings <file> is needed');
     const settings = await loadSettings(resolve(options.settings), { env });
 
@@ -145,7 +166,7 @@ export async function run(argv, { env = process.env, out = (text) => process.std
 
     if (!options.state) throw new Error('--state <dir> is needed: the folder of the publisher\'s own record');
     const stateDir = resolve(options.state);
-    const known = ['publish', 'preview', 'live', 'back', 'list', 'status', 'verify', 'export'];
+    const known = ['publish', 'preview', 'live', 'back', 'list', 'status', 'verify', 'export', 'store-token'];
     if (!known.includes(command)) throw new Error(`Unknown command "${command}". Run "publisher help".`);
     const local = ['preview', 'list', 'verify', 'export'].includes(command);
     let apiBase = REAL_API_BASE;
@@ -159,6 +180,31 @@ export async function run(argv, { env = process.env, out = (text) => process.std
         throw new Error(`The environment variable ${TOKEN_VARIABLE} is not set, so nothing was sent and nothing was saved`);
       }
       secrets.push(key);
+    }
+    if (command === 'store-token') {
+      // The store's admin token is blanked from every line as Cloudflare's
+      // key is: as it stands in the variable, and as it is used.
+      secrets.push(...adminSecretsOf(env));
+      const storeUrl = options['store-url'];
+      if (!storeUrl) throw new Error('store-token needs --store-url <address>: where the lead store\'s admin interface answers');
+      if (!adminMayGoTo(storeUrl)) {
+        throw new Error('--store-url takes an https address with no name, password or query in it (or an address on this machine, for tests): the admin token must go to the lead store or nowhere');
+      }
+      if (readAdminToken(env) === null) {
+        throw new Error(`The environment variable ${ADMIN_TOKEN_VARIABLE} is not set, so nothing was sent and nothing was saved`);
+      }
+      let siteSettings = null;
+      if (options['store-site'] !== undefined) {
+        try {
+          siteSettings = JSON.parse(await readFile(resolve(options['store-site']), 'utf8'));
+        } catch (error) {
+          throw new Error(`Could not read the site's settings for the lead store "${options['store-site']}": ${error.message}`);
+        }
+        checkStoreSite(siteSettings);
+      }
+      const step = connectStoreToken({ settings, stateDir, apiBase, storeUrl, env, fetch, log: (text) => err(scrub(text, secrets)) });
+      say(JSON.stringify(await step.run({ siteSettings }), null, 2));
+      return 0;
     }
     const publisher = connectPublisher({
       settings,
@@ -220,7 +266,7 @@ export async function run(argv, { env = process.env, out = (text) => process.std
     // A refusal may repeat what was typed, and a key is sometimes typed where
     // it does not belong. So the variable is looked at here, for blanking
     // only, whatever the command was.
-    err(scrub(`publisher: ${error.message}`, [...secrets, ...secretsOf(env)]));
+    err(scrub(`publisher: ${error.message}`, [...secrets, ...secretsOf(env), ...adminSecretsOf(env)]));
     return 1;
   }
 }

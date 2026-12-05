@@ -88,7 +88,7 @@ test('Case 1: "back --to" a version that was never live, and whose form could ke
     new RegExp(
       `^Error: The live site was not taken back to version 2: that version was never live, so going to it is no way back, and its form could keep no enquiry\\. ` +
         `The Worker "${NAME}" has no token for the lead store "${STORE}", so Cloudflare had none to carry into the version\\. ` +
-        `Set it at Cloudflare as the secret ${TOKEN} of the Worker "${NAME}"; the readme says how\\. The publisher never takes the token itself\\. Then run "live 2"\\. ` +
+        `Set it at Cloudflare as the secret ${TOKEN} of the Worker "${NAME}": the command "store-token" does that with no person, and the readme says how to do it by hand\\. "publish", "live" and "back" never take the token themselves\\. Then run "live 2"\\. ` +
         `"back" takes no word for going on without the token: "live 2 --form-without-token" does, and says what that means\\.$`,
     ),
   );
@@ -137,7 +137,7 @@ test('Case 1: a plain "back", and "back --to" a version that was live before, ne
   assert.ok(
     logs.includes(
       `Version 1 goes live without a token for the lead store "${STORE}": its form tells each visitor to write to you directly, and keeps nothing. ` +
-        `Set it at Cloudflare as the secret ${TOKEN} of the Worker "${NAME}"; the readme says how. The publisher never takes the token itself. It was live before, and the way back does not wait for a token.`,
+        `Set it at Cloudflare as the secret ${TOKEN} of the Worker "${NAME}": the command "store-token" does that with no person, and the readme says how to do it by hand. "publish", "live" and "back" never take the token themselves. It was live before, and the way back does not wait for a token.`,
     ),
     logs.join('\n'),
   );
@@ -573,7 +573,7 @@ test('the reason a version has no token is read from the record: a version that 
     'A token that was set before that version went up did not get past it.';
   assert.ok(logs.includes(
     `Version 4 went up without a token for the lead store "${STORE}". ${chain} As it stands, its form tells each visitor to write to you directly, and keeps nothing. ` +
-      `Set it at Cloudflare as the secret ${TOKEN} of the Worker "${NAME}"; the readme says how. The publisher never takes the token itself. Then run "live 4": the version goes up once more and carries it.`,
+      `Set it at Cloudflare as the secret ${TOKEN} of the Worker "${NAME}": the command "store-token" does that with no person, and the readme says how to do it by hand. "publish", "live" and "back" never take the token themselves. Then run "live 4": the version goes up once more and carries it.`,
   ), logs.join('\n'));
   const stopped = await publisher.makeLive(4).then(() => null, (error) => error);
   assert.ok(stopped.message.startsWith(`Version 4 was not made live: its form could keep no enquiry. ${chain} Set it at Cloudflare`), stopped.message);
@@ -710,7 +710,7 @@ test('a draft is not sent again to pick the token up: its public address is not 
   const draft = await siteCopy(work, 'draft', { 'index.html': html.replace('<body>', '<body>\n<aside class="draft-strip" data-draft aria-label="Draft"><p>Draft, not for publication.</p></aside>') });
   const one = await publisher.publish(draft, { draftForPreview: true });
   assert.deepEqual([one.draft, one.leadStore.token], [true, 'not set']);
-  assert.ok(logs.some((line) => line.startsWith('Version 1 went up without a token') && line.endsWith('It is a draft, which is never made live: the token matters for the version that is published after it.')), logs.join('\n'));
+  assert.ok(logs.some((line) => line.startsWith('Version 1 went up without a token') && line.endsWith('It is a draft, which is never made live and is not linked to the store: the token matters for the version that is published after it.')), logs.join('\n'));
   assert.equal(logs.some((line) => line.includes('Then run "live 1"')), false);
 
   fake.setSecret(NAME, TOKEN, store.issue('sample-site'));

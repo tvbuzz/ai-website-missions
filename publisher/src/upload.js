@@ -53,7 +53,10 @@ const base64 = (text) => Buffer.from(text, 'utf8').toString('base64');
 // The body of the "create a version" call. carryToken: for a site with a lead
 // store, whether Cloudflare is asked to carry the store's token over from the
 // version before (lead-store-link.js).
-export function versionBody({ shape, special, workerSource, completionToken, message, tag, carryToken = false }) {
+//
+// draft: a version that goes up for a look only. It names no link to the
+// lead store, so that its form reaches no store (lead-store-link.js).
+export function versionBody({ shape, special, workerSource, completionToken, message, tag, carryToken = false, draft = false }) {
   const modules = [{ name: WORKER_MODULE_NAME, content_type: 'application/javascript+module', content_base64: base64(workerSource) }];
   // The API reference, on assets: _headers and _redirects files "should be
   // included as modules named _headers and _redirects with content type
@@ -67,7 +70,7 @@ export function versionBody({ shape, special, workerSource, completionToken, mes
     modules,
     // "Optionally, an assets binding can be provided if you wish to fetch and
     // serve assets from within your Worker code."
-    bindings: [{ type: 'assets', name: ASSETS_BINDING }, ...leadStoreBindings(shape.leadStore, { carryToken })],
+    bindings: [{ type: 'assets', name: ASSETS_BINDING }, ...leadStoreBindings(shape.leadStore, { carryToken, link: draft !== true })],
     assets: { jwt: completionToken, config: assetConfig(shape) },
     // "Truncated to 1000 bytes if longer." / "Maximum 100 bytes."
     annotations: { 'workers/message': cut(message, 1000), 'workers/tag': cut(tag, 100) },
@@ -91,7 +94,10 @@ export function versionBody({ shape, special, workerSource, completionToken, mes
 // token, with no refusal, is noted as "not set" and says so (tokenLeftOut);
 // asked for as "token or nothing", it is at Cloudflare all the same, since
 // asking was making, and it is answered as the version it is.
-export async function sendBuild({ client, workerName, shape, files, special, workerSource, readBytes, message, tag, tokenOrNothing = false }) {
+//
+// draft: the version is a draft, sent for a look only. It goes up without
+// the link to the lead store, with or without the token.
+export async function sendBuild({ client, workerName, shape, files, special, workerSource, readBytes, message, tag, tokenOrNothing = false, draft = false }) {
   const byHash = new Map();
   for (const file of files) {
     const known = byHash.get(file.assetHash);
@@ -135,7 +141,7 @@ export async function sendBuild({ client, workerName, shape, files, special, wor
   // Phase 3: a version that holds the files, the settings and the script. It
   // is not live until a deployment names it.
   const create = (completionToken, carryToken) =>
-    client.createVersion(workerName, versionBody({ shape, special, workerSource, completionToken, message, tag, carryToken }));
+    client.createVersion(workerName, versionBody({ shape, special, workerSource, completionToken, message, tag, carryToken, draft }));
 
   let version;
   let leadStoreToken = null;

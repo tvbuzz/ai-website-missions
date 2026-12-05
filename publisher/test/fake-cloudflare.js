@@ -14,9 +14,14 @@
 // version's script gets in its env what the version's bindings say: the files,
 // a link to another Worker of the account, a secret.
 //
-// A secret never comes in through a call that the publisher makes: the fake
-// refuses one there. It is set as a person would set it with Cloudflare's own
-// tool (setSecret below), and the fake alone holds its text.
+// A secret never comes in through a call that "publish", "live" or "back"
+// make: the fake refuses one in "create a version". It comes in one way only,
+// the way Cloudflare's own tool sets one ("wrangler versions secret put"): a
+// PATCH of the Worker's latest version, which makes a new version that is not
+// live. The publisher's step "store-token" sends that call (patchLatest
+// below); a test that plays a person setting a secret by hand uses setSecret,
+// which does the same without a request. The fake alone holds a secret's
+// text, and no answer of its gives it back.
 
 import http from 'node:http';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -553,6 +558,95 @@ export async function startFakeCloudflare({
     };
   }
 
+  // ---- A secret: a new version from the latest one ------------------------
+  //
+  // As the code of Cloudflare's own tool has it ("versions secret put",
+  // wrangler 4.171.0): a new version is made from the most recently uploaded
+  // one, with the secret added (or, for null, taken out); it is the latest
+  // from then on, and it is not live. A Worker with no version yet is refused
+  // with error 10222 ("Please upload a version before modifying a secret").
+  // "In a patch, env entries merge one binding at a time": every other
+  // binding of the latest version stays as it was.
+  function versionWithSecrets(target, env, annotations) {
+    const latest = [...target.versions.values()].at(-1);
+    // UNDOCUMENTED: the status that comes with error 10222.
+    if (!latest) throw new Refusal(400, 10222, 'Please upload a version before modifying a secret.');
+    const id = randomUUID();
+    const { module: _module, scriptRuns: _runs, ...copied } = latest;
+    const names = Object.keys(env);
+    const version = {
+      ...copied,
+      id,
+      number: target.nextNumber++,
+      created_on: new Date(clock()).toISOString(),
+      annotations,
+      bindings: [...latest.bindings.filter((binding) => !names.includes(binding.name)), ...names.filter((name) => env[name] !== null).map((name) => ({ type: 'secret_text', name, text: env[name] }))],
+    };
+    target.versions.set(id, version);
+    return version;
+  }
+
+  // The call itself: PATCH .../workers/{id or name}/versions/latest.
+  function patchLatest(target, request, raw) {
+    // The tool sends "Content-Type": "application/merge-patch+json".
+    // UNDOCUMENTED: whether Cloudflare refuses another type. The fake does.
+    if (!/^application\/merge-patch\+json\b/i.test(request.headers['content-type'] ?? '')) throw new Refusal(415, 10021, 'send application/merge-patch+json');
+    let body;
+    try {
+      body = JSON.parse(raw.toString('utf8'));
+    } catch {
+      throw new Refusal(400, 10021, 'the body is not JSON');
+    }
+    // "A create or patch request can send bindings or env ... A request that
+    // sends both fails with error 10021." The fake takes env and annotations
+    // and nothing else: that is all the tool sends.
+    for (const name of Object.keys(body ?? {})) {
+      if (name !== 'env' && name !== 'annotations') throw new Refusal(400, 10021, `the fake takes env and annotations in a patch of the latest version; not ${name}`);
+    }
+    const env = body?.env;
+    if (!env || typeof env !== 'object' || Array.isArray(env) || Object.keys(env).length === 0) throw new Refusal(400, 10021, 'env must name at least one binding');
+    const values = {};
+    for (const [name, entry] of Object.entries(env)) {
+      if (!/^[A-Za-z_$][\w$]*$/.test(name)) throw new Refusal(400, 10021, 'a binding needs a name that a script can read from its env');
+      if (entry === null) {
+        values[name] = null;
+        continue;
+      }
+      // The fake knows one kind here, the one the tool sends:
+      // { "type": "secret_text", "text": "<value>" }.
+      if (!entry || typeof entry !== 'object' || Object.keys(entry).sort().join(',') !== 'text,type' || entry.type !== 'secret_text' || typeof entry.text !== 'string' || entry.text === '') {
+        throw new Refusal(400, 10021, `env.${name} must be null or { "type": "secret_text", "text": "<value>" }`);
+      }
+      values[name] = entry.text;
+    }
+    const annotations = body.annotations ?? {};
+    for (const [name, value] of Object.entries(annotations)) {
+      if (!['workers/message', 'workers/tag'].includes(name) || typeof value !== 'string') throw new Refusal(400, 10021, `annotation ${name} is not one this call takes`);
+    }
+    if (Buffer.byteLength(annotations['workers/tag'] ?? '') > 100) throw new Refusal(400, 10021, 'workers/tag is longer than 100 bytes');
+    // UNDOCUMENTED: what the answer holds. The tool reads only the new
+    // version's id from it. The fake answers the version as a read gives it,
+    // bindings listed, a secret by name and type and never with its text.
+    return publicVersion(target, versionWithSecrets(target, values, { ...annotations, 'workers/triggered_by': 'secret' }));
+  }
+
+  // "List all versions for a Worker", in pages. UNDOCUMENTED: the order (the
+  // fake gives the newest first), the default page size, and what a page
+  // past the end answers (the fake: an empty list).
+  function listVersions(target, url) {
+    const whole = (name, fallback) => {
+      const text = url.searchParams.get(name);
+      if (text === null) return fallback;
+      if (!/^[1-9]\d{0,5}$/.test(text)) throw new Refusal(400, 10021, `${name} must be a whole number from 1`);
+      return Number(text);
+    };
+    const page = whole('page', 1);
+    const perPage = whole('per_page', 20);
+    if (perPage > 100) throw new Refusal(400, 10021, 'per_page is at most 100');
+    const all = [...target.versions.values()].reverse();
+    return all.slice((page - 1) * perPage, page * perPage).map((version) => publicVersion(target, version));
+  }
+
   // version_id "can be a UUID, a UUID prefix (minimum length 8), or the
   // literal "latest"".
   function findVersion(target, key) {
@@ -657,6 +751,12 @@ export async function startFakeCloudflare({
     if (method === 'POST' && (match = /^\/workers\/([^/]+)\/versions$/.exec(rest))) {
       const target = workerByIdOrName(decodeURIComponent(match[1]));
       return { status: 200, body: envelope(createVersion(target, url, json())) };
+    }
+    if (method === 'PATCH' && (match = /^\/workers\/([^/]+)\/versions\/latest$/.exec(rest))) {
+      return { status: 200, body: envelope(patchLatest(workerByIdOrName(decodeURIComponent(match[1])), request, raw)) };
+    }
+    if (method === 'GET' && (match = /^\/workers\/([^/]+)\/versions$/.exec(rest))) {
+      return { status: 200, body: envelope(listVersions(workerByIdOrName(decodeURIComponent(match[1])), url)) };
     }
     if (method === 'GET' && (match = /^\/workers\/([^/]+)\/versions\/([^/]+)$/.exec(rest))) {
       const target = workerByIdOrName(decodeURIComponent(match[1]));
@@ -874,27 +974,12 @@ export async function startFakeCloudflare({
       made.handler = handler;
     },
     // A person setting a secret of a Worker with Cloudflare's own tool
-    // ("wrangler versions secret put"). As that tool's code has it: a new
-    // version is made from the most recently uploaded one, with the secret
-    // added; it is the latest from then on, and it is not live. A Worker with
-    // no version yet is refused ("Please upload a version before modifying a
-    // secret", error 10222). With deploy: true it is "wrangler secret put",
-    // which makes the new version live at once.
+    // ("wrangler versions secret put"): the same new version as the call
+    // makes (versionWithSecrets above), with no request. With deploy: true it
+    // is "wrangler secret put", which makes the new version live at once.
     setSecret(workerName, name, text, { deploy = false } = {}) {
       const target = worker(workerName);
-      const latest = [...target.versions.values()].at(-1);
-      if (!latest) throw new Refusal(400, 10222, 'Please upload a version before modifying a secret.');
-      const id = randomUUID();
-      const { module: _module, scriptRuns: _runs, ...copied } = latest;
-      const version = {
-        ...copied,
-        id,
-        number: target.nextNumber++,
-        created_on: new Date(clock()).toISOString(),
-        annotations: { 'workers/triggered_by': 'secret' },
-        bindings: [...latest.bindings.filter((binding) => binding.name !== name), ...(text === null ? [] : [{ type: 'secret_text', name, text }])],
-      };
-      target.versions.set(id, version);
+      const { id } = versionWithSecrets(target, { [name]: text }, { 'workers/triggered_by': 'secret' });
       if (deploy) createDeployment(workerName, { strategy: 'percentage', versions: [{ percentage: 100, version_id: id }] });
       return id;
     },

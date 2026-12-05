@@ -97,7 +97,7 @@ test('"live" stops at a version whose form could keep nothing, and goes on only 
     publisher.makeLive(1),
     new RegExp(
       `^Error: Version 1 was not made live: its form could keep no enquiry\\. The Worker "${NAME}" has no token for the lead store "${STORE}", so Cloudflare had none to carry into the version\\. ` +
-        `Set it at Cloudflare as the secret LEAD_STORE_TOKEN of the Worker "${NAME}"; the readme says how\\. The publisher never takes the token itself\\. Then run this again\\.`,
+        `Set it at Cloudflare as the secret LEAD_STORE_TOKEN of the Worker "${NAME}": the command "store-token" does that with no person, and the readme says how to do it by hand\\. "publish", "live" and "back" never take the token themselves\\. Then run this again\\.`,
     ),
   );
   // It asked Cloudflare once more whether there is a token by now, with the
@@ -114,7 +114,7 @@ test('"live" stops at a version whose form could keep nothing, and goes on only 
   const live = await publisher.makeLive(1, { withoutToken: true });
   assert.equal(live.live, true);
   assert.deepEqual(live.leadStore, { service: STORE, token: 'not set' });
-  assert.ok(logs.includes(`Version 1 goes live without a token for the lead store "${STORE}": its form tells each visitor to write to you directly, and keeps nothing. Set it at Cloudflare as the secret LEAD_STORE_TOKEN of the Worker "${NAME}"; the readme says how. The publisher never takes the token itself.`));
+  assert.ok(logs.includes(`Version 1 goes live without a token for the lead store "${STORE}": its form tells each visitor to write to you directly, and keeps nothing. Set it at Cloudflare as the secret LEAD_STORE_TOKEN of the Worker "${NAME}": the command "store-token" does that with no person, and the readme says how to do it by hand. "publish", "live" and "back" never take the token themselves.`));
   assert.equal((await fake.siteFetch(`${DOMAIN}/`)).status, 200);
   assert.equal((await submit()).status, 503);
   assert.deepEqual(store.all(), []);

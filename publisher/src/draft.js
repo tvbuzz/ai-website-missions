@@ -458,10 +458,16 @@ export function noStripWords(pageCount) {
 }
 
 // What a draft would do if it were live. leadStore: the name of the site's
-// lead store, for a site that has one.
-const ifLive = (leadStore) =>
+// lead store, for a site that has one. linked: only for a copy that an
+// earlier publisher sent up with the link to the store; a draft goes up
+// without it (lead-store-link.js).
+const ifLive = (leadStore, linked = false) =>
   'Live, a draft would show its draft strip to every visitor, keep search engines out and show proof that nobody has confirmed' +
-  (leadStore ? `, and its form would reach the real lead store "${leadStore}".` : '.');
+  (leadStore
+    ? linked
+      ? `, and its form would reach the real lead store "${leadStore}": a copy of it went up before drafts were kept off the store.`
+      : `, and its form would keep no enquiry: a draft goes up without the link to the lead store "${leadStore}".`
+    : '.');
 
 // The stop before a build is saved, sent or planned. asked: whether the word
 // for a preview was said. happened: what to say was not done ("nothing was
@@ -495,10 +501,10 @@ export function draftGate(word, { site, asked, happened, leadStore = null }) {
 
 // The stop before a switch: a version that is a draft is never made live, by
 // "live" or by "back", and no word changes that.
-export function refuseDraftSwitch({ site, number, action, how, leadStore = null }) {
+export function refuseDraftSwitch({ site, number, action, how, leadStore = null, linked = false }) {
   const asked = action === 'take-back' ? 'the live site was not taken back to it' : 'it was not made live';
   throw new DraftRefused(
-    `Version ${number} of site "${site}" is a draft, and a draft is never made live: ${asked}, and no copy was sent and no switch was asked for. ${how} ${ifLive(leadStore)} ` +
+    `Version ${number} of site "${site}" is a draft, and a draft is never made live: ${asked}, and no copy was sent and no switch was asked for. ${how} ${ifLive(leadStore, linked)} ` +
       `To go live, build the site again without the draft setting, publish that build, and make that version live.`,
   );
 }

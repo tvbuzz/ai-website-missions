@@ -630,24 +630,34 @@ test('the same draft published again needs the word again, and then sends nothin
   assert.ok(logs.some((line) => /^Version 1 is a draft, sent to be looked at and for nothing else/.test(line)), logs.join('\n'));
 });
 
-test('a draft of a site with a lead store says that its form is linked to the real store', async (t) => {
-  const { publisher, fake, work, logs } = await setUp(t, { settings: { handler: './lead-form-to-store.js', leadStore: { service: 'lead-store' } } });
+test('a draft of a site with a lead store goes up without the link to the store, and says that its form reaches no store', async (t) => {
+  const { publisher, fake, work, logs, settings: own } = await setUp(t, { settings: { handler: './lead-form-to-store.js', leadStore: { service: 'lead-store' } } });
   fake.addWorker('lead-store');
   const up = await publisher.publish(await draftBuild(work), { draftForPreview: true });
   assert.equal(up.draft, true);
+  assert.deepEqual(up.leadStore, { service: 'lead-store', token: 'not set', linked: false });
+  // What went up beside the files: nothing. This fails when a draft is linked like any version.
+  assert.deepEqual(fake.inspect(own.workerName).versions.map((version) => version.bindings), [[{ type: 'assets', name: 'ASSETS' }]]);
   assert.ok(
-    logs.some((line) => /^Version 1 is a draft.* It is linked to the lead store "lead-store" like any version: once the Worker has the store's token, an enquiry sent from the draft's form is kept in the real store\.$/.test(line)),
+    logs.some((line) => /^Version 1 is a draft.* It is not linked to the lead store "lead-store": a form sent from its address tells the visitor to write to you directly, keeps nothing, and reaches no store\.$/.test(line)),
     logs.join('\n'),
   );
-  // The refusals name the store, for a site that has one.
-  const reaches = /show proof that nobody has confirmed, and its form would reach the real lead store "lead-store"\. To /;
-  await assert.rejects(publisher.makeLive(1, { withoutToken: true }), refusedAsDraft(reaches));
+  // The refusals name the store, for a site that has one, and say what a draft's form would do.
+  const keepsNothing = /show proof that nobody has confirmed, and its form would keep no enquiry: a draft goes up without the link to the lead store "lead-store"\. To /;
+  await assert.rejects(publisher.makeLive(1, { withoutToken: true }), refusedAsDraft(keepsNothing));
   const dir = await draftBuild(work, 'again', { changes: { 'index.html': `<!doctype html><html><body>\n${STRIP}<p>again</p></body></html>\n` } });
-  await assert.rejects(publisher.publish(dir), refusedAsDraft(reaches));
+  await assert.rejects(publisher.publish(dir), refusedAsDraft(keepsNothing));
   const settings = await sampleSettings({ handler: './lead-form-to-store.js', leadStore: { service: 'lead-store' } });
-  await assert.rejects(planPublish({ buildDir: dir, settings }), refusedAsDraft(reaches));
+  await assert.rejects(planPublish({ buildDir: dir, settings }), refusedAsDraft(keepsNothing));
   const plan = await planPublish({ buildDir: dir, settings, draftForPreview: true });
-  assert.match(plan.notes.at(-1), /The version's address is public to whoever has it\. It would be linked to the lead store "lead-store" like any version: once the Worker has the store's token, an enquiry sent from the draft's form is kept in the real store\.$/);
+  assert.match(plan.notes.at(-1), /The version's address is public to whoever has it\. It would go up without the link to the lead store "lead-store": a form sent from its address tells the visitor to write to you directly, keeps nothing, and reaches no store\.$/);
+  // The plan's calls show the same: the token is asked for, the link is not named.
+  const versions = plan.calls.filter((call) => call.step === 'create a version').map((call) => call.body.bindings);
+  assert.deepEqual(versions, [
+    [{ type: 'assets', name: 'ASSETS' }, { type: 'inherit', name: 'LEAD_STORE_TOKEN', version_id: 'latest' }],
+    [{ type: 'assets', name: 'ASSETS' }],
+  ]);
+  assert.ok(plan.notes.some((note) => note.includes('A version that can go live names the link to it; this one is a draft and names none.')), plan.notes.join('\n'));
 });
 
 test('a draft that gets no address of its own says so, and promises none', async (t) => {
