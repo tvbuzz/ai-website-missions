@@ -13,6 +13,16 @@ export const NOTICE_GRACE = 3600;
 // seen, and no notice is still on its way within the hour of grace. `n` is the number of
 // the bound value that holds the time an hour ago.
 export const untold = (n) => `announced_at IS NULL AND (received_at <= ?${n} OR NOT EXISTS (SELECT 1 FROM deliveries AS d WHERE d.site_id = leads.site_id AND d.lead_id = leads.id AND d.kind = 'notice' AND d.status IN ('waiting', 'sending')))`;
+// How many letters of a visitor's text a notice is built from, for the row `d` of what has
+// to go out: the lengths of the lead's message, name, address, page, campaign tags and offer
+// keys, added up. Nothing for a row that is no notice (no other mail holds what a visitor
+// typed), and nothing where the lead is gone. It reads lengths and no word of a lead, and it
+// finds the lead through the row's own site, like every other read of one.
+// The database counts whole characters; one that a script holds as two halves counts once.
+// The tags and the keys are counted as they are kept, with their brackets and quotes, which
+// is a little more than the notice shows of them. Both lists of keys count: the site's own
+// offers too, since a key that the site drops later is shown as the sender's.
+export const noticeLetters = (d) => `CASE WHEN ${d}.kind = 'notice' THEN coalesce((SELECT length(l.message) + length(l.name) + length(l.email) + length(l.page) + length(l.campaign) + length(l.offers) + length(l.offers_unlisted) FROM leads AS l WHERE l.site_id = ${d}.site_id AND l.id = ${d}.lead_id), 0) ELSE 0 END`;
 const NOTICES = "SELECT count(*) FROM deliveries AS d WHERE d.site_id = leads.site_id AND d.lead_id = leads.id AND d.kind = 'notice'";
 const stamp = (seconds) => new Date(seconds * 1000).toISOString();
 
