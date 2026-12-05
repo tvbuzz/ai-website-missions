@@ -13,11 +13,11 @@ npm install          # four small libraries, see "Dependencies"
 npm run build        # sites/sample  ->  dist/sample
 npm run serve        # http://127.0.0.1:8080, with the lead form working against a store kept in memory
 npm run check        # build, serve, score in Chromium, print tables, exit 1 on any miss. Asks no host but this machine
-npm test             # 226 tests: the core, the lead form's function, the lead store, a published site's form, and the check itself.
+npm test             # 249 tests: the core, the lead form's function, the lead store, a published site's form, and the check itself.
                      # The end-to-end ones need Cloudflare's local runtime first: see "The lead form"
 ```
 
-The go-live module, which puts a built site on Cloudflare and takes it back, is in `publisher/`, with [a read-me](publisher/README.md) and tests of its own. One command runs every part's tests in turn, and stops at the first part that fails: this folder's, then the lead store's own, then the publisher's.
+The go-live module, which puts a built site on Cloudflare and takes it back, is in `publisher/`, with [a read-me](publisher/README.md) and tests of its own. One command runs every part's tests in turn, and stops at the first part that fails: this folder's, which bring the lead store's with them, then the publisher's. Each test runs once: the lead store's own `npm test` runs the same files as this folder's does, so the command leaves it out, and a test holds it to that.
 
 ```
 npm run test:all

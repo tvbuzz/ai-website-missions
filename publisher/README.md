@@ -166,6 +166,8 @@ publisher verify <n> --url <address> --settings <file> --state <dir>
 publisher export <n> <folder>        --settings <file> --state <dir>
 ```
 
+`--state` names the record folder. The record holds every published file's bytes, and this repository is public: keep the record outside the checkout, or name it `.publisher-state`. The repository's ignore file leaves out a folder of that name wherever it lies, at the root and under a site's folder as well as here; a record under any other name inside the checkout would show up as new files.
+
 A command that calls Cloudflare does nothing unless `--real` is said and the key's variable is set. Without the key it stops before anything is saved or sent.
 
 `--api-base http://127.0.0.1:<port>/client/v4` takes the place of `--real`, for tests only: the calls go to a stand-in on this machine. No other address is taken.
