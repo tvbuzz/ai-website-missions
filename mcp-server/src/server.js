@@ -58,7 +58,13 @@ export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check
   if (!dataDir) throw new Error('startServer needs dataDir');
   fs.mkdirSync(dataDir, { recursive: true });
   let app = null;
+  // Nothing a request does may leave an error with no listener or a promise
+  // with no handler behind: either one ends the whole process, and with it
+  // every client's site. So the answer listens for its own errors, the log
+  // never throws (see safeLog below), and the last resort here cannot throw.
+  const note = (entry) => app?.env.log(entry);
   const server = http.createServer(async (req, res) => {
+    res.on('error', () => {});
     if (!app) { res.writeHead(503).end(); return; }
     try {
       const chunks = []; let size = 0;
@@ -73,14 +79,19 @@ export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check
       response.headers.forEach((v, k) => { out[k] = v; });
       const body = Buffer.from(await response.arrayBuffer());
       res.writeHead(response.status, out).end(req.method === 'HEAD' ? undefined : body);
-      app.env.log?.({ level: 'access', host: hostHeader, method: req.method, path: req.url.split('?')[0], status: response.status });
+      note({ level: 'access', host: hostHeader, method: req.method, path: req.url.split('?')[0], status: response.status });
     } catch (e) {
-      app?.env.log?.({ level: 'error', error: e.stack || String(e) });
-      if (!res.headersSent) res.writeHead(500, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ error: 'server_error' }));
+      note({ level: 'error', error: e?.stack || String(e) });
+      try {
+        if (!res.headersSent) res.writeHead(500, { 'content-type': 'application/json' });
+        if (!res.writableEnded) res.end(JSON.stringify({ error: 'server_error' }));
+      } catch { res.destroy(); }
     }
   });
-  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, host, resolve); });
+  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, host, () => { server.off('error', reject); resolve(); }); });
+  // After start-up, a fault of the listening socket itself (no descriptor left
+  // for a new connection, say) is written down, and the server goes on.
+  server.on('error', (e) => note({ level: 'error', error: `listening socket: ${e?.stack || e}` }));
   const actual = server.address().port;
   const url = `http://localhost:${actual}`;
 
@@ -88,7 +99,11 @@ export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check
   const publisher = new LocalPublisher(path.join(dataDir, 'published'), { baseUrl: (kind, key) => (kind === 'preview' ? `http://p-${key}.localhost:${actual}/` : `http://live-${key}.localhost:${actual}/`) });
   const auth = new Auth({ dir: path.join(dataDir, 'auth'), issuer: url, resource: `${url}/mcp`, sites, allowOrigins: clientDocumentOrigins, fetchDocument });
   const logFile = path.join(dataDir, 'server.log');
-  const env = { publisher, check, fetchAllowOrigins, limits, log: log || ((entry) => fs.appendFileSync(logFile, `${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`)) };
+  const writeLog = log || ((entry) => fs.appendFileSync(logFile, `${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`));
+  // A log that cannot be written (a full disk, a folder that is gone) costs the
+  // line, never the answer and never the server.
+  const safeLog = (entry) => { try { writeLog(entry); } catch { /* go on without the line */ } };
+  const env = { publisher, check, fetchAllowOrigins, limits, log: safeLog };
   const mcp = createMcp({ sites, auth, env, serverInfo: SERVER_INFO, allowedOrigins, limits });
 
   const json = (body, status = 200, extra = {}) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...extra } });

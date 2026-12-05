@@ -56,11 +56,19 @@ const faqItem = (it, name) => {
 // Keys whose values name things (a template, a person, a file) and are not words on a page.
 const NAMES = new Set(['template', 'path', 'offer', 'updated', 'date', 'topics', 'author', 'reviewer', 'lead_offer', 'lead_offers', 'image', 'src', 'href', 'chrome', 'noindex', 'slug', 'kind', 'key', 'id', 'service_type']);
 
+// No text on a site is longer than this (see markdownText). A find-and-replace
+// is held to it at every step, before the new text is made: twenty steps that
+// each multiply the text would otherwise use up the server's memory, and that
+// ends the process, for every site.
+const LONGEST = 60000;
+const grown = (text, times, find, replace) => text.length + times * (replace.length - find.length);
+
 function replaceInWords(value, find, replace, hits, where) {
   if (typeof value === 'string') {
     const n = value.split(find).length - 1;
     if (!n) return value;
     hits.push({ where, times: n });
+    if (grown(value, n, find, replace) > 2000) throw new InputError(`"${where}" would be ${grown(value, n, find, replace)} characters long after that replacement; the most it can be is 2000.`);
     return plainText(value.split(find).join(replace), where, { max: 2000, multiline: true });
   }
   if (Array.isArray(value)) return value.map((x) => replaceInWords(x, find, replace, hits, where));
@@ -78,9 +86,11 @@ function replaceText(meta, body, pairs, what) {
     const find = pair.find, replace = pair.replace;
     if (typeof find !== 'string' || find.length < 2) throw new InputError(`replace_text[${i}].find must be the exact words to look for (at least 2 characters).`);
     if (typeof replace !== 'string') throw new InputError(`replace_text[${i}].replace must be text (it may be empty, to delete the words).`);
+    if (find.length > LONGEST || replace.length > LONGEST) throw new InputError(`replace_text[${i}] is longer than any text on the site can be (${LONGEST} characters).`);
     const hits = [];
     m = replaceInWords(m, find, replace, hits, '');
     const n = b.split(find).length - 1;
+    if (n && grown(b, n, find, replace) > LONGEST) throw new InputError(`"main text" would be ${grown(b, n, find, replace)} characters long after replace_text[${i}]; the most it can be is ${LONGEST}.`);
     if (n) { b = b.split(find).join(replace); hits.push({ where: 'main text', times: n }); }
     if (!hits.length) throw new InputError(`${what} does not contain "${find.slice(0, 120)}". The words must match exactly, letter for letter, with the same punctuation and capitals. Read the text first (get_page or get_post) and copy the passage from there; find_text shows where a phrase appears across the site.`);
     report.push({ find, replaced: hits.reduce((s, h) => s + h.times, 0), in: hits.map((h) => h.where) });

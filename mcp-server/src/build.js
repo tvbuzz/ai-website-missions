@@ -70,13 +70,17 @@ export async function buildVersion(store, n) {
 function run(cmd, args, { timeoutMs, cwd }) {
   return new Promise((resolve) => {
     const child = spawn(cmd, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, FORCE_COLOR: '0' } });
-    let out = '', err = '';
+    let out = '', err = '', timer = null;
     const cap = (s, chunk) => (s.length < 400000 ? s + chunk : s);
-    child.stdout.on('data', (c) => { out = cap(out, c); });
-    child.stderr.on('data', (c) => { err = cap(err, c); });
-    const timer = setTimeout(() => { child.kill('SIGKILL'); }, timeoutMs);
+    // The listener for a failed start comes first, and the pipes are not taken
+    // for granted: when the machine can start no process (no descriptor left),
+    // the child has no pipes and reports its error a moment later, and an
+    // error with no listener would end the server.
     child.on('error', (e) => { clearTimeout(timer); resolve({ code: null, out, err: `${err}\n${e.message}`, failed: true }); });
     child.on('close', (code, signal) => { clearTimeout(timer); resolve({ code, signal, out, err }); });
+    child.stdout?.on('data', (c) => { out = cap(out, c); });
+    child.stderr?.on('data', (c) => { err = cap(err, c); });
+    timer = setTimeout(() => { child.kill('SIGKILL'); }, timeoutMs);
   });
 }
 

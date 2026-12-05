@@ -14,6 +14,7 @@
 // test/fixtures/no-route.mjs puts the server in that position on any machine.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -90,5 +91,65 @@ test('the same address as an assistant\'s identity document, with no sign-in, is
       assert.ok(s.errors().includes(`no-route: refused ${address}`), `the server never tried to connect to ${address}`);
       await stillServing(s);
     }
+  } finally { await s.stop(); }
+});
+
+test('a log that cannot be written costs the line, not the answer and not the server', async () => {
+  const s = await serverProcess();
+  try {
+    // From here on every write to the log fails: its place is taken by a folder.
+    const logFile = path.join(s.dataDir, 'server.log');
+    fs.rmSync(logFile, { force: true });
+    fs.mkdirSync(logFile);
+    assert.equal((await tool(s, s.token, 'get_site', {})).data?.name, 'Larkfield Energy Audits');
+    assert.equal((await fetch(`${s.url}/no-such-address`)).status, 404);
+    assert.equal((await tool(s, s.token, 'get_page', { path: '/no-such-page/' })).isError, true);
+    await stillServing(s);
+  } finally { await s.stop(); }
+});
+
+test('a check whose child process cannot be started is one refusal', async () => {
+  // The full check starts a child process; test/fixtures/no-children.mjs makes that
+  // fail as it does when the machine has no file descriptor left.
+  const s = await serverProcess({ fixture: 'no-children.mjs', check: 'full' });
+  try {
+    assert.equal((await tool(s, s.token, 'edit_page', { path: '/about/', eyebrow: 'A small change' })).isError, false);
+    const r = await tool(s, s.token, 'preview', {});
+    assert.equal(r.status, 200);
+    assert.ok(s.errors().includes('no-children: refused a child process'), 'the server never tried to start the check');
+    assert.equal(r.data?.check?.passed, false, r.said);
+    assert.match(r.data.check.summary, /The check could not run/);
+    await stillServing(s);
+    assert.equal((await tool(s, s.token, 'publish', { version: 2 })).isError, true, 'and nothing unchecked goes live');
+  } finally { await s.stop(); }
+});
+
+test('a find-and-replace that multiplies the text is refused at the step that would make it too long, before the memory is gone', async () => {
+  const s = await serverProcess();
+  try {
+    // Each pair turns every blank line into many; four of them once made a text of
+    // hundreds of millions of characters, and the process ended for lack of memory.
+    const lines = (n) => '\n'.repeat(n);
+    const r = await tool(s, s.token, 'edit_page', { path: '/about/', replace_text: [{ find: '\n\n', replace: lines(1000) }, { find: '\n\n', replace: lines(1000) }, { find: '\n\n', replace: lines(250) }, { find: '\n\n', replace: 'x' }] });
+    assert.equal(r.isError, true);
+    assert.match(r.said, /would be \d+ characters long after replace_text\[1\]; the most it can be is 60000/);
+    await stillServing(s);
+    assert.equal((await tool(s, s.token, 'get_history', {})).data.versions.length, 1, 'nothing was changed');
+  } finally { await s.stop(); }
+});
+
+// And for the path nobody thought of: the start command's last guard.
+test('an error that nothing listens for, anywhere in the process, is written down and the server goes on', async () => {
+  const s = await serverProcess({ fixture: 'stray-faults.mjs' });
+  try {
+    s.child.kill('SIGUSR2');
+    const started = Date.now();
+    while (!(/last guard: an error that nothing listened for/.test(s.errors()) && /last guard: a promise that nothing handled/.test(s.errors()))) {
+      assert.ok(s.running() && Date.now() - started < 10000, `the last guard did not hold:\n${s.errors()}`);
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    const again = await tool(s, s.token, 'get_site', {});
+    assert.equal(again.data?.name, 'Larkfield Energy Audits');
+    assert.ok(s.running());
   } finally { await s.stop(); }
 });
