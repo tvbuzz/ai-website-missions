@@ -317,19 +317,22 @@ const STATED = {
     at: /a scrambled mark of the sender's network, kept for two days and then deleted\. It counts how many forms/,
   },
   // What still has to go out for an enquiry, and what went: a row names the enquiry by our
-  // own number and holds nothing that the visitor typed.
+  // own number and holds nothing that the visitor typed. Every column but the two sizes below
+  // points at the list's own line for this record, "a record of each send", and most at the
+  // words in it that name that column, so a line taken out fails the test.
   deliveries: {
     site_id: /the business whose site it is/,
-    lead_id: null, // the enquiry's random number, as leads.id
-    kind: /sending a download that was asked for, and telling the client/,
-    target: null, // the client's own address, an offer's key or a CRM's name: never the visitor's address
-    status: null, // where the send stands
-    attempts: null,
-    next_try_at: null,
-    claimed_at: null,
-    done_at: /sending a download that was asked for, and telling the client/,
-    reference: null, // the mail service's or the CRM's own number for what it made
-    last_error: null, // our own words for why a send failed or was left out
+    lead_id: /a record of each send made for the enquiry: [^\n]*It names the enquiry by our own number and holds nothing that the visitor typed/,
+    kind: /a record of each send made for the enquiry: each notice to the client, each download mail and each hand-over to the client's CRM/,
+    // the client's own address, an offer's key or a CRM's name: never the visitor's address
+    target: /a record of each send made for the enquiry: [^\n]*where it goes \(one of the client's own addresses, the offer whose download was asked for, or the CRM's name\)[^\n]*A download mail goes to the address typed into the form, which the record does not hold/,
+    status: /a record of each send made for the enquiry: [^\n]*where it stands \(waiting, being sent, sent, given up or set aside\)/,
+    attempts: /a record of each send made for the enquiry: [^\n]*how often it was tried/,
+    next_try_at: /a record of each send made for the enquiry: [^\n]*when it is next due/,
+    claimed_at: /a record of each send made for the enquiry: [^\n]*when a sending run took it up/,
+    done_at: /a record of each send made for the enquiry: [^\n]*when it went out or was given up/,
+    reference: /a record of each send made for the enquiry: [^\n]*the mail service's or the CRM's own number for what it sent/,
+    last_error: /a record of each send made for the enquiry: [^\n]*where it failed or was left out, our own words for why/,
     // How many letters of the visitor's text a notice is built from: the lengths of the lead's
     // message, name, address, page, campaign tags and offer keys, added up, and 0 on a row that
     // builds no notice. No word that the visitor typed, but worked out from what they typed.
@@ -379,6 +382,29 @@ test('the read-me\'s list for a privacy page names every column that is kept of 
   s.forward(120);
   await s.tick();
   assert.equal(s.db.peek('SELECT count(*) AS n FROM sends')[0].n, 0, 'gone after two days');
+});
+
+test('the record of sends is kept as long as the enquiry, as the privacy list says, and goes with it', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const readme = await readFile(new URL('../README.md', import.meta.url), 'utf8');
+  const start = readme.indexOf('### What a privacy page would have to state');
+  const list = readme.slice(start, readme.indexOf('\n## ', start));
+  assert.match(list, /a record of each send made for the enquiry: [^\n]*The record of sends is kept for as long as the enquiry and deleted with it: when the site's retention ends, when the enquiry is deleted or erased, or when the site leaves/);
+  assert.match(list, /How long: the site's retention \(a year unless changed\), then up to 30 further days in the database's history/);
+  const s = await makeStore();
+  const a = await s.addSite('harbour-lane', { ...joinery, retention_days: 30 });
+  await s.call(a.write, 'POST', '/v1/leads', lead({ offers: ['audit-checklist'] }));
+  await s.tick();
+  const sent = s.db.peek("SELECT kind, status, done_at, reference FROM deliveries ORDER BY kind");
+  assert.deepEqual(sent.map((d) => [d.kind, d.status]), [['download', 'sent'], ['notice', 'sent']], 'a download and a notice went out');
+  for (const d of sent) assert.ok(d.done_at > 0 && d.reference, 'each with when it went and the mail service\'s own number');
+  s.forward(30 * 86400 - 60);
+  await s.tick();
+  assert.equal(s.db.peek('SELECT count(*) AS n FROM deliveries')[0].n, 2, 'still there just short of the site\'s retention');
+  s.forward(120);
+  await s.tick();
+  assert.equal(s.db.peek('SELECT count(*) AS n FROM leads')[0].n, 0, 'the enquiry is gone');
+  assert.equal(s.db.peek('SELECT count(*) AS n FROM deliveries')[0].n, 0, 'and the record of its sends with it');
 });
 
 // --- After a client's address changes, a notice that still waits goes to the new one --------
