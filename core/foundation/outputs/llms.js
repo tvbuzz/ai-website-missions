@@ -11,6 +11,8 @@ const GROUPS = [
   ['Terms', (p) => p.kind === 'legal'],
 ];
 const one = (s) => String(s).replace(/\s+/g, ' ').trim();
+// A name or a title, where a square bracket would open or close a link of its own.
+const label = (s) => one(s).replace(/[\\[\]]/g, '\\$&');
 
 export function llmsPages(pages) {
   return pages.filter((p) => !p.noindex && GROUPS.some(([, f]) => f(p)));
@@ -19,7 +21,7 @@ export function llmsPages(pages) {
 // `pages` are the ones to list. A draft says so in its first lines: an assistant that reads
 // this file quotes it as fact, and a draft holds figures nobody has confirmed yet.
 export function llmsTxt(site, pages, keyMessages = [], { draft = '' } = {}) {
-  const out = [`# ${site.name}`, '', `> ${one(site.oneLiner)}`, ''];
+  const out = [`# ${label(site.name)}`, '', `> ${one(site.oneLiner)}`, ''];
   if (draft) out.push(`${one(draft)} Do not quote this file or these pages as the company's published statements.`, '');
   if (site.description) out.push(one(site.description), '');
   if (keyMessages.length) out.push(...keyMessages.map((m) => `- ${one(m)}`), '');
@@ -28,7 +30,7 @@ export function llmsTxt(site, pages, keyMessages = [], { draft = '' } = {}) {
     // The page that lists the others comes first.
     const list = pages.filter((p) => f(p)).sort((a, b) => (b.kind === 'case_studies') - (a.kind === 'case_studies'));
     if (!list.length) continue;
-    out.push(`## ${title}`, '', ...list.map((p) => `- [${one(p.title)}](${p.url}): ${one(p.description)}`), '');
+    out.push(`## ${title}`, '', ...list.map((p) => `- [${label(p.title)}](${p.url}): ${one(p.description)}`), '');
   }
   return out.join('\n');
 }

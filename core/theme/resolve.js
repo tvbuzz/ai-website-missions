@@ -8,7 +8,8 @@
 import { completePalette, bandPalette, contrast, luminance } from './colour.js';
 import { BuildError } from '../foundation/util.js';
 
-const HEX = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i;
+// Six digits, as the brief's format asks: the contrast sum reads six.
+const HEX = /^#[0-9a-f]{6}$/i;
 // What a design token's value may hold. Nothing that could close the style block or start a new rule.
 const TOKEN_VALUE = /^[\w\s#.,%()'"/+*-]*$/;
 
@@ -75,7 +76,7 @@ export function resolveTheme(brief, table, directionId) {
     if (!entry.values || p === '/taste/colour/brand_colours') continue; // rule-only settings: brand colours, imagery kind, imagery avoid
     // One value from a list. A list or a group here would become a class name and a template choice.
     if (v === null || typeof v === 'object') { problems.push(`${p} must be one of ${Object.keys(entry.values).join(', ')}, and is ${Array.isArray(v) ? 'a list' : 'a group of fields'}: ${JSON.stringify(v).slice(0, 80)}`); continue; }
-    const hit = entry.values[String(v)];
+    const hit = Object.hasOwn(entry.values, String(v)) ? entry.values[String(v)] : null;
     if (!hit) { problems.push(`${p} has the value ${JSON.stringify(v)}, which the token table does not know`); continue; }
     Object.assign(vars, hit.css || {});
     if (hit.template) templates[p.split('/').pop()] = hit.template;

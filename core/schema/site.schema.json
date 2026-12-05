@@ -192,7 +192,7 @@
       "type": "array",
       "items": {
         "type": "object", "required": ["from", "to"], "additionalProperties": false,
-        "properties": { "from": { "type": "string", "pattern": "^/[A-Za-z0-9/_.~*:%-]*$" }, "to": { "type": "string", "pattern": "^(/|https://)[A-Za-z0-9/_.~:%?#=&@+-]*$" }, "status": { "enum": [301, 302, 307, 308] } }
+        "properties": { "from": { "type": "string", "pattern": "^/[A-Za-z0-9/_.~*:%-]*$" }, "to": { "type": "string", "pattern": "^(/(?!/)|https://)[A-Za-z0-9/_.~:%?#=&@+-]*$" }, "status": { "enum": [301, 302, 307, 308] } }
       }
     }
   }
