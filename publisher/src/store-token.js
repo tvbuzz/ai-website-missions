@@ -43,10 +43,11 @@
 //   and Cloudflare was asked    The call that sets the secret tags its new
 //   to set it; no answer was    version with the run's name: if that version
 //   noted                       is there, the token is set, and it is kept;
-//                               so it is if a copy that went up since
-//                               carries a token and this is the only one in
-//                               use; if neither, and the call is surely
-//                               over, and the list is whole, it never
+//                               if it is not, nothing is settled before the
+//                               call is surely over. Then: if a copy that
+//                               went up since carries a token and this is
+//                               the only one in use, it is kept; if no copy
+//                               does and the list is whole, it never
 //                               arrived, and it is withdrawn
 //   "refused": Cloudflare       withdraws that token (the withdrawal itself
 //   refused the token for       had failed)
@@ -67,16 +68,18 @@
 // after this run made another; and a version that Cloudflare made may not be
 // listed at once. And, for Cloudflare, the list is whole: every entry can be
 // read, it shows the copy that this record sent up last before the token
-// went out and the one it sent up last of all, each under its tag, and every
-// version made after the first of these is a copy of this record's own. A
-// version in between or after that the record does not know may be the
-// run's own with its tag lost, and stays so whatever goes up later. Short of
-// that, the run stops, leaves the token valid and says what to do: "live"
-// tells whether Cloudflare has a token to carry, and a run that then finds a
-// copy carrying one, with this token the only one in use at the store, keeps
-// it. And once Cloudflare has made a version for the secret, the token is
-// kept whatever the answer lists: whether a form works with it is for "live"
-// to see.
+// went out and every copy that it sent up since, each once and under its
+// tag, the last of them as its newest version, and every version made after
+// the first of these is one of them. A version in between or after that the
+// record cannot match to a copy of its own may be the run's own with its tag
+// lost, and stays so whatever goes up later. Short of that, the run stops,
+// leaves the token valid and says what to do: "live" tells whether
+// Cloudflare has a token to carry, and a run that then finds a copy carrying
+// one, with this token the only one in use at the store, keeps it. It does
+// not say to withdraw the token on the word of "live" where a copy that went
+// up since may hold it unseen. And once Cloudflare has made a version for
+// the secret, the token is kept whatever the answer lists: whether a form
+// works with it is for "live" to see.
 //
 // The step runs under the site's own lock, like "publish" and "live": two
 // runs at once, or a run beside a publish, are refused. It holds the Worker
@@ -89,7 +92,7 @@
 
 import { randomBytes } from 'node:crypto';
 import { openRecord } from './record.js';
-import { LEAD_STORE_TOKEN_BINDING, TOKEN_CARRIED, TOKEN_NOT_SET, distrustOldCarried, tokenShownIn } from './lead-store-link.js';
+import { LEAD_STORE_TOKEN_BINDING, TOKEN_CARRIED, TOKEN_NOT_SET, TOKEN_NOT_CONFIRMED, distrustOldCarried, tokenShownIn } from './lead-store-link.js';
 import { assertSameWorker, sameWorkerAgain, certainlyNotDone } from './worker.js';
 import { ADMIN_TOKEN_VARIABLE, STORE_SITE_ID, storeCertainlyRefused } from './lead-store-admin.js';
 import { assertNoKeys } from './redact.js';
@@ -173,15 +176,16 @@ export function createStoreTokenStep({ settings, stateDir, client, store, clock 
       // What Cloudflare's list of versions says of the time since a token went
       // out, for a note that was written when the record had sent up `count`
       // copies. The copy that the record sent up last before then (the base)
-      // must be in the list under the tag it went up with ("build-<n>",
-      // publisher.js), and so must the copy that the record sent up last of
-      // all, with the highest number of the list: then the list reaches from
-      // before the token went out to its end. Every version with a higher
-      // number than the base was made after it, and is either a copy that
-      // this record sent up since, under its tag, or one that the record does
-      // not know (unknown): a version made by hand, or the run's own with its
-      // tag lost. The list shows that the run's version is NOT there (whole)
-      // only if every entry of it can be read and none is unknown. A copy of
+      // and every copy that it sent up since must be in the list, each once
+      // and under the tag it went up with ("build-<n>", publisher.js), the
+      // last of them with the highest number of the list: then the list
+      // reaches from before the token went out to its end, with none of the
+      // record's own copies missing from it. Every version with a higher
+      // number than the base was made after it, and is either one of those
+      // copies or one that the record cannot match to a copy of its own
+      // (unknown): a version made by hand, one whose answer the record never
+      // got, or the run's own with its tag lost. The list shows that the
+      // run's version is NOT there (whole) only if none is unknown. A copy of
       // the record's own that goes up later does not change that: an unknown
       // version stays in the list, and stays unknown.
       const readList = (versions, count) => {
@@ -192,16 +196,19 @@ export function createStoreTokenStep({ settings, stateDir, client, store, clock 
         const base = copies.filter((copy) => copy.order === count);
         const top = Math.max(...copies.map((copy) => copy.order));
         const last = copies.filter((copy) => copy.order === top);
+        // A record that cannot say which copy went up last before the token
+        // (an old one, whose copies have no place among the uploads).
         if (base.length !== 1 || last.length !== 1) return not;
-        const baseAt = listedAs(base[0]);
-        const lastAt = listedAs(last[0]);
-        if (baseAt.length !== 1 || lastAt.length !== 1) return not;
+        const since = copies.filter((copy) => copy.order >= count);
+        if (since.some((copy) => listedAs(copy).length !== 1)) return not;
+        const baseAt = listedAs(base[0])[0];
+        const lastAt = listedAs(last[0])[0];
         const highest = Math.max(...versions.map((version) => version.number));
         const unknown = versions
-          .filter((version) => version.number > baseAt[0].number && !copies.some((copy) => copy.order > count && copy.id === version.id && copy.tag === version.tag))
+          .filter((version) => version.number > baseAt.number && !since.some((copy) => copy.id === version.id))
           .map((version) => version.number)
           .sort((a, b) => a - b);
-        return { whole: unknown.length === 0 && lastAt[0].number === highest && versions.filter((version) => version.number === highest).length === 1, unknown };
+        return { whole: unknown.length === 0 && lastAt.number === highest && versions.filter((version) => version.number === highest).length === 1, unknown };
       };
       // Whether a note is so young that the call it was written for may still
       // be under way, and until when. Not so a note that says the call is
@@ -397,7 +404,9 @@ export function createStoreTokenStep({ settings, stateDir, client, store, clock 
               );
             }
             const read = readList(versions, open.uploads ?? 0);
-            if (carriedSince(open.uploads ?? 0)) {
+            // A note with no count of uploads (none is written so by this
+            // step as it stands) cannot say which copies went up since.
+            if (Number.isInteger(open.uploads) && carriedSince(open.uploads)) {
               // A copy that went up after the token was sent carries a token,
               // by Cloudflare's own answer for it, and the list shows no
               // version under the run's tag. When the token was made, the
@@ -427,18 +436,32 @@ export function createStoreTokenStep({ settings, stateDir, client, store, clock 
               // does not know. A token that Cloudflare may hold is not
               // withdrawn on less, now or after a later copy of the record's
               // own: an unknown version stays unknown.
+              // Copies that went up since with the token asked for, where
+              // Cloudflare's answer does not show whether they hold one. Such
+              // a copy may hold this token (it went live with the word to go
+              // on without one, or on the way back), whatever "live" says of
+              // the Worker's newest version later.
+              const unseen = [
+                ...new Set(
+                  data.versions.flatMap((version) =>
+                    version.cloudflare.filter((copy) => (copy.order ?? 0) > (open.uploads ?? 0) && (copy.leadStoreToken === TOKEN_NOT_CONFIRMED || copy.tokenLeftOut === true)).map(() => version.number),
+                  ),
+                ),
+              ];
               throw new Error(
                 `An earlier run of this step for site "${site}" was cut off after the lead store had made a token (${open.tokenId}), and whether Cloudflare took it cannot be told. Its list of the Worker's versions shows none under that run's tag ("${TAG_PREFIX}${open.run}"), and the list cannot be taken to show that there is none: ` +
                   (read.unknown.length > 0
-                    ? `it shows ${read.unknown.length === 1 ? `a version (number ${read.unknown[0]})` : `versions (numbers ${read.unknown.join(', ')})`} made after the token was sent that this site's record does not know, and ${read.unknown.length === 1 ? 'it' : 'one of them'} may be that run's with its tag lost. `
-                    : 'it has an entry that cannot be read, or it does not show, under the tags they went up with, the copy that this site\'s record sent up last before the token was sent and the copy it sent up last of all, with no version after that one. ') +
+                    ? `it shows ${read.unknown.length === 1 ? `a version (number ${read.unknown[0]})` : `versions (numbers ${read.unknown.join(', ')})`}, made after the site's last copy before the token was sent, that the site's record cannot match to a copy of its own, and ${read.unknown.length === 1 ? 'it' : 'one of them'} may be that run's with its tag lost. `
+                    : 'it has an entry that cannot be read, or the site\'s record does not say which copy went up last before the token was sent, or the list does not show that copy and every copy that went up since, each once and under the tag it went up with, with the last of them as its newest version. ') +
                   'The token was left valid, since Cloudflare may hold it, and nothing was changed. ' +
-                  (nextLive === null || !nextNamesStore
-                    ? ''
-                    : `"live ${nextLive}" tells: it asks Cloudflare to carry the Worker's token into a copy of its own. If the version goes live with it, a token is at Cloudflare, and the next run of this step keeps this one. ` +
-                      `If "live ${nextLive}" stops and says that there is no token to carry, the Worker's newest version holds none, and no copy of this site can get one from an older version: withdraw the token at the lead store, and the next run of this step clears its note and starts afresh. ` +
-                      `If "live ${nextLive}" stops for another reason, Cloudflare's answers do not show whether a version holds the token. `) +
-                  'What cannot be settled so ends by hand, as the readme says ("Not built").',
+                  (unseen.length > 0
+                    ? `A copy of version ${unseen.at(-1)} that went up since was sent with the token asked for, and Cloudflare's answer for it does not show whether it holds one. It may hold this token, also if "live" says later that there is no token to carry: the token is not to be withdrawn on that. `
+                    : nextLive === null || !nextNamesStore
+                      ? 'Publish the site\'s build with the settings that name the lead store, then run this again: it then says what "live" for that version tells. '
+                      : `"live ${nextLive}" tells: it asks Cloudflare to carry the Worker's token into a copy of its own. If the version goes live with it, a token is at Cloudflare, and the next run of this step keeps this one. ` +
+                        `If "live ${nextLive}" stops and says that there is no token to carry, the Worker's newest version holds none, and no copy of this site can get one from an older version: withdraw the token at the lead store, and the next run of this step clears its note and starts afresh. ` +
+                        `If "live ${nextLive}" stops and says that Cloudflare's answer does not show the token, or that Cloudflare left it out, a version may hold it all the same: do not withdraw it. `) +
+                  'The readme says what is then left to do by hand ("Not built").',
               );
             } else {
               await withdraw(open.tokenId);
