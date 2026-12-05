@@ -6,14 +6,15 @@ This is the first working slice: a generator, the shared core that every site is
 
 ## Run it
 
-Needs Node 22. The check, the image script and the tests of the check also need Playwright (1.50 or newer) with its Chromium on the machine; they install no browser. `package.json` declares it as an optional peer, so `npm install` does not fetch a second copy.
+Needs Node 22.13 or newer. The check, the image script and the tests of the check also need Playwright (1.50 or newer) with its Chromium on the machine; they install no browser. `package.json` declares it as an optional peer, so `npm install` does not fetch a second copy.
 
 ```
 npm install          # four small libraries, see "Dependencies"
 npm run build        # sites/sample  ->  dist/sample
 npm run serve        # http://127.0.0.1:8080, with the lead form working against a store kept in memory
 npm run check        # build, serve, score in Chromium, print tables, exit 1 on any miss. Asks no host but this machine
-npm test             # 124 tests for the core, the lead endpoint and the check itself
+npm test             # 222 tests: the core, the lead form's function, the lead store and the check itself.
+                     # The end-to-end ones need Cloudflare's local runtime first: see "The lead form"
 ```
 
 Any site folder works in place of the sample:
@@ -115,15 +116,27 @@ The same input builds the same bytes: no clock, no random value.
 
 A form posts to the address in `site.json` (`forms.action`). With scripts on, the page sends it in the background and shows the result in place; with scripts off, the browser posts it and lands on the thank-you page.
 
-The endpoint is `core/foundation/forms/lead-handler.js`: a portable function that takes a standard `Request` and returns a standard `Response`. `worker.js` is a thin wrapper in the **Cloudflare Workers with static assets** layout (not the Pages functions layout): it sends the form's address to the handler and everything else to the static files. It checks that the post comes from the site itself, stops reading at 16 KB, validates each field and strips control characters, has a trap field that bots fill and people never see, refuses a form filled faster than a person can type, and never drops a lead quietly. If it runs on another host than the pages, `ALLOWED_ORIGIN` names the site: the handler then answers the browser's cross-origin checks for that one origin and sends people back to the site. The page holds no key: the store's address and token come from the host's own secret store at run time.
+The form's function is `core/foundation/forms/lead-handler.js`: one file with no imports, which is also the whole of a site's Worker script in the **Cloudflare Workers with static assets** layout (not the Pages functions layout). It takes the form's address and hands every other request back to the static files, so an address that matches no file still gets the site's own not-found page. `worker.js` beside it only re-exports it.
 
-**It has never run on Cloudflare.** Only the tests and the check run it, on this machine, against a store kept in memory. What it still lacks:
+For a form it checks that the post comes from the site itself, stops reading at 64 KB, validates each field and strips control characters, has a trap field that bots fill and people never see, refuses a form filled faster than a person can type, and passes the lead on, with the page it came from and the campaign tags, to the **lead store**. After a form was handed in and kept, and never before, it sets the cookie that recognises a returning visitor. It never drops a lead quietly. The page holds no key: the store and the site's token come from the host's own secret store at run time.
 
-- a rate limit, and a challenge such as Turnstile for when the trap is not enough;
-- delivery to a real place: a CRM, an email or a queue, with a retry when that place is down;
-- the reference site's cookie that remembers a returning lead and swaps the offers shown;
+The lead store is a service of its own for all sites, in `lead-store/`: it keeps each lead under its site, so that one site can never read another's, has export and delete for the client, lets old leads expire, limits how often one sender can send, and sends a notice to the client's address through one small mail interface. [Its read-me](lead-store/README.md) says what is kept and for how long, what a privacy page would have to state, and what only a real trial on Cloudflare settles.
+
+**None of it has run on Cloudflare.** The tests run it on this machine: in Node, and end to end in Cloudflare's own local runtime with a built sample site, a second site, the store and a local database (`test/lead-capture.test.js`). The runtime is not a dependency. Install it for a run, or the end-to-end tests fail by name (`SKIP_RUNTIME_TESTS=1` leaves them out on purpose):
+
+```
+npm install --no-save miniflare@4     # tried with 4.20260730.0
+npm test
+```
+
+`npm run serve` and `npm run check` still use a store kept in memory. What is still missing:
+
+- an email provider behind the mail interface: none is chosen, and until one is, each notice waits in the store;
+- a CRM adapter: there is the interface, and no CRM;
+- a challenge such as Turnstile for when the trap and the limits are not enough;
+- a "Not you?" control on the page, and offers that change for a returning visitor: the function can tell and forget a browser, and no page asks it to yet;
 - a record of consent to marketing, where the law wants one;
-- a deploy: `wrangler.example.jsonc` is a sketch written from memory and not tried.
+- a deploy: both `wrangler.example.jsonc` files are sketches and not tried, and the go-live module does not yet give a site's script the store or its token.
 
 ## The check
 
@@ -191,4 +204,4 @@ Where the project's notes on the reference sites were silent, or showed a fault 
 
 ## Not here yet
 
-No deploy, no CI workflow, no CMS or editor, no site search, no multi-language sites, no image pipeline, no real lead store, and no way to take articles from another system: they are Markdown files in the site's folder. Social images are not made at build time; `npm run assets` draws them and they are committed. The build notes an article that has none of its own and the check fails on it; neither can tell an image that is out of date from one that is not.
+No deploy, no CI workflow, no CMS or editor, no site search, no multi-language sites, no image pipeline, no email provider behind the lead store's mail interface, no CRM adapter, and no way to take articles from another system: they are Markdown files in the site's folder. Social images are not made at build time; `npm run assets` draws them and they are committed. The build notes an article that has none of its own and the check fails on it; neither can tell an image that is out of date from one that is not.

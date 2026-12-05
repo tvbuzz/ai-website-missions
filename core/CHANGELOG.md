@@ -4,6 +4,19 @@ Every site records the core version it was built with, in its `build.json` and i
 
 How versions move: a patch for a fix that changes no page's meaning; a minor version for something added to every site (a schema type, a head tag, a check); a major version when a site's folder must change to build again.
 
+## 0.3.0
+
+The lead form gets a real destination. The form's function (`foundation/forms/lead-handler.js`) is now one file with no imports that is also the whole of a site's Worker script, and it passes each lead to the lead store (`lead-store/` at the top of the repository). No page changes; a built site's `worker/` folder does.
+
+- The script: the form's address goes to the function, every other request goes back to the static files, so an address that matches no file still gets the site's own not-found page. Every answer the script writes carries its own headers, since the site's header file does not reach them.
+- The store: a lead is posted with the site's write token, over a service binding (`LEAD_STORE`) or to an address (`LEAD_STORE_URL`). The store reads the site from the token alone. A store that stumbles is tried once more with the same lead id, an entry the store finds at fault is not, and a store that does not answer is given up after eight seconds.
+- Limits: an optional rate-limit binding (`LEAD_LIMITER`) as a first fence; the store's own limit reaches the visitor as "try again later". The sender reaches the store as a fingerprint keyed with the site's token, never as a network address.
+- The cookie: `__Host-lv`, a random number and its signature, set only after a form was handed in and kept. `GET` on the form's address says whether the browser is known, `DELETE` forgets it. Not set, and not read, for a browser that sends Global Privacy Control, on another host than the pages, or with `VISITOR_COOKIE=off`.
+- Campaign tags: from the page's script as before; for a plain form post, from the address of the page it was sent from, when that page is the site's own.
+- At most 64 KB is read, up from 16: a plain form post writes one letter of many scripts as nine bytes.
+- The email rule is the store's rule, kept the same by a test.
+- The trap field's name and the cookie's name moved to `foundation/forms/names.js`: Cloudflare's runtime refuses a script whose entry file exports a string. `lead-form.js` imports the name from there.
+
 ## 0.2.0
 
 Mends from the review of the first version. A site folder that built with 0.1.0 may now be refused, each time by name: the build says which file and which field.

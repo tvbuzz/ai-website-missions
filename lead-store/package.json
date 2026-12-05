@@ -1,0 +1,14 @@
+{
+  "name": "@ai-website/lead-store",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Keeps the enquiries of every site, each under its own site, and tells the client about each one. A Cloudflare Worker with a D1 database. Never deployed.",
+  "type": "module",
+  "main": "src/worker.js",
+  "engines": { "node": ">=22.13" },
+  "peerDependencies": { "miniflare": ">=4.20260730.0 <5" },
+  "peerDependenciesMeta": { "miniflare": { "optional": true } },
+  "scripts": {
+    "test": "node --test --disable-warning=ExperimentalWarning \"test/*.test.js\""
+  }
+}
