@@ -73,13 +73,23 @@ import { MAX_FILES, SPECIAL_FILES } from './cloudflare-rules.js';
 import { CloudflareError } from './cloudflare-client.js';
 import { scrub } from './redact.js';
 import { assertSameWorker, firstWorker, sameWorkerAgain, certainlyNotDone, NotThisSitesWorker } from './worker.js';
-import { carriesDraftStrip, draftGate, draftWordOf, headersUnread, isPage, readingOf, readXmlFile, refuseDraftSwitch, unreadWords } from './draft.js';
+import { readStoreOffers } from './lead-store-database.js';
+import { offersOfBuild, compareOffers, sayOffers, offersField, OffersRefused, OFFERS_DIFFER_FLAG } from './offers.js';
+
+// What the first look at the store's offers answers when the store has no
+// such site yet: the lists are compared once the token is settled.
+const WAITS = Symbol('the store has no such site yet');
+import { BUILD_JSON, carriesDraftStrip, draftGate, draftWordOf, headersUnread, isPage, readingOf, readPage, readXmlFile, refuseDraftSwitch, unreadWords } from './draft.js';
 import { contentTypeOf } from './mime.js';
 
 const VERIFY_AGENT = 'ai-website-publisher/0.1 (checks that a site serves the files of its build)';
 
+// storeOffers: how "live" reads the lead store's offers of the site, as
+// (service) => offers or null; through the store's own database by default,
+// with the client's key (lead-store-database.js).
 // onRecordWrite: see afterWrite in record.js.
-export function createPublisher({ settings, stateDir, client, clock = () => new Date(), log = () => {}, secrets = () => [], onRecordWrite = null }) {
+export function createPublisher({ settings, stateDir, client, clock = () => new Date(), log = () => {}, secrets = () => [], storeOffers = null, onRecordWrite = null }) {
+  const readOffers = storeOffers ?? ((service) => readStoreOffers({ client, accountId: settings.accountId, storeWorker: service, site: settings.site }));
   const record = openRecord({ stateDir, site: settings.site, clock, afterWrite: onRecordWrite });
   const workerName = settings.workerName;
   // The record, as every command reads it: a copy that an earlier publisher
@@ -354,7 +364,11 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
     try {
       const files = (await record.readBuild(version.number)).files;
       pages = files.filter((file) => isPage(file.path));
-      for (const file of pages) if (carriesDraftStrip(await record.readBlob(file.sha256))) marked.push(file.path);
+      for (const file of pages) {
+        const read = readPage(await record.readBlob(file.sha256));
+        if (read.strip) marked.push(file.path);
+        else if (read.why) unread.push({ path: file.path, why: read.why });
+      }
       // The other files a browser reads as a page, by the type each was sent with.
       for (const file of files) {
         if (isPage(file.path) || readingOf(file.contentType ?? contentTypeOf(file.path)) !== 'xml') continue;
@@ -523,7 +537,7 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
     const build = await record.readBuild(version.number);
     // What goes up must be what was saved: the copy is checked against the
     // version's digest here, and each file against its own hash as it is read.
-    const digest = buildDigest({ files: build.files, special: version.special, workerSource: build.worker, shape: version.shape, draft: version.draft === true });
+    const digest = buildDigest({ files: build.files, special: version.special, workerSource: build.worker, shape: version.shape, draft: version.draft === true, offers: version.leadOffers ?? null });
     if (digest !== version.digest) {
       throw new Error(`Our copy of version ${version.number} no longer matches its digest; the record is damaged and nothing was sent`);
     }
@@ -602,8 +616,12 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
     // A form that the published site would not answer stops here too, before
     // anything is saved or sent (form-options.js).
     formGate({ site: settings.site, posts, origins, files, special, settings, happened: 'nothing was saved and nothing was sent' });
+    // The site's offers, as build.json beside the folder lists them, for a
+    // site with a lead store: "live" holds the store's list to them
+    // (offers.js). null where the build names none.
+    const offers = settings.leadStore ? offersOfBuild(word.buildOffers) : null;
     const shape = shapeOf(settings);
-    const digest = buildDigest({ files, special, workerSource: settings.worker.source, shape, draft });
+    const digest = buildDigest({ files, special, workerSource: settings.worker.source, shape, draft, offers });
 
     return record.withLock(async () => {
       const data = await readRecord();
@@ -687,6 +705,9 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
           // Whether it went up as a draft, for a look only. Always written,
           // true or false: "live" and "back" read it.
           draft,
+          // The site's offers, where the build lists them and the site has a
+          // lead store; counted in the digest.
+          ...(offers ? { leadOffers: offers } : {}),
           special,
           status: 'saved',
           cloudflare: [],
@@ -747,7 +768,7 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
   // Before all of that: a version that is a draft is not switched to.
   //
   // seen: the lead stores this run has looked up already.
-  async function switchTo(data, version, action, { message, force, withoutToken = false, seen = new Set() }) {
+  async function switchTo(data, version, action, { message, force, withoutToken = false, offersDiffer = false, seen = new Set(), early = undefined }) {
     await draftStop(data, version, action);
     // Read before anything is switched: after it, every version "was live".
     const wayBack = action === 'take-back' && wasLive(data, version);
@@ -876,6 +897,15 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
     };
     let deployment;
     tokenGate();
+    // The offers, before Cloudflare is asked for the switch: for "live", as
+    // read when the run began (and read now where the store had no site
+    // then), and for a "back" to a version that was never live, which shows
+    // visitors something new as "live" does. The way back to a version that
+    // was live does not wait on the store.
+    const offers =
+      action === 'make-live'
+        ? (early === undefined || early === WAITS ? await offersStop(data, version, { offersDiffer }) : early)
+        : wayBack ? null : await offersStop(data, version, { back: true });
     try {
       deployment = await ask();
     } catch (error) {
@@ -894,7 +924,7 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
       reuploaded,
     });
     log(`Version ${version.number} is live`);
-    return { ...describe(data, version), from, reuploaded, workersDevUrl: data.worker?.workersDevUrl ?? null };
+    return { ...describe(data, version), from, reuploaded, workersDevUrl: data.worker?.workersDevUrl ?? null, ...(offers === null ? {} : { offers }) };
   }
 
   // What a switch command answers when it finds that it was run before, cut
@@ -937,9 +967,66 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
     return alreadyDone(data, was);
   }
 
+  // The offers. A version that is linked to the lead store and keeps the
+  // site's list of offers (offers.js) goes live only while the store's list
+  // of the site's offers is the same: a key that the store lacks is kept as
+  // the sender's word and brings no download, and a download goes out only
+  // where the store has its file. Asked once the token is settled, right
+  // before the switch: the store's list is read, nothing more, every
+  // difference is named, and nothing is switched. offersDiffer
+  // says to go live all the same, also when the store's list cannot be read.
+  // Answers what goes into the answer: "same", "not compared" (the version
+  // keeps no list) or the keys that differ; null for a version with no store.
+  //
+  // "live" asks, and "back" to a version that was never live. The way back to
+  // a version that was live does not wait on the store. noSiteWaits: a store
+  // that has no such site answers WAITS, and nothing is compared yet.
+  async function offersStop(data, version, { offersDiffer = false, noSiteWaits = false, back = false } = {}) {
+    if (!version.shape.leadStore || version.draft === true) return null;
+    const service = version.shape.leadStore.service;
+    if (!Array.isArray(version.leadOffers)) {
+      log(`Version ${version.number} keeps no list of the site's offers (its build named none in ${BUILD_JSON}), so it was not held to the lead store's list. A build of the generator names them.`);
+      return 'not compared';
+    }
+    if (data.worker) assertSameWorker(data.worker, settings);
+    let store;
+    try {
+      store = await readOffers(service);
+    } catch (error) {
+      // The first look leaves a store that cannot be read to the second, once
+      // the token is settled: a store with no token for the site is the
+      // first thing to say.
+      if (noSiteWaits) return WAITS;
+      if (offersDiffer) {
+        log(`The lead store's list of the site's offers could not be read (${error.message}). Version ${version.number} goes live all the same, as ${OFFERS_DIFFER_FLAG} says, with its offers not compared.`);
+        return 'not compared';
+      }
+      throw new OffersRefused(
+        `Version ${version.number} of site "${settings.site}" was not made live: the lead store's list of the site's offers could not be read (${error.message}), so whether a form's offer comes to anything there cannot be told. ` +
+          `Nothing was switched. Run it again once the store can be read, or ${back ? `go to it with "live ${version.number} ${OFFERS_DIFFER_FLAG}"` : `say ${OFFERS_DIFFER_FLAG}`} to go live with the offers not compared.`,
+      );
+    }
+    if (store === null && noSiteWaits) return WAITS;
+    const diff = compareOffers(version.leadOffers, store ?? {});
+    if (diff.same) {
+      log(`The lead store's list of the site's offers is the version's own (${version.leadOffers.length === 1 ? 'one offer' : `${version.leadOffers.length} offers`}).`);
+      return 'same';
+    }
+    const words = `${store === null ? `The lead store has no site "${settings.site}", so it has none of its offers. ` : ''}${sayOffers(diff)}`;
+    if (offersDiffer) {
+      log(`${words} Version ${version.number} goes live all the same, as ${OFFERS_DIFFER_FLAG} says.`);
+      return offersField(diff);
+    }
+    throw new OffersRefused(
+      `Version ${version.number} of site "${settings.site}" was not made live: its offers and the lead store's list of the site's offers differ. ${words} ` +
+        `Nothing was switched. To put the build's list in place of the store's: "publisher store-admin set-offers ${settings.site} <the build folder>". To change the site's own list: its settings, then build and publish again. ${back ? `"live ${version.number} ${OFFERS_DIFFER_FLAG}"` : OFFERS_DIFFER_FLAG} goes live all the same.`,
+    );
+  }
+
   // withoutToken: go live even if the version's form has no token for the
-  // lead store, and so keeps nothing.
-  async function makeLive(number, { message = '', force = false, withoutToken = false } = {}) {
+  // lead store, and so keeps nothing. offersDiffer: go live even if the
+  // version's offers and the lead store's list of them differ.
+  async function makeLive(number, { message = '', force = false, withoutToken = false, offersDiffer = false } = {}) {
     return record.withLock(async () => {
       const data = await readRecord();
       const version = findVersion(data, number);
@@ -953,6 +1040,11 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
       // an empty Worker and its files would be left behind for nothing. No
       // word opens this: "--form-without-token" is about the token.
       const seen = new Set();
+      // The offers, before anything is made or sent: the store's list is only
+      // read. A store that has no site yet, or cannot be read, is left to the
+      // stop for the token, which comes first; the lists are compared then.
+      // That second look can come after a copy went up for the token.
+      const early = await offersStop(data, version, { offersDiffer, noSiteWaits: true });
       if (version.shape.leadStore && !lastUpload(version)) {
         // Held to its Worker before any call, as everywhere.
         if (data.worker) assertSameWorker(data.worker, settings);
@@ -963,7 +1055,7 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
       // unexpected live does not stop it.
       const was = data.pending;
       if (was && (await settle(data, { onOther: 'drop' })) === 'made' && was.to === number) return answerRepeatedNamed(data, was);
-      return switchTo(data, version, 'make-live', { message, force, withoutToken, seen });
+      return switchTo(data, version, 'make-live', { message, force, withoutToken, offersDiffer, seen, early });
     });
   }
 
@@ -1171,7 +1263,7 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
     const data = await readHeld();
     const version = findVersion(data, number);
     const build = await record.readBuild(number);
-    const digest = buildDigest({ files: build.files, special: version.special, workerSource: build.worker, shape: version.shape, draft: version.draft === true });
+    const digest = buildDigest({ files: build.files, special: version.special, workerSource: build.worker, shape: version.shape, draft: version.draft === true, offers: version.leadOffers ?? null });
     if (digest !== version.digest) {
       throw new Error(`Our copy of version ${number} no longer matches its digest; the record is damaged and nothing was written`);
     }

@@ -19,9 +19,11 @@ import { robots } from './foundation/outputs/robots.js';
 import { llmsTxt } from './foundation/outputs/llms.js';
 import { headersFile, redirectsFile } from './foundation/outputs/headers.js';
 import { gateScript } from './foundation/consent/gate.js';
-import { campaignMode, pageScript, formScript } from './foundation/forms/campaign.js';
+import { campaignMode, pageScript, formScript, KEY as CAMPAIGN_KEY, CUT_KEY, MARK_KEY, KNOWN_KEY } from './foundation/forms/campaign.js';
 import { greets, greetingCss, returningScript } from './foundation/forms/returning.js';
 import { tells, waitsForYes } from './foundation/forms/lead-form.js';
+import { keptSection } from './foundation/forms/kept.js';
+import { VISITOR_COOKIE } from './foundation/forms/names.js';
 import { evaluateRules, avoidedWords } from './foundation/rules.js';
 import { saidIn, findLeaks, strings, proseOf, markdownLeft } from './foundation/leaks.js';
 import { waitingFacts, watcher, watchList, exitGate, sayFinds, waysOut } from './foundation/unconfirmed.js';
@@ -212,6 +214,9 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
   for (const id of Object.keys(offerWords)) if (!input.brief.offers.some((o) => o.id === id)) waiting.problems.push(`site.json: offers names "${id}", and the brief has no offer of that name (it has: ${input.brief.offers.map((o) => o.id).join(', ') || 'none'})`);
   if (waiting.problems.length) throw new BuildError(waiting.problems);
   warnings.push(...waiting.notes);
+  // A download whose file the settings do not name goes out only if somebody gives the lead store
+  // its address by hand; the go-live module stops a version while the store's list differs.
+  for (const o of settings.lead_offers || []) if (o.kind === 'download' && !o.download) warnings.push(`site.json: lead offer "${o.key}" is a download and names no "download" address, so the lead store mails nothing to whoever asks for it. Name the file's https address there; it is never shown on a page`);
   const look = watcher(waiting.facts);
   const brief = { ...input.brief, offers: input.brief.offers.map((o) => (offerWords[o.id]?.one_liner ? { ...o, one_liner: offerWords[o.id].one_liner } : o)) };
   // An error that names no page gets the page it happened on.
@@ -308,6 +313,10 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
     const text = placed(src.source, () => renderMarkdown(src.body, { img: p.img }));
     p.bodyHtml = text.html;
     p.headings = text.headings; // the body's own sections, for a layout that lists them
+    // A site whose forms carry "Not you?": its privacy page names what that keeps in the browser,
+    // after the page's own words (foundation/forms/kept.js). Any other site's page is as written.
+    const kept = src.path === site.urls.privacyPath ? keptSection(site, text.headings.map((h) => h.id)) : null;
+    if (kept) { p.bodyHtml += `\n${kept.html}`; p.headings = [...text.headings, kept.heading]; p.keptListed = true; }
     if (src.template === 'service') {
       const offer = brief.offers.find((o) => o.id === src.offer);
       p.service = { name: offer?.name || src.title, type: src.service_type, description: offer?.one_liner };
@@ -559,6 +568,14 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
   if (site.campaignTags === 'unasked') warnings.push(`this site's settings say that it serves only places with no consent rule (serves.only_places_without_consent_rule), so a visitor's campaign tags are kept in the browser tab and sent with a form without asking. A visitor's no still holds: for one ${site.tags.length ? 'who declined in the consent gate, or ' : ''}whose browser sends Global Privacy Control, none is kept or sent, and what was kept is taken away. Whether that fits the places the site serves, and what its privacy page says of it, is its owner's to settle${formAway ? '. Its form is sent to another host (forms.action), so with scripts off no tag arrives: only the site\'s own host is told the address of the page a form was sent from' : '. Published with the go-live module, the site does so only where that module\'s own settings say so ("form": { "campaignTags": "unasked" }): it does not read this one'}`);
   if (site.forms.visitorCookie && formAway) warnings.push('this site asks for the cookie that recognises a returning visitor (forms.visitor_cookie), but its form is sent to another host (forms.action), where that cookie is never set: the setting does nothing here');
   else if (site.forms.visitorCookie) warnings.push(`this site asks for the cookie that recognises a returning visitor (forms.visitor_cookie): ${waitsForYes(site) ? 'it is set, and a returning visitor greeted, only for a visitor who accepted in the consent gate; one who has made no choice gets neither' : `it is set without asking, and a visitor's no still holds: one ${site.tags.length ? 'who declined in the consent gate, or ' : ''}whose browser sends Global Privacy Control gets none`}. Whether that fits the places the site serves, and what its privacy page says of the cookie, is its owner's to settle. Published with the go-live module the site gets the cookie only where that module's own settings ask for it (form.visitorCookie): it does not read this one`);
+  // Where the forms carry "Not you?", the privacy page names what they keep in the browser. One
+  // that is not among the site's own pages cannot.
+  if (greets(site)) {
+    const listedOn = pages.find((p) => p.keptListed);
+    warnings.push(listedOn
+      ? `the privacy page (${listedOn.path}) ends with a list the build adds: what this site's forms keep in a visitor's browser, by name, for the cookie that recognises a returning visitor and "Not you?". It says what is kept, for what and for how long; the rest of the page is the owner's own words, to be read with it`
+      : `this site's forms carry "Not you?", but its privacy page (legal.privacy: ${site.urls.privacyPath || 'none'}) is not one of its own pages, so nothing names what they keep in a visitor's browser. Add the page, or name there the cookie ${VISITOR_COOKIE} and the keys ${[KNOWN_KEY, MARK_KEY, ...(site.campaignTags !== 'none' ? [CAMPAIGN_KEY, CUT_KEY] : [])].join(', ')}`);
+  }
   // The form function answers at /api/lead unless it is given another path as a plain setting.
   // The go-live module gives the one its own settings name, and reads none from the build.
   if (leadPath && leadPath !== '/api/lead') warnings.push(`this site's form is sent to ${leadPath} (forms.action). The go-live module does not read the build's settings: published with it, its own settings must name the same path ("form": { "path": "${leadPath}" }, with that path among its "handlerPaths"), or it refuses the build, since the form would not be answered there`);
@@ -610,6 +627,9 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
     brief: { id: brief.brief_id, status: brief.status, schema_version: brief.schema_version },
     draft, ...(draft ? { draft_notice: draftNotice, draft_mark: draftMark } : {}),
     campaign_tags: site.campaignTags,
+    // The site's offers, as its settings name them: the one list that the go-live module adds to
+    // the lead store with the site, and holds the store's list to before a version goes live.
+    lead_offers: site.leadOffers.map((o) => ({ key: o.key, kind: o.kind, title: o.title, ...(o.download ? { download: o.download } : {}) })),
     marks: Object.fromEntries([...marks].map(([at, mark]) => [mark, at])),
     theme: { direction: theme.direction, templates: theme.templates, structure: { ...theme.structure, vars: undefined, first_screen: homePage.firstScreen }, section_order: theme.sectionOrder, settings: theme.settings, contrasts: theme.contrasts },
     schema_builders: registry.names(),

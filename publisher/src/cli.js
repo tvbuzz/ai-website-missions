@@ -7,11 +7,12 @@ import { planPublish, formatPlan } from './dry-run.js';
 import { connectPublisher } from './index.js';
 import { REAL_API_BASE, keyMayGoTo } from './cloudflare-client.js';
 import { scrub, readKey, secretsOf, TOKEN_VARIABLE } from './redact.js';
-import { DRAFT_PREVIEW_FLAG } from './draft.js';
+import { DRAFT_PREVIEW_FLAG, BUILD_JSON, readBuildJson } from './draft.js';
 import { readFile } from 'node:fs/promises';
 import { connectStoreToken, connectStoreJobs } from './index.js';
 import { ADMIN_TOKEN_VARIABLE, adminMayGoTo, adminSecretsOf, readAdminToken } from './lead-store-admin.js';
 import { checkStoreSite } from './store-token.js';
+import { OFFERS_DIFFER_FLAG, offersOfBuild } from './offers.js';
 
 const HELP = `publisher: puts a built static site on Cloudflare, as a Worker with static files.
 
@@ -24,17 +25,23 @@ const HELP = `publisher: puts a built static site on Cloudflare, as a Worker wit
       beside the folder says so, or a page, or a file a browser shows as XML
       (a drawing, a feed), carries the draft strip. So is a build whose
       build.json cannot be read, one with an XML file the check cannot vouch
-      for, and one whose _headers file sets a Content-Type a browser could
-      show as a page, takes it away, or sets Content-Encoding.
+      for, one with a page or drawing whose frame holds a page written into
+      it (srcdoc) or one from a data: or javascript: address, and one whose
+      _headers file sets a Content-Type a browser could show as a page,
+      takes it away, or sets Content-Encoding.
       ${DRAFT_PREVIEW_FLAG} says that the draft is wanted up for a look: it
       goes up as a version that can be looked at and can never be made live.
       Said for a build that is no draft, the word is refused.
   publisher preview <n> --settings <file> --state <dir>
       Print the address where version n can be seen before it is live.
-  publisher live <n> --settings <file> --state <dir> [--form-without-token] --real
+  publisher live <n> --settings <file> --state <dir> [--form-without-token] [${OFFERS_DIFFER_FLAG}] [--store-url <address>] --real
       Make version n the live site. For a site with a lead store it stops if
       the version's form has no token for the store, and so could keep no
-      enquiry; --form-without-token says to go live all the same.
+      enquiry; --form-without-token says to go live all the same. It also
+      reads the store's list of the site's offers, and stops while it differs
+      from the offers the version's build named, naming each one;
+      ${OFFERS_DIFFER_FLAG} says to go live all the same. The store is read
+      as store-token reaches it, --store-url too.
       A version that is a draft is refused, and no word changes that.
   publisher store-token --settings <file> --state <dir> [--store-site <file>] [--store-url <address>] --real
       For a site with a lead store, after its first publish: add the site to
@@ -60,6 +67,22 @@ const HELP = `publisher: puts a built static site on Cloudflare, as a Worker wit
                                          site the leads that nobody was told
                                          of; no word of a lead
         site <id>                        a site's settings
+        change-site <id> --changes <file> [--notices-follow]
+                                         change a site's settings: the file
+                                         holds the fields to change, as the
+                                         store keeps them (name, origin,
+                                         notify_to, retention_days, limits,
+                                         crm); the others keep their values.
+                                         The offers come from the build:
+                                         set-offers. Notices that wait follow
+                                         new addresses, and the leads already
+                                         kept get a new keeping time, as the
+                                         admin interface does. Stopped on the
+                                         way, the same command finishes it.
+                                         --notices-follow puts in line the
+                                         notices of leads that nobody was
+                                         told of and that have none, where
+                                         the answer counts such leads
         leads <id> [--limit <n>] [--before <cursor>]
                                          a site's leads, newest first, with
                                          what people wrote: printed here,
@@ -76,14 +99,20 @@ const HELP = `publisher: puts a built static site on Cloudflare, as a Worker wit
                                          what is typed next, so that it is
                                          not kept in the shell's history
         delete-site <id> --confirm <id>  the site, its leads and its tokens
+        set-offers <id> <folder>         the site's offers, as the build in
+                                         the folder names them (build.json
+                                         beside it), put in place of the
+                                         store's list. The settings must be
+                                         that site's own
       A job that stops on the way says so; the same command run again
       finishes it.
-  publisher back [--to <n>] --settings <file> --state <dir> --real
+  publisher back [--to <n>] --settings <file> --state <dir> [--store-url <address>] --real
       Take the live site back to the version before, or to version n.
       Never to a version that is a draft. To a version that was live before
       it needs no word, also if that version's form has no token for the
       lead store: it says so and goes back. To a version that was never live
-      it stops as "live" does, and takes no word to go on: "live" has it.
+      it stops as "live" does, the lead store's offers too, and takes no word
+      to go on: "live" has them. --store-url as for "live".
   publisher list --settings <file> --state <dir>
       List the versions, and which one is live.
   publisher status --settings <file> --state <dir> --real
@@ -104,11 +133,11 @@ taken, since the key must go to Cloudflare's interface or nowhere.
 A publish stops at a Worker of the settings' name that this site's record did
 not create. "adoptWorker": true in the settings says that it is this site's.`;
 
-const FLAGS_WITH_VALUE = new Set(['--settings', '--state', '--message', '--to', '--url', '--api-base', '--store-url', '--store-site', '--site', '--limit', '--email', '--confirm', '--before']);
+const FLAGS_WITH_VALUE = new Set(['--settings', '--state', '--message', '--to', '--url', '--api-base', '--store-url', '--store-site', '--site', '--limit', '--email', '--confirm', '--before', '--changes']);
 // The words of the store's admin jobs, which no other command takes.
-const JOB_OPTIONS = ['site', 'limit', 'email', 'confirm', 'before'];
-const JOBS = ['overview', 'site', 'leads', 'unannounced', 'seen', 'retry-failed', 'tokens', 'withdraw-token', 'erase', 'delete-site'];
-const FLAGS = new Set(['--real', '--json', '--force', '--help', '--form-without-token', DRAFT_PREVIEW_FLAG]);
+const JOB_OPTIONS = ['site', 'limit', 'email', 'confirm', 'before', 'changes', 'notices-follow'];
+const JOBS = ['overview', 'site', 'change-site', 'leads', 'unannounced', 'seen', 'retry-failed', 'tokens', 'withdraw-token', 'erase', 'delete-site', 'set-offers'];
+const FLAGS = new Set(['--real', '--json', '--force', '--help', '--form-without-token', '--notices-follow', OFFERS_DIFFER_FLAG, DRAFT_PREVIEW_FLAG]);
 const DRAFT_PREVIEW = DRAFT_PREVIEW_FLAG.slice(2);
 
 function parse(argv) {
@@ -190,10 +219,18 @@ export async function run(argv, { env = process.env, out = (text) => process.std
         '--form-without-token goes with "live" only. "back" needs no word to go back to a version that was live before, and takes none for a version that was never live: use "live <n> --form-without-token" for that.',
       );
     }
+    // So does the word for going live while the version's offers and the lead
+    // store's list of them differ: "back" does not compare them.
+    if (options['offers-differ'] && command !== 'live') {
+      throw new Error(`${OFFERS_DIFFER_FLAG} goes with "live" only: no other command holds a version's offers to the lead store's list of them.`);
+    }
     // The lead store's address and a site's settings there belong to the one
-    // command that talks to the store.
-    if ((options['store-url'] !== undefined || options['store-site'] !== undefined) && command !== 'store-token') {
-      throw new Error('--store-url and --store-site go with "store-token" only: no other command talks to the lead store.');
+    // command that adds a site to the store and sets its token.
+    if (options['store-site'] !== undefined && command !== 'store-token') {
+      throw new Error('--store-site goes with "store-token" only: no other command adds a site to the lead store.');
+    }
+    if (options['store-url'] !== undefined && !['store-token', 'live', 'back'].includes(command)) {
+      throw new Error('--store-url goes with "store-token", "live" and "back" only: no other command reaches a lead store run on this machine.');
     }
     for (const name of JOB_OPTIONS) {
       if (options[name] !== undefined && command !== 'store-admin') throw new Error(`--${name} goes with "store-admin" only.`);
@@ -209,13 +246,22 @@ export async function run(argv, { env = process.env, out = (text) => process.std
         if (!words[0]) throw new Error(`store-admin ${job} needs the site's id`);
         return words[0];
       };
-      const allowed = { 'retry-failed': ['site'], leads: ['limit', 'before'], unannounced: ['limit'], erase: ['email'], 'delete-site': ['confirm'] }[job] ?? [];
+      const allowed = { 'retry-failed': ['site'], 'change-site': ['changes', 'notices-follow'], leads: ['limit', 'before'], unannounced: ['limit'], erase: ['email'], 'delete-site': ['confirm'] }[job] ?? [];
       for (const name of JOB_OPTIONS) {
         if (options[name] !== undefined && !allowed.includes(name)) throw new Error(`--${name} does not go with "store-admin ${job}".`);
       }
-      const most = { overview: 0, 'retry-failed': 0, site: 1, leads: 1, unannounced: 1, tokens: 1, erase: 1, 'delete-site': 1, 'withdraw-token': 2, seen: 501 }[job];
+      const most = { overview: 0, 'retry-failed': 0, site: 1, 'change-site': 1, leads: 1, unannounced: 1, tokens: 1, erase: 1, 'delete-site': 1, 'withdraw-token': 2, 'set-offers': 2, seen: 501 }[job];
       if (words.length > most) throw new Error(`store-admin ${job} takes ${most === 0 ? 'no word' : 'fewer words'} after it: "${words.slice(most).join(' ')}" is one too many.`);
       if (options.limit !== undefined && (!/^[1-9]\d{0,2}$/.test(options.limit) || Number(options.limit) > 500)) throw new Error('--limit is a whole number from 1 to 500');
+      let changes = null;
+      if (job === 'change-site') {
+        if (options.changes === undefined) throw new Error('store-admin change-site needs --changes <file>: the fields of the site\'s settings to change, as one JSON object. Nothing was sent.');
+        try {
+          changes = JSON.parse(await readFile(resolve(options.changes), 'utf8'));
+        } catch (error) {
+          throw new Error(`Could not read the settings to change "${options.changes}" as JSON, so nothing was sent: ${error.message}`);
+        }
+      }
       const apiBase = apiBaseFor(options);
       secrets.push(env[TOKEN_VARIABLE]);
       const key = readKey(env);
@@ -224,10 +270,25 @@ export async function run(argv, { env = process.env, out = (text) => process.std
       // The admin token is never read here; its variable is blanked from what
       // is printed in case it was typed where it does not belong.
       secrets.push(...adminSecretsOf(env));
+      // set-offers reads the build's list before anything is sent: it is the
+      // site's own list, so the settings must be that site's.
+      let buildOffers = null;
+      if (job === 'set-offers') {
+        if (!words[1]) throw new Error('store-admin set-offers needs the site\'s id and the folder of its build, as "publish" is given it');
+        if (words[0] !== settings.site) throw new Error(`store-admin set-offers puts a site's own offers in place, so it takes the settings of that site: these are of site "${settings.site}", not "${words[0]}". Nothing was sent.`);
+        const said = await readBuildJson(resolve(words[1]));
+        if (said.word === 'unreadable') throw new Error(`${BUILD_JSON} beside the folder ${said.why}, so the site's offers cannot be told. Nothing was sent.`);
+        // A draft is never made live, so its list is no live form's: put in
+        // place, it could take away an offer that the live site's forms send.
+        if (said.word === 'draft') throw new Error('The folder holds a draft, which is never made live, so its offers are no live form\'s. Name the build of the version that is live, or that is to go live next. Nothing was sent.');
+        buildOffers = offersOfBuild(said.offers);
+        if (buildOffers === null) throw new Error(`The build names no offers (no list of them in ${BUILD_JSON} beside the folder), so there is nothing to put in place. Build the site with the generator. Nothing was sent.`);
+      }
       const jobs = connectStoreJobs({ settings, apiBase, env, fetch });
       const answer = await {
         overview: () => jobs.overview(),
         site: () => jobs.site(id()),
+        'change-site': () => jobs.changeSite(id(), changes, { noticesFollow: Boolean(options['notices-follow']) }),
         leads: () => jobs.leads(id(), { limit: options.limit === undefined ? 50 : Number(options.limit), before: options.before ?? '' }),
         unannounced: () => jobs.unannounced(id(), { limit: options.limit === undefined ? 50 : Number(options.limit) }),
         seen: () => {
@@ -245,6 +306,7 @@ export async function run(argv, { env = process.env, out = (text) => process.std
           return (async () => jobs.erase(id(), options.email === '-' ? String(await input()).split(/\r?\n/)[0] : options.email))();
         },
         'delete-site': () => jobs.deleteSite(id(), { confirm: options.confirm }),
+        'set-offers': () => jobs.setOffers(id(), buildOffers),
       }[job]();
       say(JSON.stringify(answer, null, 2));
       return 0;
@@ -280,14 +342,15 @@ export async function run(argv, { env = process.env, out = (text) => process.std
       }
       secrets.push(key);
     }
-    if (command === 'store-token') {
+    // A store run on this machine, for "store-token" and for the look at the
+    // store's offers that "live" takes. With no --store-url the store is
+    // reached through its own database, with Cloudflare's key alone.
+    const storeUrl = options['store-url'] ?? null;
+    if (['store-token', 'live', 'back'].includes(command)) {
       // The store's admin token is blanked from every line as Cloudflare's
-      // key is: as it stands in the variable, and as it is used.
+      // key is: as it stands in the variable, and as it is used. Without
+      // --store-url it is never sent, and its variable is read only to blank it.
       secrets.push(...adminSecretsOf(env));
-      // With no --store-url the store is reached through its own database,
-      // with Cloudflare's key alone: the admin token is never sent, and its
-      // variable is read only to blank it, above.
-      const storeUrl = options['store-url'] ?? null;
       if (storeUrl !== null) {
         if (!adminMayGoTo(storeUrl, { not: [apiBase] })) {
           throw new Error(
@@ -299,6 +362,8 @@ export async function run(argv, { env = process.env, out = (text) => process.std
           throw new Error(`The environment variable ${ADMIN_TOKEN_VARIABLE} is not set, so nothing was sent and nothing was saved. It is used only with --store-url, for a store on this machine.`);
         }
       }
+    }
+    if (command === 'store-token') {
       let siteSettings = null;
       if (options['store-site'] !== undefined) {
         try {
@@ -316,6 +381,7 @@ export async function run(argv, { env = process.env, out = (text) => process.std
       settings,
       stateDir,
       apiBase,
+      ...((command === 'live' || command === 'back') && storeUrl !== null ? { storeUrl } : {}),
       // A command that only reads our record gets no environment at all.
       env: local ? {} : env,
       fetch,
@@ -337,6 +403,7 @@ export async function run(argv, { env = process.env, out = (text) => process.std
             message: options.message ?? '',
             force: Boolean(options.force),
             withoutToken: Boolean(options['form-without-token']),
+            offersDiffer: Boolean(options['offers-differ']),
           }),
         );
         return 0;

@@ -12,6 +12,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
+import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { setUp, localOnlyFetch, noWait } from './helpers.js';
 import { STORE, WITH_STORE } from './with-store.js';
 import { cutWhere, holds, AT_STORE } from './with-store-token.js';
@@ -301,7 +304,7 @@ test('a store whose live version reads no database as "DB" gets no statement, an
   // A store on this machine is reached at its own admin interface, not here.
   const local = [];
   assert.equal(await commandLine(['store-admin', 'overview', '--settings', WITH_STORE, '--store-url', 'http://127.0.0.1:9'], { env: {}, out: () => {}, err: (x) => local.push(x) }), 1);
-  assert.match(local.join('\n'), /--store-url and --store-site go with "store-token" only/);
+  assert.match(local.join('\n'), /--store-url goes with "store-token", "live" and "back" only/);
   ctx.searched();
 });
 
@@ -353,5 +356,112 @@ test('a job cut off on the way, or answered yes by Cloudflare for a statement th
   assert.equal(deleted.code, 1);
   assert.match(deleted.err, /still holds some of the site after the run \(sends 1\)/);
   assert.deepEqual((await ctx.cli(['delete-site', 'northfield', '--confirm', 'northfield'])).json, { site: 'northfield', deleted: { site: 0, tokens: 0, leads: 0, deliveries: 0, sends: 1 }, there: true });
+  ctx.searched();
+});
+
+test("a change of a site's settings: the notices that wait follow new addresses, the leads get the new keeping time, and a run cut off on the way is finished by the same command", async (t) => {
+  const ctx = await setUpStore(t);
+  const work = await mkdtemp(join(tmpdir(), 'change-site-'));
+  t.after(() => rm(work, { recursive: true, force: true }));
+  const file = async (name, value) => {
+    const path = join(work, name);
+    await writeFile(path, typeof value === 'string' ? value : JSON.stringify(value));
+    return path;
+  };
+  const change = await file('change.json', { notify_to: ['workshop@harbourlane.example'], retention_days: 90 });
+  const open = () => ctx.kept.db.peek("SELECT target, status FROM deliveries WHERE site_id = 'harbour-lane' AND kind = 'notice' AND status IN ('waiting', 'failed') ORDER BY target");
+  const keeping = () => ctx.kept.db.peek("SELECT count(*) AS n FROM leads WHERE site_id = 'harbour-lane' AND expires_at <> received_at + 90 * 86400")[0].n;
+  // The notice given up for the old address, before.
+  assert.deepEqual(open(), [{ target: 'enquiries@harbourlane.example', status: 'failed' }]);
+
+  // Cut off right after the save: the same command finishes it.
+  const cut = await ctx.cli(['change-site', 'harbour-lane', '--changes', change], { fetch: cutWhere(isStatement('INSERT INTO deliveries'), 'before').fetch });
+  assert.equal(cut.code, 1);
+  assert.match(cut.err, /It stopped after \d+ answered statements\. .* the same command, with the same settings, run again, finishes it/);
+  assert.deepEqual(open(), [{ target: 'enquiries@harbourlane.example', status: 'failed' }]);
+  // A shorter keeping time reaches the leads before the settings say it.
+  assert.equal(keeping(), 0);
+  const done = await ctx.cli(['change-site', 'harbour-lane', '--changes', change]);
+  assert.equal(done.code, 0, done.err);
+  assert.deepEqual(done.json.site.notify_to, ['workshop@harbourlane.example']);
+  assert.equal(done.json.site.retention_days, 90);
+  assert.equal(done.json.site.name, joinery().name, 'a field not given keeps its value');
+  assert.equal(done.json.notices_followed, true);
+  // The run that was cut off gave the leads their keeping time already.
+  assert.equal(done.json.keeping_times_set, false);
+  assert.deepEqual(open(), [{ target: 'workshop@harbourlane.example', status: 'waiting' }]);
+  assert.equal(keeping(), 0);
+  // Run again: nothing is left to do, and nothing changes.
+  const before = ctx.kept.db.peek("SELECT * FROM deliveries WHERE site_id = 'harbour-lane' ORDER BY lead_id, target");
+  const again = await ctx.cli(['change-site', 'harbour-lane', '--changes', change]);
+  assert.deepEqual(again.json.changed, []);
+  assert.equal(again.json.notices_followed, false);
+  assert.deepEqual(ctx.kept.db.peek("SELECT * FROM deliveries WHERE site_id = 'harbour-lane' ORDER BY lead_id, target"), before);
+  // The next timed run mails the address of now.
+  ctx.kept.db.peek("UPDATE deliveries SET next_try_at = 0 WHERE status = 'waiting'");
+  const sent = ctx.kept.mailer.sent.length;
+  await ctx.kept.tick();
+  assert.deepEqual(ctx.kept.mailer.sent.slice(sent).map((mail) => mail.to), ['workshop@harbourlane.example']);
+
+  // A save that Cloudflare answers yes for and that did nothing: caught, and finished by a run again.
+  const name = await file('name.json', { name: 'Harbour Lane Joinery and Stairs' });
+  const nothing = await ctx.cli(['change-site', 'harbour-lane', '--changes', name], { fetch: cutWhere(isStatement('UPDATE sites'), async () => new Response(JSON.stringify({ success: true, errors: [], messages: [], result: [{ results: [], success: true, meta: {} }] }), { status: 200, headers: { 'content-type': 'application/json' } })).fetch });
+  assert.equal(nothing.code, 1);
+  assert.match(nothing.err, /not finished: the save of the settings did not take/);
+  assert.equal((await ctx.cli(['change-site', 'harbour-lane', '--changes', name])).json.site.name, 'Harbour Lane Joinery and Stairs');
+  // A count read back with no row, after the writes: said, with the way to finish it.
+  const blank = await ctx.cli(['change-site', 'harbour-lane', '--changes', await file('name2.json', { name: 'Harbour Lane Stairs' })], { fetch: cutWhere(isStatement('SELECT count'), async () => new Response(JSON.stringify({ success: true, errors: [], messages: [], result: [{ results: [], success: true, meta: {} }] }), { status: 200, headers: { 'content-type': 'application/json' } })).fetch });
+  assert.equal(blank.code, 1);
+  assert.match(blank.err, /answered no number.* the same command, with the same settings, run again, finishes it/);
+
+  // Settings the store refuses, a site it does not have, and words that are not the job's: nothing is written.
+  const queries = () => ctx.wire.filter((entry) => isQuery(entry.url, { method: entry.method }) && !JSON.parse(entry.body).sql.trim().startsWith('SELECT')).length;
+  const all = () => ctx.wire.filter((entry) => isQuery(entry.url, { method: entry.method })).length;
+  const writes = queries();
+  for (const [args, said] of [
+    [['change-site', 'harbour-lane', '--changes', await file('bad.json', { notify_to: ['not an address'] })], /would refuse these settings, so nothing was changed: notify_to is a list of at most five email addresses/],
+    [['change-site', 'harbour-lane', '--changes', await file('broken.json', '{ not json')], /Could not read the settings to change .* as JSON, so nothing was sent/],
+    [['change-site', 'harbour-lane', '--changes', await file('list.json', [1])], /one JSON object .* so nothing was sent/],
+    [['change-site', 'harbour-lane'], /needs --changes <file>/],
+    // The site's offers come from its build, by set-offers: a change that names them sends nothing.
+    [['change-site', 'harbour-lane', '--changes', await file('offers.json', { offers: {} })], /offers come from its build, so "change-site" does not change them and nothing was sent: "store-admin set-offers/],
+    [['change-site', 'harbour-lane', '--changes', await file('offers-and-name.json', { name: 'Harbour Lane', offers: { brochure: { title: 'A brochure, made up' } } })], /offers come from its build, so "change-site" does not change them and nothing was sent/],
+    [['change-site', 'no-such-site', '--changes', name], /has no site "no-such-site", so nothing was changed/],
+    [['site', 'harbour-lane', '--changes', name], /--changes does not go with "store-admin site"/],
+    [['site', 'harbour-lane', '--notices-follow'], /--notices-follow does not go with "store-admin site"/],
+  ]) {
+    const asked = all();
+    const refused = await ctx.cli(args);
+    assert.equal(refused.code, 1, args.join(' '));
+    assert.match(refused.err, said, args.join(' '));
+    // Where it says that nothing was sent, not even a read went.
+    if (/nothing was sent/.test(refused.err)) assert.equal(all(), asked, args.join(' '));
+  }
+  assert.equal(queries(), writes);
+  const local = [];
+  assert.equal(await commandLine(['publish', 'x', '--notices-follow', '--settings', WITH_STORE], { env: {}, out: () => {}, err: (x) => local.push(x) }), 1);
+  assert.match(local.join('\n'), /--notices-follow goes with "store-admin" only/);
+
+  // A site that had no address, a lead in the moment before the save and a cut right after
+  // it: the answer counts the lead, and --notices-follow puts its notice in line.
+  const quiet = await file('quiet.json', { notify_to: ['studio@quietworkshop.example'] });
+  const arrive = cutWhere(isStatement('UPDATE sites'), async (send) => {
+    assert.equal((await ctx.kept.call(ctx.sites['quiet-workshop'].write, 'POST', '/v1/leads', outside.lead({ id: ID(70), message: 'In the moment before the save, made up.' }))).status, 201);
+    return send();
+  }, { times: 1 });
+  const cutAfterSave = cutWhere(isStatement('INSERT INTO deliveries'), 'before', { inner: arrive.fetch });
+  assert.equal((await ctx.cli(['change-site', 'quiet-workshop', '--changes', quiet], { fetch: async (input, init) => {
+    // The first statement that puts notices in line comes before the save: let it through.
+    if (arrive.hits() === 0) return arrive.fetch(input, init);
+    return cutAfterSave.fetch(input, init);
+  } })).code, 1);
+  const counted = await ctx.cli(['change-site', 'quiet-workshop', '--changes', quiet]);
+  assert.equal(counted.code, 0, counted.err);
+  assert.equal(counted.json.without_notice, 1);
+  assert.match(counted.json.without_notice_says, /--notices-follow puts their notices in line/);
+  const followed = await ctx.cli(['change-site', 'quiet-workshop', '--changes', quiet, '--notices-follow']);
+  assert.equal(followed.json.notices_followed, true);
+  assert.equal(followed.json.without_notice, undefined);
+  assert.deepEqual(ctx.kept.db.peek(`SELECT target, status FROM deliveries WHERE lead_id = '${ID(70)}'`), [{ target: 'studio@quietworkshop.example', status: 'waiting' }]);
   ctx.searched();
 });

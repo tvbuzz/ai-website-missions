@@ -1582,6 +1582,17 @@ before it:
   sees why in the log (`test/lead-store.test.js`: a form sent on a published
   site lands in the store under that site alone, and still does after an edit
   and an undo).
+- **The site's offers and the store's.** The go-live module now holds a
+  site's offers (the forms' "survey call", "checklist" and so on, from its
+  settings) to the lead store's list of them, and stops a switch while the two
+  differ. A site comes to the store with its build's offers at its first
+  publish, so they agree. A client can change an offer's words by
+  conversation but not its key or its file, which the module compares, so a
+  publish goes ahead; after each switch the server puts the live version's
+  list in the store through the module's own job, which writes only when the
+  words differ (`src/golive.js`, `#storeWords`; `test/lead-store.test.js`).
+  Going live reads the store's database once more before the switch, so the
+  Cloudflare key needs leave to query that database.
 - **The check service's answer.** A build of the joined generator leaves a
   note at the top of its folder (`.ai-website-build`) so that the next build
   may empty it. The check service sent it back with the build, and this

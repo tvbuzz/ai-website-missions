@@ -8,6 +8,10 @@ import { BuildError, toDate, dayProblem, CONTROL } from './util.js';
 import { pagePath } from './urls.js';
 import { siteRoot, readInside, listInside } from './files.js';
 
+// What the lead store takes out of a line (lead-store/src/util.js): control characters but the
+// line feed, and the marks that turn the text's direction.
+const STORE_CONTROL = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 const readJson = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
 export const schemaDir = path.join(here, '..', 'schema');
@@ -193,6 +197,32 @@ export function loadSite(siteDir, { allowDraft = false } = {}) {
   const topics = new Set(settings.topics.map((t) => t.slug));
   const people = new Set((settings.people || []).map((p) => p.id));
   const offers = new Set((settings.lead_offers || []).map((o) => o.key));
+  // The lead store keeps a site's offers by key, so two offers of one key would be one there.
+  // And its download address must be one the store takes: https, with no name or password in it.
+  // A title is taken as the store keeps it: no control character, no mark that turns the
+  // text's direction, no line break, no blank at either end, and at most 150 long as the store
+  // counts (JavaScript's length, where the schema counts letters). The store would change or
+  // refuse anything else (lead-store/src/util.js, oneLine; the go-live module holds the same).
+  for (const [i, o] of (settings.lead_offers || []).entries()) {
+    if ((settings.lead_offers || []).findIndex((x) => x.key === o.key) < i) problems.push(`site.json: two lead offers have the key "${o.key}"; each needs its own, since the lead store knows an offer by its key alone`);
+    const kept = String(o.title ?? '').replace(/\r\n?/g, '\n').replace(STORE_CONTROL, '').trim().replace(/\s*\n\s*/g, ' ');
+    if (kept !== o.title || !kept || kept.length > 150) problems.push(`site.json: the title of lead offer "${o.key}" is not one the lead store keeps as it is: it needs words, at most 150 characters as the store counts them (a sign like an emoji counts two), and no control character, mark that turns the text's direction, line break or blank at either end`);
+    if (o.download !== undefined) {
+      let ok = false;
+      try { const u = new URL(o.download); ok = u.protocol === 'https:' && !u.username && !u.password && u.href.length <= 500; } catch { /* named below */ }
+      if (!ok) problems.push(`site.json: the download of lead offer "${o.key}" is not an address the lead store takes: https, with no name or password in it, at most 500 characters`);
+    }
+  }
+  // The home page's form and free download name an offer of the settings by its key, as a
+  // page's and an article's do: a form's key that the settings lack is refused by the form's
+  // function (a key not of the store's shape) or kept by the store as the sender's own word.
+  const homeSections = [['', home.sections], ...Object.entries(home.directions || {}).map(([id, d]) => [` (directions: ${id})`, d?.sections])];
+  for (const [where, sections] of homeSections) {
+    for (const name of ['contact_form', 'lead_magnet']) {
+      const k = sections?.[name]?.offer;
+      if (k !== undefined && !offers.has(k)) problems.push(`content/home.md${where}: the section ${name} names the offer "${k}", and site.json has no lead offer of that key`);
+    }
+  }
   const seen = new Map([['/', 'content/home.md']]);
   // Words for one direction only must name a direction the brief has.
   const directionIds = (brief.directions || []).map((d) => d.id);
@@ -227,6 +257,7 @@ export function loadSite(siteDir, { allowDraft = false } = {}) {
     }
     if (p.offer && !brief.offers.some((o) => o.id === p.offer)) problems.push(`${p.source}: the brief has no offer "${p.offer}"`);
     for (const k of [].concat(p.lead_offers || [])) if (!offers.has(k)) problems.push(`${p.source}: site.json has no lead offer "${k}"`);
+    if ([].concat(p.lead_offers || []).length > 10) problems.push(`${p.source}: "lead_offers" names more than ten offers, and the form's function refuses a form with more`);
   }
   for (const a of articles) {
     if (!/^[a-z0-9][a-z0-9-]*$/.test(a.slug)) problems.push(`${a.source}: the file name must be lower-case letters, digits and hyphens`);

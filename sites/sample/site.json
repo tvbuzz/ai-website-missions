@@ -174,7 +174,8 @@
       "title": "The pre-survey checklist",
       "text": "Twelve things to look at in your own building before you pay anyone to survey it.",
       "button": "Send me the checklist",
-      "page": "/audit-checklist/"
+      "page": "/audit-checklist/",
+      "download": "https://larkfield.example/files/pre-survey-checklist.pdf"
     },
     {
       "key": "briefing",

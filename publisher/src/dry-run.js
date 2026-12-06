@@ -23,6 +23,7 @@ import { MAX_FILES, runsWorkerFirst } from './cloudflare-rules.js';
 import { assertSameWorker, firstWorker, sameWorkerAgain } from './worker.js';
 import { BUILD_JSON, draftGate, draftWordOf, noStripWords } from './draft.js';
 import { formGate } from './form-options.js';
+import { offersOfBuild } from './offers.js';
 
 const UPLOAD_TOKEN = '<upload token>';
 const COMPLETION_TOKEN = '<completion token>';
@@ -40,6 +41,8 @@ export async function planPublish({ buildDir, settings, stateDir = null, apiBase
   });
   // And the same stop for a form that the published site would not answer.
   formGate({ site: settings.site, posts, origins, files, special, settings, happened: 'nothing is planned, and a real publish would save and send nothing' });
+  // The site's offers, for a site with a lead store, read as a publish reads them.
+  const offers = settings.leadStore ? offersOfBuild(word.buildOffers) : null;
   // What was read about a draft, as the plan's last note.
   const draftNote = draft
     ? `This build is a draft (${word.reasons.join('; ')}), and it was asked for as a preview. It would go up as a version to look at; the record would say that it is a draft, and "live" and "back" refuse it. So the plan ends at the version and holds no call that makes it live. ` +
@@ -74,7 +77,7 @@ export async function planPublish({ buildDir, settings, stateDir = null, apiBase
     // sends nothing if that one went up, and is taken up under its own number
     // if it was saved and never sent.
     const latest = data.versions.at(-1);
-    const same = latest && latest.digest === buildDigest({ files, special, workerSource: settings.worker.source, shape: shapeOf(settings), draft });
+    const same = latest && latest.digest === buildDigest({ files, special, workerSource: settings.worker.source, shape: shapeOf(settings), draft, offers });
     if (same && latest.status === 'uploaded') unchanged = latest.number;
     const newest = data.versions
       .flatMap((version) => version.cloudflare)
@@ -241,6 +244,13 @@ export async function planPublish({ buildDir, settings, stateDir = null, apiBase
     );
   }
 
+  if (settings.leadStore && !draft) {
+    notes.push(
+      offers === null
+        ? `The build names no offers (no list of them in ${BUILD_JSON} beside the folder), so "live" would compare nothing with the lead store's list of the site's offers.`
+        : `The build names ${offers.length === 1 ? 'one offer' : `${offers.length} offers`}${offers.length ? ` (${offers.map((offer) => offer.key).join(', ')})` : ''}. "live" reads the lead store's list of the site's offers and stops while the two differ.`,
+    );
+  }
   notes.push(draftNote);
   return {
     site: settings.site,

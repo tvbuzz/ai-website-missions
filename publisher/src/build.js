@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto';
 import { contentTypeOf } from './mime.js';
 import { assetHash, MAX_FILE_BYTES, MAX_RULE_FILE_BYTES, SPECIAL_FILES } from './cloudflare-rules.js';
 import { sha256Hex } from './record.js';
-import { carriesDraftStrip, headersUnread, isPage, readingOf, readXmlFile } from './draft.js';
+import { headersUnread, isPage, readingOf, readPage, readXmlFile } from './draft.js';
 import { formDigestLine, postTargetsOf } from './form-options.js';
 
 // A path segment the publisher accepts. Cloudflare's page on the upload calls
@@ -144,7 +144,11 @@ export async function readBuild(dir, { maxFiles = Infinity, tooMany = 'that is m
       }
       if (isPage(path)) {
         pageCount += 1;
-        if (carriesDraftStrip(bytes)) draftPages.push(path);
+        // A page with the strip is a draft; one with a frame whose page the
+        // check does not read cannot be vouched for (draft.js, framedWhy).
+        const read = readPage(bytes);
+        if (read.strip) draftPages.push(path);
+        else if (read.why) unread.push({ path, why: read.why });
         const found = postTargetsOf(bytes, path, htmlHandling);
         for (const target of found.paths) {
           if (!posts.has(target)) posts.set(target, []);
@@ -179,7 +183,7 @@ export async function readBuild(dir, { maxFiles = Infinity, tooMany = 'that is m
 // One hash for a whole build: the same files, script and settings give the
 // same digest, and nothing else does. "Byte for byte the earlier one" is this
 // digest being equal.
-export function buildDigest({ files, special = {}, workerSource, shape, draft = false }) {
+export function buildDigest({ files, special = {}, workerSource, shape, draft = false, offers = null }) {
   const hash = createHash('sha256');
   hash.update('build-digest-v1\n');
   for (const file of files) hash.update(`${file.path}\0${file.sha256}\0${file.size}\n`);
@@ -199,5 +203,11 @@ export function buildDigest({ files, special = {}, workerSource, shape, draft = 
   // are two versions. The line is there only for a draft, so every other
   // digest is what it was.
   if (draft === true) hash.update('draft\n');
+  // The site's offers as its build lists them, for a site with a lead store
+  // (offers.js): "live" holds the store's list to them, so they are part of
+  // what the version is, and a change of offers is a new version. The line is
+  // there only where a version keeps such a list, so every other digest is
+  // what it was.
+  if (Array.isArray(offers)) hash.update(`offers\0${JSON.stringify(offers)}\n`);
   return hash.digest('hex');
 }

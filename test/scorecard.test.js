@@ -3,16 +3,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { buildSite } from '../core/index.js';
 import { startServer } from '../check/server.js';
 import {
   logNormalScore, SPEED_CURVES, scorePageSpeed, scoreSpeed, scoreSchema, scoreFeeds, scoreLinks,
   parseRobots, looksLikeArticle, normalise, pickSpeedPages, scoreSite, clsOf, ROBOT_AGENTS,
-  isIsoDate, scoreBasics,
+  isIsoDate, scoreBasics, isFeedPost, publishedOf, isLocalAddress,
 } from '../check/scorecard.js';
 import { renderMarkdown, serveFolder, speedFigures } from '../bin/scorecard.js';
-import { minimal, tmp, browserTests } from './helpers.js';
+import { minimal, tmp, browserTests, root } from './helpers.js';
 
 const { chromium, skip, need } = browserTests();
 
@@ -132,7 +134,7 @@ test('schema: article authors score as people with a profile, a name only counts
 
 const basicPage = (over = {}) => ({ url: 'https://x.example/', basics: { title: 'Home - X', description: 'What X does.', h1s: ['X'], lang: 'en-GB', imgs: 2, imgsWithAlt: 2, shareTitle: 'X', shareImage: 'https://x.example/s.jpg', ...over } });
 
-test('page basics: a complete site scores 100; each missing basic costs its part; a stripped site scores 0', () => {
+test('page basics: a complete site scores 100; each missing basic costs its part; a stripped site keeps only the picture points of a page with no pictures', () => {
   const site = [basicPage(), basicPage({ title: 'About - X', description: 'Who X are.' }), basicPage({ title: 'Blog - X', description: 'What X writes.', imgs: 0, imgsWithAlt: 0 })];
   assert.equal(scoreBasics(site).score, 100);
   const part = (pages, name) => scoreBasics(pages).parts.find((p) => p.name.startsWith(name));
@@ -149,23 +151,78 @@ test('page basics: a complete site scores 100; each missing basic costs its part
   // Two pages with one title: neither is distinct.
   assert.equal(part([basicPage(), basicPage({ description: 'Other.' }), site[2]], 'Titles are distinct').value, '1 of 3');
   const stripped = site.map((p) => ({ ...p, basics: { title: '', description: '', h1s: [], lang: '', imgs: p.basics.imgs, imgsWithAlt: 0, shareTitle: '', shareImage: '' } }));
-  assert.ok(scoreBasics(stripped).score <= 10, String(scoreBasics(stripped).score));
+  // Everything gone but the third page's picture part: it has no pictures, so none lacks its text (15 / 3).
+  assert.equal(scoreBasics(stripped).score, 5);
   assert.equal(scoreBasics([]).score, 0);
 });
 const round1 = (n) => Math.round(n * 10) / 10;
 
+// A scored site as scoreSite returns it, small enough to read: its page basics section, the
+// paint and weight figures beside the speed score, and the limits and hosts the crawl reports.
+const reportOf = (over = {}) => {
+  const sec = (score, name, value) => ({ score, parts: [{ name, max: 10, points: score / 10, value, note: '' }] });
+  return {
+    label: 'x', kind: 'k', home: 'http://127.0.0.1:9/', readAt: 'now', pages: 2, articles: 0, aliases: [], capped: false, maxPages: 600, targetsSkipped: 0, maxTargets: 1500, notAsked: [],
+    scores: { speed: 100, schema: 90, feeds: 100, links: 100, basics: 80 },
+    speed: { ...sec(100, 'First paint (FCP)', 700), pages: [{ url: 'http://127.0.0.1:9/', score: 100, metrics: { fcp: 700, lcp: 900, tbt: 0, cls: 0, bytes: 9 * 1024 } }, { url: 'http://127.0.0.1:9/a/', score: 100, metrics: { fcp: 700, lcp: 1100, tbt: 0, cls: 0, bytes: 49 * 1024 } }], requests: [] },
+    schema: { ...sec(90, 'The business has one @id on every page', 'https://x.example/#org\nInjected | row'), pages: [] },
+    feeds: sec(100, 'Each item\'s address answers', '6 of 6'), links: { ...sec(100, 'Internal links that answer', '9 of 9'), broken: [], orphans: [] },
+    basics: sec(80, 'Each page has a title', '2 of 2'),
+    ...over,
+  };
+};
+
 test('the report shows page basics, and the paint and weight figures beside the speed score', () => {
-  const r = { label: 'x', kind: 'k', pages: 2, scores: { speed: 100, schema: 90, feeds: 100, links: 100, basics: 80 }, speed: { pages: [{ metrics: { lcp: 900, bytes: 9 * 1024 } }, { metrics: { lcp: 1100, bytes: 49 * 1024 } }] } };
+  const r = reportOf();
   assert.deepEqual(speedFigures(r), { lcp: '1000 ms', weight: '9 to 49 KB' });
-  const md = renderMarkdown([{ label: 'gone', error: 'the home page answered 403' }]);
-  assert.match(md, /\| Page basics \|/);
+  const md = renderMarkdown([r]);
+  assert.match(md, /\| x \| 100 \| 90 \| 100 \| 100 \| 80 \| 1000 ms \| 9 to 49 KB \| 2 \| k \|/);
+  assert.match(md, /### Page basics: 80 of 100\n\n\| Part \| Points \| Of \| Found \| How \|\n\|---\|---\|---\|---\|---\|\n\| Each page has a title \| 8 \| 10 \| 2 of 2 \|  \|/);
   assert.match(md, /\*\*Page basics\*\*/);
+});
+
+test('a line break in a page\'s own text cannot split a row of the report', () => {
+  const md = renderMarkdown([reportOf()]);
+  const row = md.split('\n').find((l) => l.startsWith('| The business has one @id'));
+  assert.equal(row, '| The business has one @id on every page | 9 | 10 | https://x.example/#org Injected \\| row |  |');
+});
+
+test('the report says when the crawl stopped at a limit, and which hosts were not asked', () => {
+  const quiet = renderMarkdown([reportOf()]);
+  assert.doesNotMatch(quiet, /limit of|not asked/);
+  const md = renderMarkdown([reportOf({ capped: true, maxPages: 50, targetsSkipped: 12, notAsked: ['http://elsewhere.example/sitemap.xml'] })]);
+  assert.match(md, /The crawl stopped at its limit of 50 pages/);
+  assert.match(md, /12 internal link targets beyond the limit of 1500 were not checked/);
+  assert.match(md, /not asked, since a site on this machine is scored without leaving it \(1\): http:\/\/elsewhere\.example\/sitemap\.xml/);
+});
+
+test('a count that is not a whole number of 1 or more is refused, not taken as no limit', () => {
+  for (const [flag, v] of [['--max-pages', 'abc'], ['--max-pages', '0'], ['--speed-pages', '2.5'], ['--runs', '-1']]) {
+    const r = spawnSync(process.execPath, [path.join(root, 'bin', 'scorecard.js'), 'x', `${flag}=${v}`], { encoding: 'utf8' });
+    assert.equal(r.status, 2, `${flag} ${v}`);
+    assert.match(r.stderr, new RegExp(`${flag} takes a whole number of 1 or more`));
+  }
+});
+
+test('rounding never hides a miss: a part is whole, and a score 100, only when nothing was lost', () => {
+  // One broken link among 2,000 targets: 29.85 of 30 would round to 30, and the score to 100.
+  const many = new Map(Array.from({ length: 2000 }, (_, i) => [`https://x.example/${i}/`, i ? 200 : 404]));
+  const l = scoreLinks(crawlOf({ targets: many }));
+  assert.equal(l.parts.find((p) => p.name === 'Internal links that answer').points, 29.9);
+  assert.equal(l.score, 99);
+  // Nothing lost: 100.
+  assert.equal(scoreLinks(crawlOf()).score, 100);
+  // A share that is whole but for floating point is whole.
+  const seven = Array.from({ length: 7 }, (_, i) => basicPage({ title: `T${i}`, description: `D${i}` }));
+  assert.equal(scoreBasics(seven).score, 100);
+  // Speed keeps Lighthouse's rounding: a page a hair under every curve's top still scores 100.
+  assert.equal(scorePageSpeed([{ fcp: 900, lcp: 1200, tbt: 0, cls: 0.001, bytes: 20000 }]).score, 100);
 });
 
 const item = (n) => ({ title: `T${n}`, link: `https://x.example/blog/${n}/`, id: `g${n}`, date: 'Mon, 01 Jun 2026 00:00:00 +0000', content: true, author: true, categories: 1 });
 const feedOf = (items) => ({ url: 'https://x.example/feed.xml', status: 200, parsed: { kind: 'rss', channel: { title: 'X', link: 'https://x.example/', description: 'd', language: 'en', self: 'https://x.example/feed.xml', updated: 'Mon, 01 Jun 2026 00:00:00 +0000' }, items } });
 
-test('feeds: none found scores 0; a complete feed named everywhere scores 100', () => {
+test('feeds: with no feed found only the pages that name one score (10); a complete feed named everywhere scores 100', () => {
   const pages = [{ url: 'https://x.example/', feedLinks: 1 }, { url: 'https://x.example/blog/1/', feedLinks: 1, isArticle: true, published: '2026-06-01' }];
   assert.equal(scoreFeeds({ feed: null, pages, homeLinked: false }).score, 0 + 10);
   const full = scoreFeeds({ feed: feedOf([item(1)]), pages, itemStatus: new Map([['https://x.example/blog/1/', 200]]), homeLinked: true });
@@ -181,6 +238,64 @@ test('feeds: none found scores 0; a complete feed named everywhere scores 100', 
   assert.equal(scoreFeeds({ feed: feedOf([moved]), pages, homeLinked: true }).parts.find((p) => p.name.startsWith('The site\'s newest')).value, '1 of the newest 1');
   // An item with no address is not complete.
   assert.equal(scoreFeeds({ feed: feedOf([{ ...item(1), link: '' }]), pages, homeLinked: true }).parts.find((p) => p.name.startsWith('Each item has')).points, 0);
+});
+
+// A built site's pages as the crawl reads them: articles typed "article" under the feed's listing,
+// and a case study typed "website" whose data holds an Article with its own, newer, date.
+const articlePage = (slug, date) => ({ url: `https://x.example/insights/${slug}/`, path: `/insights/${slug}/`, ogType: 'article', feedLinks: 1, published: date,
+  jsonld: [graph(ORG, { '@type': 'BlogPosting', headline: slug, datePublished: date })] });
+const caseStudy = (slug, date) => ({ url: `https://x.example/case-studies/${slug}/`, path: `/case-studies/${slug}/`, ogType: 'website', feedLinks: 1,
+  jsonld: [graph(ORG, { '@type': 'Article', headline: slug, datePublished: date })] });
+const insightsFeed = (slugs) => {
+  const f = feedOf(slugs.map((s, i) => ({ ...item(i), link: `https://x.example/insights/${s}/` })));
+  f.parsed.channel.link = 'https://x.example/insights/';
+  return f;
+};
+
+test('feeds: a dated case study is not an article missing from a feed of articles', () => {
+  const slugs = ['a', 'b', 'c'];
+  const pages = [
+    { url: 'https://x.example/', path: '/', feedLinks: 1, ogType: 'website' },
+    ...slugs.map((s, i) => articlePage(s, `2026-0${i + 1}-01T00:00:00Z`)),
+    caseStudy('roof', '2026-11-19T00:00:00Z'),
+  ];
+  for (const p of pages) { p.isArticle = looksLikeArticle(p); p.published = publishedOf(p); }
+  // The case study's data holds an Article, so the schema parts read it as one ...
+  assert.equal(pages[4].isArticle, true);
+  assert.equal(pages[4].published, '2026-11-19T00:00:00Z');
+  // ... but it says of itself that it is no article, so the feed is not asked to carry it.
+  assert.equal(isFeedPost(pages[4], '/insights/'), false);
+  const status = new Map(slugs.map((s) => [`https://x.example/insights/${s}/`, 200]));
+  const s = scoreFeeds({ feed: insightsFeed(slugs), pages, itemStatus: status, homeLinked: true });
+  assert.equal(s.parts.find((p) => p.name.startsWith('The site\'s newest')).value, '3 of the newest 3');
+  assert.equal(s.score, 100);
+  // A newer article left out of the feed is still missed, and the score shows it.
+  const newer = [...pages, articlePage('d', '2026-12-01T00:00:00Z')];
+  const m = scoreFeeds({ feed: insightsFeed(slugs), pages: newer, itemStatus: status, homeLinked: true });
+  assert.equal(m.parts.find((p) => p.name.startsWith('The site\'s newest')).value, '2 of the newest 3');
+  assert.equal(m.score, 97);
+});
+
+test('feeds: a post is a page typed article, or one level under the feed\'s own listing', () => {
+  assert.equal(isFeedPost({ path: '/case-studies/x/', ogType: 'article' }, '/insights/'), true);
+  assert.equal(isFeedPost({ path: '/case-studies/x/', ogType: 'website', isArticle: true }, '/insights/'), false);
+  // Under the listing, even typed otherwise: the feed names that listing as its own.
+  assert.equal(isFeedPost({ path: '/insights/x/', ogType: 'website' }, '/insights/'), true);
+  assert.equal(isFeedPost({ path: '/insights/x/', ogType: 'website' }, '/insights'), true);
+  assert.equal(isFeedPost({ path: '/insights/topics/pricing/', ogType: 'website' }, '/insights/'), false);
+  assert.equal(isFeedPost({ path: '/insights/', ogType: 'website' }, '/insights/'), false);
+  // A feed whose listing is the home page names no listing of posts.
+  assert.equal(isFeedPost({ path: '/about/', ogType: 'website' }, '/'), false);
+  // With no Open Graph type, the page is read as before: its data or a blog-like address.
+  assert.equal(isFeedPost({ path: '/blog/x/' }, null), true);
+  assert.equal(isFeedPost({ path: '/work/x/', jsonld: ['{"@type":"BlogPosting"}'] }, null), true);
+  assert.equal(isFeedPost({ path: '/work/x/' }, null), false);
+  // The date is the article's own, not that of whatever node comes first.
+  const related = graph({ '@type': 'ItemList', itemListElement: [{ '@type': 'Event', datePublished: '2020-01-01' }] }, { '@type': 'BlogPosting', datePublished: '2026-05-01' });
+  assert.equal(publishedOf({ jsonld: [related] }), '2026-05-01');
+  assert.equal(publishedOf({ published: '2026-06-01', jsonld: [related] }), '2026-06-01');
+  assert.equal(publishedOf({ jsonld: ['{ not json "datePublished": "2026-07-01"'] }), '2026-07-01');
+  assert.equal(publishedOf({ jsonld: [] }), null);
 });
 
 const crawlOf = (over = {}) => ({
@@ -238,6 +353,13 @@ test('articles, addresses and the pages chosen for speed', () => {
   assert.equal(looksLikeArticle({ path: '/pricing' }), false);
   assert.equal(looksLikeArticle({ path: '/blog/tags' }), false);
   assert.equal(normalise('/pricing?ref=nav', 'http://127.0.0.1:9/'), 'http://127.0.0.1:9/pricing');
+  assert.equal(normalise('/pricing?utm_source=a&utm_medium=b#top', 'http://127.0.0.1:9/'), 'http://127.0.0.1:9/pricing');
+  // Any other query is a page of its own, sorted so that one page has one address.
+  assert.equal(normalise('/blog/?page=2', 'http://127.0.0.1:9/'), 'http://127.0.0.1:9/blog/?page=2');
+  assert.equal(normalise('/shop?b=2&utm_source=x&a=1', 'http://127.0.0.1:9/'), 'http://127.0.0.1:9/shop?a=1&b=2');
+  assert.equal(isLocalAddress('http://127.0.0.1:9/'), true);
+  assert.equal(isLocalAddress('http://localhost:3000/'), true);
+  assert.equal(isLocalAddress('https://x.example/'), false);
   assert.equal(normalise('', 'http://127.0.0.1:9/feed.xml'), null);
   assert.equal(normalise('articles/index.html#top', 'http://127.0.0.1:9/'), 'http://127.0.0.1:9/articles/');
   assert.equal(normalise('https://x.example/a/', 'http://127.0.0.1:9/', [{ from: 'https://x.example', to: 'http://127.0.0.1:9' }]), 'http://127.0.0.1:9/a/');
@@ -300,6 +422,44 @@ test('the whole card, twice, on a site built here: the same schema, feeds and li
     assert.ok(r.scores.basics <= 10 && built.scores.basics >= 90, `${built.scores.basics} -> ${r.scores.basics}`);
     assert.ok(r.scores.schema < built.scores.schema, `${built.scores.schema} -> ${r.scores.schema}`);
   } finally { await spoiled.close(); }
+});
+
+// A tiny server for the test below: answers from a table of paths, and counts what it is asked.
+function tinyServer(routes) {
+  const asked = [];
+  const server = http.createServer((req, res) => {
+    asked.push(req.url);
+    const r = routes(server.address().port)[new URL(req.url, 'http://x').pathname];
+    if (!r) return res.writeHead(404, { 'content-type': 'text/html' }).end('<!doctype html><title>gone</title>');
+    if (r.location) return res.writeHead(302, { location: r.location }).end();
+    return res.writeHead(200, { 'content-type': r.type || 'text/html; charset=utf-8' }).end(r.body);
+  });
+  return new Promise((ok) => server.listen(0, '127.0.0.1', () => ok({ url: `http://127.0.0.1:${server.address().port}`, asked, close: () => new Promise((c) => { server.closeAllConnections?.(); server.close(c); }) })));
+}
+
+test('a site served on this machine is scored without asking any other host', { skip, timeout: 120000 }, async () => {
+  need();
+  // "Elsewhere" stands for any other host: every address the site names there must go unasked.
+  const elsewhere = await tinyServer(() => ({ '/sitemap.xml': { body: '<urlset/>', type: 'application/xml' } }));
+  const E = elsewhere.url;
+  const page = (title, canonical, links = '') => `<!doctype html><html lang="en"><head><title>${title}</title><link rel="canonical" href="${canonical}"><link rel="alternate" type="application/rss+xml" href="/feed.xml"></head><body><main><h1>${title}</h1>${links}</main></body></html>`;
+  const site = await tinyServer(() => ({
+    '/': { body: page('Home', 'https://site.example/', `<a href="/a/">a</a> <a href="/go/">go</a> <a href="${E}/outside/">outside</a>`) },
+    '/a/': { body: page('A', `${E}/a/`) },
+    '/go/': { location: `${E}/landing/` },
+    '/robots.txt': { type: 'text/plain', body: `User-agent: *\nAllow: /\nSitemap: https://site.example/sitemap.xml\nSitemap: ${E}/sitemap.xml\n` },
+    '/sitemap.xml': { type: 'application/xml', body: `<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://site.example/</loc></url><url><loc>https://site.example/a/</loc></url><url><loc>${E}/elsewhere/</loc></url></urlset>` },
+    '/feed.xml': { type: 'application/rss+xml', body: `<?xml version="1.0"?><rss version="2.0"><channel><title>S</title><link>https://site.example/</link><description>d</description><item><title>A</title><link>https://site.example/a/</link><guid>a</guid><pubDate>Mon, 01 Jun 2026 00:00:00 +0000</pubDate></item><item><title>P</title><link>${E}/post/</link><guid>p</guid><pubDate>Mon, 01 Jun 2026 00:00:00 +0000</pubDate></item></channel></rss>` },
+  }));
+  try {
+    const r = await scoreSite({ chromium, home: `${site.url}/`, label: 'local', speedPages: 1, runs: 1 });
+    assert.deepEqual(elsewhere.asked, [], 'no request reached the other host');
+    for (const u of ['/sitemap.xml', '/elsewhere/', '/post/', '/landing/', '/a/']) assert.ok(r.notAsked.includes(`${E}${u}`), `${u} listed as not asked: ${r.notAsked.join(', ')}`);
+    assert.equal(r.pages, 2);
+    // The redirect away counts as a link that does not answer here; the report says why.
+    assert.ok(r.links.broken.some((b) => b.url === `${site.url}/go/` && b.status === 0));
+    assert.match(renderMarkdown([{ ...r, kind: 'k' }]), /not asked, since a site on this machine is scored without leaving it \(5\)/);
+  } finally { await site.close(); await elsewhere.close(); }
 });
 
 test('a draft build closes itself, and the card says how many points that costs', { skip, timeout: 240000 }, async () => {

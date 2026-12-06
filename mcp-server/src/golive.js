@@ -71,7 +71,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { connectPublisher, connectStoreToken, checkSettings, createCloudflareClient, createFetchTransport, REAL_API_BASE, CloudflareError, DraftRefused, FormRefused } from '../../publisher/src/index.js';
+import { connectPublisher, connectStoreToken, connectStoreJobs, checkSettings, createCloudflareClient, createFetchTransport, REAL_API_BASE, CloudflareError, DraftRefused, FormRefused } from '../../publisher/src/index.js';
 import { PublishError } from './publisher.js';
 import { KEY } from './bucket.js';
 
@@ -205,6 +205,7 @@ export class GoLivePublisher {
       await this.#storeToken(siteId, hosting, version, kept);
       await this.#asking(siteId, hosting, version, kept);
       await this.#call(siteId, 'make live', () => publisher.makeLive(kept.n, { message: `Version ${version} made live` }));
+      await this.#storeWords(siteId, kept);
       return { url: this.liveAddress(hosting), version };
     });
   }
@@ -223,6 +224,7 @@ export class GoLivePublisher {
       const publisher = await this.#publisher(siteId, hosting, 'live', null);
       await this.#asking(siteId, hosting, toVersion, kept);
       await this.#call(siteId, 'take back', () => publisher.takeBack({ to: kept.n, message: `Back to version ${toVersion}` }));
+      await this.#storeWords(siteId, kept);
       return { url: this.liveAddress(hosting), version: toVersion };
     });
   }
@@ -425,6 +427,28 @@ export class GoLivePublisher {
       this.log({ level: 'info', site: siteId, publisher: `the lead store's token: ${out.token}${out.storeSite ? `; the site in the store: ${out.storeSite}` : ''}` });
     } catch (e) {
       this.log({ level: 'error', site: siteId, publisher: `the lead store's token could not be set: ${String(e?.message || e).slice(0, 500)}` });
+    }
+  }
+
+  // The words of the site's offers in the lead store, after a switch. A
+  // client may change an offer's title by conversation (update_settings); its
+  // key and its file stay, so going live finds the two lists the same, and
+  // the store would go on with the old title. The go-live module's own job
+  // (set-offers) puts the live version's list in place: it reads the store's
+  // list first and writes nothing when it is the same, which is every publish
+  // but one that changed an offer's words. The site is live by then, so a
+  // failure is written in the log and the client's publish stands.
+  async #storeWords(siteId, kept) {
+    if (!this.leadStore) return;
+    const data = readJson(path.join(this.#local(siteId, 'live'), RECORD));
+    const build = data?.versions?.find((b) => b.number === kept.n);
+    if (!build?.shape?.leadStore || !Array.isArray(build.leadOffers)) return;
+    try {
+      const jobs = connectStoreJobs({ settings: { accountId: this.accountId, leadStore: { service: build.shape.leadStore.service } }, ...(this.apiBase ? { apiBase: this.apiBase } : {}), env: this.env, fetch: this.fetch, clock: this.clock, sleep: this.sleep });
+      const out = await jobs.setOffers(siteId, build.leadOffers);
+      if (out.changed) this.log({ level: 'info', site: siteId, publisher: `the lead store's list of the site's offers now has the live version's words (${out.offers.length} offers)` });
+    } catch (e) {
+      this.log({ level: 'error', site: siteId, publisher: `the lead store's list of the site's offers could not be brought in step with the live version: ${String(e?.message || e).slice(0, 500)}` });
     }
   }
 

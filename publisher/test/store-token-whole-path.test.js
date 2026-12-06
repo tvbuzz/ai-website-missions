@@ -214,7 +214,7 @@ test('publish, store-token, live: a built site keeps an enquiry in the lead stor
   const set = await command(['store-token', ...base, '--store-url', admin.url, '--store-site', storeSite]);
   assert.equal(set.code, 0, set.err);
   const result = JSON.parse(set.out);
-  assert.deepEqual({ ...result, tokenId: null, cloudflareVersionId: null }, { site: SITE, worker: WORKER, leadStore: STORE, storeSite: 'there already', token: 'set', changed: true, tokenId: null, cloudflareVersionId: null, shownByCloudflare: true, nextLive: 1 });
+  assert.deepEqual({ ...result, tokenId: null, cloudflareVersionId: null }, { site: SITE, worker: WORKER, leadStore: STORE, storeSite: 'there already', offers: 'same', token: 'set', changed: true, tokenId: null, cloudflareVersionId: null, shownByCloudflare: true, nextLive: 1 });
   assert.match(set.err, /^An earlier run of this step was cut off while the lead store made a token\. That token reached nobody, so it was withdrawn at the store \([0-9a-f]{12}\)\./);
   // The store, asked through its own admin interface: the site as it was
   // given, and one write token in use, the one that the step names.
@@ -222,6 +222,10 @@ test('publish, store-token, live: a built site keeps an enquiry in the lead stor
   assert.equal(site.name, build.site.name);
   assert.equal(site.origin, A);
   assert.deepEqual(site.notify_to, ['office@larkfield.example']);
+  // The file named no offers: the site came to the store with its own, as
+  // its build names them, its download's file among them.
+  assert.deepEqual(site.offers, Object.fromEntries(build.site.leadOffers.map((offer) => [offer.key, offer.download ? { title: offer.title, download_url: offer.download } : { title: offer.title }])));
+  assert.ok(Object.values(site.offers).some((offer) => offer.download_url));
   const listed = await tokens();
   assert.equal(listed.length, 2);
   for (const token of listed) {
@@ -238,6 +242,7 @@ test('publish, store-token, live: a built site keeps an enquiry in the lead stor
     `GET /v1/admin/sites/${SITE}/tokens 200`,
     `DELETE /v1/admin/sites/${SITE}/tokens/${withdrawn} 200`,
     `GET /v1/admin/sites/${SITE} 200`,
+    `GET /v1/admin/sites/${SITE} 200`,
     `GET /v1/admin/sites/${SITE}/tokens 200`,
     `POST /v1/admin/sites/${SITE}/tokens 201`,
   ]);
@@ -248,9 +253,10 @@ test('publish, store-token, live: a built site keeps an enquiry in the lead stor
 
   // 4. "live" picks the token up as it does today, and the form keeps an
   // enquiry, sent as a browser sends it with scripts off.
-  const live = await command(['live', '1', ...base]);
+  const live = await command(['live', '1', ...base, '--store-url', admin.url]);
   assert.equal(live.code, 0, live.err);
   assert.deepEqual(JSON.parse(live.out).leadStore, { service: STORE, token: 'carried' });
+  assert.equal(JSON.parse(live.out).offers, 'same');
   const liveForm = formOf(await (await fake.siteFetch(`${A}/contact/`)).text());
   const sent = await fake.siteFetch(...plainPost(A, liveForm.action, { ...mira, ...liveForm.hidden, [TRAP_FIELD]: '' }, '203.0.113.10'));
   assert.equal(sent.status, 303, await sent.text());
@@ -434,7 +440,7 @@ test('the way a store on Cloudflare is reached: publish, store-token with no add
   const set = await command(['store-token', ...base, '--store-site', storeSite]);
   assert.equal(set.code, 0, set.err);
   const result = JSON.parse(set.out);
-  assert.deepEqual({ ...result, tokenId: null, cloudflareVersionId: null }, { site: SITE, worker: WORKER, leadStore: STORE, storeSite: 'there already', token: 'set', changed: true, tokenId: null, cloudflareVersionId: null, shownByCloudflare: true, nextLive: 1 });
+  assert.deepEqual({ ...result, tokenId: null, cloudflareVersionId: null }, { site: SITE, worker: WORKER, leadStore: STORE, storeSite: 'there already', offers: 'same', token: 'set', changed: true, tokenId: null, cloudflareVersionId: null, shownByCloudflare: true, nextLive: 1 });
   assert.match(set.err, /^An earlier run of this step was cut off while the lead store made a token\. That token reached nobody, so it was withdrawn at the store \([0-9a-f]{12}\)\./);
   assert.deepEqual(kept.db.peek('SELECT name, origin, notify_to FROM sites WHERE id = ?1', SITE), [{ name: build.site.name, origin: A, notify_to: JSON.stringify(['office@larkfield.example']) }]);
   assert.equal(tokens().length, 2);

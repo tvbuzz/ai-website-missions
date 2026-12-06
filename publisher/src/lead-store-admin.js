@@ -207,6 +207,16 @@ export function createLeadStoreAdmin({ baseUrl, env = process.env, fetch: fetche
       return { there: true };
     },
 
+    // The site's offers as the store keeps them; null for a site that it
+    // does not have.
+    async siteOffers(site) {
+      const step = "read the site's offers at the lead store";
+      const { status, data } = await call({ step, method: 'GET', url: siteUrl(site), allow: [404] });
+      if (status === 404) return null;
+      if (data?.ok !== true || !data.site || typeof data.site !== 'object') throw new LeadStoreError('The lead store answered the look for the site, and its answer is not a site', { step });
+      return data.site.offers ?? {};
+    },
+
     // Adds a site that the store does not have. settings: its name, its
     // address and the rest, as the store's readme lists them.
     async putSite(site, settings) {

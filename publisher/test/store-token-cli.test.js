@@ -158,9 +158,12 @@ test('what "store-token" is refused for before anything is sent', async (t) => {
   await writeFile(join(work, 'list.json'), '[1]');
   await one(['store-token', ...local, '--store-url', store.url, '--store-site', join(work, 'list.json')], /must be one JSON object/);
   // The store's flags belong to this command alone.
+  // "live", and "back" to a version that was never live, read the store's
+  // offers of the site, and take --store-url for a store on this machine;
+  // they add no site.
   for (const command of [['publish', SAMPLE_SITE], ['live', '1'], ['back'], ['status'], ['list'], ['dry-run', SAMPLE_SITE], ['preview', '1'], ['verify', '1'], ['export', '1', join(work, 'out')]]) {
-    await one([...command, ...local, '--store-url', store.url], /--store-url and --store-site go with "store-token" only: no other command talks to the lead store\./);
-    await one([...command, ...local, '--store-site', siteFile], /--store-url and --store-site go with "store-token" only/);
+    if (command[0] !== 'live' && command[0] !== 'back') await one([...command, ...local, '--store-url', store.url], /--store-url goes with "store-token", "live" and "back" only: no other command reaches a lead store run on this machine\./);
+    await one([...command, ...local, '--store-site', siteFile], /--store-site goes with "store-token" only: no other command adds a site to the lead store\./);
   }
   assert.deepEqual(store.calls, []);
   assert.equal(fake.calls.length, from);

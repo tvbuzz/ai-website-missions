@@ -46,6 +46,25 @@ export function checkLead(input) {
 
 const intBetween = (v, min, max) => Number.isInteger(v) && v >= min && v <= max;
 
+// A site's offers, by key: { title, download_url? }. The one rule for them, whether they come
+// with a whole site's settings (checkSite) or alone (direct.js, setOffers).
+export function checkOffers(offersIn) {
+  const offers = {};
+  let error = '';
+  if (!isObject(offersIn) || Object.keys(offersIn).length > 50) return { offers, error: 'offers is an object with at most fifty offers.' };
+  for (const [key, o] of Object.entries(offersIn)) {
+    const title = isObject(o) ? oneLine(o.title, 151) : '';
+    let download = '';
+    if (isObject(o) && o.download_url !== undefined && o.download_url !== null && o.download_url !== '') {
+      try { const u = new URL(String(o.download_url)); if (u.protocol === 'https:' && !u.username && !u.password && u.href.length <= 500) download = u.href; } catch { /* named below */ }
+      if (!download) error = `The download of "${key}" must be an https address.`;
+    }
+    if (!OFFER_KEY.test(key) || !title || title.length > 150) error = error || `Offer "${key}" needs a key in small letters, digits and hyphens, and a title of at most 150 characters.`;
+    offers[key] = download ? { title, download_url: download } : { title };
+  }
+  return { offers, error };
+}
+
 // A site's settings, as our own backend sets them. Nothing here comes from a visitor.
 export function checkSite(input, before = null) {
   const errors = {};
@@ -66,21 +85,9 @@ export function checkSite(input, before = null) {
   const notify = Array.isArray(notifyTo) ? notifyTo.map((a) => String(a).trim().toLowerCase()) : null;
   if (!notify || notify.length > 5 || notify.some((a) => !isEmail(a))) errors.notify_to = 'notify_to is a list of at most five email addresses.';
 
-  const offersIn = pick('offers', {});
-  const offers = {};
-  if (!isObject(offersIn) || Object.keys(offersIn).length > 50) errors.offers = 'offers is an object with at most fifty offers.';
-  else {
-    for (const [key, o] of Object.entries(offersIn)) {
-      const title = isObject(o) ? oneLine(o.title, 151) : '';
-      let download = '';
-      if (isObject(o) && o.download_url !== undefined && o.download_url !== null && o.download_url !== '') {
-        try { const u = new URL(String(o.download_url)); if (u.protocol === 'https:' && !u.username && !u.password && u.href.length <= 500) download = u.href; } catch { /* named below */ }
-        if (!download) errors.offers = `The download of "${key}" must be an https address.`;
-      }
-      if (!OFFER_KEY.test(key) || !title || title.length > 150) errors.offers = errors.offers || `Offer "${key}" needs a key in small letters, digits and hyphens, and a title of at most 150 characters.`;
-      offers[key] = download ? { title, download_url: download } : { title };
-    }
-  }
+  const checkedOffers = checkOffers(pick('offers', {}));
+  const offers = checkedOffers.offers;
+  if (checkedOffers.error) errors.offers = checkedOffers.error;
 
   const retention = pick('retention_days', DEFAULT_RETENTION_DAYS);
   if (!intBetween(retention, 1, MAX_RETENTION_DAYS)) errors.retention_days = `retention_days is a whole number from 1 to ${MAX_RETENTION_DAYS}.`;

@@ -26,6 +26,10 @@ async function cloud({ storeOnAccount = true, storeHasDatabase = true } = {}) {
   const key = madeUpKey();
   const fake = await startFakeCloudflare({ apiToken: key, accountId: ACCOUNT });
   const kept = await makeStore({ env: { ADMIN_TOKEN_SHA256: undefined } });
+  // Every statement the store's database is given, by anyone, in order.
+  const statements = [];
+  const prepare = kept.db.prepare.bind(kept.db);
+  kept.db.prepare = (sql) => { statements.push(String(sql)); return prepare(sql); };
   const reached = [];
   if (storeOnAccount) {
     const databaseId = crypto.randomBytes(16).toString('hex');
@@ -40,7 +44,7 @@ async function cloud({ storeOnAccount = true, storeHasDatabase = true } = {}) {
   const make = (extra = {}) => ({ sites, db, bucket, dataDir }) => new GoLivePublisher({ sites, db, bucket, dataDir, log: (entry) => { said.push(entry); if (process.env.SAY) console.error(JSON.stringify(entry).slice(0, 400)); }, accountId: ACCOUNT, subdomain: fake.subdomain, apiBase: fake.apiBase, env: { CLOUDFLARE_API_TOKEN: key }, fetch: localOnlyFetch, sleep: noWait, leadStore: STORE, ...extra });
   const leads = async () => (await kept.db.prepare('SELECT site_id, name, email, page FROM leads ORDER BY received_at, name').all()).results;
   const storeSites = async () => (await kept.db.prepare('SELECT id, name, origin, notify_to FROM sites ORDER BY id').all()).results;
-  return { fake, key, kept, reached, said, make, leads, storeSites };
+  return { fake, key, kept, statements, reached, said, make, leads, storeSites };
 }
 
 // The form as the built page serves it: its address and its hidden fields.
@@ -63,7 +67,7 @@ const plainPost = (live, action, fields, ip) => {
 };
 
 test('a form sent on a site that site control published reaches the lead store, for that site alone', { timeout: 300000 }, async () => {
-  const { fake, key, reached, said, make, leads, storeSites } = await cloud();
+  const { fake, key, kept, statements, reached, said, make, leads, storeSites } = await cloud();
   // Two sites, each seeded from the joined sample, each previewed and published once.
   let w = null;
   try {
@@ -108,8 +112,10 @@ test('a form sent on a site that site control published reaches the lead store, 
 
     // A change by conversation, to a case study in a folder of its own: previewed,
     // published, and the form of the new version keeps what it is sent at once.
-    // The token is carried over by Cloudflare; the store is not asked for another.
-    const tokensBefore = fake.calls.filter((c) => c.method === 'POST' && /\/d1\/database\/[^/]+\/query$/.test(c.path)).length;
+    // The token is carried over by Cloudflare; the store is not asked for
+    // another. Going live reads the store's list of the site's offers, and
+    // writes nothing there.
+    const statementsBefore = statements.length;
     const edit = await tool(w.server, w.north, 'edit_page', { path: '/case-studies/business-park-heating/', title: 'A business park that stopped heating empty units' });
     assert.equal(edit.isError, false, edit.said);
     const preview = await tool(w.server, w.north, 'preview');
@@ -117,7 +123,9 @@ test('a form sent on a site that site control published reaches the lead store, 
     const published = await tool(w.server, w.north, 'publish', { version: preview.data.version });
     assert.equal(published.isError, false, published.said);
     assert.match(await (await fake.siteFetch(`${north}case-studies/business-park-heating/`)).text(), /A business park that stopped heating empty units/);
-    assert.equal(fake.calls.filter((c) => c.method === 'POST' && /\/d1\/database\/[^/]+\/query$/.test(c.path)).length, tokensBefore, 'no statement went to the store\'s database for the second publish');
+    const second = statements.slice(statementsBefore);
+    assert.ok(second.length >= 1, 'going live read the store\'s offers');
+    assert.deepEqual(second.filter((sql) => !/^\s*SELECT\b/i.test(sql)), [], 'the second publish wrote nothing to the store\'s database');
     const ilse = { name: 'Ilse van Dam', email: 'ilse@visitor.example', message: 'A question about the survey.' };
     assert.equal((await fake.siteFetch(...plainPost(north, form.action, { ...ilse, ...form.hidden, [TRAP_FIELD]: '' }, '203.0.113.12'))).status, 303);
     // And taken back to the version before, the form still keeps what it is given.
@@ -127,6 +135,22 @@ test('a form sent on a site that site control published reaches the lead store, 
     const jonas = { name: 'Jonas Weber', email: 'jonas@visitor.example', message: 'Please call me back.' };
     assert.equal((await fake.siteFetch(...plainPost(north, form.action, { ...jonas, ...form.hidden, [TRAP_FIELD]: '' }, '203.0.113.13'))).status, 303);
     assert.deepEqual((await leads()).filter((l) => l.site_id === 'north').map((l) => l.name).sort(), ['Ilse van Dam', 'Jonas Weber', 'Mira Okafor']);
+
+    // The site came to the store with the offers its build names. A client may
+    // change an offer's words by conversation; its key and its file stay, so
+    // going live finds the two lists the same and goes ahead, and the store's
+    // list then has the new words.
+    const offersAt = async (site) => JSON.parse((await kept.db.prepare('SELECT offers FROM sites WHERE id = ?').bind(site).first()).offers);
+    assert.deepEqual(Object.keys(await offersAt('north')).sort(), ['audit-checklist', 'briefing', 'survey-call']);
+    const reworded = await tool(w.server, w.north, 'update_settings', { lead_offers: [{ key: 'survey-call', title: 'Ask for a site survey this month' }] });
+    assert.equal(reworded.isError, false, reworded.said);
+    const preview3 = await tool(w.server, w.north, 'preview');
+    assert.equal(preview3.isError, false, preview3.said);
+    const published3 = await tool(w.server, w.north, 'publish', { version: preview3.data.version });
+    assert.equal(published3.isError, false, published3.said);
+    assert.equal((await offersAt('north'))['survey-call'].title, 'Ask for a site survey this month');
+    assert.deepEqual(Object.keys(await offersAt('south')).sort(), ['audit-checklist', 'briefing', 'survey-call']);
+    assert.notEqual((await offersAt('south'))['survey-call'].title, 'Ask for a site survey this month', 'the other site\'s list is its own');
 
     // The tokens went from the step to Cloudflare in one call each, and are in nothing
     // the server wrote: not its log, its database or its file storage. Nor is the key.

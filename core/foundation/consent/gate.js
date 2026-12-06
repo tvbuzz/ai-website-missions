@@ -26,6 +26,11 @@ export function panelText({ loaded, words }) {
   return loaded && words.textOn ? words.textOn : words.text;
 }
 
+// The key under which the gate keeps the visitor's answer in the browser's lasting storage:
+// the word yes or no. The privacy page of a site whose forms carry "Not you?" names it
+// (forms/kept.js).
+export const CHOICE_KEY = 'consent';
+
 // Other scripts of a site ask the gate what the visitor chose: consentChoice() answers 'yes',
 // 'no', or null while they have not chosen. Only the visitor's own click counts: a tag that
 // loads unasked outside Europe is no yes. They ask each time anew, since the choice can change
@@ -40,7 +45,7 @@ export function gateScript() {
   ${decide.toString()}
   ${panelText.toString()}
   const config = JSON.parse(document.getElementById('consent-config').textContent);
-  const KEY = 'consent';
+  const KEY = '${CHOICE_KEY}';
   const read = () => { try { return localStorage.getItem(KEY); } catch { return null; } };
   const write = (v) => { try { localStorage.setItem(KEY, v); } catch { /* the choice lasts for this page only */ } };
   let here = null;
