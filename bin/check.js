@@ -21,7 +21,7 @@ import { countVerdict } from '../core/foundation/rules.js';
 import { HEAD_PARTS, headMissing } from '../core/foundation/head-rules.js';
 import { findLeaks } from '../core/foundation/leaks.js';
 import { TRAP_FIELD, VISITOR_COOKIE } from '../core/foundation/forms/names.js';
-import { FORGOTTEN_KEY, KNOWN_KEY } from '../core/foundation/forms/returning.js';
+import { FORGOTTEN_KEY, KNOWN_KEY, greets } from '../core/foundation/forms/returning.js';
 import { S } from '../core/foundation/strings.js';
 import { readAgain, sayFinds } from '../core/foundation/unconfirmed.js';
 
@@ -67,6 +67,20 @@ say(`Built ${manifest.pages.length} pages with core ${manifest.core.version} (${
 const server = await startServer({ dir: outDir });
 const local = (u) => u.replace(site.origin, server.url);
 const browser = await chromium.launch();
+// Every browser context of this check is fenced: a request to any host but the check's own
+// server is never sent (a data: address is no host). A page's own route, where it has one,
+// counts or lists it first.
+const fenced = async (options) => {
+  const ctx = await browser.newContext(options);
+  await ctx.route((u) => u.protocol !== 'data:' && u.origin !== server.url, (r) => r.abort());
+  return ctx;
+};
+// A full form address is a real host's, not this machine's (see section 6). Where it is on the
+// site's own host, a page with the form may ask it as it loads (the greeting of a returning
+// visitor): that request is held back, and is named as not tried, not as an outside host.
+const formUrl = site.forms.action.startsWith('/') ? null : new URL(site.forms.action);
+const formAway = Boolean(formUrl) && formUrl.origin !== site.origin;
+const formHere = formUrl && !formAway ? (u) => u.origin === formUrl.origin && u.pathname === formUrl.pathname : null;
 const misses = [];
 const miss = (where, what) => misses.push(`${where}: ${what}`);
 const results = [];
@@ -74,11 +88,11 @@ const ok = (name, pass, detail = '') => { results.push([name, pass ? 'pass' : 'M
 
 try {
   // 3. Every page, at desktop width. The time zone is European, so the consent gate holds every tag back.
-  const desktop = await browser.newContext({ viewport: { width: 1366, height: 900 }, timezoneId: 'Europe/London' });
+  const desktop = await fenced({ viewport: { width: 1366, height: 900 }, timezoneId: 'Europe/London' });
   const scores = [];
   for (const p of manifest.pages) {
     const url = p.kind === 'notfound' ? `${server.url}/no-such-page/` : server.url + p.path;
-    const s = await scorePage(desktop, url);
+    const s = await scorePage(desktop, url, { holdBack: formHere });
     s.page = p;
     // The head is tested on every page, against what this page should point at.
     const head = {
@@ -96,7 +110,7 @@ try {
   await desktop.close();
 
   // Phone width: nothing may scroll sideways.
-  const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, timezoneId: 'Europe/London', isMobile: true, hasTouch: true });
+  const phone = await fenced({ viewport: { width: 390, height: 844 }, timezoneId: 'Europe/London', isMobile: true, hasTouch: true });
   const ph = await phone.newPage();
   // The brief's rules that need a browser are counted on the same visit: on how many pages, and on the home page or not.
   const elementRules = manifest.rules.filter((r) => r.result === 'browser');
@@ -165,7 +179,7 @@ try {
   const linkCounts = scores.map((s) => s.links.length);
 
   // 5. Feeds, sitemap, crawler files. XML is parsed by the browser's own parser.
-  const xmlPage = await (await browser.newContext()).newPage();
+  const xmlPage = await (await fenced()).newPage();
   const parseXml = (text) => xmlPage.evaluate((t) => {
     const d = new DOMParser().parseFromString(t, 'application/xml');
     const err = d.querySelector('parsererror');
@@ -267,8 +281,11 @@ try {
   // A full form address is a real host's, not this machine's. The browser would send the test
   // form there, so it is not sent: on the site's own host the plain posts below still go to
   // this check's server, at the address's path; on another host nothing of the form is tried.
-  const formUrl = site.forms.action.startsWith('/') ? null : new URL(site.forms.action);
-  const formAway = Boolean(formUrl) && formUrl.origin !== site.origin;
+  // On the site's own host, what the greeting of a returning visitor asks as a page loads was held back above: named here.
+  if (formPage && formHere && greets(site)) {
+    const held = scores.filter((s) => s.heldBack.length).map((s) => `${s.page.path}: ${[...new Set(s.heldBack)].join(', ')}`);
+    ok('Returning visitor: what a page with a form asks of the form\'s address as it loads is not tried, since the address is a full one on the site\'s own host', true, held.length ? `held back on ${held.join('; ')}` : 'no page asked it');
+  }
   if (formPage && formUrl) ok(`Lead form: ${formAway ? 'not tried, since it is sent to another host' : 'the send from a browser is not tried, since the form\'s address is a full one'}; this check asks no host but its own server`, true, site.forms.action);
   // What the site does with campaign tags is a setting of the site, read here from its
   // settings file and not from the build, so that a build that got it wrong is named:
@@ -335,14 +352,13 @@ try {
     // every host. `choice`: what the visitor chose in the consent gate on an earlier visit.
     const SIGNAL = () => Object.defineProperty(Navigator.prototype, 'globalPrivacyControl', { configurable: true, get: () => true });
     const visitor = async ({ noList = false, gpc = false, choice = null } = {}) => {
-      const ctx = await browser.newContext({
+      const ctx = await fenced({
         viewport: { width: 1366, height: 900 }, timezoneId: 'Europe/London',
         ...(gpc ? { extraHTTPHeaders: { 'Sec-GPC': '1' } } : {}),
         ...(choice ? { storageState: { cookies: [], origins: [{ origin: server.url, localStorage: [{ name: 'consent', value: choice }] }] } } : {}),
       });
       await ctx.addInitScript(WATCH, noList);
       if (gpc) await ctx.addInitScript(SIGNAL);
-      await ctx.route((u) => u.origin !== server.url, (r) => r.abort());
       const page = await ctx.newPage();
       const touched = [];
       const note = async () => { touched.push(...(await page.evaluate(() => window.__watch.seen.splice(0))).filter((t) => !ownBusiness(t))); };
@@ -519,8 +535,7 @@ try {
       // sends a form with no choice made, then accepts by the page's link to the privacy choices.
       const waits = greetsVisitors && way === 'after_yes';
       const formAsked = [];
-      const back = await browser.newContext({ viewport: { width: 1366, height: 900 }, timezoneId: 'America/New_York' });
-      await back.route((u) => u.origin !== server.url, (r) => r.abort());
+      const back = await fenced({ viewport: { width: 1366, height: 900 }, timezoneId: 'America/New_York' });
       back.on('request', (r) => { if (new URL(r.url()).pathname === new URL(action, server.url).pathname) formAsked.push(r.method()); });
       const tab = await back.newPage();
       const theForm = tab.locator('form[data-lead-form]').first();
@@ -615,9 +630,8 @@ try {
           afterDecline = await sendByHand('check.declined.cookie@example.org');
         }
         const heldDeclined = await cookieNow();
-        const gpcCtx = await browser.newContext({ viewport: { width: 1366, height: 900 }, timezoneId: 'America/New_York', extraHTTPHeaders: { 'Sec-GPC': '1' }, ...(hasGate ? { storageState: { cookies: [], origins: [{ origin: server.url, localStorage: [{ name: 'consent', value: 'yes' }] }] } } : {}) });
+        const gpcCtx = await fenced({ viewport: { width: 1366, height: 900 }, timezoneId: 'America/New_York', extraHTTPHeaders: { 'Sec-GPC': '1' }, ...(hasGate ? { storageState: { cookies: [], origins: [{ origin: server.url, localStorage: [{ name: 'consent', value: 'yes' }] }] } } : {}) });
         await gpcCtx.addInitScript(SIGNAL);
-        await gpcCtx.route((u) => u.origin !== server.url, (r) => r.abort());
         const gpcTab = await gpcCtx.newPage();
         await gpcTab.goto(server.url + formPage.path, { waitUntil: 'load' });
         const gpcForm = gpcTab.locator('form[data-lead-form]').first();
@@ -651,7 +665,7 @@ try {
   if (build.site.tags.length) {
     const tagHost = new URL(build.site.tags[0].src).host;
     const visit = async ({ timezoneId, gpc = false }) => {
-      const ctx = await browser.newContext({ timezoneId });
+      const ctx = await fenced({ timezoneId });
       if (gpc) await ctx.addInitScript(() => Object.defineProperty(Navigator.prototype, 'globalPrivacyControl', { get: () => true }));
       const p = await ctx.newPage();
       const asked = [];

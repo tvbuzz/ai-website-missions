@@ -73,16 +73,20 @@ const READ = () => {
 // How long the scorer waits, past the settle, for the browser to report a largest paint.
 const PAINT_WAIT = 5000;
 
-export async function scorePage(context, url, { settle = 400 } = {}) {
+// holdBack, where given, names requests that the page makes of the live site's own host
+// while it is served from this machine: a form's full address there. They are not fetched,
+// and not counted as an outside host; they are listed, as "METHOD address", in heldBack.
+export async function scorePage(context, url, { settle = 400, holdBack = null } = {}) {
   const page = await context.newPage();
   const origin = new URL(url).origin;
-  const first = [], third = new Set(), consoleErrors = [];
+  const first = [], third = new Set(), heldBack = [], consoleErrors = [];
   await page.addInitScript(OBSERVE);
   // Outside hosts are not fetched, for a local page and a live one alike; they are counted.
   await page.route('**/*', (route) => {
     const u = route.request().url();
     if (u.startsWith('data:') || new URL(u).origin === origin) return route.continue();
-    third.add(new URL(u).host);
+    if (holdBack?.(new URL(u))) heldBack.push(`${route.request().method()} ${u}`);
+    else third.add(new URL(u).host);
     return route.abort();
   });
   page.on('response', (r) => { if (new URL(r.url()).origin === origin) first.push(r); });
@@ -120,6 +124,7 @@ export async function scorePage(context, url, { settle = 400 } = {}) {
     firstPartyRequests: first.length,
     firstPartyBytes: decoded,
     thirdPartyHosts: [...third],
+    heldBack,
     lcp: Math.round(data.metrics.lcp), lcpTag: data.metrics.lcpTag, lcpLazy: data.metrics.lcpLazy, fcp: Math.round(data.metrics.fcp), cls: Number(data.metrics.cls.toFixed(4)),
     schemaBlocks: data.jsonld.length, schemaNodes: nodes, schemaProblems,
     consoleErrors,
