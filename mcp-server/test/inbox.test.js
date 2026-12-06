@@ -25,6 +25,7 @@ import { callTool } from '../src/tools.js';
 import { createWork } from '../src/work.js';
 import { InputError } from '../src/input-error.js';
 import { connectYomli, storePrepare, INBOX_BY } from '../src/inbox.js';
+import { setHold, probeCore } from '../src/rollout.js';
 import { siteSecret } from '../../inbox/src/sign.js';
 import { handOver } from '../../inbox/src/send.js';
 import { jobOf, sendState } from '../../inbox/src/queue.js';
@@ -274,4 +275,26 @@ test('the inbox\'s job in the work process has a time limit of its own, inbox-se
   assert.ok(Date.now() - started < 10_000);
   assert.deepEqual(logs.filter((e) => e.level === 'limit').map((e) => [e.job, e.limit, e.is]), [['inbox', 'inbox-seconds', 0.3]]);
   assert.equal(runner.limits.inboxSeconds, 120);
+});
+
+// The core roll-out's hold (rollout.js) and the inbox: a build on the shared
+// core the studio has held back does not go live by the inbox either. The
+// article is kept in the inbox's version, which records the core it was built
+// on, and the job is tried again later, as a client's publish is refused and
+// tried again.
+test('while the studio holds the shared core back, the inbox does not make a build on it live: the article waits in its version and the job is tried again', async (t) => {
+  const w = await inboxWorld(t);
+  const core = await probeCore();
+  await setHold(w.server.db, { on: true, why: 'a test holds the core this server builds with', core });
+  const answer = await w.send([article()]);
+  assert.equal(answer.status, 202, JSON.stringify(answer.body));
+  const job = await jobOf(w.env.DB, answer.body.receipt);
+  assert.equal(job.state, 'retry', JSON.stringify(job));
+  assert.match(JSON.stringify(job.result), /held back the shared core/);
+  // The article is in the inbox's version, built on the held core; nothing went live.
+  assert.equal(w.store.head(), 2);
+  assert.equal(w.store.version(2).tool, 'yomli');
+  assert.equal(w.store.preview(2)?.core?.digest, core.digest, 'the inbox\'s preview records the core it was built on');
+  assert.equal(w.store.live().version, 1);
+  assert.equal((await w.livePage(w.postPath())).status, 404);
 });

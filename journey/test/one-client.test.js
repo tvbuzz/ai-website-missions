@@ -32,6 +32,7 @@ import { tool, pkce } from '../../mcp-server/test/helpers.js';
 import { startFakeCloudflare } from '../../publisher/test/fake-cloudflare.js';
 import { madeUpKey, localOnlyFetch, noWait } from '../../publisher/test/helpers.js';
 import { createConductor, ACCOUNT_HOLDER } from '../src/conductor.js';
+import { setHold, probeCore } from '../../mcp-server/src/rollout.js';
 import { CLIENT, CONVERSATIONS, WORDS } from './brackenridge.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -110,7 +111,7 @@ async function signInToSiteControl(server, mailer, email) {
 // live: the site goes live all the same, and the sign-up module's own timer starts the fee.
 // With mailDownAtFirstTick, no mail can be sent during the first tick: the brief's code is kept
 // in the client's record and sent at the next tick, and no second brief is opened.
-async function journey(t, { stripeDownAtGoLive = false, mailDownAtFirstTick = false } = {}) {
+async function journey(t, { stripeDownAtGoLive = false, mailDownAtFirstTick = false, heldAtGoLive = false } = {}) {
   const stop = [];
   try {
     // ---- the world: every outside service is a stand-in on this machine ---------------------
@@ -307,6 +308,19 @@ async function journey(t, { stripeDownAtGoLive = false, mailDownAtFirstTick = fa
     // ---- seams 3 and 4: the approval goes into the brief; the site goes live; the fee starts -
     const before = stripe.view.subscription(account.stripe_subscription_id);
     if (stripeDownAtGoLive) stripe.state.failApi = () => 503;
+    if (heldAtGoLive) {
+      // The studio holds back the shared core this server builds with (the core roll-out's
+      // switch): the approved site is not made live on it, and its fee does not start.
+      await setHold(siteControl.db, { on: true, why: 'the journey test holds the core', core: await probeCore() });
+      await conductor.tick();
+      rec = conductor.records()[0];
+      assert.equal(rec.state, 'going_live', `the record: ${JSON.stringify(rec.history)}`);
+      assert.match(rec.problem?.what || '', /held back the shared core/);
+      assert.equal((await siteControl.sites.open(rec.site_control.site)).live(), null, 'nothing went live on the held core');
+      assert.equal(stripe.view.subscription(account.stripe_subscription_id).status, 'trialing', 'and the fee has not started');
+      // The studio lifts the hold; the next tick makes the site live, as it would have.
+      await setHold(siteControl.db, { on: false, by: 'the journey test' });
+    }
     await conductor.tick();
     if (stripeDownAtGoLive) {
       rec = conductor.records()[0];
@@ -396,5 +410,7 @@ async function journey(t, { stripeDownAtGoLive = false, mailDownAtFirstTick = fa
 test('an invented client goes from a paid sign-up to a live site and a first change by conversation, with no command typed between the parts', { timeout: 15 * 60 * 1000 }, (t) => journey(t));
 
 test('when Stripe does not answer at going live, the site goes live and the sign-up module\'s timer starts the fee, once', { timeout: 15 * 60 * 1000 }, (t) => journey(t, { stripeDownAtGoLive: true }));
+
+test('when the studio holds the shared core at going live, the site waits and its fee does not start; once the hold is lifted, it goes live', { timeout: 15 * 60 * 1000 }, (t) => journey(t, { heldAtGoLive: true }));
 
 test('when the mail service is down at the first tick, the brief\'s code is sent at the next tick, and no second brief is opened', { timeout: 15 * 60 * 1000 }, (t) => journey(t, { mailDownAtFirstTick: true }));

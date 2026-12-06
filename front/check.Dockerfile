@@ -17,7 +17,11 @@ COPY mcp-server ./mcp-server
 # entry point reaches.
 COPY check ./check
 COPY inbox ./inbox
-RUN npm ci --omit=dev && cd mcp-server && npm ci --omit=dev
+# The image has the browser, not the package that drives it: the top folder
+# lists Playwright only as an optional peer, so npm ci leaves it out. It is
+# added here, at the image's own version, without touching the lockfile; the
+# check (bin/check.js) and the picture script ask for it with require().
+RUN npm ci --omit=dev && npm install --no-save --omit=dev playwright@1.63.0 && cd mcp-server && npm ci --omit=dev
 USER pwuser
 EXPOSE 8788
 # CHECK_SECRET comes from the environment; the folder is emptied at start.
