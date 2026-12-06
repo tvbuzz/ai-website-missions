@@ -808,9 +808,13 @@ test('the dry run refuses a draft with the words of a real publish, and plans a 
   const plain = await planPublish({ buildDir: SAMPLE_SITE, settings });
   assert.equal(plain.notes.at(-1), "Not a draft, as far as the pages say: none of the 4 pages carries the draft strip. There is no build.json beside the folder, so the generator's own word on it was not read.");
   // But for that one note, the plan of a build that is no draft is what it
-  // was: the same calls, with or without a build.json that says so.
+  // was: the same calls, with or without a build.json that says so. (This
+  // made-up build.json records no form options, as one from before they were
+  // recorded, and the plan says that too.)
   assert.deepEqual(final.calls.map((call) => call.step), plain.calls.map((call) => call.step));
-  assert.deepEqual(final.notes.slice(0, -1), plain.notes.slice(0, -1));
+  const older = /records no form options \(a build from before they were recorded\)/;
+  assert.equal(final.notes.filter((note) => older.test(note)).length, 1);
+  assert.deepEqual(final.notes.slice(0, -1).filter((note) => !older.test(note)), plain.notes.slice(0, -1));
   assert.equal(plain.calls.at(-1).step, 'make a version live');
 });
 

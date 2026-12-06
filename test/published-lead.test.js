@@ -159,8 +159,16 @@ test('a built site published through the go-live module keeps an enquiry in the 
   assert.deepEqual(one.leadStore, { service: STORE, token: 'not set' });
   const uploaded = fake.inspect(settingsA.workerName).versions;
   assert.equal(uploaded.length, 1);
-  // What went up beside the files: the link to the lead store. This fails when the link is missing.
-  assert.deepEqual(uploaded[0].bindings, [{ type: 'assets', name: 'ASSETS' }, { type: 'service', name: 'LEAD_STORE', service: STORE }]);
+  // What went up beside the files: the link to the lead store, and the form's options as the
+  // site's own settings give them, read from the build. This fails when the link is missing.
+  assert.deepEqual(uploaded[0].bindings, [
+    { type: 'assets', name: 'ASSETS' },
+    { type: 'service', name: 'LEAD_STORE', service: STORE },
+    { type: 'plain_text', name: 'LEAD_PATH', text: '/api/lead' },
+    { type: 'plain_text', name: 'THANKS_PATH', text: '/thanks/' },
+    { type: 'plain_text', name: 'VISITOR_COOKIE', text: 'off' },
+    { type: 'plain_text', name: 'CAMPAIGN_TAGS', text: 'after_yes' },
+  ]);
   assert.deepEqual(uploaded[0].config, { html_handling: 'force-trailing-slash', not_found_handling: '404-page', run_worker_first: ['/api/lead'] });
   assert.equal(uploaded[0].moduleSource, fs.readFileSync(path.join(a.out, 'worker', 'lead-handler.js'), 'utf8'), 'the script is the build\'s own form function');
 

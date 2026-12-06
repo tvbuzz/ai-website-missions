@@ -293,6 +293,59 @@ test('the campaign tags\' way reaches the form function of a published site: "un
   assert.deepEqual(store.of(SITE).at(-1).campaign, {});
 });
 
+// A build laid out as the generator lays it out: <name>/build.json beside
+// <name>/public/, the form's options recorded in build.json as the site's own
+// settings give them.
+async function generatorBuild(work, name, form, { action = '/api/enquiry' } = {}) {
+  const pub = await siteWithForm(join(work, name), 'public', { action });
+  await writeFile(join(work, name, 'build.json'), `${JSON.stringify({ core: { name: 'made-up-core', version: '0.0.0' }, draft: false, form, pages: [] })}\n`);
+  return pub;
+}
+
+test('a build that records the form\'s options goes up with them, the go-live settings naming none, and the published function does what they say', async (t) => {
+  const { fake, work, store, publisher, giveToken, settings, logs } = await setUpSite(t);
+  assert.equal(settings.form, null);
+  const pub = await generatorBuild(work, 'gen', { path: '/api/enquiry', thanks: '/thanks/', visitor_cookie: true, campaign_tags: 'none' });
+  const one = await publisher.publish(pub);
+  fake.attachDomain(new URL(ORIGIN).host, WORKER);
+  giveToken();
+  assert.equal((await publisher.makeLive(one.version)).live, true);
+  assert.deepEqual(
+    fake.inspect(WORKER).versions.at(-1).bindings.filter((binding) => binding.type === 'plain_text'),
+    [
+      { type: 'plain_text', name: 'LEAD_PATH', text: '/api/enquiry' },
+      { type: 'plain_text', name: 'THANKS_PATH', text: '/thanks/' },
+      { type: 'plain_text', name: 'VISITOR_COOKIE', text: 'on' },
+      { type: 'plain_text', name: 'CAMPAIGN_TAGS', text: 'none' },
+    ],
+  );
+  assert.equal(logs.some((line) => /records no form options/.test(line)), false);
+  // The form's own address answers, keeps the enquiry and gives the cookie, as the site's
+  // settings ask, and keeps no campaign tag.
+  const sent = await fake.siteFetch(...asJson('/api/enquiry', { ...visitor, campaign: { utm_source: 'made-up-source' } }));
+  assert.equal(sent.status, 200, await sent.clone().text());
+  assert.match(sent.headers.get('set-cookie') ?? '', new RegExp(`^${COOKIE}=`));
+  assert.equal(store.of(SITE).length, 1);
+  assert.deepEqual(store.of(SITE)[0].campaign, {});
+});
+
+test('a go-live setting that says otherwise than the build\'s record of the form\'s options is refused, before anything is saved or sent', async (t) => {
+  const { fake, work, connect } = await setUpSite(t);
+  const pub = await generatorBuild(work, 'gen', { path: '/api/enquiry', thanks: '/thanks/', visitor_cookie: false, campaign_tags: 'after_yes' });
+  for (const [form, words] of [
+    [{ visitorCookie: true }, /"form\.visitorCookie": true, and the site's own settings, as this build records them \(build\.json beside the folder, "form"\), say false/],
+    [{ path: '/api/lead' }, /"form\.path": "\/api\/lead", .* say "\/api\/enquiry"/],
+    [{ campaignTags: 'none' }, /"form\.campaignTags": "none", .* say "after_yes"/],
+    [{ thanks: '/' }, /"form\.thanks": "\/", .* say "\/thanks\/"/],
+  ]) {
+    const settings = await settingsOf(work, { form });
+    await assert.rejects(connect(settings).publish(pub), /So nothing was saved and nothing was sent\.$/);
+    await assert.rejects(connect(settings).publish(pub), words);
+    await assert.rejects(planPublish({ buildDir: pub, settings }), words);
+  }
+  assert.equal(fake.calls.length, 0, 'nothing was asked of Cloudflare');
+});
+
 test('the rate limit and the allowed origin reach the form function', async (t) => {
   const pages = 'https://pages.example.org';
   const { fake, work, store, publisher, giveToken } = await setUpSite(t, {

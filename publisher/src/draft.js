@@ -971,6 +971,8 @@ export async function readBuildJson(buildDir) {
   // The site's offers too, as the generator lists them (offers.js reads them): the
   // list as it stands, or undefined where the file names none.
   const offers = said.lead_offers === undefined ? {} : { offers: said.lead_offers };
+  // And the form's options, as the generator writes them (form-options.js reads them).
+  if (said.form !== undefined) offers.form = said.form;
   if (said.draft === true) return { word: 'draft', path, ...offers };
   if (said.draft === false) return { word: 'final', path, ...offers };
   return unreadable(said.draft === undefined ? 'does not say "draft": true or false' : 'says something other than true or false for "draft"');
@@ -1014,6 +1016,8 @@ export async function draftWordOf({ buildDir, draftPages, pageCount, draftDocume
     buildJson: said.word,
     // build.json's list of the site's offers, unread (offers.js reads it).
     buildOffers: said.offers,
+    // build.json's form options, unread (form-options.js reads them).
+    buildForm: said.form,
     buildJsonPath: said.path ?? null,
     buildJsonWhy: said.why ?? null,
     draftPages,

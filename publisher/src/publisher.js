@@ -67,7 +67,7 @@ import { dirname, resolve, sep } from 'node:path';
 import { readBuild, buildDigest } from './build.js';
 import { openRecord, sha256Hex } from './record.js';
 import { sendBuild, shapeOf } from './upload.js';
-import { formGate } from './form-options.js';
+import { formGate, formOfBuild, formOptionsOf } from './form-options.js';
 import { LEAD_STORE_TOKEN_BINDING, TOKEN_CARRIED, TOKEN_NOT_CONFIRMED, TOKEN_NOT_SET, distrustOldCarried } from './lead-store-link.js';
 import { MAX_FILES, SPECIAL_FILES } from './cloudflare-rules.js';
 import { CloudflareError } from './cloudflare-client.js';
@@ -612,14 +612,24 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
       happened: 'nothing was saved and nothing was sent',
       leadStore: settings.leadStore?.service ?? null,
     });
+    // The form's options, as the site's own settings give them where the
+    // build records them, and a go-live setting that says otherwise stops
+    // here, before anything is saved or sent (form-options.js).
+    const buildForm = formOfBuild(word.buildForm);
+    const { form, notes: formNotes } = formOptionsOf({ settings, buildForm, site: settings.site });
+    for (const note of formNotes) log(note);
+    if (word.buildForm === undefined && (word.buildJson === 'final' || word.buildJson === 'draft') && !settings.worker.builtIn) {
+      log(`${BUILD_JSON} beside the folder records no form options (a build from before they were recorded), so the form's options are the go-live settings' alone. Build the site again to have them read from the site's own settings.`);
+    }
+    const withForm = { ...settings, form };
     // A form that the published site would not answer stops here too, before
     // anything is saved or sent (form-options.js).
-    formGate({ site: settings.site, posts, origins, files, special, settings, happened: 'nothing was saved and nothing was sent' });
+    formGate({ site: settings.site, posts, origins, files, special, settings: withForm, buildForm, happened: 'nothing was saved and nothing was sent' });
     // The site's offers, as build.json beside the folder lists them, for a
     // site with a lead store: "live" holds the store's list to them
     // (offers.js). null where the build names none.
     const offers = settings.leadStore ? offersOfBuild(word.buildOffers) : null;
-    const shape = shapeOf(settings);
+    const shape = shapeOf(withForm);
     const digest = buildDigest({ files, special, workerSource: settings.worker.source, shape, draft, offers });
 
     return record.withLock(async () => {

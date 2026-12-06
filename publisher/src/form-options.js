@@ -13,8 +13,12 @@
 //   CAMPAIGN_FROM_ADDRESS  "on" reads tags from the address of the page a plain
 //                    form was sent from; sent with CAMPAIGN_TAGS "unasked" alone
 //
-// None is a secret. A site's settings name them under "form", and every version
-// of that site goes up with them, as bindings beside its files. They are part
+// None is a secret. The site's own settings give LEAD_PATH, THANKS_PATH,
+// VISITOR_COOKIE and CAMPAIGN_TAGS (with CAMPAIGN_FROM_ADDRESS, which follows from
+// it), recorded by the generator in build.json (formOfBuild, below). The go-live
+// settings give ALLOWED_ORIGIN and LEAD_LIMITER under "form", and those other
+// four there only for a folder whose build records none. Every version of the
+// site goes up with them, as bindings beside its files. They are part
 // of what a version is: in its shape and its digest, so a change of option is a
 // new version, and a copy that goes up again later goes up with the options it
 // was saved with.
@@ -35,9 +39,10 @@ import { readTags, textOf } from './draft.js';
 
 // The names the form function reads. Its names, not ours to choose: a test
 // (test/form-options.test.js) holds the two files to the same names.
-// A site's script that does not read CAMPAIGN_TAGS, like a handler of the
-// site's own, gets the option refused, as any option it would never read
-// (checkForm). The core's form function reads it.
+// A site's script that does not read an option, like a handler of the site's
+// own, gets it refused where the go-live settings name it (checkForm); from the
+// build, it is left out or refused by what it would leave undone
+// (formOptionsOf). The core's form function reads them all.
 export const LEAD_PATH = 'LEAD_PATH';
 export const THANKS_PATH = 'THANKS_PATH';
 export const ALLOWED_ORIGIN = 'ALLOWED_ORIGIN';
@@ -150,6 +155,123 @@ export function checkForm(raw, { handlerSource }) {
     }
   }
   return form;
+}
+
+// ---- The form's options as the site's own settings give them -----------------
+//
+// The generator writes the form's options into build.json beside the build
+// ("form"), from the site's own settings (site.json): the form's address on the
+// site's own host, or null where the form goes to another host; the thank-you
+// page; whether the cookie that recognises a returning visitor is asked for; and
+// the site's way with campaign tags. Those settings are the one statement of
+// them. A build that records them goes up with them, and the go-live settings
+// may not say otherwise: a "form.path", "form.thanks", "form.visitorCookie" or
+// "form.campaignTags" there that differs is refused, before anything is saved or
+// sent, and one that says the same is taken and noted as one that can go.
+//
+// Two options are the go-live settings' alone, since the site's settings know
+// nothing of them: "allowedOrigin" (where the function runs, against where the
+// pages are served) and "rateLimit" (a namespace on the Cloudflare account).
+//
+// A folder that the generator did not build, or a build.json from before the
+// options were recorded, names none: the go-live settings' options are then the
+// only ones, as before.
+
+// The options that the site's own settings state, and their names in build.json.
+const FROM_BUILD = { path: 'path', thanks: 'thanks', visitorCookie: 'visitor_cookie', campaignTags: 'campaign_tags' };
+
+export class FormOptionsRefused extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'FormOptionsRefused';
+  }
+}
+
+const formPathTaken = (value) => typeof value === 'string' && value.length <= 300 && FORM_PATH.test(value) && !value.split('/').some((segment) => segment === '.' || segment === '..');
+
+// build.json's "form", checked. Answers null where the build states none, and
+// { path, thanks, visitorCookie, campaignTags } otherwise, path null for a form
+// that goes to another host. One that is there and is not what the generator
+// writes is refused: the one statement of the form's options is then lost, and
+// nothing is guessed.
+export function formOfBuild(raw, { happened = 'nothing was saved and nothing was sent', where = 'build.json beside the folder' } = {}) {
+  if (raw === undefined) return null;
+  const refuse = (why) => {
+    throw new FormOptionsRefused(`The form's options in ${where} ("form") ${why}, so how the site's form is answered cannot be told, and ${happened}. Build the site again.`);
+  };
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) refuse('are not an object');
+  for (const name of Object.keys(raw)) {
+    if (!Object.values(FROM_BUILD).includes(name)) refuse(`name "${name}", which the generator does not write`);
+  }
+  for (const name of Object.values(FROM_BUILD)) if (!Object.hasOwn(raw, name)) refuse(`do not say "${name}"`);
+  if (raw.path !== null && !formPathTaken(raw.path)) refuse('give the form an address that the form function cannot be given: each part "/" and then letters, digits, ".", "_", "~" and "-" (no part "." or ".."), at most 300 characters');
+  if (typeof raw.thanks !== 'string' || !THANKS.test(raw.thanks)) refuse('give a thank-you page that is not a page of the site');
+  if (typeof raw.visitor_cookie !== 'boolean') refuse('say neither true nor false for "visitor_cookie"');
+  if (!CAMPAIGN_WAYS.includes(raw.campaign_tags)) refuse(`give a way with campaign tags other than ${CAMPAIGN_WAYS.map((way) => `"${way}"`).join(', ')}`);
+  return { path: raw.path, thanks: raw.thanks, visitorCookie: raw.visitor_cookie, campaignTags: raw.campaign_tags };
+}
+
+// The form's options that a version goes up with. buildForm: what formOfBuild
+// answered. Answers { form, notes }: form as settings.form is (null for none),
+// and notes, lines for the log.
+//
+// From the build, each option goes up where the site's script reads its name,
+// as the form function does. Where it does not:
+//   - the form's address and the thank-you page are left out: a script of the
+//     site's own keeps its own addresses (formGate holds the build's forms to
+//     them), and every form of the generator names its thank-you page itself
+//   - a cookie asked for, or a way with campaign tags other than "after_yes",
+//     which is what a script that reads no such option does, is refused: the
+//     site's settings would say something the site does not do
+// The built-in script reads none: a form that it would have to answer is
+// formGate's to refuse. And where the site's own settings send the form to
+// another host, none of the four goes up: no form of the site is answered on
+// this one, so nothing here would read them, and nothing is refused for them.
+export function formOptionsOf({ settings, buildForm, site, happened = 'nothing was saved and nothing was sent' }) {
+  const notes = [];
+  const given = settings.form ?? {};
+  if (buildForm === null) return { form: settings.form ?? null, notes };
+  const said = [];
+  for (const key of Object.keys(FROM_BUILD)) {
+    if (given[key] === undefined) continue;
+    if (given[key] === buildForm[key]) {
+      said.push(key);
+      continue;
+    }
+    const theirs = key === 'path' && buildForm.path === null ? 'that its form goes to another host, so no form is answered at this site\'s own host' : JSON.stringify(buildForm[key]);
+    throw new FormOptionsRefused(
+      `The go-live settings of site "${site}" say "form.${key}": ${JSON.stringify(given[key])}, and the site's own settings, as this build records them (build.json beside the folder, "form"), say ${theirs}. ` +
+        `The site's own settings are the one statement of the form's options: take "form.${key}" out of the go-live settings, or change the site's settings and build again. So ${happened}.`,
+    );
+  }
+  if (said.length > 0) {
+    notes.push(`${said.map((key) => `"form.${key}"`).join(', ')} in the go-live settings ${said.length === 1 ? 'says' : 'say'} what the site's own settings say. The options are read from the build (build.json, "form"), so ${said.length === 1 ? 'that line' : 'those lines'} can go.`);
+  }
+  const form = {};
+  const source = settings.worker.builtIn ? null : settings.worker.source;
+  const reads = (key) => source !== null && new RegExp(`\\b${NAME_OF[key]}\\b`).test(source);
+  if (source !== null && buildForm.path !== null) {
+    if (reads('path')) form.path = buildForm.path;
+    if (reads('thanks')) form.thanks = buildForm.thanks;
+    if (reads('visitorCookie')) form.visitorCookie = buildForm.visitorCookie;
+    else if (buildForm.visitorCookie) {
+      throw new FormOptionsRefused(
+        `The site's own settings of site "${site}" ask for the cookie that recognises a returning visitor (build.json beside the folder, "form"), and the site's script never reads ${VISITOR_COOKIE}: the cookie would never be set. ` +
+          `Name the form function as the "handler", or take the cookie out of the site's settings and build again. So ${happened}.`,
+      );
+    }
+    if (reads('campaignTags')) form.campaignTags = buildForm.campaignTags;
+    else if (buildForm.campaignTags !== 'after_yes') {
+      throw new FormOptionsRefused(
+        `The site's own settings of site "${site}" give its way with campaign tags as "${buildForm.campaignTags}" (build.json beside the folder, "form"), and the site's script never reads ${CAMPAIGN_TAGS}: it would keep the tags that a post carries${buildForm.campaignTags === 'unasked' ? ' and read none from the page\'s address' : ''}. ` +
+          `Name the form function as the "handler". So ${happened}.`,
+      );
+    }
+  }
+  // The go-live settings' own two.
+  if (given.allowedOrigin !== undefined) form.allowedOrigin = given.allowedOrigin;
+  if (given.rateLimit !== undefined) form.rateLimit = structuredClone(given.rateLimit);
+  return { form: Object.keys(form).length > 0 ? form : null, notes };
 }
 
 // The form's options as bindings of a version, in a fixed order.
@@ -430,15 +552,18 @@ function fileAt(paths, address) {
 // no rule of _redirects, and no single-page fallback, which may answer every
 // address with the home page. Cloudflare then hands the request to the script.
 // Where the script is the form function, which reads LEAD_PATH, the address
-// must be that one, since it answers at no other: "form.path" in the
-// settings, or /api/lead when they name none. And with "form.allowedOrigin"
+// must be that one, since it answers at no other: the build's record of the
+// form's address, else "form.path" in the settings, or /api/lead when neither
+// names one. And with "form.allowedOrigin"
 // set, the function refuses a post from any other origin, so a build whose
 // own pages hold the form must say that they are served there.
 //
 // posts: each address a form posts to, with the pages that hold such a form.
 // origins: the origin of each such page's canonical address, or null.
-// special: the build's rule files. happened: what was not done.
-export function formGate({ site, posts, origins = new Map(), files, special = {}, settings, happened }) {
+// special: the build's rule files. happened: what was not done. buildForm:
+// the build's record of the form's options (formOfBuild), or null for none: the
+// refusal then names the site's own settings, where the form's address is said.
+export function formGate({ site, posts, origins = new Map(), files, special = {}, settings, happened, buildForm = null }) {
   const filePaths = new Set(files.map((file) => file.path));
   const handler = settings.worker.builtIn ? null : settings.worker;
   const readsPath = handler !== null && new RegExp(`\\b${LEAD_PATH}\\b`).test(handler.source);
@@ -464,9 +589,13 @@ export function formGate({ site, posts, origins = new Map(), files, special = {}
         `the settings serve the site as a single-page application, which may answer an address with no file with the home page, and the script runs first only for ${JSON.stringify(handler.paths)}. ` +
         `Add "${target}" to "handlerPaths".`;
     } else if (readsPath && target !== formPath) {
-      why = settings.form?.path
-        ? `the form function answers at "${formPath}" alone, the "form.path" of the settings. Set "form.path" to "${target}", or build the site with its form at "${formPath}".`
-        : `the form function answers at "${DEFAULT_LEAD_PATH}" alone when the settings name no other. Say "form": { "path": "${target}" } in the settings, and keep "${target}" among the "handlerPaths".`;
+      why = buildForm
+        ? buildForm.path === null
+          ? `the site's own settings, as this build records them (build.json beside the folder, "form"), send its form to another host, and the form function answers at "${formPath}" alone here. Build the site again, from its own settings.`
+          : `the form function answers at "${formPath}" alone, the form's address that the site's own settings give, as this build records them (build.json beside the folder, "form"). Build the site again, from its own settings.`
+        : settings.form?.path
+          ? `the form function answers at "${formPath}" alone, the "form.path" of the settings. Set "form.path" to "${target}", or build the site with its form at "${formPath}".`
+          : `the form function answers at "${DEFAULT_LEAD_PATH}" alone when the settings name no other. Say "form": { "path": "${target}" } in the settings, and keep "${target}" among the "handlerPaths".`;
     } else if (readsPath && settings.form?.allowedOrigin) {
       const elsewhere = on.filter((pagePath) => origins.get(pagePath) !== settings.form.allowedOrigin);
       if (elsewhere.length > 0) {

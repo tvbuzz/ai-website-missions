@@ -179,11 +179,11 @@ test('the built form function and the lead store refuse the same address: one wi
 });
 
 // The generator line lets a form have a path of the site's own choosing, and the check now
-// serves it there. The go-live module hands a site's script the form's options of its own
-// settings and reads none from the build, so the same path must be said there; a script given
-// no settings answers at its own default alone. The build says so, as it does for the cookie.
-test('a form at a path of the site\'s own choosing: the build says that go-live must be given the same path, and the script given no settings does not answer it', async () => {
-  const goLive = /The go-live module does not read the build's settings: published with it, its own settings must name the same path/;
+// serves it there. The go-live module reads the form's path from the build's record of it
+// (build.json, "form"), and its script has to run first there; a script given no settings
+// answers at its own default alone. The build says so, as it does for the cookie.
+test('a form at a path of the site\'s own choosing: the build records the path for go-live, and the script given no settings does not answer it', async () => {
+  const goLive = /The go-live module reads that path from this build and gives it to the form function/;
   const at = (action) => copyOf(sample, (edit) => edit('site.json', (site) => { site.forms.action = action; }));
   const own = await buildSite({ siteDir: at('/api/contact'), outDir: tmp('own'), quiet: true });
   const said = own.warnings.filter((w) => goLive.test(w));
@@ -191,6 +191,7 @@ test('a form at a path of the site\'s own choosing: the build says that go-live 
   assert.match(said[0], /this site's form is sent to \/api\/contact \(forms\.action\)/);
   const vars = JSON.parse(fs.readFileSync(path.join(own.out, 'wrangler.example.jsonc'), 'utf8').replace(/^\s*\/\/.*$/gm, '')).vars;
   assert.equal(vars.LEAD_PATH, '/api/contact');
+  assert.equal(own.manifest.form.path, '/api/contact', 'the record that go-live reads names the same path');
   // The built script, as a host that was handed the build's settings runs it, and as go-live does.
   const script = await import(pathToFileURL(path.join(own.out, 'worker', 'lead-handler.js')).href);
   const origin = own.site.origin;
