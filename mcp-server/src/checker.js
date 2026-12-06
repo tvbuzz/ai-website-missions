@@ -25,7 +25,9 @@ import { runCheck } from './build.js';
 
 const SITE_MOST = 200 * 1024 * 1024;
 const BUILD_MOST = 400 * 1024 * 1024;
-const VERDICT = ['ran', 'passed', 'summary', 'problems', 'seconds', 'kind', 'forAPerson'];
+// What a check's verdict carries back from the service; `drawn`: the posts whose
+// share picture the check drew (build.js), for the preview to say so.
+const VERDICT = ['ran', 'passed', 'summary', 'problems', 'seconds', 'kind', 'forAPerson', 'drawn'];
 const rm = (dir) => { if (dir) fs.rmSync(dir, { recursive: true, force: true }); };
 const same = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); };
 const notRun = (why, extra = {}) => ({ ran: false, passed: false, kind: 'full', summary: `The check could not run: ${why}. Nothing can be published until it runs.`, problems: [], outDir: null, manifest: null, ...extra });

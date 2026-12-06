@@ -707,13 +707,15 @@ export function updateSettings(site, args) {
 
 // ---- pictures ---------------------------------------------------------------
 
-const IMAGE_ARGS = ['current', 'page', 'from_url', 'from_library', 'description', 'note'];
+const IMAGE_ARGS = ['current', 'page', 'from_url', 'from_library', 'from_upload', 'description', 'note'];
 
-// `fetched` is the new picture, already fetched and checked, or null when one
-// from the library is used.
+// `fetched` is the new picture, already fetched (from_url) or taken from what
+// the client sent (from_upload) and checked, or null when one from the
+// library is used.
 export function swapImage(site, args, { fetched, today, by }) {
   only(args, IMAGE_ARGS, 'swap_image');
-  if (has(args, 'from_url') === has(args, 'from_library')) throw new InputError('Give exactly one of "from_url" (a web address of the new photo) or "from_library" (the name of a picture the site already has).');
+  if (['from_url', 'from_library', 'from_upload'].filter((k) => has(args, k)).length !== 1) throw new InputError('Give exactly one of "from_url" (a web address of the new photo), "from_upload" (the id of a photo the client sent through a link from request_upload) or "from_library" (the name of a picture the site already has).');
+  if (!has(args, 'from_library') && !fetched) throw new InputError('The new photo did not arrive; nothing was changed.');
   if (!has(args, 'description')) throw new InputError('"description" is needed: one sentence that says what the picture shows, for people who cannot see it and for search engines. Ask the client if you do not know.');
   const alt = altForMarkdown(plainText(args.description, 'description', { min: 5, max: 300 }));
   if (alt.length < 5) throw new InputError('"description" must say what the picture shows.');

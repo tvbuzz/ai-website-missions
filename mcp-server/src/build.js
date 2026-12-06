@@ -24,6 +24,13 @@ import { childEnv } from './childenv.js';
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const REPO = path.resolve(here, '..', '..');
 const CHECK = path.join(REPO, 'bin', 'check.js');
+// The generator's image script, which draws a post's social image. The check
+// asks every post for one, the build does not draw it, and a post written by
+// conversation has none: so before the check, the image script draws the
+// missing ones into the check's own copy of the site (and nothing else), and
+// what is checked and published has them. The store is not changed: each
+// preview draws them again, the same way.
+const DRAW = path.join(REPO, 'bin', 'render-assets.js');
 
 const scratch = (prefix, under = os.tmpdir()) => fs.mkdtempSync(path.join(under, prefix));
 const rm = (dir) => fs.rmSync(dir, { recursive: true, force: true });
@@ -85,17 +92,26 @@ let queue = Promise.resolve();
 const inTurn = (fn) => { const next = queue.then(fn, fn); queue = next.catch(() => {}); return next; };
 
 // The generator's full check on version n. Returns
-// { passed, ran, summary, problems, outDir, dir, manifest } and leaves the build
-// in outDir for the publisher; the caller removes `dir`.
+// { passed, ran, summary, problems, outDir, dir, manifest, drawn } and leaves
+// the build in outDir for the publisher; the caller removes `dir`.
 // group: see run(); scratchDir: where its folder goes (the system's by default).
-export function runCheck(store, n, { timeoutMs = 180000, script = CHECK, group = false, scratchDir } = {}) {
+// draw: the image script run first (see DRAW); by default only before the
+// generator's own check, so that a test's stand-in check starts nothing else.
+export function runCheck(store, n, { timeoutMs = 180000, script = CHECK, group = false, scratchDir, draw = script === CHECK ? DRAW : null } = {}) {
   return inTurn(async () => {
     const dir = scratch('site-check-', scratchDir);
     const siteDir = path.join(dir, 'site');
     const outDir = path.join(dir, 'out');
     store.materialize(n, siteDir);
     const started = Date.now();
-    const r = await run(process.execPath, [script, siteDir, '--out', outDir], { timeoutMs, cwd: REPO, group });
+    // The drawing shares the check's time. If it fails, the check goes on
+    // and names the post whose image is missing, as it did before.
+    let drawn = [];
+    if (draw) {
+      const d = await run(process.execPath, [draw, siteDir, '--missing-article-cards'], { timeoutMs, cwd: REPO, group });
+      if (d.code === 0) drawn = [...d.out.matchAll(/^\s+social\/([a-z0-9-]+)\.jpg\s/gm)].map((m) => m[1]);
+    }
+    const r = await run(process.execPath, [script, siteDir, '--out', outDir], { timeoutMs: Math.max(1000, timeoutMs - (Date.now() - started)), cwd: REPO, group });
     const seconds = Math.round((Date.now() - started) / 100) / 10;
     const text = `${r.out}\n${r.err}`;
     const result = /^## Result: (.*)$/m.exec(r.out)?.[1] || '';
@@ -104,7 +120,7 @@ export function runCheck(store, n, { timeoutMs = 180000, script = CHECK, group =
     // Rules of the site's brief that the check leaves to a person. They never
     // stop a publish; the assistant is told which they are.
     const forAPerson = [...r.out.matchAll(/^\|\s*Brief rule [^:|]+:\s*(.*?)\s*\|\s*person\s*\|/gm)].map((m) => m[1]).slice(0, 20);
-    const base = { dir, outDir: built ? outDir : null, manifest, seconds, kind: 'full', forAPerson };
+    const base = { dir, outDir: built ? outDir : null, manifest, seconds, kind: 'full', forAPerson, drawn };
     if (r.code === 0 && /^pass\b/.test(result)) return { ...base, ran: true, passed: true, summary: result.replace(/^pass\.\s*/, ''), problems: [] };
     // Code 1 is the check's own "did not pass", and it then writes its result
     // line or "The build stopped:". Node gives code 1 as well to a check that

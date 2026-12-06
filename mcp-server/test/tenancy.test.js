@@ -147,7 +147,9 @@ test('the rights of a token: read, write and publish are three separate things',
     assert.equal((await tool(S, publisher, 'edit_page', { path: '/about/', eyebrow: 'X' })).status, 403);
     assert.equal((await tool(S, publisher, 'publish', { version: 2 })).data.live_version, 2);
     // The list itself is open to any sign-in; what a call may do is decided at the call.
-    assert.equal((await mcp(S, reader, 'tools/list')).json.result.tools.length, 14);
+    assert.equal((await mcp(S, reader, 'tools/list')).json.result.tools.length, 15);
+    // A link for a photo is a change of the draft's: a reader may not ask for one.
+    assert.equal((await tool(S, reader, 'request_upload')).status, 403);
   } finally { await w.close(); }
 });
 

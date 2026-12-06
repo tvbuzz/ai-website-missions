@@ -7,16 +7,23 @@
 // Uses the Chromium that Playwright already has on this machine. Run it when
 // the icon, the theme or an article's title changes: npm run assets
 //
-//   node bin/render-assets.js <site folder> [--articles <slug>,<slug>...]
+//   node bin/render-assets.js <site folder> [--articles <slug>,<slug>...] [--missing-article-cards]
 //
 // With --articles it draws the social images of those articles alone, and nothing else: the
 // import of Yomli's articles (bin/yomli.js) asks for the ones it wrote.
+//
+// --missing-article-cards draws only the social image of each article that has
+// none (no assets/social/<slug>.jpg and no picture of its own named in the
+// article), and nothing else. Site control runs it on its copy of a site
+// before the check, so that a post written by conversation can go out without
+// the studio drawing its card first. Given both, it draws the named articles'
+// cards that are missing.
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { loadSite, tokenTable } from '../core/foundation/load.js';
 import { resolveTheme } from '../core/theme/resolve.js';
 import { esc, BuildError } from '../core/foundation/util.js';
-import { siteRoot, readInside, writeInside, listInside } from '../core/foundation/files.js';
+import { siteRoot, readInside, writeInside, listInside, existsInside } from '../core/foundation/files.js';
 
 const require = createRequire(import.meta.url);
 let chromium;
@@ -39,8 +46,13 @@ const save = (rel, buf) => { writeInside(siteDir, `assets/${rel}`, buf); console
 const dataUri = (rel) => `data:image/svg+xml;base64,${readInside(siteDir, rel).toString('base64')}`;
 
 const at = process.argv.indexOf('--articles');
-const only = at === -1 ? null : new Set(String(process.argv[at + 1] || '').split(',').filter(Boolean));
-if (only) for (const slug of only) if (!input.articles.some((a) => a.slug === slug)) { console.error(`The site has no article "${slug}" (content/articles/${slug}.md)`); process.exit(1); }
+const named = at === -1 ? null : new Set(String(process.argv[at + 1] || '').split(',').filter(Boolean));
+if (named) for (const slug of named) if (!input.articles.some((a) => a.slug === slug)) { console.error(`The site has no article "${slug}" (content/articles/${slug}.md)`); process.exit(1); }
+const onlyMissingCards = process.argv.includes('--missing-article-cards');
+const only = named || onlyMissingCards;
+const chosen = input.articles.filter((a) => (!named || named.has(a.slug))
+  && (!onlyMissingCards || (!a.image && !existsInside(siteDir, `assets/social/${a.slug}.jpg`))));
+if (onlyMissingCards && !chosen.length) { console.log('Every article has its social image.'); process.exit(0); }
 
 const browser = await chromium.launch();
 try {
@@ -61,7 +73,7 @@ const card = (kicker, title) => `<body style="margin:0;width:1200px;height:630px
 await page.setViewportSize({ width: 1200, height: 630 });
 const topics = new Map(input.settings.topics.map((t) => [t.slug, t.name]));
 const cards = [...(only ? [] : [['social/default.jpg', input.brief.company.based_in || '', input.brief.company.one_liner]]),
-  ...input.articles.filter((a) => !only || only.has(a.slug)).map((a) => [`social/${a.slug}.jpg`, topics.get(a.topics[0]), a.title])];
+  ...chosen.map((a) => [`social/${a.slug}.jpg`, topics.get(a.topics[0]), a.title])];
 for (const [name, kicker, title] of cards) {
   await page.setContent(card(kicker, title));
   save(name, await page.screenshot({ type: 'jpeg', quality: 82 }));
