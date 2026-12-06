@@ -9,6 +9,7 @@
 import { QUESTIONS, byNumber } from './questions.js';
 import { cleanSaid, unsaid, fold, InputError, LIMITS } from './text.js';
 import { individualBrief, playback, briefProblems, checkReadings, checkKeyMessages, allSaid } from './brief.js';
+import { arrive, answered, pasteView } from './paste.js';
 
 export const MAX_OPINION_FOLLOW_UPS = 3;
 const LAST = QUESTIONS.length;
@@ -26,12 +27,16 @@ function questionView(iv, ctx, { followUp } = {}) {
   if (iv.current > LAST) return null;
   const q = byNumber(iv.current);
   const answered = iv.answers[q.n];
+  const fromPaste = followUp && answered?.source === 'paste';
   return {
     number: q.n,
     of: LAST,
     part: q.part,
     ask: followUp ? followUp.ask : q.words(ctx),
     ...(followUp ? { this_is_a_follow_up: `A follow-up to question ${q.n}. Ask it once. Then call answer again for question ${q.n} with the whole reading, the earlier parts too. If they don't want to say more, call answer with what you have: it is accepted, and the interview goes on.` } : {}),
+    // A question their pasted brief answered in part: what it gave, so the whole reading can be
+    // passed with what they add.
+    ...(fromPaste ? { from_their_paste: { reading: answered.reading, their_words: answered.said }, so: 'Their pasted brief answered part of this question. Ask only the follow-up. Then call answer with the reading below and what they add, as one reading, and their new words as "said".' } : {}),
     reading_fields: q.reading,
     ...(answered && !followUp ? { answered_before: answered.skipped ? 'skipped' : 'yes: their new answer replaces it' } : {}),
     ...(q.required ? { needed: q.required } : {}),
@@ -62,6 +67,8 @@ export function startView(iv, ctx) {
       'Do not invent facts about their company. Record people by their job, never by name, and no client\'s name unless they say it is public.',
     ],
   };
+  if (iv.pasted) out.how_to_run_it.push('They pasted a brief they already had. Its answers are kept: ask only the questions this server gives, which are those their brief did not answer, or answered in part.');
+  if (iv.pasted) out.from_their_pasted_brief = pasteView(iv, ctx);
   if (begun) out.so_far = recapOf(iv, ctx);
   if (iv.current > LAST) out.next_step = NEXT_STEP_PLAYBACK;
   else out.question = questionView(iv, ctx, { followUp: iv.pending });
@@ -95,7 +102,8 @@ export function answer(iv, input, ctx) {
   } else {
     const value = q.read(input.reading ?? {});
     const flagged = holdUnsaid(value, [allSaidBut(iv, n), ...saidList].join('\n'), n);
-    iv.answers[n] = { value, said: saidList, at: ctx.now };
+    // An answer that finishes one their paste began keeps the paste's quotes as its evidence.
+    iv.answers[n] = { value, said: saidList, at: ctx.now, ...(prior?.evidence && iv.pending ? { source: 'paste_and_chat', evidence: prior.evidence } : {}) };
     if (flagged.length) notice = { not_in_their_words: flagged, so: 'Each is kept as "confirm first": it will not be shown until they confirm it. Next time, use their own words for figures and names.' };
     if (!iv.pending) {
       followUp = q.thin(value, { opinionsLeft: MAX_OPINION_FOLLOW_UPS - iv.opinions_asked, ...ctx });
@@ -107,15 +115,17 @@ export function answer(iv, input, ctx) {
     return { recorded: true, ...(notice ? { notice } : {}), follow_up: questionView(iv, ctx, { followUp: iv.pending }) };
   }
   iv.pending = null;
+  answered(iv, n);
   // On to the first question not yet answered: after a revisit, that may be the playback.
   iv.current = nextOpen(iv, iv.revisiting ? 1 : n + 1);
   iv.revisiting = false;
+  arrive(iv);
   if (iv.current > LAST) return { recorded: true, ...(notice ? { notice } : {}), next_step: NEXT_STEP_PLAYBACK };
   return { recorded: true, ...(notice ? { notice } : {}), question: questionView(iv, ctx) };
 }
 
 // Everything the person said, but this question's earlier answer, which this one replaces.
-const allSaidBut = (iv, n) => allSaid({ answers: Object.fromEntries(Object.entries(iv.answers).filter(([k]) => Number(k) !== n)) });
+const allSaidBut = (iv, n) => allSaid({ pasted: iv.pasted, answers: Object.fromEntries(Object.entries(iv.answers).filter(([k]) => Number(k) !== n)) });
 
 // A reading holds only what the person said. A figure or a name in it that is not in their
 // words: on a piece of proof, the item is kept as "confirm first", with a note, so it is never
@@ -151,7 +161,7 @@ function holdUnsaid(value, said, n) {
 }
 
 function nextOpen(iv, from) {
-  for (let k = from; k <= LAST; k++) if (!iv.answers[k]) return k;
+  for (let k = from; k <= LAST; k++) if (!iv.answers[k] || iv.to_ask?.includes(k)) return k;
   return LAST + 1;
 }
 
@@ -207,4 +217,18 @@ export function finish(iv, input, ctx) {
   iv.finished_at = ctx.today;
   iv.brief = made.brief;
   return made;
+}
+
+// A pasted brief handed in as it stands, by the team, when the person will not answer more: each
+// question their brief did not answer counts as skipped, and says so; nothing is filled in.
+export function handInAsItStands(iv, ctx) {
+  if (!iv.pasted) throw new InputError('Only a pasted brief is handed in as it stands; a brief by chat is finished by the person.');
+  const skipped = [];
+  for (const q of QUESTIONS) if (!iv.answers[q.n]) { iv.answers[q.n] = { skipped: true, said: [], at: ctx.now, source: 'not_in_paste' }; skipped.push(q.n); }
+  iv.to_ask = [];
+  iv.paste_follow_ups = {};
+  iv.pending = null;
+  iv.current = LAST + 1;
+  const made = finish(iv, { confirmed: true }, ctx);
+  return { ...made, skipped };
 }

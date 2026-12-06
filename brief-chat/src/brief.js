@@ -71,7 +71,7 @@ const set = (taste, pointer, node) => {
 };
 
 // Everything the person said, in one text, for quotes to be checked against.
-export const allSaid = (iv) => Object.values(iv.answers).flatMap((a) => a.said || []).join('\n');
+export const allSaid = (iv) => [iv.pasted?.text, ...Object.values(iv.answers).flatMap((a) => a.said || [])].filter(Boolean).join('\n');
 
 // The answers, read: what the brief is made from. Returns the brief, notes for the person,
 // and what is missing before a brief can be made at all.
@@ -105,21 +105,23 @@ export function individualBrief(iv, ctx) {
   for (const [p, v] of Object.entries(DEFAULTS)) set(taste, p, { value: structuredClone(v), strength: 'no_view' });
   const technical = TECHNICAL[buyers[0]?.knows];
   if (technical) set(taste, '/taste/tone/technicality', { value: technical, strength: 'no_view' });
-  const stated = (p, value, strength) => { set(taste, p, { value, strength, state: 'stated' }); given.add(p); };
+  // From a pasted brief, each setting keeps the person's words it was read from.
+  const quotesOf = (n, ...keys) => [...new Set(Object.entries(iv.answers[n]?.evidence || {}).filter(([k]) => keys.some((key) => k === key || k.startsWith(`${key}.`))).map(([, q]) => q))];
+  const stated = (p, value, strength, evidence = []) => { set(taste, p, { value, strength, state: 'stated', ...(evidence.length ? { evidence } : {}) }); given.add(p); };
 
-  for (const k of Object.keys(CHOICES)) if (q11[k] && q11[k] !== DONT_MIND) stated(POINTER[k], q11[k], strengthOf(k));
+  for (const k of Object.keys(CHOICES)) if (q11[k] && q11[k] !== DONT_MIND) stated(POINTER[k], q11[k], strengthOf(k), quotesOf(11, k));
   if (Array.isArray(q11.imagery)) {
-    stated('/taste/imagery/kind', q11.imagery, strengthOf('imagery'));
+    stated('/taste/imagery/kind', q11.imagery, strengthOf('imagery'), quotesOf(11, 'imagery'));
     // "Almost none, let the words carry it" also says how many pictures.
-    if (q11.imagery[0] === 'typographic' || q11.imagery[0] === 'none') stated('/taste/imagery/amount', q11.imagery[0] === 'none' ? 'none' : 'sparse', strengthOf('imagery'));
+    if (q11.imagery[0] === 'typographic' || q11.imagery[0] === 'none') stated('/taste/imagery/amount', q11.imagery[0] === 'none' ? 'none' : 'sparse', strengthOf('imagery'), quotesOf(11, 'imagery'));
   }
   if (q12.voice && q12.voice !== DONT_MIND) {
-    const v = VOICE[q12.voice], s = walk.has('voice') ? 'must' : 'mild';
-    stated('/taste/tone/formality', v.formality, s); stated('/taste/tone/warmth', v.warmth, s); stated('/taste/tone/person', v.person, s);
+    const v = VOICE[q12.voice], s = walk.has('voice') ? 'must' : 'mild', e = quotesOf(12, 'voice');
+    stated('/taste/tone/formality', v.formality, s, e); stated('/taste/tone/warmth', v.warmth, s, e); stated('/taste/tone/person', v.person, s, e);
   }
-  if (q12.claim && q12.claim !== DONT_MIND) stated('/taste/tone/assertiveness', CLAIM[q12.claim], walk.has('claim') ? 'must' : 'mild');
-  if (q7.brand_colours) stated('/taste/colour/brand_colours', q7.brand_colours, walk.has('brand_colours') ? 'must' : 'mild');
-  if (q13.pictures_never?.length) stated('/taste/imagery/avoid', q13.pictures_never, walk.has('pictures_never') ? 'must' : 'mild');
+  if (q12.claim && q12.claim !== DONT_MIND) stated('/taste/tone/assertiveness', CLAIM[q12.claim], walk.has('claim') ? 'must' : 'mild', quotesOf(12, 'claim'));
+  if (q7.brand_colours) stated('/taste/colour/brand_colours', q7.brand_colours, walk.has('brand_colours') ? 'must' : 'mild', quotesOf(7, 'brand_colours'));
+  if (q13.pictures_never?.length) stated('/taste/imagery/avoid', q13.pictures_never, walk.has('pictures_never') ? 'must' : 'mild', quotesOf(13, 'pictures_never'));
 
   // Readings of settings nobody asks about, which the person agreed to at the playback.
   for (const r of iv.readings || []) {
@@ -183,14 +185,14 @@ export function individualBrief(iv, ctx) {
   const homeSections = order.filter((t) => sections.has(t)).map((t) => ({ type: t, ...(sections.get(t) ? { required: true } : {}) }));
 
   const company = { name: q1?.name || '', one_liner: q1?.one_liner || '', ...(q1?.current_site ? { current_site: q1.current_site } : {}) };
-  const keyMessages = (iv.key_messages?.length ? iv.key_messages : [company.one_liner]).filter(Boolean).slice(0, 3);
+  const keyMessages = (iv.key_messages?.length ? iv.key_messages : iv.key_messages_from_paste?.length ? iv.key_messages_from_paste : [company.one_liner]).filter(Boolean).slice(0, 3);
 
   const brief = {
     schema_version: '1.0',
     brief_id: `${slug(company.name || ctx.intakeLabel || 'company', 30)}-${slug(role, 30)}-${today}-${pid}`,
     kind: 'individual',
     status: 'submitted',
-    provenance: { method: 'in_app_interview', created_at: today, ...(ctx.testData ? { test_data: true, note: 'An invented company and invented people, made to try the chat intake. No client supplied any of this.' } : {}) },
+    provenance: { method: iv.pasted ? 'pasted_from_assistant' : 'in_app_interview', created_at: today, ...(ctx.testData || iv.pasted ? { ...(ctx.testData ? { test_data: true } : {}), note: [ctx.testData ? 'An invented company and invented people, made to try the chat intake. No client supplied any of this.' : '', iv.pasted ? pastedNote(iv) : ''].filter(Boolean).join(' ') } : {}) },
     company,
     stakeholders: [{ id: pid, role, lens, is_decider: Boolean(ctx.isDecider), ...(ctx.testData ? { simulated: true } : {}), ...(ctx.account ? { account: ctx.account } : {}) }],
     audience: buyers.map((b, i) => ({ id: `a${i + 1}`, label: b.label, primary: i === 0, wants: b.wants, ...(b.worries ? { worries: b.worries } : {}), ...(KNOWS[b.knows] ? { knows_the_field: KNOWS[b.knows] } : {}) })),
@@ -308,3 +310,13 @@ export function leaf(taste, pointer) {
   return pointer.split('/').slice(2).reduce((o, k) => o?.[k], taste);
 }
 const lower = (s) => (s ? s.charAt(0).toLowerCase() + s.slice(1).replace(/[.!]$/, '') : '');
+
+// Where a pasted brief's answers came from, in one line for the brief's record.
+function pastedNote(iv) {
+  const from = (src) => Object.entries(iv.answers).filter(([, a]) => a.source === src).map(([n]) => n);
+  const pasted = from('paste'), mixed = from('paste_and_chat'), notIn = from('not_in_paste');
+  const chat = Object.entries(iv.answers).filter(([, a]) => !a.source).map(([n]) => n);
+  return [`Read from a brief the person pasted (read by ${iv.pasted.read_by === 'reader' ? 'the server\'s reader' : 'their assistant'}), each value checked against their words.`,
+    pasted.length ? `From the paste: questions ${pasted.join(', ')}.` : '', mixed.length ? `From the paste, finished in the chat: ${mixed.join(', ')}.` : '',
+    chat.length ? `Asked in the chat: ${chat.join(', ')}.` : '', notIn.length ? `Not in the paste and not asked: ${notIn.join(', ')}.` : ''].filter(Boolean).join(' ');
+}

@@ -339,6 +339,31 @@ export function merge({ people, decisions = {}, opened = {}, today, since = toda
     const positions = [side(haves, 'include'), side(nots, 'leave_out')];
     card({ key: `section:${t}`, field: '/content/home_sections', kind: positions.some((x) => x.strength === 'must') ? 'hard_clash' : 'priority', positions, question: `Must the home page have a ${t.replace(/_/g, ' ')} section? One person must have it, another must not.`, impact: 'high', rules: { haves, nots, section: t } });
   }
+  // ---- one person's must-have is another's must-not on the same subject, said in words --------------
+  // "An online shop for the teas" and "No online shop: we sell through stockists": not a home-page
+  // section, so the check above does not see it. When everything the one rule is about is in the
+  // other (its words, joining and generic words aside; the rule's first clause, not its reason), it is the same subject, and the
+  // decision-maker settles it as above. A wider overlap ("photos of our team" and "no stock
+  // photos") is left to the decision-maker's reading of the rules in words.
+  const subject = (text) => new Set(fold(text).split(' ').filter((w) => w.length >= 3 && !RULE_GENERIC.has(w)).map((w) => (w.length > 3 && w.endsWith('s') && !w.endsWith('ss') ? w.slice(0, -1) : w)));
+  // A rule's own subject is its first clause: "No online shop: we sell through cafés" is about an
+  // online shop; what follows the colon is the reason.
+  const head = (text) => text.split(/[:;,.(]| - | – | — /)[0];
+  const inSection = (r) => r.check?.type === 'section_present' || r.check?.type === 'section_absent';
+  for (const h of merged.must_haves) {
+    for (const n of merged.must_nots) {
+      if (inSection(h) && inSection(n) && h.check.target === n.check.target) continue;
+      if (h.by.some((id) => n.by.includes(id))) continue;
+      const a = subject(h.text), b = subject(n.text);
+      const a1 = subject(head(h.text)), b1 = subject(head(n.text));
+      if (!a1.size || !b1.size) continue;
+      const within = (x, y) => [...x].every((w) => y.has(w));
+      if (!within(b1, a) && !within(a1, b)) continue;
+      const side = (r, value) => ({ by: [...r.by], value, strength: r.non_negotiable ? 'must' : 'strong', reason: r.text });
+      const positions = [side(h, 'include'), side(n, 'leave_out')];
+      card({ key: `rule:${fold(h.text).slice(0, 60)}|${fold(n.text).slice(0, 60)}`, field: '/must_haves', kind: positions.some((x) => x.strength === 'must') ? 'hard_clash' : 'priority', positions, question: `One person says the site must have "${h.text}"; another says it must never have "${n.text}". Which stands?`, impact: 'high', rules: { haves: [h], nots: [n], section: null } });
+    }
+  }
   const rulesInWords = [...merged.must_haves.map((r) => ({ rule: `must have: ${r.text}`, by: r.by })), ...merged.must_nots.map((r) => ({ rule: `never: ${r.text}`, by: r.by }))]
     .filter((x, i) => ![...merged.must_haves, ...merged.must_nots][i].check?.type?.startsWith('section_'))
     .map((x) => ({ rule: x.rule, who: x.by.map((id) => roleOf(byId[id] || { role: id })) }));
@@ -423,14 +448,14 @@ export function merge({ people, decisions = {}, opened = {}, today, since = toda
       else if (c.field.startsWith('/content/assets/')) merged.content.assets[c.field.split('/').pop()] = c.decision.value;
       else if (c.field.startsWith('/integrations/')) merged.integrations[c.field.split('/').pop()] = c.decision.value;
       else if (c.field === '/content/key_messages') merged.content.key_messages = pickMessages(c.decision.value);
-      else if (c.field === '/content/home_sections' && c.rules) {
+      else if (c.rules) {
         // The side that lost stays on this card's record; its rules leave the brief's lists.
         const { haves, nots, section } = c.rules;
         const lost = new Set((c.decision.value === 'include' ? nots : haves).map((r) => r.id));
         merged.must_haves = merged.must_haves.filter((r) => !lost.has(r.id));
         merged.must_nots = merged.must_nots.filter((r) => !lost.has(r.id));
-        const has = merged.content.home_sections.some((x) => x.type === section);
-        if (c.decision.value === 'leave_out') merged.content.home_sections = merged.content.home_sections.filter((x) => x.type !== section);
+        const has = !section || merged.content.home_sections.some((x) => x.type === section);
+        if (!section) { /* a rule in words: only the lists change */ } else if (c.decision.value === 'leave_out') merged.content.home_sections = merged.content.home_sections.filter((x) => x.type !== section);
         else if (!has) merged.content.home_sections = SECTION_ORDER.filter((x) => x === section || merged.content.home_sections.some((h) => h.type === x)).map((x) => merged.content.home_sections.find((h) => h.type === x) || { type: x, required: true });
       }
     }
@@ -483,6 +508,9 @@ export function merge({ people, decisions = {}, opened = {}, today, since = toda
   });
   return { brief: merged, board, opened, notes, packages: pk, rulesInWords };
 }
+
+// Words that say nothing of what a rule is about.
+const RULE_GENERIC = new Set(['the', 'and', 'for', 'our', 'any', 'all', 'with', 'site', 'website', 'page', 'pages', 'home', 'homepage', 'every', 'must', 'never', 'have', 'has', 'show', 'shows', 'shown', 'showing', 'should', 'clear', 'clearly', 'always', 'thing', 'things', 'anything', 'about', 'more', 'less', 'make', 'look', 'feel', 'want', 'need', 'would', 'could', 'also', 'just', 'like', 'them', 'their', 'they', 'there', 'where', 'which', 'what', 'when', 'that', 'this', 'those', 'these', 'from', 'into', 'over', 'very', 'much', 'many', 'some', 'such', 'only', 'each', 'other', 'use', 'using', 'used', 'being', 'been', 'were', 'will', 'your', 'you', 'ours', 'not', 'don', 'dont', 'no', 'nor', 'without', 'any', 'kind', 'sort', 'way', 'one', 'two', 'its', 'are', 'can', 'get', 'see', 'put', 'top', 'via', 'but', 'than', 'too', 'out', 'who', 'how', 'why']);
 
 const QUESTION = {
   '/taste/colour/scheme': 'A light page, or a dark one?',

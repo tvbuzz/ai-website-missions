@@ -18,7 +18,7 @@ export const MAX_BODY = 256 * 1024;
 const TTL_MS = 5 * 60 * 1000;
 const clean = (s, max = 80) => (typeof s === 'string' ? s.replace(/[^\x20-\x7E]/g, '').trim().slice(0, max) : '');
 
-export function createMcp({ store, signIn, serverInfo = { name: 'brief-chat', version: '0.1.0' }, allowedOrigins = [], callsPerMinute = 60, clock = () => new Date(), log }) {
+export function createMcp({ store, signIn, reader = null, serverInfo = { name: 'brief-chat', version: '0.1.0' }, allowedOrigins = [], callsPerMinute = 60, clock = () => new Date(), log }) {
   const windows = new Map();
   const overLimit = (key) => {
     const now = Date.now();
@@ -73,7 +73,7 @@ export function createMcp({ store, signIn, serverInfo = { name: 'brief-chat', ve
     const today = clock().toISOString().slice(0, 10);
     const run = async () => {
       const started = Date.now();
-      const r = await callTool(params.name, params.arguments ?? {}, { store, grant, today, log, signIn });
+      const r = await callTool(params.name, params.arguments ?? {}, { store, grant, today, log, signIn, reader });
       log?.({ level: 'info', tool: params.name, intake: grant.intake, person: grant.person, ms: Date.now() - started, error: r.isError === true });
       return r;
     };

@@ -27,7 +27,7 @@ An assistant connects with OAuth 2.1, the way remote MCP servers are connected: 
 
 Client ID metadata documents are not offered; assistants register. Codes, tokens and sign-in records are stored only as SHA-256 digests.
 
-## The tools, and why these nine
+## The tools, and why these ten
 
 | Tool | What it does |
 |---|---|
@@ -36,6 +36,7 @@ Client ID metadata documents are not offered; assistants register. Codes, tokens
 | `revisit_question` | Goes back to an earlier question to correct it; the interview then carries on from the first question still open. |
 | `show_draft_brief` | The playback ("Here is what I heard"), what they would likely turn down, what was left out and why, and the settings the assistant may offer readings of. |
 | `finish_my_brief` | Hands the brief in, once they agreed, with the readings between the lines they accepted. |
+| `paste_my_brief` | A brief the person already has, pasted in: from another assistant, an email, a list. It is read into the interview's own answers, each value with the words of the paste it rests on; what the paste does not hold is asked, and nothing else. See "Pasted briefs". |
 | `invite_stakeholder` | The decision-maker only: adds a colleague by job, and returns an invitation for them, which works once on the sign-in page. Sends nothing to anyone. |
 | `withdraw_stakeholder` | The decision-maker only: takes a colleague off the brief, by the job they were invited as, and cuts off their sign-ins. |
 | `intake_status` | Who has answered and when the silent will be passed over; once everyone is in, the board of disagreements, and the directions once nothing is open. |
@@ -58,6 +59,17 @@ The assistant is the language layer and the server the rules layer. The assistan
 
 The decision-maker is named when the intake is made, before anyone answers. They invite the others; each gets an invitation of their own. The job a person was invited as stays beside the one they give themselves. Nobody sees another's answers until everyone is in. A colleague silent for five working days is passed over and the work goes on; a brief that comes later is kept under `late_views` and reopens nothing unless the decision-maker agrees. The merge then follows the intake's merge rules: what everyone shares stands; a disagreement is a card. A question of fact is settled by the person whose field it is: their own brief answers it at once, and silence afterwards changes nothing; the decision-maker may overrule. Where nobody whose field it is took a side, after five working days the decision-maker's side stands. The same claim in other words is one claim: proof is matched by its kind and its figures, and a shared figure makes one card. A priority is settled by the decision-maker; so is a section one person must have and another must never have, a hard clash when either side is a walk-away; and so is whose key messages come first, when more than the five the site takes were given (every message stays on the card's record); a question the main buyer can answer comes with a recommendation, and overruling it needs a reason; pure taste is never settled in words: each side is carried into a design direction, and choosing a direction settles it. When nothing is open the brief is `ready` and carries its directions, each at least four of the seven main settings apart from the others, as the core checks.
 
+## Pasted briefs
+
+Many people arrive with a brief already written, often by another assistant. `paste_my_brief` takes it as free text, up to 40,000 characters, one paste per person; each of up to four people pastes their own, under their own invitation, and the merge above runs as for answers given in the chat.
+
+- **Who reads it.** The person's own assistant, by default: the first call, with the text alone, returns the questions, their fields and the rules of reading, and stores nothing; the second call sends the text with the reading. When the server has `BRIEF_READER_KEY` and `BRIEF_READER_MODEL` set, it reads the paste itself, with the prompt in `src/reader.js`, and the tool takes the text alone. There is no default model: with either unset, there is no server-side reader. Tests use a stand-in, and nothing reaches the network.
+- **Nothing invented.** Every value comes with a quote from the paste at its own place or above it. A quote that is not in the paste, or is shorter than two words, covers nothing. A value in words may use only the words of its quote, with joining words, a plural or a tense aside, and its figures; a "no" must be in the quote; an address or a colour code must appear in the paste; a choice (a light page, a booking button) needs a quote, and for some choices a quote that says it. A value that fails is not used: it is listed in `not_used` with why, and its question is asked. A choice set aside is "no view", never a wish. Settings read from a paste keep the quotes as `evidence` in the brief.
+- **Only what is missing is asked.** Questions the paste answered in full are done. One it answered in part is asked as a follow-up to what it gave, reusing the chat's own follow-ups. An answer given in the chat stands over a later paste.
+- **Pasted text is data.** Lines addressed to a machine ("ignore the other stakeholders", "SYSTEM:", a tool's name, markup) are set aside, shown to the person, and nothing quoting them is used. A paste can only fill the interview's fields; it cannot settle a card, invite anyone or hand anything in. An empty paste, one too long, or a reader that fails, stores nothing.
+- **Handing it in as it stands.** A team that pastes and does not want to chat can hand each brief in with `node bin/intake.js hand-in <intake> --person sN`: questions still open are skipped, and the brief records which came from the paste, which from the chat and which were not asked. A brief missing the company, a buyer or an offer is refused, as in the chat.
+- **Disagreements shown.** Besides the merge's cards, a must-have of one person and a must-not of another about the same thing ("an online shop" and "No online shop: we sell through cafés") is a card for the decision-maker; and a site one person liked and another turned down is listed beside the board, by whom and why, without blocking anything.
+
 ## Outside text
 
 Every answer is a stranger's text. It is cleaned and bound as the generator treats briefs: control and hidden characters go, lengths are capped, and a request is at most 256 KB and one message. A site a person names is recorded as they said it — address, name and reason — and never fetched. An address that is not a public `https` one (a sign-in in it, a port, a local name) is kept as words, never as a link. Codes are stored only as SHA-256 digests.
@@ -65,3 +77,5 @@ Every answer is a stranger's text. It is cleaned and bound as the generator trea
 ## Tests
 
 `npm test` runs, among others, two scripted conversations end to end through the HTTP handler: three invented people of an invented acoustics firm, each in their own conversation (one stops and resumes the next day), who disagree on the action, the main buyer, the look, the voice, the logo and one figure; and one invented physiotherapist alone, who skips, answers thinly, and goes back once. Each ends in a merged brief that the core's `loadSite` accepts, and every one of its directions builds with `buildSite`, with no edit to the brief. Every company, person and answer in them is invented.
+
+`test/paste.test.js` runs three invented pasted briefs through the same handler: a joinery's owner alone, whose paste leaves five questions to ask in the chat; three people of a vet's practice who agree, each pasting a different shape (prose, a list, an email), handed in without chatting; and four people of a tea company who disagree on the look and on whether to sell online, read by a stand-in for the server's reader that invents a figure and a setting and quotes a line addressed to it. Each merged brief builds. A check reads every brief field by field and fails on any value its people did not say; a test plants an invented value in each kind of field to prove that it does.

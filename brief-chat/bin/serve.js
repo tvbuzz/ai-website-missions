@@ -8,6 +8,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { openStore } from '../src/store.js';
 import { createApp } from '../src/app.js';
+import { modelReader } from '../src/reader.js';
 
 const arg = (name, fallback) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : fallback; };
 const port = Number(arg('--port', 8790));
@@ -37,6 +38,9 @@ const server = http.createServer(async (req, res) => {
 server.on('clientError', (err, socket) => { try { socket.end('HTTP/1.1 400 Bad Request\r\n\r\n'); } catch { socket.destroy(); } });
 server.listen(port, '127.0.0.1', () => {
   const base = arg('--base', `http://127.0.0.1:${server.address().port}`);
-  app = createApp({ store, base, log });
-  console.log(`brief-chat: ${app.base}/mcp`);
+  // A pasted brief is read here only with a reader set up (BRIEF_READER_KEY and BRIEF_READER_MODEL);
+  // without one, the person's own assistant reads it, under the same checks.
+  const reader = modelReader();
+  app = createApp({ store, base, log, reader });
+  console.log(`brief-chat: ${app.base}/mcp${reader ? ' (reads pasted briefs itself)' : ''}`);
 });
