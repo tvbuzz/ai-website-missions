@@ -18,7 +18,16 @@ const runOn = async (s, statement) => {
   return (await s.db.prepare(statement.sql).bind(...statement.params).all()).results;
 };
 const seconds = (s) => Math.floor(s.time.ms / 1000);
-const SITE_COLUMNS = 'SELECT name, origin, notify_to, offers, crm, retention_days, limits, created_at, updated_at FROM sites WHERE id = ?1';
+// Every column of a row, the id or hash aside, so that a column that one way
+// writes and the other does not is seen.
+const siteRow = (s, id) => {
+  const [{ id: _id, ...rest }] = s.db.peek('SELECT * FROM sites WHERE id = ?1', id);
+  return rest;
+};
+const tokenRow = (s, id) => {
+  const [{ hash: _hash, ...rest }] = s.db.peek('SELECT * FROM tokens WHERE substr(hash, 1, 12) = ?1', id);
+  return rest;
+};
 
 test('a site added by its statement is the site the admin interface adds, and one that is there already is left as it is', async () => {
   const s = await makeStore();
@@ -31,17 +40,17 @@ test('a site added by its statement is the site the admin interface adds, and on
     assert.deepEqual(await runOn(s, made), [{ id: `direct-${i}` }]);
     assert.deepEqual(await runOn(s, siteThere(`direct-${i}`)), [{ id: `direct-${i}` }]);
     assert.equal((await s.admin('PUT', `/sites/admin-${i}`, settings)).status, 201);
-    // Row for row, with the same kinds of value (a whole number stays one).
-    assert.deepEqual(s.db.peek(SITE_COLUMNS, `direct-${i}`), s.db.peek(SITE_COLUMNS, `admin-${i}`));
+    // Row for row, every column, with the same kinds of value (a whole number stays one).
+    assert.deepEqual(siteRow(s, `direct-${i}`), siteRow(s, `admin-${i}`));
     const { id: _a, ...direct } = (await s.admin('GET', `/sites/direct-${i}`)).data.site;
     const { id: _b, ...viaAdmin } = (await s.admin('GET', `/sites/admin-${i}`)).data.site;
     assert.deepEqual(direct, viaAdmin);
   }
   // Run again, with other settings, it changes nothing and answers no row.
-  const before = s.db.peek(SITE_COLUMNS, 'direct-0');
+  const before = siteRow(s, 'direct-0');
   s.forward(60);
   assert.deepEqual(await runOn(s, addSite('direct-0', dental, seconds(s))), []);
-  assert.deepEqual(s.db.peek(SITE_COLUMNS, 'direct-0'), before);
+  assert.deepEqual(siteRow(s, 'direct-0'), before);
 });
 
 test('settings the store would refuse are refused by its own rule, in its own words, before any statement', async () => {
@@ -119,6 +128,8 @@ test('the statements answer as the admin interface does: the same list, the same
   const labelOf = (id) => listed.find((t) => t.id === id).label;
   assert.equal(labelOf(direct.id), labelOf(viaAdmin.id));
   assert.equal(labelOf(direct.id), cleanLabel(messy));
+  // Row for row, every column but the hash.
+  assert.deepEqual(tokenRow(s, direct.id), tokenRow(s, viaAdmin.id));
   assert.match(cleanLabel(messy), /^[\w .-]{1,60}$/);
   // One withdrawal between the two ways: whichever comes second finds nothing to do.
   assert.equal((await s.admin('DELETE', `/sites/harbour-lane/tokens/${direct.id}`)).status, 200);

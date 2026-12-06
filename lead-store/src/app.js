@@ -8,7 +8,9 @@
 //   a site's MANAGE token   list, export and delete that one site's leads. For the client,
 //                           or for our own tooling on the client's behalf.
 //   the ADMIN token         add and change sites, make and withdraw their tokens.
-//                           Held by our own backend only.
+//                           Only where ADMIN_TOKEN_SHA256 is set: a store run on
+//                           one's own machine. On Cloudflare there is none, and the
+//                           go-live step writes the database instead (direct.js).
 //
 // A site's token carries no site id that a caller could change: the store looks the token's
 // hash up and reads the site from its own table. There is no route by which a site's token

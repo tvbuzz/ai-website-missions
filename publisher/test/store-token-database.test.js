@@ -20,7 +20,7 @@ import { join } from 'node:path';
 import { setUp, localOnlyFetch, noWait, SAMPLE_SITE } from './helpers.js';
 import { storeSettings, STORE, NAME, WITH_STORE } from './with-store.js';
 import { cutWhere, withResult, cloudflareSays, holds, errorText, isSetSecret, AT_STORE, SITE } from './with-store-token.js';
-import { connectStoreToken, createLeadStoreDatabase, createCloudflareClient, createFetchTransport, LeadStoreError, DATABASE_BINDING, ADMIN_TOKEN_VARIABLE } from '../src/index.js';
+import { connectStoreToken, createLeadStoreDatabase, createCloudflareClient, createFetchTransport, LeadStoreError, DATABASE_BINDING, ADMIN_SECRET, ADMIN_TOKEN_VARIABLE } from '../src/index.js';
 import { storeCertainlyRefused } from '../src/lead-store-admin.js';
 import { QUIET_MS } from '../src/store-token.js';
 import { run as commandLine } from '../src/cli.js';
@@ -231,6 +231,7 @@ test('with no --store-url and no admin token: publish, store-token, live, and th
   const result = JSON.parse(set.out);
   assert.deepEqual({ ...result, tokenId: null, cloudflareVersionId: null }, { site: SITE, worker: NAME, leadStore: STORE, storeSite: 'added', token: 'set', changed: true, tokenId: null, cloudflareVersionId: null, shownByCloudflare: true, nextLive: 1 });
   assert.match(set.err, /^Added site "sample-site" to the lead store\.\nThe lead store's token for site "sample-site" is set at Cloudflare/);
+  assert.equal(set.err.includes(ADMIN_SECRET), false, 'a store with no admin is not said to have one');
 
   // At the store: the site as it was given, and one write token in use.
   const site = (await kept.store.fetch(new Request('https://lead-store/v1/site'), kept.env)).status;
@@ -284,6 +285,8 @@ test('which database: the one the store\'s live version reads as "DB", and where
     // binding's old field is called: its type tells them apart.
     { why: 'DB is a connection with an id', options: { bindings: [{ type: 'hyperdrive', name: 'DB', id: other }] }, pattern: /reads no D1 database as "DB"/ },
     { why: 'a database under another name', options: { bindings: [{ type: 'd1', name: 'LEADS', database_id: other }] }, pattern: /reads no D1 database as "DB"/ },
+    // An id that is no database's id is not put into an address.
+    { why: 'an id that is not one', options: { bindings: [{ type: 'd1', name: 'DB', database_id: '..' }] }, pattern: /^The live version of the Worker "lead-store" names its database "DB" by an id that is not a D1 database's id, as Cloudflare's answer lists it, so nothing was written\.$/ },
   ];
   for (const { why, options, pattern } of cases) {
     const ctx = await published(t, options);
@@ -312,11 +315,30 @@ test('which database: the one the store\'s live version reads as "DB", and where
   split.fake.splitLive(STORE, split.storeVersion, same);
   const fine = await split.run();
   assert.equal(fine.token, 'set');
+  await split.searched();
   const two = await published(t);
   const elsewhere = two.fake.deployVersion(STORE, { bindings: [{ type: 'd1', name: 'DB', database_id: other }], live: false });
   two.fake.splitLive(STORE, two.storeVersion, elsewhere);
   await two.failing(two.run(), /^The lead store's Worker "lead-store" has 2 versions live, and they read 2 different databases, so which one holds the sites cannot be told\. Nothing was written\.$/);
   assert.deepEqual(two.queries(), []);
+});
+
+test('a store whose live version holds ADMIN_TOKEN_SHA256: the step says so in its log, and goes on, since it needs no admin', async (t) => {
+  const ctx = await published(t);
+  ctx.fake.deployVersion(STORE, {
+    bindings: [
+      { type: 'd1', name: DATABASE_BINDING, database_id: ctx.databaseId },
+      { type: 'secret_text', name: ADMIN_SECRET, text: 'made-up-and-opens-nothing' },
+    ],
+  });
+  const set = await ctx.run();
+  assert.equal(set.token, 'set');
+  assert.deepEqual(ctx.said.logs.filter((line) => line.includes(ADMIN_SECRET)), [
+    "The lead store's live version holds ADMIN_TOKEN_SHA256 among its bindings, so its admin interface answers whoever can reach it with the admin token. This step does not use it; on Cloudflare the store's read-me leaves it unset.",
+  ]);
+  // Said once a run, before anything is written.
+  assert.ok(ctx.said.logs.indexOf(ctx.said.logs.find((line) => line.includes(ADMIN_SECRET))) < ctx.said.logs.findIndex((line) => line.startsWith('Added site')));
+  await ctx.searched();
 });
 
 test('the mark of a database: one for an account and a database, another for any other, and neither in it', async () => {
@@ -435,7 +457,42 @@ test('cut off on the way: a token whose answer was lost is withdrawn by its labe
   await five.failing(five.run({ fetch: odd.fetch }), /Cloudflare's answer to "have the lead store make a write token" does not hold the statement's rows, so what it did is not known/);
   const tidy = await five.run();
   assert.deepEqual(five.inUse(), [tidy.tokenId]);
-  for (const one of [ctx, two, three, four, five]) await one.searched();
+
+  // An answer that says "no row", or a refusal, while the statement did run:
+  // the token is in the store's list, so neither is taken for certain, the
+  // note stays, and the next run withdraws the token by its label.
+  const said = [
+    withResult(() => [{ results: [], success: true, meta: { changes: 1 } }]),
+    async (send) => {
+      await (await send()).arrayBuffer();
+      return cloudflareSays(400, 7500, 'D1_ERROR: a made-up refusal after the fact');
+    },
+  ];
+  const others = [];
+  for (const answer of said) {
+    const six = await published(t);
+    others.push(six);
+    await six.failing(six.run({ fetch: cutWhere(isMint, answer, { times: 1 }).fetch }), /and yet the token is in the store's list of tokens, so what was done is not known.*Whether the store made a token is not known\./s);
+    assert.equal((await six.noted()).open.step, 'minting');
+    const [ran] = six.inUse();
+    assert.ok(ran);
+    const next = await six.run();
+    assert.deepEqual(six.inUse(), [next.tokenId]);
+    assert.ok(six.tokens().some((token) => token.id === ran && token.revoked_at !== null));
+  }
+  // And where the list cannot be read after a refusal, it is not certain either.
+  const seven = await published(t);
+  const blind = cutWhere(isTokenList, async () => cloudflareSays(500, 10001, 'Internal error'), { times: 20 });
+  const refusedToo = cutWhere(isMint, async () => cloudflareSays(400, 7500, 'D1_ERROR: a made-up refusal'), { times: 1 });
+  let listed = 0;
+  const both = async (input, init) => {
+    if (isTokenList(input, init) && listed++ > 0) return blind.fetch(input, init);
+    return refusedToo.fetch(input, init);
+  };
+  const unsure = await seven.failing(seven.run({ fetch: both }), /could not be read to see that the token is not there, so what was done is not known/);
+  assert.equal(storeCertainlyRefused(unsure), false);
+  assert.equal((await seven.noted()).open.step, 'minting');
+  for (const one of [ctx, two, three, four, five, ...others, seven]) await one.searched();
 });
 
 test('Cloudflare refuses the secret: the token is withdrawn in the database again, and the next run starts afresh', async (t) => {
@@ -463,10 +520,12 @@ test('the site\'s settings at the store are checked by the store\'s own rule bef
   const set = await ctx.run();
   assert.equal(set.storeSite, 'there already');
   assert.deepEqual(ctx.kept.db.peek('SELECT name FROM sites'), [{ name: 'Set Up By Somebody' }]);
+  await ctx.searched();
   // With no site and no settings for one, nothing is written.
   const bare = await published(t);
   await bare.failing(bare.run({}, {}), /^The lead store has no site "sample-site", and this run was given no settings to add it with \("--store-site <file>": its name, its address, where notices go\)\. Nothing was changed at the store or at Cloudflare\.$/);
   assert.equal(bare.queries().some((entry) => !/^SELECT/.test(JSON.parse(entry.body).sql.trim())), false);
+  await bare.searched();
 });
 
 test('a note is settled at the database it was made at: a run that finds the store reading another asks that one nothing', async (t) => {

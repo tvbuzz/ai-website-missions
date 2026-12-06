@@ -442,7 +442,7 @@ test('the record says that copies carry a token, and the store has none in use: 
   // Then the token is withdrawn at the store. The live copy still holds it.
   store.withdrawByHand(SITE, theirs.id);
   const from = fake.calls.length;
-  const stopped = /^The record of site "sample-site" says that version 1 went up carrying a token for the lead store, and the store at the address given has no write token in use for the site\. Either that token was withdrawn or the site removed there, and the form on those versions keeps nothing; or this is not the store they were set up against\. This step sets a new site's first token and does not replace one: nothing was changed at the store or at Cloudflare\./;
+  const stopped = /^The record of site "sample-site" says that version 1 went up carrying a token for the lead store, and the lead store that this run reaches has no write token in use for the site\. Either that token was withdrawn or the site removed there, and the form on those versions keeps nothing; or this is not the store they were set up against\. This step sets a new site's first token and does not replace one: nothing was changed at the store or at Cloudflare\./;
   await failing(run(), stopped);
   // Nothing was made, set or noted: a fresh token would have left the live
   // copy as it is, with "carried" in the record and a form that keeps nothing.

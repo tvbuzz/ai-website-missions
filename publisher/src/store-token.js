@@ -6,7 +6,9 @@
 // publish. This step does it:
 //
 //   1. adds the site to the lead store, if the store does not have it
-//   2. has the store make a write token for it
+//   2. has a write token made for it: by the store's own rule on this side,
+//      with its hash written to the store's database, or, for a store run on
+//      this machine, by the store's admin interface
 //   3. sets that token at Cloudflare as the secret LEAD_STORE_TOKEN of the
 //      site's own Worker, in a new version that is not live
 //
@@ -28,7 +30,8 @@
 // of a copy that "live" itself sent, exactly as before.
 //
 // THE TOKEN is held here for the length of one run, in one variable: it
-// comes out of the store's answer and goes into the body of one call to
+// comes from the store's client (made on this side for the database, or out
+// of the admin interface's answer) and goes into the body of one call to
 // Cloudflare. It is never logged, returned, thrown or written: not into the
 // record, not into a note, not into an error. The record keeps the token's
 // id at the store (twelve characters of the hash that the store itself
@@ -68,8 +71,8 @@
 // So at most one token of this step is ever valid at a time, and none is made
 // while the fate of an earlier one is open. A run that cannot settle a note
 // (Cloudflare or the store cannot be asked) stops and changes nothing. So
-// does a run that is given another store's address than the one the note
-// was made at.
+// does a run that reaches another store (another database, or another
+// address) than the one the note was made at.
 //
 // "It is not there" is taken to mean "it never arrived" only when two things
 // hold. The call is over: five minutes have passed since it went out
@@ -169,6 +172,7 @@ export function createStoreTokenStep({ settings, stateDir, client, store, clock 
       // nothing, for the admin interface on this machine.
       if (typeof store.ready === 'function') await store.ready();
       storeMark = typeof store.mark === 'string' ? store.mark : null;
+      for (const note of Array.isArray(store.notes) ? store.notes : []) log(note);
 
       const state = { ...(data.storeToken ?? {}) };
       const save = async () => {
@@ -578,7 +582,7 @@ export function createStoreTokenStep({ settings, stateDir, client, store, clock 
       const carriedBefore = [...new Set(data.versions.filter((version) => version.cloudflare.some((copy) => copy.leadStoreToken === TOKEN_CARRIED)).map((version) => version.number))];
       if (carriedBefore.length > 0 && !(await tokens()).some((token) => token.scope === 'write' && !token.revoked)) {
         throw new Error(
-          `The record of site "${site}" says that version${carriedBefore.length === 1 ? '' : 's'} ${carriedBefore.join(', ')} went up carrying a token for the lead store, and the store at the address given has no write token in use for the site. ` +
+          `The record of site "${site}" says that version${carriedBefore.length === 1 ? '' : 's'} ${carriedBefore.join(', ')} went up carrying a token for the lead store, and the lead store that this run reaches has no write token in use for the site. ` +
             'Either that token was withdrawn or the site removed there, and the form on those versions keeps nothing; or this is not the store they were set up against. ' +
             'This step sets a new site\'s first token and does not replace one: nothing was changed at the store or at Cloudflare. The readme says what replacing a token takes ("Not built").',
         );

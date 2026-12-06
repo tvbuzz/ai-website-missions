@@ -39,4 +39,5 @@
 //   "services": [ { "binding": "LEAD_STORE", "service": "lead-store" } ],
 //   "ratelimits": [ { "name": "LEAD_LIMITER", "namespace_id": "1001", "simple": { "limit": 10, "period": 60 } } ]
 //
-// and the secret LEAD_STORE_TOKEN: that site's write token, as the store gave it once.
+// and the secret LEAD_STORE_TOKEN: that site's write token, which the go-live module's step
+// store-token makes and sets.

@@ -17,7 +17,7 @@ export { TOKEN_VARIABLE } from './redact.js';
 export { DraftRefused, DRAFT_PREVIEW_FLAG, carriesDraftStrip, readBuildJson, draftWordOf } from './draft.js';
 export { createStoreTokenStep, checkStoreSite } from './store-token.js';
 export { createLeadStoreAdmin, LeadStoreError, ADMIN_TOKEN_VARIABLE, adminMayGoTo } from './lead-store-admin.js';
-export { createLeadStoreDatabase, DATABASE_BINDING } from './lead-store-database.js';
+export { createLeadStoreDatabase, DATABASE_BINDING, ADMIN_SECRET } from './lead-store-database.js';
 
 // A publisher wired to Cloudflare's real interface, or to another address that
 // speaks the same calls (the tests' local fake). The key is read from env at

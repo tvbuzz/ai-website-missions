@@ -41,13 +41,24 @@
 
 import { createHash } from 'node:crypto';
 import { CloudflareError } from './cloudflare-client.js';
-import { LeadStoreError } from './lead-store-admin.js';
+import { LeadStoreError, storeCertainlyRefused } from './lead-store-admin.js';
 
 // The name under which the store's Worker reads its database
 // (lead-store/wrangler.example.jsonc, lead-store/src/worker.js).
 export const DATABASE_BINDING = 'DB';
 
+// The secret that arms the store's admin interface. On Cloudflare it is left
+// unset (lead-store/README.md, "The boundary"): a live version that lists it
+// among its bindings is named in the step's log. The step does not need it,
+// and does not refuse it: the store has no address, and whether to arm it
+// for some other tool is the owner's choice.
+export const ADMIN_SECRET = 'ADMIN_TOKEN_SHA256';
+
 const TOKEN_ID = /^[0-9a-f]{12}$/;
+// A D1 database's id, as Cloudflare gives it: 32 hexadecimal characters,
+// with or without the dashes of a UUID. Anything else is not put into an
+// address.
+const DATABASE_ID = /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/i;
 const sha256Hex = (text) => createHash('sha256').update(text).digest('hex');
 
 // The store's own statements, read from this repository once.
@@ -69,6 +80,7 @@ export function createLeadStoreDatabase({ client, accountId, storeWorker, clock 
   let database = null;
   let mark = null;
   let direct = null;
+  let notes = [];
   const now = () => Math.floor(clock().getTime() / 1000);
 
   // One statement. A refusal comes back as the store's client gives one, with
@@ -102,6 +114,7 @@ export function createLeadStoreDatabase({ client, accountId, storeWorker, clock 
       throw new LeadStoreError(`The lead store's Worker "${storeWorker}" has nothing live, as Cloudflare answers, so the database it reads cannot be told. Nothing was written.`, { step });
     }
     const found = new Set();
+    let armed = false;
     for (const id of new Set(ids)) {
       let bindings;
       try {
@@ -123,13 +136,22 @@ export function createLeadStoreDatabase({ client, accountId, storeWorker, clock 
           { step },
         );
       }
+      if (!DATABASE_ID.test(named[0].database)) {
+        throw new LeadStoreError(`The live version of the Worker "${storeWorker}" names its database "${DATABASE_BINDING}" by an id that is not a D1 database's id, as Cloudflare's answer lists it, so nothing was written.`, { step });
+      }
       found.add(named[0].database);
+      if (bindings.some((binding) => binding.name === ADMIN_SECRET)) armed = true;
     }
     if (found.size !== 1) {
-      throw new LeadStoreError(`The lead store's Worker "${storeWorker}" has ${ids.length} versions live, and they read ${found.size} different databases, so which one holds the sites cannot be told. Nothing was written.`, { step });
+      throw new LeadStoreError(`The lead store's Worker "${storeWorker}" has ${new Set(ids).size} versions live, and they read ${found.size} different databases, so which one holds the sites cannot be told. Nothing was written.`, { step });
     }
     database = [...found][0];
     mark = sha256Hex(`d1\0${accountId}\0${database}`).slice(0, 12);
+    notes = armed
+      ? [
+          `The lead store's live version holds ${ADMIN_SECRET} among its bindings, so its admin interface answers whoever can reach it with the admin token. This step does not use it; on Cloudflare the store's read-me leaves it unset.`,
+        ]
+      : [];
   }
 
   return {
@@ -137,6 +159,12 @@ export function createLeadStoreDatabase({ client, accountId, storeWorker, clock 
     // database, from which neither can be had. Null until ready().
     get mark() {
       return mark;
+    },
+
+    // What the step should say of the store it found, once ready() has
+    // answered: today only that its admin interface is armed.
+    get notes() {
+      return [...notes];
     },
 
     ready,
@@ -178,15 +206,37 @@ export function createLeadStoreDatabase({ client, accountId, storeWorker, clock 
 
     // A write token for the site, made here by the store's own rule. Its hash
     // goes to the database in one statement, sent once. No row back means
-    // that the store has no such site, and nothing was written. A row with
-    // another id, or an answer whose rows cannot be read, leaves open what
-    // was done, and nothing of the answer is repeated.
+    // that the store has no such site, and nothing was written; a refusal
+    // means that the statement did nothing. Neither is taken on the answer
+    // alone: the site's tokens are read first, and if this token is among
+    // them after all, or they cannot be read, what was done is not known. A
+    // row with another id, or an answer whose rows cannot be read, leaves it
+    // open too, and nothing of the answer is repeated.
     async mintWriteToken(site, label) {
       await ready();
       const step = 'have the lead store make a write token';
       const made = await direct.newWriteToken(site, label, now(), makeToken ? { makeToken } : {});
-      const rows = await run({ sql: made.sql, params: made.params }, step, { once: true });
-      if (rows.length === 0) throw new LeadStoreError(`The lead store has no site "${site}", so no token was made`, { status: 404, step });
+      const notThere = async (answer) => {
+        let listed;
+        try {
+          listed = await run(direct.listTokens(site), step);
+        } catch (error) {
+          if (error instanceof LeadStoreError) throw new LeadStoreError(`${answer}, and the store's list of tokens could not be read to see that the token is not there, so what was done is not known: ${error.message}`, { step });
+          throw error;
+        }
+        if (listed.some((row) => row?.id === made.id)) throw new LeadStoreError(`${answer}, and yet the token is in the store's list of tokens, so what was done is not known`, { step });
+      };
+      let rows;
+      try {
+        rows = await run({ sql: made.sql, params: made.params }, step, { once: true });
+      } catch (error) {
+        if (storeCertainlyRefused(error)) await notThere(error.message);
+        throw error;
+      }
+      if (rows.length === 0) {
+        await notThere("Cloudflare's answer to the statement that adds the token names no row");
+        throw new LeadStoreError(`The lead store has no site "${site}", so no token was made`, { status: 404, step });
+      }
       if (rows.length !== 1 || rows[0]?.id !== made.id) {
         throw new LeadStoreError("Cloudflare's answer to the statement that adds the token does not name the token it added, so what it did is not known", { step });
       }

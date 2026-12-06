@@ -32,7 +32,7 @@ export const cleanLabel = (label) => String(label ?? '').replace(/[^\w .-]/g, ''
 export const TOKEN_ID = /^[0-9a-f]{12}$/;
 
 const seconds = (at) => {
-  if (!Number.isSafeInteger(at) || at < 0) throw new Error('A time for the lead store is whole seconds since 1970');
+  if (!Number.isSafeInteger(at) || at <= 0) throw new Error('A time for the lead store is whole seconds since 1970');
   return String(at);
 };
 const site = (id) => {
