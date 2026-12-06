@@ -108,7 +108,9 @@ async function signInToSiteControl(server, mailer, email) {
 
 // The whole journey. With stripeDownAtGoLive, Stripe does not answer at the moment the site goes
 // live: the site goes live all the same, and the sign-up module's own timer starts the fee.
-async function journey(t, { stripeDownAtGoLive = false } = {}) {
+// With mailDownAtFirstTick, no mail can be sent during the first tick: the brief's code is kept
+// in the client's record and sent at the next tick, and no second brief is opened.
+async function journey(t, { stripeDownAtGoLive = false, mailDownAtFirstTick = false } = {}) {
   const stop = [];
   try {
     // ---- the world: every outside service is a stand-in on this machine ---------------------
@@ -151,6 +153,7 @@ async function journey(t, { stripeDownAtGoLive = false } = {}) {
 
     // What would be mailed to the client, by the conductor: no mail service is chosen yet.
     const inbox = [];
+    let mailDown = mailDownAtFirstTick;
     const conductor = createConductor({
       dataDir: tmp('journey'),
       signup: { env: signupEnv },
@@ -160,7 +163,7 @@ async function journey(t, { stripeDownAtGoLive = false } = {}) {
       // The studio's words: a writer hands them in once the brief is ready. Here they are ready
       // at once; a conductor asked before then waits.
       words: async (rec, brief) => (brief?.status === 'ready' ? WORDS : null),
-      mail: async (m) => { inbox.push(m); },
+      mail: async (m) => { if (mailDown) throw new Error('the mail service did not answer'); inbox.push(m); },
     });
     const mailTo = (subject) => inbox.filter((m) => m.to === CLIENT.email && subject.test(m.subject)).at(-1);
 
@@ -199,6 +202,17 @@ async function journey(t, { stripeDownAtGoLive = false } = {}) {
 
     // ---- seam 1: the conductor's timer finds the paid account and opens its brief -----------
     await conductor.tick();
+    if (mailDownAtFirstTick) {
+      assert.equal(inbox.length, 0, 'the mail service was down');
+      const first = conductor.records()[0];
+      assert.equal(first.outbox.length, 1, 'the mail waits in the record');
+      assert.match(await accountPage(), /Not started yet/, 'the site is marked started only once its brief is opened and mailed');
+      mailDown = false;
+      await conductor.tick();
+      assert.equal(conductor.records().length, 1);
+      assert.equal(conductor.records()[0].outbox.length, 0, 'and went at the next tick');
+      assert.equal(conductor.records()[0].intake, first.intake, 'for the same brief: no second one was opened');
+    }
     const briefMail = mailTo(/Your brief/);
     assert.ok(briefMail, 'the address that paid is told how to give the brief');
     const code = /type this code: (bc_[A-Za-z0-9_-]+)/.exec(briefMail.text)?.[1];
@@ -248,6 +262,7 @@ async function journey(t, { stripeDownAtGoLive = false } = {}) {
     await conductor.tick();
     assert.equal(conductor.records()[0].state, 'review');
     assert.equal(conductor.records()[0].rounds.length, 1);
+    assert.equal(conductor.records()[0].problem, undefined, 'and stops on no fault: the round is only not decided yet');
     assert.equal((await asMe('PUT', 'base', { version: chosen })).status, 200);
     const lines = (await asMe('GET', 'state')).data.decide.lines;
     assert.ok(lines.length >= 1, 'the change asked for is a line to answer');
@@ -322,6 +337,8 @@ async function journey(t, { stripeDownAtGoLive = false } = {}) {
     assert.match(homeText, /Your bike, fixed properly/);
     assert.doesNotMatch(homeText, /class="draft-strip/, 'the live site is no draft');
     assert.doesNotMatch(homeText, /noindex/, 'and it is open to search engines');
+    const atLive = (part) => homeText.indexOf(`data-section="${part}"`);
+    assert.ok(atLive('cta_band') >= 0 && atLive('cta_band') < atLive('offers'), 'the approved version is the one live: the booking band comes before the offers');
 
     // The fee started at going live, and not before: the trial ended and the first month was billed.
     if (!stripeDownAtGoLive) assert.equal(rec.fee.result, 'fee_started');
@@ -339,9 +356,14 @@ async function journey(t, { stripeDownAtGoLive = false } = {}) {
     assert.match(await accountPage(), /Running\. Next payment on/);
     const liveMail = mailTo(/Your site is live/);
     assert.ok(liveMail && liveMail.text.includes(rec.live_address) && liveMail.text.includes(siteControl.mcpUrl), 'the client is told where the site is and where to connect their assistant');
-    // A tick after going live does nothing more: no second fee, no second site.
+    // A tick after going live does nothing more: no second fee, no second site, no fault.
     await conductor.tick();
     assert.equal(stripe.view.subscription(account.stripe_subscription_id).latest_invoice, after.latest_invoice);
+    assert.deepEqual(await siteControl.sites.ids(), [rec.site_control.site], 'one site in site control');
+    rec = conductor.records()[0];
+    assert.equal(rec.problem, undefined, `no step stopped: ${JSON.stringify(rec.problem)}`);
+    assert.equal(rec.fee.settled, true, 'sign-up gave a settled answer on the fee');
+    assert.deepEqual(rec.outbox, [], 'every mail went');
 
     // ---- 5. the first change, by conversation through site control ----------------------------
     // The client's assistant signs in with a code mailed to the address that paid, then asks for
@@ -375,3 +397,4 @@ test('an invented client goes from a paid sign-up to a live site and a first cha
 
 test('when Stripe does not answer at going live, the site goes live and the sign-up module\'s timer starts the fee, once', { timeout: 15 * 60 * 1000 }, (t) => journey(t, { stripeDownAtGoLive: true }));
 
+test('when the mail service is down at the first tick, the brief\'s code is sent at the next tick, and no second brief is opened', { timeout: 15 * 60 * 1000 }, (t) => journey(t, { mailDownAtFirstTick: true }));

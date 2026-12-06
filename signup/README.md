@@ -354,7 +354,7 @@ await wentLive(env, siteId);          // the site is live: the recurring fee sta
 await standingOf(env, accountId);     // { state, may_edit, site_up, content_kept, site_down_at, … }
 await needsAPerson(env);              // what waits for a person: [{ id, kind, what, ref, detail, since }]
 await dealtWith(env, noteId);         // a person has dealt with it: true the first time
-await sitesToStart(env);              // paid sites no work has started on: [{ site_id, account_id, email, company, tier }]
+await sitesToStart(env);              // paid sites no work has started on, of accounts not ended or ending: [{ site_id, account_id, email, company, tier }]
 await siteStarted(env, siteId);       // work has started: the account page says "In progress"
 ```
 

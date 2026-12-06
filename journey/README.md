@@ -26,10 +26,13 @@ review). It is meant to run on a timer, like sign-up's own every five minutes. E
 has one record in the conductor's data folder: where they are, what each part gave back,
 and the history of each step. Every step is written down before the next begins and is safe
 to run again, so a tick that stops half-way is finished by the next. One client's fault is
-written into their record and stops only that client.
+written into their record and stops only that client. Each mail is written into the record in
+the same save as the step that makes it, and taken out once it went, so a code or a link that
+exists nowhere else is not lost to a mail service that failed. One tick runs at a time.
 
 ```
-npm test        # two tests, about ten seconds: the whole journey, and the same with Stripe down at going live
+npm test        # three tests, about fifteen seconds: the whole journey, the same with Stripe down at
+                # going live, and the same with the mail service down at the first tick
 ```
 
 ## What was chosen at each seam
@@ -39,7 +42,8 @@ npm test        # two tests, about ten seconds: the whole journey, and the same 
    "In progress". The brief is opened with the company's name, and the account holder as
    its decision-maker, by the job "Account holder": they are the one person known at that
    moment. The interview asks their real job, and they can invite colleagues from the chat.
-   The code for the brief goes to the address that paid.
+   The code for the brief goes to the address that paid. Sign-up lists no account that has
+   ended, is set to end, or whose subscription it last read as anything but waiting or running.
 2. **The brief to the versions.** A brief that is `ready` waits for the studio's words: the
    pages' text is still a writer's work, given to the conductor as a function (`words`)
    that answers null until they are written. With both, the site folder is written by the
@@ -57,7 +61,10 @@ npm test        # two tests, about ten seconds: the whole journey, and the same 
    with the address that paid as its sign-in address, and made live with site control's own
    first-publish step, through the go-live module. Right after, sign-up's `wentLive` starts the
    monthly fee. If Stripe does not answer, the site is live all the same and sign-up's own
-   timer starts the fee, as it already did for any live site whose fee has not started.
+   timer starts the fee, as it already did for any live site whose fee has not started; the
+   conductor also asks again at each tick until sign-up gives a settled answer. Asking twice
+   starts the fee once: sign-up asks Stripe first, with an idempotency key. The live mail says
+   the fee starts only when sign-up says it runs.
 
 ## What it does not do yet
 
@@ -71,3 +78,10 @@ npm test        # two tests, about ten seconds: the whole journey, and the same 
 - **Several people on the brief.** The test has one. Nothing in the seams assumes one, but
   only one was run.
 - **Hosting the conductor.** It runs in one process here, beside stand-ins of every part.
+- **A round opened twice.** If a tick stops after the review store opened a round and before
+  the record was saved, the next tick opens it again; the first is left with links nobody holds.
+  The review store has no key that would make the second call find the first.
+- **Money that went back.** A refund or a dispute only writes a note in sign-up; an account
+  in that state still gets its brief opened.
+- **A paying address that already has a site-control account** under another id stops that
+  client at going live, with the fault in their record.

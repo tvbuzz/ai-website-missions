@@ -27,7 +27,7 @@ import { createIntake, exportBriefs } from '../../brief-chat/src/intake.js';
 import { writeSite } from '../../brief-chat/src/site-folder.js';
 import { buildReview } from '../../review/build.js';
 import { applyOutcome } from '../../review/next-round.js';
-import { seedSite, goLive } from '../../mcp-server/src/admin.js';
+import { STUDIO, goLive } from '../../mcp-server/src/admin.js';
 
 // The decision-maker's job, as the brief is opened. The account holder is the one person we
 // know of at that moment; the interview asks their real job (question 2), and they can invite
@@ -40,6 +40,9 @@ const derived = (prefix, id) => `${prefix}-${crypto.createHash('sha256').update(
 export const siteControlIds = (signupSite, signupAccount) => ({ site: derived('site', signupSite), account: derived('acct', signupAccount) });
 
 const STATES = ['brief', 'words', 'review', 'going_live', 'live'];
+// Sign-up's answers to "this site went live" that need no second asking.
+const FEE_RUNS = new Set(['fee_started', 'fee_already_running']);
+const SETTLED = new Set([...FEE_RUNS, 'subscription_ended', 'not_in_a_trial', 'no_subscription']);
 
 export function createConductor({
   dataDir,                 // this module's own folder: one record per client, and each client's site folder
@@ -63,9 +66,26 @@ export function createConductor({
     fs.renameSync(`${f}.new`, f);
     return rec;
   };
-  const all = () => fs.readdirSync(records).filter((f) => f.endsWith('.json')).map((f) => JSON.parse(fs.readFileSync(path.join(records, f), 'utf8')));
+  // A record that cannot be read is told, and passed over: it stops no other client.
+  const all = () => fs.readdirSync(records).filter((f) => f.endsWith('.json')).flatMap((f) => {
+    try { return [JSON.parse(fs.readFileSync(path.join(records, f), 'utf8'))]; } catch (error) { log({ journey: 'record unreadable', file: f, what: String(error?.message || error).slice(0, 500) }); return []; }
+  });
   const step = (rec, state, extra = {}) => { Object.assign(rec, extra, { state }); rec.history.push({ state, at: new Date().toISOString() }); return save(rec); };
   const today = () => (brief.today ? brief.today() : new Date().toISOString().slice(0, 10));
+
+  // A mail is written into the record in the same save as the step that makes it, and taken
+  // out once it went: a code or a link that exists nowhere else (the stores keep only
+  // digests) is not lost to a mail service that failed, or to a tick that stopped between the
+  // step and the mail. It is sent again at the next tick; at worst, twice.
+  const queue = (rec, m) => { rec.outbox = [...(rec.outbox || []), m]; return rec; };
+  async function flush(rec) {
+    while (rec.outbox?.length) {
+      await mail(rec.outbox[0]);
+      rec.outbox = rec.outbox.slice(1);
+      save(rec);
+    }
+    return rec;
+  }
 
   // ---- seam 1: a paid account opens its brief ---------------------------------------------
   // The intake is made first and written down; only then is the site marked as started, so a
@@ -74,15 +94,16 @@ export function createConductor({
     let rec = read(s.site_id);
     if (!rec) {
       const made = createIntake(brief.store, { label: s.company || 'New client', deciderRole: ACCOUNT_HOLDER, today: today(), testData: Boolean(brief.testData) });
-      rec = save({ site: s.site_id, account: s.account_id, email: s.email, company: s.company, tier: s.tier, intake: made.intake, decider: made.person, state: 'brief', history: [{ state: 'brief', at: new Date().toISOString() }], rounds: [] });
-      await mail({ to: s.email, subject: 'Your brief: the first step of your site', text: [
+      rec = { site: s.site_id, account: s.account_id, email: s.email, company: s.company, tier: s.tier, intake: made.intake, decider: made.person, state: 'brief', history: [{ state: 'brief', at: new Date().toISOString() }], rounds: [] };
+      save(queue(rec, { to: s.email, subject: 'Your brief: the first step of your site', text: [
         `Thank you for signing up${s.company ? `, ${s.company}` : ''}. The first step is your brief, which you give by talking to your own assistant (Claude, ChatGPT, Gemini or another that connects to tools).`,
         `Add this address to your assistant as a connector: ${brief.address}`,
         `When it asks you to sign in, type this code: ${made.code}`,
         'It works once; you are then given a code of your own for your other assistants. You decide on the design, and you can invite colleagues from the chat.',
-      ].join('\n\n') });
+      ].join('\n\n') }));
       log({ journey: 'brief opened', site: s.site_id });
     }
+    await flush(rec);
     await siteStarted(signup.env, s.site_id);
     return rec;
   }
@@ -98,6 +119,8 @@ export function createConductor({
 
   async function wordsIn(rec) {
     const out = exportBriefs(brief.store, rec.intake, today());
+    // The brief can stop being ready (a colleague joins, a new disagreement): it waits again.
+    if (!out.merged || out.merged.status !== 'ready') return step(rec, 'brief');
     const w = await words(rec, out.merged);
     if (!w) return rec;
     const dir = siteDir(rec);
@@ -118,17 +141,18 @@ export function createConductor({
     if (r.status !== 201) throw new Error(`The review store did not open round ${n}: ${r.status} ${JSON.stringify(opened)}`);
     // The manage token is the account holder's, kept for them by our tooling; it is never mailed.
     rec.rounds.push({ n, folder: out, manage: opened.manage, people: definition.people, versions: definition.versions.map((v) => v.id) });
-    save(rec);
     // Every person's own link goes to the account holder, who hands each to its person:
-    // the brief holds jobs, not addresses, so nobody else can be written to.
+    // the brief holds jobs, not addresses, so nobody else can be written to. The links are
+    // saved with the round, in its mail: the store keeps only their digests.
     const lines = definition.people.map((p) => `${p.role}${p.decider ? ' (decides)' : ''}: ${review.address}/#t=${opened.links[p.id]}`);
-    await mail({ to: rec.email, subject: `Your site: round ${n} of the design is ready to look at`, text: [
+    queue(rec, { to: rec.email, subject: `Your site: round ${n} of the design is ready to look at`, text: [
       n === 1 ? `Your brief is in. Here are ${definition.versions.length} versions of your site, each a different direction.` : 'Here is the next version of your site, beside the one before it.',
       'Each person has a link of their own. Keep yours, and pass each other one to its person:',
       ...lines,
     ].join('\n\n') });
+    save(rec);
     log({ journey: 'round opened', site: rec.site, round: n });
-    return rec;
+    return flush(rec);
   }
 
   async function outcomeIn(rec) {
@@ -137,8 +161,8 @@ export function createConductor({
     if (!round || (round.applied && round.applied.kind !== 'approved')) return openRound(rec);
     if (round.applied?.kind === 'approved') return step(rec, 'going_live', { approved: round.applied });
     const r = await review.fetch(new Request(`${review.address}/v1/round/outcome`, { headers: { authorization: `Bearer ${round.manage}` } }));
-    if (r.status === 404) return rec;
     const outcome = await r.json();
+    if (r.status === 404 && outcome?.error === 'not_decided') return rec;
     if (r.status !== 200) throw new Error(`The review store did not give round ${round.n}'s outcome: ${r.status} ${JSON.stringify(outcome)}`);
     const briefFile = path.join(rec.site_dir, 'brief.json');
     const before = JSON.parse(fs.readFileSync(briefFile, 'utf8'));
@@ -161,9 +185,16 @@ export function createConductor({
   async function goLiveNow(rec) {
     const ids = siteControlIds(rec.site, rec.account);
     const { server, check } = siteControl;
+    // Seeded in three steps, each found done if a tick stopped after it: the account (made
+    // once by its id), the site, and its first version from the approved site folder.
     let store;
     if (!rec.site_control) {
-      store = await seedSite(server, { id: ids.site, account: ids.account, accountName: rec.company || rec.email, email: rec.email, from: rec.site_dir, name: rec.company || ids.site });
+      await server.auth.createAccount({ id: ids.account, name: rec.company || rec.email, email: rec.email });
+      try { store = await server.sites.open(ids.site); } catch (error) {
+        if (error?.code !== 'no_site') throw error;
+        store = await server.sites.create({ id: ids.site, account: ids.account, name: rec.company || ids.site });
+      }
+      if (store.head() === 0) await store.importFolder(rec.site_dir, { by: STUDIO(ids.account) });
       rec.site_control = ids;
       save(rec);
     } else store = await server.sites.open(ids.site);
@@ -171,34 +202,65 @@ export function createConductor({
     if (!store.live()) await goLive({ store, publisher: server.publisher, check });
     const address = await server.publisher.liveUrl(ids.site);
     // That the site is live is a fact; the fee follows. If Stripe cannot be reached now,
-    // the sign-up module's own timer starts the fee later: it knows the site is live.
-    let fee;
-    try { fee = await wentLive(signup.env, rec.site); } catch (error) { fee = { result: 'left_to_the_signup_timer', status: error?.status ?? null }; }
-    step(rec, 'live', { live_address: address, live_version: store.live()?.version ?? null, fee });
-    await mail({ to: rec.email, subject: 'Your site is live', text: [
+    // the sign-up module's own timer starts the fee later, since it was told the site is live,
+    // and the conductor asks again at each tick until sign-up gives a settled answer.
+    const fee = await feeFor(rec);
+    queue(rec, { to: rec.email, subject: 'Your site is live', text: [
       `Your site is live at ${address}`,
       `From now on you change it by talking to your assistant. Add this address as a connector: ${server.mcpUrl}`,
       `It signs you in with a code mailed to this address (${rec.email}). Then ask for what you want: "swap that photo", "write up this idea and post it today".`,
-      'Your monthly fee starts today, as your plan says.',
+      // Only what is so: the fee line is there when sign-up says the fee runs.
+      ...(FEE_RUNS.has(fee.result) ? ['Your monthly fee starts today, as your plan says.'] : []),
     ].join('\n\n') });
+    step(rec, 'live', { live_address: address, live_version: store.live()?.version ?? null, fee });
     log({ journey: 'live', site: rec.site, fee: fee.result });
+    return flush(rec);
+  }
+
+  // Sign-up's answer to "this site went live". Settled answers end the asking; the others
+  // (Stripe did not answer, sign-up is not set up, sign-up could not read the site) are asked
+  // again at the next tick. Asking twice starts the fee once: sign-up asks Stripe first, and
+  // its call to Stripe carries an idempotency key.
+  async function feeFor(rec) {
+    try {
+      const r = await wentLive(signup.env, rec.site);
+      return { ...r, settled: SETTLED.has(r.result), at: new Date().toISOString() };
+    } catch (error) {
+      return { result: 'left_to_the_signup_timer', status: error?.status ?? null, settled: false, at: new Date().toISOString() };
+    }
+  }
+  async function feeDue(rec) {
+    if (!rec.fee || rec.fee.settled) return rec;
+    rec.fee = await feeFor(rec);
+    save(rec);
+    if (rec.fee.settled) log({ journey: 'fee', site: rec.site, fee: rec.fee.result });
     return rec;
   }
 
   async function advance(rec) {
+    await flush(rec);
     switch (rec.state) {
       case 'brief': return briefReady(rec);
       case 'words': return wordsIn(rec);
       case 'review': return outcomeIn(rec);
       case 'going_live': return goLiveNow(rec);
+      case 'live': return feeDue(rec);
       default: return rec;
     }
   }
 
   // Everything that is due, once. A step whose state moved on is taken up at once, in the
   // same tick, until a client waits on a person (their brief, the studio's words, the review).
-  async function tick() {
-    for (const s of await sitesToStart(signup.env)) await openBrief(s);
+  // One tick at a time: a tick asked for while one runs is that same tick.
+  let running = null;
+  function tick() {
+    running ??= runTick().finally(() => { running = null; });
+    return running;
+  }
+  async function runTick() {
+    for (const s of await sitesToStart(signup.env)) {
+      try { await openBrief(s); } catch (error) { log({ journey: 'brief not opened', site: s.site_id, what: String(error?.message || error).slice(0, 500) }); }
+    }
     for (let rec of all()) {
       // One client's fault stops that client's step, not the others': it is written in the
       // record for the studio, and the step is tried again at the next tick.
@@ -216,7 +278,8 @@ export function createConductor({
         log({ journey: 'stopped', site: rec.site, state: rec.state, what: rec.problem.what });
       }
     }
-    return all();
+    // Where each client is; the records themselves (with each round's manage token) stay here.
+    return all().map(({ site, state, problem }) => ({ site, state, problem: problem?.what ?? null }));
   }
 
   return { tick, record: read, records: all, siteControlIds };

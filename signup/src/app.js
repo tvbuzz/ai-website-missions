@@ -644,9 +644,13 @@ export async function dealtWith(env, noteId, options = {}) {
 // paid, which is where the client is written to), and "work on this site has started".
 // A site that has started is shown to its client as "In progress".
 export async function sitesToStart(env, { limit = 25 } = {}) {
-  const rows = await env.DB.prepare(`SELECT sites.id AS site_id, accounts.id AS account_id, accounts.email, accounts.company, accounts.tier, accounts.created_at
+  // Not an account that has ended, nor one whose subscription is set to end or is read as
+  // anything but waiting for its fee: Stripe's last word, as sign-up last read it.
+  const rows = await env.DB.prepare(`SELECT sites.id AS site_id, accounts.id AS account_id, accounts.email, accounts.company, accounts.tier
       FROM sites JOIN accounts ON accounts.id = sites.account_id
-      WHERE sites.state = 'empty' AND accounts.ended_at IS NULL ORDER BY sites.created_at, sites.id LIMIT ?`).bind(limit).all();
+      WHERE sites.state = 'empty' AND accounts.ended_at IS NULL AND accounts.cancel_at IS NULL
+        AND (accounts.subscription_status IS NULL OR accounts.subscription_status IN ('trialing', 'active'))
+      ORDER BY sites.created_at, sites.id LIMIT ?`).bind(limit).all();
   return rows.results;
 }
 export async function siteStarted(env, siteId) {
