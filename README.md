@@ -13,7 +13,7 @@ npm install          # four small libraries, see "Dependencies"
 npm run build        # sites/sample  ->  dist/sample
 npm run serve        # http://127.0.0.1:8080, with the lead form working against a store kept in memory
 npm run check        # build, serve, score in Chromium, print tables, exit 1 on any miss. Asks no host but this machine
-npm test             # 958 tests: the core (with the kinds of business and their opening hours, what a buyer asks first, the brief's named person and the next step on each page), the lead form's function, the lead store, a published site's form, a draft held to the go-live module, the places where these parts meet, Yomli's articles and the inbox, the check, the scorecard and the assistant test's parts.
+npm test             # 964 tests: the core (with the kinds of business and their opening hours, what a buyer asks first, the brief's named person and the next step on each page), the lead form's function, the lead store, a published site's form, a draft held to the go-live module, the places where these parts meet, Yomli's articles and the inbox, the check, the scorecard and the assistant test's parts.
                      # Counted with the two end-to-end ones left out, each as one test skipped; run, the first of them adds its own steps. They need Cloudflare's local runtime first: see "The lead form"
 ```
 

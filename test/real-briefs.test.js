@@ -485,11 +485,12 @@ test('movement on scroll moves, and never fades: text on its way in keeps its co
   assert.match(css, /\.motion-expressive \.section>\.wrap\{animation:rise /, 'and the expressive direction still uses it');
 });
 
-test('a site with no logo shows its name in words', async () => {
+test('a site with no logo shows its name in words, with the site\'s icon before it', async () => {
   const dir = copyOf(minimal, (edit) => edit('site.json', (s) => { delete s.organization.logo; delete s.organization.logo_on_dark; }));
   const page = read(await build(dir), 'index.html');
-  assert.match(page, /<a class="brand" href="\/"[^>]*><span class="brand__name">Tidewater Bookkeeping<\/span><\/a>/);
-  assert.equal(graphOf(page).find((n) => n['@type'] === 'Organization').logo, undefined);
+  assert.match(page, /<a class="brand brand--wordmark" href="\/"[^>]*><img class="brand__mark" src="\/assets\/icon\.[0-9a-f]{8}\.svg"[^>]* alt=""[^>]*><span class="brand__name">Tidewater Bookkeeping<\/span><\/a>/);
+  // Since core 0.14.0 the schema data names the site's 192-pixel icon as the logo, never nothing.
+  assert.match(graphOf(page).find((n) => n['@type'] === 'Organization').logo.url, /\/assets\/icons\/icon-192\.[0-9a-f]{8}\.png$/);
 });
 
 test('the check command: --help ends without a stack trace, and an option it does not know is answered with the usage', () => {
