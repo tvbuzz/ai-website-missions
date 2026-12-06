@@ -240,6 +240,11 @@ export async function settleSession(ctx, sessionId, hint = null) {
   if (signup && signup.state === 'open' && signup.stripe_session_id && signup.stripe_session_id !== session.id) {
     await closePage(ctx, signup.stripe_session_id, { signupId: signup.id, why: 'another page of this sign-up was paid' });
   }
+  // The address now has an account, so no other page of it may still be paid. The case:
+  // a bank payment given up after two weeks arrives after all, while the client has
+  // opened a new page. A page that Stripe will not close any more was paid before we got
+  // here: it is settled like any other, and a person is told of the second payment.
+  await closeOtherPages(ctx, [email, signup?.email], session.id);
   if (quote && paid < quote.due_today_cents) {
     await attention(ctx, 'paid_less_than_quoted', session.id, { account: account.id, paid_cents: paid, quoted_cents: quote.due_today_cents });
   }
@@ -248,6 +253,19 @@ export async function settleSession(ctx, sessionId, hint = null) {
   const fresh = await ctx.db.prepare('SELECT * FROM accounts WHERE id = ?').bind(account.id).first();
   await sendWelcome(ctx, fresh);
   return { result: 'made', account: fresh };
+}
+
+// Closes every open page of these addresses but the one that was paid: the address that
+// paid, and the one typed on the sign-up, where they differ. A page whose request is
+// still being opened is not here yet: that request asks after the account itself, once
+// its page is recorded (see startPayment), so one of the two always sees the other.
+async function closeOtherPages(ctx, emails, paidSessionId) {
+  const addresses = [...new Set(emails.filter(Boolean))];
+  const open = await ctx.db.prepare(`SELECT id, stripe_session_id FROM signups WHERE email IN (${addresses.map(() => '?').join(', ')})
+      AND state = 'open' AND stripe_session_id IS NOT NULL AND stripe_session_id != ?`).bind(...addresses, paidSessionId).all();
+  for (const row of open.results) {
+    await closePage(ctx, row.stripe_session_id, { signupId: row.id, why: 'a payment for this address arrived on another page' });
+  }
 }
 
 async function markSignup(ctx, sessionId, state) {

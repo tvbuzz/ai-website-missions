@@ -161,14 +161,15 @@ async function startPayment(ctx, request) {
 
   // A client who has an account does not get a second payment page: that is how a
   // client gets charged twice. They get a sign-in link instead.
-  const account = await ctx.db.prepare('SELECT id FROM accounts WHERE email = ?').bind(email).first();
-  if (account) {
+  const hasAccount = async () => Boolean(await ctx.db.prepare('SELECT id FROM accounts WHERE email = ?').bind(email).first());
+  const checkYourMail = async () => {
     await requestLink(ctx, email);
     return show(ctx, pages.messagePage(ctx, {
       title: 'Check your mail',
       lines: ['We did not open a new payment for this address. If it already has an account, a sign-in link is on its way to it.'],
     }));
-  }
+  };
+  if (await hasAccount()) return checkYourMail();
 
   // One open sign-up for one address: the database refuses a second (see the index).
   let signup = await ctx.db.prepare("SELECT * FROM signups WHERE email = ? AND state IN ('new', 'open')").bind(email).first();
@@ -268,6 +269,15 @@ async function startPayment(ctx, request) {
     await closePage(ctx, session.id, { signupId: signup.id, why: 'its request lost its turn' });
     return oneMoment();
   }
+  // A payment for this address may have made its account while this page was being
+  // opened: a bank payment given up after two weeks that arrived after all, say. That
+  // payment closes the pages of the address that it finds recorded, and this one was
+  // recorded only now. So the account is looked for once more, after the page is
+  // recorded: either this look finds it, or the payment found the page.
+  if (await hasAccount()) {
+    await closePage(ctx, session.id, { signupId: signup.id, why: 'a payment for this address arrived while it was opened' });
+    return checkYourMail();
+  }
   return redirect(url);
 }
 
@@ -291,6 +301,20 @@ async function done(ctx, url) {
   return show(ctx, pages.donePage(ctx, { result: settled.result, email: settled.account?.email || '' }));
 }
 
+// Has a payment for this address arrived, on any of its sign-ups: an account, or a paid sign-up?
+const paidForAddress = (ctx, email) => ctx.db.prepare("SELECT 1 AS yes FROM accounts WHERE email = ? UNION ALL SELECT 1 FROM signups WHERE email = ? AND state = 'paid' LIMIT 1").bind(email, email).first();
+
+// The answer of "Back" and of "Back to the payment page" once a payment for the address has
+// arrived on another page. `closed`: Stripe has said that the page the client came from is
+// closed. Otherwise it may still be open there for a moment, and nothing is said of it but
+// that it is not to be paid.
+function arrived(ctx, { closed }) {
+  const first = closed
+    ? 'The payment page you came from was closed without a payment. A payment for the same address arrived on another one.'
+    : 'A payment for the same address arrived on another payment page. The page you came from is no longer needed: please do not pay on it.';
+  return show(ctx, pages.messagePage(ctx, { title: 'A payment for this address has arrived', lines: [first, 'You do not need to pay again. Your sign-in link goes to the address that paid.'], action: { href: '/sign-in', label: 'Sign in' } }));
+}
+
 // The page behind "Back, without paying". It says "Nothing was charged" only when that
 // is known: Stripe is asked about the page first. A sign-up that has been paid since, in
 // another tab say, is told so and not invited to pay again.
@@ -310,10 +334,7 @@ async function back(ctx, url) {
     return show(ctx, pages.messagePage(ctx, { title: 'This sign-up is paid', lines: ['A payment for this sign-up has arrived. You do not need to pay again.', 'Your sign-in link goes to the address that paid.'], action: { href: '/sign-in', label: 'Sign in' } }));
   }
   if (signup && signup.state !== 'open') {
-    const paid = await ctx.db.prepare("SELECT 1 AS yes FROM accounts WHERE email = ? UNION ALL SELECT 1 FROM signups WHERE email = ? AND state = 'paid' LIMIT 1").bind(signup.email, signup.email).first();
-    if (paid) {
-      return show(ctx, pages.messagePage(ctx, { title: 'A payment for this address has arrived', lines: ['The payment page you came from was closed without a payment. A payment for the same address arrived on another one.', 'You do not need to pay again. Your sign-in link goes to the address that paid.'], action: { href: '/sign-in', label: 'Sign in' } }));
-    }
+    if (await paidForAddress(ctx, signup.email)) return arrived(ctx, { closed: true });
     const newer = await ctx.db.prepare(`SELECT ${columns} FROM signups WHERE email = ? AND state = 'open' AND id != ?`).bind(signup.email, signup.id).first();
     if (newer) signup = newer;
   }
@@ -336,6 +357,10 @@ async function back(ctx, url) {
       ctx.log({ stripe: 'could not read a payment page', status: error?.status ?? null });
     }
   }
+  // An open sign-up, beside an account or a paid sign-up of its address: the payment that
+  // made them closes this page (see settleSession). Whether Stripe has closed it yet, is
+  // still to, or cannot be asked, the page is not offered again: that payment is the answer.
+  if (signup && signup.state === 'open' && await paidForAddress(ctx, signup.email)) return arrived(ctx, { closed: known === 'closed' });
   if (known === 'bank' && await ctx.db.prepare("SELECT 1 AS yes FROM attention WHERE kind = 'bank_payment_failed' AND ref = ?").bind(signup.stripe_session_id).first()) known = 'bounced';
   // A bank payment for this address that was given up after two weeks may still arrive.
   // Whichever page the client came back from, and whatever stands there, no new payment
@@ -358,6 +383,9 @@ async function resume(ctx, request) {
   if (setupProblems(ctx.env, ctx.settings).length > 0) return notOpen(ctx);
   let settled;
   try { settled = await settleSession(ctx, signup.stripe_session_id); } catch { return stripeDown(ctx); }
+  // A page still open beside a payment that arrived for its address on another page, a
+  // closing not yet done: the button came from a back page shown before that payment.
+  if (settled.result === 'open' && await paidForAddress(ctx, signup.email)) return arrived(ctx, { closed: false });
   const url = settled.result === 'open' ? stripePage(ctx, settled.url || signup.stripe_session_url) : null;
   if (url) return redirect(url);
   if (settled.result === 'expired' || settled.result === 'open') return redirect(`/sign-up?tier=${encodeURIComponent(signup.tier)}&billing=${encodeURIComponent(signup.billing)}&yomli_experts=${signup.yomli_experts}`);

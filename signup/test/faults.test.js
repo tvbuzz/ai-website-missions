@@ -227,8 +227,12 @@ test('a payment with no account: paid twice by the same client is one account, a
   await world.run("UPDATE signups SET state = 'failed'");
   const second = await b.signUp({ email: MIRA });
   assert.notEqual(first.location, second.location);
+  // Both pages are paid at Stripe before either payment is told of. The account that the
+  // first payment makes closes the other pages of its address, but this one is paid already.
+  standIn.state.hold = true;
   await b.post(first.location, { pays_by: 'card' });
   const paidTwice = await b.post(second.location, { pays_by: 'card' });
+  await standIn.deliverHeld();
   assert.deepEqual(await world.counts(), { accounts: 1, sites: 1, mails: 1, attention: 1 });
   const flagged = await world.one('SELECT kind, ref, detail FROM attention');
   assert.equal(flagged.kind, 'second_payment');

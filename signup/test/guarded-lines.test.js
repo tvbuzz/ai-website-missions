@@ -703,11 +703,16 @@ test('money back on a second payment of a client, who got no second account: not
   // Our record of the first page is lost, so a second page is opened beside it.
   await world.run("UPDATE signups SET state = 'failed'");
   const second = await b.signUp({ email: MIRA });
-  await b.post(first.location, { pays_by: 'card' });
-  const mine = await world.one('SELECT id, stripe_customer_id AS customer FROM accounts');
-  standIn.state.hold = true;
+  const firstPage = sessionIdFrom(first.location);
   const secondPage = sessionIdFrom(second.location);
+  // Both pages are paid at Stripe before either payment is told of. The account that the
+  // first payment makes closes the other pages of its address, but this one is paid already.
+  standIn.state.hold = true;
+  await b.post(first.location, { pays_by: 'card' });
   await b.post(second.location, { pays_by: 'card' });
+  await standIn.deliverHeld((events) => events.filter((e) => e.data.object.id === firstPage));
+  const mine = await world.one('SELECT id, stripe_customer_id AS customer FROM accounts');
+  assert.ok(mine, 'the first payment made the account');
   await standIn.refund(secondPage, { amount: 5000 });
   const charge = chargeOf(secondPage);
   assert.notEqual(charge.customer, mine.customer, 'the second payment has a customer of its own at Stripe');
