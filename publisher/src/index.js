@@ -18,7 +18,8 @@ export { TOKEN_VARIABLE } from './redact.js';
 export { DraftRefused, DRAFT_PREVIEW_FLAG, carriesDraftStrip, readBuildJson, draftWordOf } from './draft.js';
 export { createStoreTokenStep, checkStoreSite } from './store-token.js';
 export { createLeadStoreAdmin, LeadStoreError, ADMIN_TOKEN_VARIABLE, adminMayGoTo } from './lead-store-admin.js';
-export { createLeadStoreDatabase, openStoreDatabase, DATABASE_BINDING, ADMIN_SECRET } from './lead-store-database.js';
+export { createLeadStoreDatabase, openStoreDatabase, readStoreOffers, DATABASE_BINDING, ADMIN_SECRET } from './lead-store-database.js';
+export { offersOfBuild, storeOffersOf, compareOffers, sayOffers, OffersRefused, OFFERS_DIFFER_FLAG } from './offers.js';
 export { createStoreJobs } from './lead-store-jobs.js';
 
 // A publisher wired to Cloudflare's real interface, or to another address that
@@ -26,10 +27,18 @@ export { createStoreJobs } from './lead-store-jobs.js';
 // the moment of each call, and goes to Cloudflare's interface or to this
 // machine only: a call to any other address is refused before it is sent.
 // sleep: how the waits between tries of a call are spent (the tests skip them).
-export function connectPublisher({ settings, stateDir, apiBase = REAL_API_BASE, env = process.env, fetch = globalThis.fetch, log, clock, sleep }) {
+// storeUrl: a lead store run on this machine, where "live" reads the store's
+// offers of the site at its admin interface, as store-token reaches it; with
+// none, through the store's own database with Cloudflare's key.
+export function connectPublisher({ settings, stateDir, apiBase = REAL_API_BASE, storeUrl = null, env = process.env, fetch = globalThis.fetch, log, clock, sleep }) {
   const transport = createFetchTransport({ env, fetch, sleep });
   const client = createCloudflareClient({ accountId: settings.accountId, apiBase, transport });
-  return createPublisher({ settings, stateDir, client, log, clock, secrets: () => secretsOf(env) });
+  const storeOffers =
+    storeUrl === null || storeUrl === undefined ? null : (() => {
+      const admin = createLeadStoreAdmin({ baseUrl: storeUrl, env, fetch, notAt: [apiBase] });
+      return () => admin.siteOffers(settings.site);
+    })();
+  return createPublisher({ settings, stateDir, client, log, clock, secrets: () => secretsOf(env), storeOffers });
 }
 
 // The step that sets a new site's token for the lead store (store-token.js),

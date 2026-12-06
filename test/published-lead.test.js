@@ -19,7 +19,7 @@ import { root, sample, minimal, built, tmp } from './helpers.js';
 import { TRAP_FIELD } from '../core/foundation/forms/names.js';
 import { handleLead } from '../core/foundation/forms/lead-handler.js';
 import { makeStore } from '../lead-store/test/helpers.js';
-import { checkSettings, connectPublisher } from '../publisher/src/index.js';
+import { checkSettings, connectPublisher, storeOffersOf } from '../publisher/src/index.js';
 import { LEAD_STORE_BINDING, LEAD_STORE_TOKEN_BINDING } from '../publisher/src/lead-store-link.js';
 import { startFakeCloudflare } from '../publisher/test/fake-cloudflare.js';
 import { madeUpKey, localOnlyFetch, noWait } from '../publisher/test/helpers.js';
@@ -140,6 +140,10 @@ test('a built site published through the go-live module keeps an enquiry in the 
     handler: (request) => { reached.push(`${request.method} ${new URL(request.url).pathname}`); return kept.store.fetch(request, kept.env, { waitUntil() {} }); },
   });
   const leads = async () => (await kept.db.prepare('SELECT site_id, name, email, page, host FROM leads ORDER BY received_at, name').all()).results;
+  // Its database, which "live" reads the site's offers from with Cloudflare's key.
+  const databaseId = 'ef'.repeat(16);
+  fake.addDatabase(databaseId, kept.db);
+  fake.deployVersion(STORE, { bindings: [{ type: 'd1', name: 'DB', database_id: databaseId }] });
 
   const settingsA = await settingsFor(a, 'larkfield');
   const settingsB = await settingsFor(b, 'tidewater');
@@ -185,7 +189,8 @@ test('a built site published through the go-live module keeps an enquiry in the 
   // The site is made known to the store, which hands out its write token. The token is set
   // at Cloudflare as the Worker's secret, as a person does it with Cloudflare's own tool. The
   // go-live module is given nothing.
-  const larkfield = await kept.addSite('larkfield', { name: a.site.name, origin: A, notify_to: ['office@larkfield.example'] });
+  // The store is told the site's offers as its build names them, as "store-token" tells it.
+  const larkfield = await kept.addSite('larkfield', { name: a.site.name, origin: A, notify_to: ['office@larkfield.example'], offers: storeOffersOf(a.manifest.lead_offers) });
   fake.setSecret(settingsA.workerName, 'LEAD_STORE_TOKEN', larkfield.write);
 
   // "live" sends the same copy once more, Cloudflare carries the token into it, and it goes live.
@@ -254,8 +259,9 @@ test('a built site published through the go-live module keeps an enquiry in the 
     assert.equal(JSON.stringify([returned, said]).includes(secret), false);
     for (const file of written) assert.equal(fs.readFileSync(file).includes(Buffer.from(secret)), false, file);
   }
-  // The lead store's own Worker was looked at and never changed.
-  assert.deepEqual(fake.inspect(STORE).versions, []);
+  // The lead store's own Worker was looked at and never changed: its one version is the one
+  // this test deployed, which reads the store's database.
+  assert.deepEqual(fake.inspect(STORE).versions.map((version) => version.bindings), [[{ type: 'd1', name: 'DB', database_id: databaseId }]]);
   assert.ok(fake.calls.filter((call) => call.path.endsWith(`/workers/${STORE}`)).every((call) => call.method === 'GET'));
 });
 
@@ -341,7 +347,10 @@ test('what the go-live module uploaded, run in Cloudflare\'s local runtime, keep
   // The token is set at Cloudflare, not given to the go-live module, and "live" sends the
   // copy again so that it carries it.
   fake.setSecret(settings.workerName, 'LEAD_STORE_TOKEN', token);
-  const live = await site.makeLive(1);
+  // The store here runs in Cloudflare's local runtime, and the stand-in's Worker of that name
+  // has no database the go-live module could read the site's offers from: they are held to
+  // the store's list in publisher/test/offers.test.js, and not compared here.
+  const live = await site.makeLive(1, { offersDiffer: true });
   assert.deepEqual(live.leadStore, { service: STORE, token: 'carried' });
   const state = fake.inspect(settings.workerName);
   const liveVersion = state.versions.find((version) => version.id === state.liveVersionId);

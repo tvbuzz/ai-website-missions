@@ -110,6 +110,7 @@ import { LEAD_STORE_TOKEN_BINDING, TOKEN_CARRIED, TOKEN_NOT_SET, TOKEN_NOT_CONFI
 import { assertSameWorker, sameWorkerAgain, certainlyNotDone } from './worker.js';
 import { ADMIN_TOKEN_VARIABLE, STORE_SITE_ID, storeCertainlyRefused } from './lead-store-admin.js';
 import { assertNoKeys } from './redact.js';
+import { compareOffers, storeOffersOf, sayOffers, offersField } from './offers.js';
 
 // The label of a token that this step has the store make: "go-live <run>".
 // The store keeps a label of letters, digits, space, "." and "-".
@@ -588,18 +589,58 @@ export function createStoreTokenStep({ settings, stateDir, client, store, clock 
         );
       }
       let storeSite = 'there already';
+      // The site's own offers, as the build of the version that goes live
+      // next named them (offers.js): the one list. null where it named none.
+      const siteOffers = Array.isArray(nextVersion?.leadOffers) ? nextVersion.leadOffers : null;
+      let offers = null;
       if (!(await store.getSite(site))) {
         if (siteSettings === null) {
           throw new Error(
             `The lead store has no site "${site}", and this run was given no settings to add it with ("--store-site <file>": its name, its address, where notices go). Nothing was changed at the store or at Cloudflare.`,
           );
         }
+        // A new site comes to the store with the site's own offers. Settings
+        // that name none take them; settings that name others are refused,
+        // since the store's list would then differ from the site's from the
+        // start, and "live" would stop at it.
+        let toAdd = siteSettings;
+        if (siteOffers !== null) {
+          if (siteSettings.offers === undefined) {
+            toAdd = { ...siteSettings, offers: storeOffersOf(siteOffers) };
+            log(`The site comes to the lead store with the offers that the build of version ${nextVersion.number} names (${siteOffers.length === 1 ? 'one' : siteOffers.length}${siteOffers.length ? `: ${siteOffers.map((offer) => offer.key).join(', ')}` : ''}).`);
+          } else {
+            const diff = compareOffers(siteOffers, siteSettings.offers);
+            if (!diff.same) {
+              throw new Error(
+                `The settings for the lead store ("--store-site") name other offers than the build of version ${nextVersion.number} does, and they would become the store's list. Read as the store's list: ${sayOffers(diff)} ` +
+                  'Leave "offers" out of that file: the site then comes to the store with its own offers, as its build names them. The site was not added, and no token was made or sent to Cloudflare.',
+              );
+            }
+          }
+          offers = 'same';
+        }
         // The database's way adds a site only where it is not there, and
         // says so: one that came in the meantime is left as it is.
-        const put = await store.putSite(site, siteSettings);
+        const put = await store.putSite(site, toAdd);
         storeSite = put?.added === false ? 'there already' : 'added';
         listed = null;
         log(storeSite === 'added' ? `Added site "${site}" to the lead store.` : `The lead store had site "${site}" by the time it was to be added; it was left as it is.`);
+        if (storeSite !== 'added') offers = null;
+      }
+      // A site that the store has is left as it is, its offers too: they are
+      // read, and what differs is said. "live" stops while they differ.
+      if (offers === null && siteOffers !== null && typeof store.siteOffers === 'function') {
+        let theirs;
+        try {
+          theirs = (await store.siteOffers(site)) ?? {};
+        } catch (error) {
+          // The token does not wait on it: "live" reads the list again.
+          log(`The lead store's list of the site's offers could not be read (${error.message}); "live" reads it again before version ${nextVersion.number} goes live.`);
+          theirs = null;
+        }
+        const diff = theirs === null ? null : compareOffers(siteOffers, theirs);
+        offers = diff === null ? 'not compared' : diff.same ? 'same' : offersField(diff);
+        if (diff && !diff.same) log(`${sayOffers(diff)} The store's list was left as it is, and "live" stops at version ${nextVersion.number} while it differs: "publisher store-admin set-offers ${site} <the build folder>" puts the build's list in place.`);
       }
       // No token is made beside one that is in use. This step has none of
       // its own open or set by now, so a write token in use is one that
@@ -693,6 +734,7 @@ export function createStoreTokenStep({ settings, stateDir, client, store, clock 
       );
       return answer({
         storeSite,
+        ...(offers === null ? {} : { offers }),
         token: 'set',
         changed: true,
         tokenId,

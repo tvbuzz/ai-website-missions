@@ -24,8 +24,9 @@
 //
 // THE STATEMENTS are the store's own (lead-store/src/direct.js), kept beside
 // its tables, so that the store's tests see a change to either. They are read
-// from this repository when the step first needs them, so that no other
-// command of the publisher needs the store's folder.
+// from this repository when they are first needed, so that only the commands
+// that reach the store (store-token, store-admin, and live's look at the
+// site's offers) need the store's folder.
 //
 // THE TOKEN is made here, by the store's own rule, and only its SHA-256 goes
 // to the database. The token itself is handed to the caller and to nobody
@@ -179,6 +180,19 @@ export function openStoreDatabase({ client, accountId, storeWorker }) {
   };
 }
 
+// A site's offers as the store keeps them ({ key: { title, download_url? } }),
+// read from its database as store-admin reads a site's settings; null for a
+// site that the store does not have. For "live", which holds them to the
+// version's own (offers.js). Reads, and writes nothing.
+export async function readStoreOffers({ client, accountId, storeWorker, site }) {
+  const db = openStoreDatabase({ client, accountId, storeWorker });
+  await db.ready();
+  const made = db.direct.siteSettings(site);
+  const rows = await db.run(made.statements[0], "read the site's offers at the lead store");
+  const found = made.shape([rows]);
+  return found === null ? null : found.offers;
+}
+
 // makeToken: for the tests, the store's own rule otherwise.
 export function createLeadStoreDatabase({ client, accountId, storeWorker, clock = () => new Date(), makeToken }) {
   const db = openStoreDatabase({ client, accountId, storeWorker });
@@ -205,6 +219,15 @@ export function createLeadStoreDatabase({ client, accountId, storeWorker, clock 
       await ready();
       const rows = await run(db.direct.siteThere(site), 'look the site up at the lead store');
       return rows.length > 0 ? { there: true } : null;
+    },
+
+    // The site's offers as the store keeps them; null for a site that it
+    // does not have.
+    async siteOffers(site) {
+      await ready();
+      const made = db.direct.siteSettings(site);
+      const rows = await run(made.statements[0], "read the site's offers at the lead store");
+      return made.shape([rows])?.offers ?? null;
     },
 
     // Adds a site that the store does not have, with its settings checked by

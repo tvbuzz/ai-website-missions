@@ -179,7 +179,7 @@ export async function readBuild(dir, { maxFiles = Infinity, tooMany = 'that is m
 // One hash for a whole build: the same files, script and settings give the
 // same digest, and nothing else does. "Byte for byte the earlier one" is this
 // digest being equal.
-export function buildDigest({ files, special = {}, workerSource, shape, draft = false }) {
+export function buildDigest({ files, special = {}, workerSource, shape, draft = false, offers = null }) {
   const hash = createHash('sha256');
   hash.update('build-digest-v1\n');
   for (const file of files) hash.update(`${file.path}\0${file.sha256}\0${file.size}\n`);
@@ -199,5 +199,11 @@ export function buildDigest({ files, special = {}, workerSource, shape, draft = 
   // are two versions. The line is there only for a draft, so every other
   // digest is what it was.
   if (draft === true) hash.update('draft\n');
+  // The site's offers as its build lists them, for a site with a lead store
+  // (offers.js): "live" holds the store's list to them, so they are part of
+  // what the version is, and a change of offers is a new version. The line is
+  // there only where a version keeps such a list, so every other digest is
+  // what it was.
+  if (Array.isArray(offers)) hash.update(`offers\0${JSON.stringify(offers)}\n`);
   return hash.digest('hex');
 }

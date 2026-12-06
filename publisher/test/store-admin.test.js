@@ -301,7 +301,7 @@ test('a store whose live version reads no database as "DB" gets no statement, an
   // A store on this machine is reached at its own admin interface, not here.
   const local = [];
   assert.equal(await commandLine(['store-admin', 'overview', '--settings', WITH_STORE, '--store-url', 'http://127.0.0.1:9'], { env: {}, out: () => {}, err: (x) => local.push(x) }), 1);
-  assert.match(local.join('\n'), /--store-url and --store-site go with "store-token" only/);
+  assert.match(local.join('\n'), /--store-url goes with "store-token", "live" and "back" only/);
   ctx.searched();
 });
 

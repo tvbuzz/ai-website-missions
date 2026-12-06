@@ -32,8 +32,8 @@
 //
 // What these statements do NOT do: change a site that the store has (a site is added only
 // if it is not there, and a change of its settings has no way here: the read-me, "The
-// boundary"), or move a lead's keeping time.
-import { checkSite, SITE_ID, LEAD_ID } from './validate.js';
+// boundary"), bar its list of offers (setOffers, below), or move a lead's keeping time.
+import { checkSite, checkOffers, SITE_ID, LEAD_ID } from './validate.js';
 import { randomToken, sha256hex, tidyEmail, isEmail } from './util.js';
 import { SiteLeads } from './site-leads.js';
 import { siteFromRow, retryingFailed, unannouncedBySiteReading, unannouncedBySiteShape, healthReading, LEFTOVERS } from './deliveries.js';
@@ -97,6 +97,25 @@ export function addSite(siteId, settings, at) {
       RETURNING id`,
     // crm is the one column that may be empty: sent as no text, kept as null.
     params: [site(siteId), s.name, s.origin, JSON.stringify(s.notify_to), JSON.stringify(s.offers), s.crm ? JSON.stringify(s.crm) : '', String(s.retention_days), JSON.stringify(s.limits), seconds(at)],
+  };
+}
+
+// A site's list of offers, put in place of the one it has: the site's own settings name its
+// offers (core/schema/site.schema.json, lead_offers), and the go-live module holds the
+// store's list to them. Of a site's settings, this one alone is changed here. It moves
+// nothing else: a notice goes to the site's addresses whatever its offers are, and a download
+// that still waits for an offer that lost its file, or was taken out, is given up when its turn
+// comes (deliveries.js says "the offer has no download any more"). One statement, the same
+// each time it runs. It answers the offers kept, in a row; no row means no such site, and
+// nothing was written.
+// Answers { ok: false, errors } for offers the store would refuse, in its own words.
+export function setOffers(siteId, offers, at) {
+  const checked = checkOffers(offers);
+  if (checked.error) return { ok: false, errors: { offers: checked.error } };
+  return {
+    ok: true,
+    sql: 'UPDATE sites SET offers = ?2, updated_at = CAST(?3 AS INTEGER) WHERE id = ?1 RETURNING offers',
+    params: [site(siteId), JSON.stringify(checked.offers), seconds(at)],
   };
 }
 

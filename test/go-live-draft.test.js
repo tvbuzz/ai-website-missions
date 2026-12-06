@@ -54,8 +54,12 @@ test('the generator\'s two marks of a draft are the two the go-live module reads
   // build.json lies beside the folder of pages, and says true or false.
   assert.equal(path.dirname(draft.pub), draft.out);
   assert.ok(fs.existsSync(path.join(draft.out, 'build.json')));
-  assert.deepEqual(await readBuildJson(draft.pub), { word: 'draft', path: path.join(draft.out, 'build.json') });
-  assert.deepEqual(await readBuildJson(final.pub), { word: 'final', path: path.join(final.out, 'build.json') });
+  // It names the site's offers too, as its settings do, for the go-live module to hold
+  // the lead store's list to (publisher/src/offers.js).
+  const offers = draft.manifest.lead_offers;
+  assert.ok(offers.length > 0);
+  assert.deepEqual(await readBuildJson(draft.pub), { word: 'draft', path: path.join(draft.out, 'build.json'), offers });
+  assert.deepEqual(await readBuildJson(final.pub), { word: 'final', path: path.join(final.out, 'build.json'), offers });
 
   // Every page of a draft carries the strip the go-live module looks for, and no page of
   // a build to publish does.

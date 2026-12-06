@@ -13,7 +13,7 @@ npm install          # four small libraries, see "Dependencies"
 npm run build        # sites/sample  ->  dist/sample
 npm run serve        # http://127.0.0.1:8080, with the lead form working against a store kept in memory
 npm run check        # build, serve, score in Chromium, print tables, exit 1 on any miss. Asks no host but this machine
-npm test             # 685 tests: the core, the lead form's function, the lead store, a published site's form, a draft held to the go-live module, the places where these parts meet, the check and the scorecard.
+npm test             # 804 tests: the core, the lead form's function, the lead store, a published site's form, a draft held to the go-live module, the places where these parts meet, the check and the scorecard.
                      # Counted with the two end-to-end ones left out, each as one test skipped; run, the first of them adds its own steps. They need Cloudflare's local runtime first: see "The lead form"
 ```
 
@@ -162,7 +162,7 @@ dist/<site>/
                      robots.txt, llms.txt, 404.html, _headers, _redirects
   worker/            the lead endpoint, in the layout of Cloudflare Workers with static assets
   wrangler.example.jsonc
-  build.json         core version and digest, brief, theme, pages, the brief's rules and their results
+  build.json         core version and digest, brief, theme, pages, the brief's rules and their results, the site's lead offers
 ```
 
 The same input builds the same bytes: no clock, no random value.

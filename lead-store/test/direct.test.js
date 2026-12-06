@@ -10,7 +10,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { makeStore, joinery, dental, lead, ADMIN } from './helpers.js';
-import { siteThere, addSite, listTokens, newWriteToken, withdrawToken, cleanLabel } from '../src/direct.js';
+import { siteThere, addSite, setOffers, listTokens, newWriteToken, withdrawToken, cleanLabel } from '../src/direct.js';
+import { createLeadStore } from '../src/app.js';
+import { memoryMailer } from '../src/mail.js';
 
 // One statement, as the database's own binding runs it: its rows.
 const runOn = async (s, statement) => {
@@ -138,4 +140,70 @@ test('the statements answer as the admin interface does: the same list, the same
   assert.equal((await s.admin('DELETE', `/sites/harbour-lane/tokens/${viaAdmin.id}`)).status, 404);
   // Withdrawn, the two rows are alike too, every column but the hash.
   assert.deepEqual(tokenRow(s, direct.id), tokenRow(s, viaAdmin.id));
+});
+
+test('a site\'s offers set by their statement are the offers the admin interface sets, and nothing else of the site moves', async () => {
+  const s = await makeStore();
+  const offers = {
+    'audit-checklist': { title: 'The workshop audit checklist', download_url: 'https://www.harbourlane.example/downloads/audit-checklist-2.pdf' },
+    'spring-letter': { title: 'The spring letter' },
+  };
+  for (const id of ['direct-0', 'admin-0']) assert.deepEqual(await runOn(s, addSite(id, { ...joinery, retention_days: 90 }, seconds(s))), [{ id }]);
+  s.forward(60);
+  const set = setOffers('direct-0', offers, seconds(s));
+  assert.equal(set.ok, true);
+  assert.deepEqual((await runOn(s, set)).map((row) => JSON.parse(row.offers)), [offers]);
+  assert.equal((await s.admin('PUT', '/sites/admin-0', { offers })).status, 200);
+  // Row for row, every column: the same offers, the same time of change, the rest as it was.
+  assert.deepEqual(siteRow(s, 'direct-0'), siteRow(s, 'admin-0'));
+  assert.equal(siteRow(s, 'direct-0').retention_days, 90);
+  assert.deepEqual(JSON.parse(siteRow(s, 'direct-0').notify_to), joinery.notify_to);
+  // An empty list is a list: the site then has no offers at all.
+  assert.deepEqual((await runOn(s, setOffers('direct-0', {}, seconds(s)))).map((row) => JSON.parse(row.offers)), [{}]);
+  // A site that is not there answers no row, and none is made.
+  assert.deepEqual(await runOn(s, setOffers('not-there', offers, seconds(s))), []);
+  assert.deepEqual(s.db.peek("SELECT id FROM sites WHERE id = 'not-there'"), []);
+});
+
+test('offers the store would refuse are refused by its own rule, in its own words, before any statement', async () => {
+  const s = await makeStore();
+  assert.deepEqual(await runOn(s, addSite('some-site', joinery, seconds(s))), [{ id: 'some-site' }]);
+  const before = siteRow(s, 'some-site');
+  for (const bad of [
+    { ['k'.repeat(61)]: { title: 'Too long a key' } },
+    { 'a-key': { title: 'T'.repeat(151) } },
+    { 'a-key': { title: 'A file', download_url: 'http://www.harbourlane.example/file.pdf' } },
+    Object.fromEntries(Array.from({ length: 51 }, (_, i) => [`offer-${i}`, { title: `Offer ${i}` }])),
+    'not a list of offers',
+  ]) {
+    const refused = setOffers('some-site', bad, seconds(s));
+    assert.equal(refused.ok, false);
+    assert.equal(refused.sql, undefined);
+    const put = await s.admin('PUT', '/sites/some-site', { offers: bad });
+    assert.equal(put.status, 422);
+    assert.deepEqual(refused.errors, { offers: put.data.fields.offers });
+  }
+  assert.throws(() => setOffers('Not A Site', {}, seconds(s)), /is not a site id the lead store takes/);
+  assert.throws(() => setOffers('some-site', {}, 1.5), /whole seconds since 1970/);
+  assert.deepEqual(siteRow(s, 'some-site'), before);
+});
+
+test('a download that waits for an offer, or a file, that the statement takes away is given up, not sent', async () => {
+  for (const offers of [
+    { 'survey-call': { title: 'A survey call' } },
+    { 'audit-checklist': { title: 'The workshop audit checklist' }, 'survey-call': { title: 'A survey call' } },
+  ]) {
+    const s = await makeStore({ mailer: null });
+    const a = await s.addSite('harbour-lane', joinery);
+    await s.call(a.write, 'POST', '/v1/leads', lead({ offers: ['audit-checklist'] }));
+    // With no mailer, the download waits; then the site's list loses the offer, or its file.
+    assert.equal((await runOn(s, setOffers('harbour-lane', offers, seconds(s)))).length, 1);
+    const mailer = memoryMailer();
+    const withMail = createLeadStore({ mailer, crm: [s.crm], clock: () => s.time.ms, log: (l) => s.logs.push(l) });
+    s.forward(3600);
+    await withMail.scheduled({}, s.env);
+    const rows = Object.fromEntries(s.db.peek('SELECT kind, status, last_error FROM deliveries').map((d) => [d.kind, [d.status, d.last_error]]));
+    assert.deepEqual(rows.download, ['failed', 'the offer has no download any more']);
+    assert.deepEqual(mailer.sent.map((m) => m.to), ['enquiries@harbourlane.example']);
+  }
 });
