@@ -108,7 +108,7 @@ export function nextStepsPlan({ settings, brief, site, actions, pages, servicePa
     else services.set(slug, p);
   }
   // A topic the settings do not name leads to the one service page whose address shares the most
-  // words with the topic's slug (retrofit -> /retrofit-plan/), when one alone does.
+  // words with the topic's slug (tax-returns -> /tax-return-help/), when one alone does.
   const matched = [];
   const words = (slug) => new Set(String(slug).split('-').filter((w) => w.length > 2 && !SMALL_WORDS.includes(w)).map((w) => (w.length > 4 ? w.replace(/s$/, '') : w)));
   const servicePagesBuilt = pages.filter((p) => p.kind === 'service');

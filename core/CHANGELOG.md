@@ -37,7 +37,7 @@ Built on the sixth join's 0.12.0, beside the pricing and first-steps line, and l
 - The mapping changes per site: the brief's actions give the words and what counts as asking again; `site.json` gives each kind of page its own list and each topic its service (`next_steps`, `core/schema/site.schema.json`), and a topic it does not name leads to the service whose address shares its words. A case study's `offer` line names the service it leads to. Site control changes `next_steps` through `update_settings`.
 - `build.json` records each page's steps and kind (`next_steps`). `check/next-steps.js` (and `node bin/next-steps.js <built folder>`) reads a built site and says whether every page and every form offers a fitting step.
 
-No site's folder has to change to build again. A site that has downloads or newsletters gets one more page for each (the sample: 28 pages, from 26); a made thank-you page does not count toward the 40 pages after which the stylesheet becomes a file.
+No site's folder has to change to build again. A site that has downloads or newsletters gets one more page for each (the sample: 28 pages, from 26); a made thank-you page does not count toward the 40 pages after which the stylesheet becomes a file. The form's script gained three lines, so its pinned fingerprint changed on purpose (`test/campaign-tags.test.js` takes them out again to reach the older pins).
 
 ## 0.11.0
 

@@ -553,8 +553,9 @@ test('a service page, a plain page, the company\'s page and a landing page show 
     assert.match(read(draft, file), new RegExp(`<div data-stat><dt>Buildings surveyed ${SPAN}</dt><dd>400\\+</dd>`), file);
     assert.ok(source);
   }
-  // A page of these kinds is no case study for having figures: it is not listed as one.
-  assert.ok(!read(live, 'case-studies/index.html').includes('how-we-survey'));
+  // A page of these kinds is no case study for having figures: it is not listed as one. (The
+  // list's closing band may offer the method as its next step: that is no item of the list.)
+  assert.ok(!read(live, 'case-studies/index.html').replace(/<p class="actions next-step">[\s\S]*?<\/p>/g, '').includes('how-we-survey'));
   // A figure that names a line the brief does not have is said, with the file.
   const wrong = copyOf(sample, (edit) => edit('content/pages/how-we-survey.md', (t) => t.replace(/\n---\n/, '\nfigures:\n  - value: "9"\n    label: Things\n    proof: p99\n---\n')));
   assert.match(await stopped(wrong), /how-we-survey\.md: the copy names the proof item "p99"/);

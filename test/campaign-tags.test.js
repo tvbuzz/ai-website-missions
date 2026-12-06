@@ -78,6 +78,13 @@ const formsNow = () => formScript(source('client.js'), 'unasked', { tells: true 
 // the form function whether it could keep them (the field "source"): every part of that change,
 // put back as it was. What is left must be the script pinned before it.
 const BEFORE_SOURCES = 'a2aed26bb2edd5f93c5d9f394889014d07ec3cff2bc2f4a5bff9dca22d25999d';
+// The form's script as it stood before it showed, once sent, the next step that the page wrote
+// into the form when it was built (next-steps.js): the three lines it gained, taken out again.
+const NEXT_STEP = "        // What the thank-you page would offer next, written into the page when it was built.\n        const next = form.querySelector('.lead-form__next');\n        if (next) next.hidden = false;\n";
+function withoutNextStep(now) {
+  assert.equal(now.split(NEXT_STEP).length, 2, 'the lines that show the next step once sent are in the script once');
+  return now.replace(NEXT_STEP, '');
+}
 function withoutSources(now) {
   const from = now.indexOf('    // The first page of the visit and the site that sent the visitor there, kept by the first\n');
   const end = '      return withVisit(tags);\n    }\n';
@@ -126,7 +133,7 @@ test('the form\'s script of a site set as unasked is the script that every site 
   ];
   // Each is met in turn, going down the script, and left out where it is met.
   let next = 0;
-  const before = withoutSources(formsNow());
+  const before = withoutSources(withoutNextStep(formsNow()));
   assert.equal(fingerprint(before), BEFORE_SOURCES, 'with what brought the visitor put back, the script is not the one pinned before: something else changed');
   const rest = before.split('\n').filter((line) => (line === added[next] ? (next += 1, false) : true));
   assert.equal(next, added.length, `this added line is not in the script, or not in this order: ${added[next]}`);
@@ -139,8 +146,11 @@ test('the two scripts of a site set as unasked are pinned: they changed to go by
   // first and is told when the choice changes; the form's script gained the lines listed above.
   // Then both changed again to keep the first page of the visit and the host of the site that
   // led there with the tags (17013634... and a2aed26... before; the form's, put back, above).
+  // Then the form's alone changed once more, to show the next step once sent (1b88c05a... before;
+  // the three lines it gained, taken out again, above).
   assert.equal(fingerprint(pageScript('unasked')), 'dcd498ae43f1340ddbab5e524c5551ce66e8fc7e6fbd355e34b6cf16054555fe');
-  assert.equal(fingerprint(formsNow()), '1b88c05aae26b1436c48c35e2a79da08bdc6f0eaca669aec7ad590602efb65c0');
+  assert.equal(fingerprint(withoutNextStep(formsNow())), '1b88c05aae26b1436c48c35e2a79da08bdc6f0eaca669aec7ad590602efb65c0');
+  assert.equal(fingerprint(formsNow()), 'd20f65af085679edc88a7a954da879c3d660a87c35a0ee95e7b3700b40b6377e');
   assert.notEqual(fingerprint(pageScript('unasked')), WAS.small);
   assert.notEqual(fingerprint(formsNow()), WAS.forms);
   // The three lines of the small script that read and keep are 0.6.0's, letter for letter.
