@@ -51,6 +51,11 @@ body:not(.page--home) .masthead .brand img{height:2.25rem}
 body:not(.page--home) .masthead .brand__name{font-size:var(--step-2)}
 .brand{display:flex;flex:none}
 .brand img{height:2.25rem;width:auto}
+.brand--wordmark{align-items:center;gap:.6rem;text-decoration:none}
+.brand .brand__mark{width:2rem;height:2rem;flex:none}
+.brand--wordmark .brand__name{line-height:1.1;letter-spacing:-.01em}
+.masthead .brand .brand__mark{width:2.75rem;height:2.75rem}
+body:not(.page--home) .masthead .brand .brand__mark{width:2rem;height:2rem}
 .nav{margin-left:auto}
 .nav>ul{display:flex;gap:1.6rem}
 .nav li{position:relative}
@@ -66,7 +71,7 @@ body:not(.page--home) .masthead .brand__name{font-size:var(--step-2)}
 .nav-m nav{position:absolute;left:0;right:0;top:100%;padding:.5rem var(--gutter) 1.25rem;background:var(--bg);border-bottom:1px solid var(--line);box-shadow:var(--shadow)}
 .nav-m a{display:block;padding:.8rem 0;color:var(--ink);text-decoration:none;font-weight:500;border-bottom:1px solid var(--line)}
 @media (max-width:56rem){.nav{display:none}.nav-m{display:block}.site-header__in{gap:.75rem}.site-header__cta{margin-left:auto}.brand img{height:1.9rem}.masthead .brand img{height:2.4rem}.masthead__line{flex-basis:100%;text-align:left}.masthead__bar .site-header__cta{margin-left:0;margin-right:auto}}
-@media (max-width:30rem){.site-header__in{gap:.5rem}.brand{flex:0 1 auto;min-width:0}.brand img{height:auto;width:auto;max-height:1.9rem;max-width:100%}.site-header .btn--sm,.nav-m summary{padding-inline:.7rem;font-size:var(--step--1)}}
+@media (max-width:30rem){.site-header__in{gap:.5rem}.brand{flex:0 1 auto;min-width:0}.brand img{height:auto;width:auto;max-height:1.9rem;max-width:100%}.brand .brand__mark{width:1.75rem;height:1.75rem}.brand--wordmark{flex:1 1 auto;min-width:6.5rem}.brand--wordmark .brand__name{font-size:var(--step--1);hyphens:auto}.brand--wordmark~.site-header__cta{white-space:normal;text-align:center;line-height:1.2;min-width:0}.site-header .btn--sm,.nav-m summary{padding-inline:.7rem;font-size:var(--step--1)}}
 
 .hero{padding-block:clamp(3.5rem,10vw,calc(var(--section-pad)*1.5))}
 .hero__in{display:grid;gap:calc(var(--gap)*1.5);align-items:center}

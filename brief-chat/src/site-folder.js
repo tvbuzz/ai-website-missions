@@ -1,21 +1,59 @@
 // A site folder for a merged brief, so the generator can build it: the brief as the chat made
 // it, untouched, beside a site.json and the home page's words. The words are the team's part,
-// written by hand for each invented company (SITE in its script); the icons, logo and social
-// image are the generator's own test fixture's.
+// written by hand for each invented company (SITE in its script). The pictures are the
+// client's own or drawn here, never another business's: the logo the client sent, checked
+// again by the core's logo check, or none, in which case the header shows the company's name;
+// and an icon and a social card drawn from the company's name, in the brief's own colours
+// (core/foundation/mark.js), with no browser.
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const FIXTURE = path.join(ROOT, 'test/fixtures/minimal-site');
+import { checkLogo } from '../../core/foundation/logo.js';
+import { markSvg, markPng, socialCardPng } from '../../core/foundation/mark.js';
+import { tokenTable } from '../../core/foundation/load.js';
+import { resolveTheme } from '../../core/theme/resolve.js';
 
 const page = (front, body) => `---\n${Object.entries(front).map(([k, v]) => `${k}: ${JSON.stringify(v)}`).join('\n')}\n---\n\n${body}\n`;
 
-export function writeSite(dir, brief, SITE) {
+const HEX = /^#[0-9a-fA-F]{6}$/;
+const pick = (...cs) => cs.find((c) => HEX.test(String(c || '').trim()))?.trim();
+
+// The pictures every site needs, drawn from the company's name in the colours of the brief's
+// first direction (the look the brief opens with): the icon in four files, and the default
+// social card. The logo, if the client sent one, after the core's check.
+function writePictures(dir, brief, name, logo) {
+  const assets = path.join(dir, 'assets');
+  fs.mkdirSync(path.join(assets, 'icons'), { recursive: true });
+  fs.mkdirSync(path.join(assets, 'social'), { recursive: true });
+  const theme = resolveTheme(brief, tokenTable());
+  const p = theme.palette;
+  // The button's colours: the core's contrast check already holds its words readable on it.
+  const tile = pick(p.button, p.primary, '#1D4ED8');
+  const ink = pick(p.on_button, p.on_primary, '#FFFFFF');
+  const colours = { tile, ink };
+  fs.writeFileSync(path.join(assets, 'icon.svg'), markSvg(name, colours));
+  fs.writeFileSync(path.join(assets, 'icons/icon-48.png'), markPng(name, colours, 48));
+  fs.writeFileSync(path.join(assets, 'icons/icon-192.png'), markPng(name, colours, 192));
+  fs.writeFileSync(path.join(assets, 'icons/apple-touch-icon.png'), markPng(name, colours, 180, { opaque: true }));
+  // The card is dark, as the core's own cards are: a dark site's background, else its ink.
+  const dark = theme.scheme === 'dark';
+  const band = { background: pick(dark ? p.background : p.ink, '#16181D'), ink: pick(dark ? p.ink : p.background, '#F2F3F5') };
+  fs.writeFileSync(path.join(assets, 'social/default.png'), socialCardPng(name, { ...band, tile, tileInk: ink, bar: pick(p.primary, tile) }));
+  if (!logo) return null;
+  // Checked again here: the file came from a stranger, and this is where it joins a site.
+  const checked = checkLogo(logo.bytes ?? fs.readFileSync(logo.path));
+  const file = `logo.${checked.ext}`;
+  fs.writeFileSync(path.join(assets, file), checked.bytes);
+  return file;
+}
+
+// logo: the client's own, as the intake's export gives it ({ path } or { bytes }), or none.
+export function writeSite(dir, brief, SITE, { logo = null } = {}) {
   fs.mkdirSync(path.join(dir, 'content/pages'), { recursive: true });
-  fs.cpSync(path.join(FIXTURE, 'assets'), path.join(dir, 'assets'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'brief.json'), `${JSON.stringify(brief, null, 2)}\n`);
   const name = brief.company.name;
+  const logoFile = writePictures(dir, brief, SITE.settings?.site_name || name, logo);
+  // The studio's settings never name a logo here: only the client's own file is one.
+  const { logo: _l, logo_on_dark: _d, ...studioOrg } = SITE.settings?.organization || {};
   const settings = {
     schema_version: '0.1',
     origin: SITE.origin,
@@ -23,14 +61,14 @@ export function writeSite(dir, brief, SITE) {
     // The studio's settings may say more about the business (its kind, address, telephone,
     // opening hours) and its legal pages (a complaints procedure): they join the ones here, not
     // replace them.
-    organization: { logo: 'logo.svg', email: SITE.email, ...(SITE.settings?.organization || {}) },
+    organization: { ...(logoFile ? { logo: logoFile } : {}), email: SITE.email, ...studioOrg },
     // The articles' listing is in the menu: nothing else leads to it, nor to the articles.
     navigation: [...SITE.pages.filter((p) => p.nav).map((p) => ({ label: p.nav, href: p.path })), { label: SITE.article.sectionTitle, href: SITE.article.section }, { label: 'About', href: '/about/' }, { label: 'Contact', href: '/contact/' }],
     forms: { action: '/api/lead', thanks: '/thanks/', privacy_note: 'We use your details to reply to you, and for nothing else.' },
     legal: { privacy: '/privacy/', licence: '/content-licence/', editorial_standards: '/editorial-standards/', ...(SITE.settings?.legal || {}) },
     articles: { path: SITE.article.section, title: SITE.article.sectionTitle, description: SITE.article.sectionDescription, per_page: 10, feed_items: 10, updated: SITE.updated },
     topics: [SITE.article.topic],
-    social_image: { src: 'social/default.jpg', alt: name },
+    social_image: { src: 'social/default.png', alt: name },
     icons: { svg: 'icon.svg', png48: 'icons/icon-48.png', png192: 'icons/icon-192.png', apple: 'icons/apple-touch-icon.png' },
     ...Object.fromEntries(Object.entries(SITE.settings || {}).filter(([k]) => !['organization', 'legal'].includes(k))),
   };

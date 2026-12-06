@@ -133,7 +133,8 @@ export function createConductor({
     if (!w) return rec;
     const dir = siteDir(rec);
     fs.rmSync(dir, { recursive: true, force: true });
-    writeSite(dir, out.merged, w);
+    // The client's own logo, if anyone on the brief sent one; else the site wears its name.
+    writeSite(dir, out.merged, w, { logo: out.logo });
     step(rec, 'review', { site_dir: dir });
     return openRound(rec);
   }

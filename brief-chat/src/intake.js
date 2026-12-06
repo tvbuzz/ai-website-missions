@@ -13,6 +13,7 @@ import { WORKING_DAYS, workingDaysBetween, deadline } from './days.js';
 import { clean, idPart, fold, InputError, LIMITS } from './text.js';
 import { newCode, MAX_PEOPLE, StoreError } from './store.js';
 import { tokenTable } from '../../core/foundation/load.js';
+import { logoAsk, logoHeard, chosenLogo } from './logo.js';
 
 const tokens = tokenTable();
 
@@ -109,9 +110,14 @@ export async function interviewStep(store, grant, today, step, input = {}) {
     const p = person(intake, grant.person);
     const ctx = ctxFor(intake, p, today);
     if (step === 'start') return startView(p.interview, ctx);
-    if (step === 'answer') { const r = answer(p.interview, input, ctx); return r; }
+    if (step === 'answer') {
+      const r = answer(p.interview, input, ctx);
+      // Question 7 heard whether there is a logo; the file itself comes through send_logo.
+      const ask = input.question === 7 && !r.follow_up ? logoAsk(p) : null;
+      return ask ? { ...r, logo_file: ask } : r;
+    }
     if (step === 'revisit') return revisit(p.interview, input.question, ctx);
-    if (step === 'draft') return draft(p.interview, ctx);
+    if (step === 'draft') return { ...draft(p.interview, ctx), logo: logoHeard(p) };
     if (step === 'finish' || step === 'hand_in') {
       const made = step === 'finish' ? finish(p.interview, input, ctx) : handInAsItStands(p.interview, ctx);
       p.brief = made.brief;
@@ -167,7 +173,9 @@ export async function pasteStep(store, grant, today, input, reader, by = 'assist
     const ctx = ctxFor(intake, p, today);
     const view = takePaste(p.interview, { text, ...reading }, ctx, { by });
     intake.log.push({ at: today, what: `${p.id} pasted a brief (${text.length} characters, read by ${by === 'reader' ? 'the server\'s reader' : 'their assistant'})` });
-    return { stored: true, ...view };
+    // A pasted brief can't carry a file: when it does not say there is no logo, the file is asked for.
+    const ask = logoAsk(p);
+    return { stored: true, ...view, ...(ask ? { logo_file: ask } : {}) };
   });
 }
 
@@ -287,5 +295,5 @@ export function exportBriefs(store, intakeId, today) {
   const intake = store.read(intakeId);
   tick(intake, today);
   const m = mergedOf(intake, today);
-  return { merged: m?.brief || null, own: intake.people.filter((p) => p.brief).map((p) => p.brief), board: m?.board || [], notes: m?.notes || [], sitesBothWays: m ? sitesBothWays(intake.people) : [] };
+  return { merged: m?.brief || null, own: intake.people.filter((p) => p.brief).map((p) => p.brief), board: m?.board || [], notes: m?.notes || [], sitesBothWays: m ? sitesBothWays(intake.people) : [], logo: chosenLogo(store, intake) };
 }

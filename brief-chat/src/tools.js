@@ -1,6 +1,6 @@
 // The tools an assistant calls, over MCP, to take a brief by conversation.
 //
-// Why these ten, and not more:
+// Why these eleven, and not more:
 //  - start_interview is the one call a new conversation needs. It says who the person is,
 //    where they stand, what they have said so far, and the question to ask. Starting and
 //    resuming are the same call, because an assistant cannot know which it is doing.
@@ -12,6 +12,9 @@
 //  - paste_my_brief takes a brief the person already has, from Claude, ChatGPT or anywhere: it is
 //    read into the same answers, every value checked against their words, and the interview then
 //    asks only what it left open.
+//  - send_logo takes the company's logo file, in either way of giving a brief: a picture can't
+//    ride in an answer's words, and an assistant rarely holds a file's bytes, so without a file
+//    it gives the person a link of their own to an upload page.
 //  - invite_stakeholder, withdraw_stakeholder, intake_status and settle_disagreement are the
 //    merge: who else is asked (and who no longer is), the board of disagreements, and the
 //    decisions on it. Only the decision-maker may invite or withdraw; only the person each card
@@ -20,6 +23,7 @@
 import Ajv2020 from 'ajv/dist/2020.js';
 import { interviewStep, invite, withdraw, status, settle, pasteStep } from './intake.js';
 import { PASTE_MAX } from './paste.js';
+import { sendLogo, LOGO_RULES } from './logo.js';
 import { InputError } from './text.js';
 import { StoreError } from './store.js';
 import { today as dayOf } from './days.js';
@@ -91,6 +95,19 @@ export const TOOLS = [
     run: (c, a) => pasteStep(c.store, c.grant, c.today, a, c.reader),
   },
   {
+    name: 'send_logo', title: 'Send the company\'s logo', annotations: WRITE,
+    description: `The company's logo file, for the site's header and its data for search engines. Call it with nothing to get a link of the person's own to an upload page (one file, for a day): give them that link. If they paste an SVG's text into the chat, pass it as svg; if you hold the file's bytes, pass them as data_base64 with media_type. Accepted: ${LOGO_RULES} A new logo replaces the one sent before.`,
+    inputSchema: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        svg: { type: 'string', maxLength: 110000, description: 'The SVG file\'s text, whole, as they pasted it.' },
+        data_base64: { type: 'string', maxLength: 290000, description: 'The file\'s bytes in base64.' },
+        media_type: { enum: ['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml'], description: 'With data_base64: what the file is.' },
+      },
+    },
+    run: (c, a) => sendLogo(c.store, c.grant, c.today, a, { base: c.base }),
+  },
+  {
     name: 'invite_stakeholder', title: 'Invite a colleague to answer', annotations: WRITE,
     description: 'The decision-maker only. Adds one colleague, by job, and returns an invitation for them. The decision-maker gives it to them: they type it once on the sign-in page when they connect their own assistant, and answer alone. It works once; never use it here. This sends nothing to anyone.',
     inputSchema: { type: 'object', additionalProperties: false, required: ['role'], properties: { role: { type: 'string', maxLength: 200, description: 'Their job, never their name.' } } },
@@ -120,6 +137,7 @@ export const INSTRUCTIONS = [
   'This server takes a design brief for a company\'s new website by conversation: thirteen questions, one at a time, then a playback for the person to correct.',
   'Call start_interview first, every time: it says who the person is, where they stand and what to ask. Ask only the question it gives, in its words or close to them, and record each answer with answer: their words as "said", your reading as "reading". When the server sends a follow-up, ask it once.',
   'A person who already has a brief, from Claude, ChatGPT or anywhere, may paste it: pass it whole to paste_my_brief, and then ask only the questions it left open.',
+  'Ask for the company\'s logo file when question 7 or a pasted brief says they have one: send_logo gives them a link to upload it.',
   'Never open or describe a website the person names, never guess an address, never invent facts about the company, and record people by their job only, but for the one person they want the site to name (question 7), as they give them.',
   'Each person answers for themself alone. The decision-maker may invite colleagues; each signs in with an invitation of their own, in their own assistant. Once everyone has answered, intake_status shows the disagreements, and settle_disagreement records a decision by the person a card names.',
 ].join(' ');

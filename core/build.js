@@ -167,7 +167,10 @@ function siteModel({ brief, settings: s }, assets, pages, notes, { look, draft }
     language: s.language,
     notice: s.notice,
     logoFile: org.logo,
-    logo: org.logo && image(org.logo),
+    // Without a logo the header shows the site's icon beside its name, so the icon is the mark
+    // the site wears: the schema data names its 192-pixel picture (Google asks a logo for at
+    // least 112 pixels a side), and never a file of another business.
+    logo: org.logo ? image(org.logo) : image(s.icons.png192),
     // The settings' confirmed address and number win; else the ones the brief heard (buying.contact).
     email: s.organization.email || brief.buying?.contact?.email,
     telephone: s.organization.telephone || brief.buying?.contact?.phone,

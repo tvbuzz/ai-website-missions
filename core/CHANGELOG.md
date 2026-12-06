@@ -6,9 +6,13 @@ How versions move: a patch for a fix that changes no page's meaning; a minor ver
 
 ## 0.14.0
 
-### Two versions when the brief's people agree (the agreed-versions line)
+The eighth round of work, built apart on the seventh join's 0.13.0, is one core here: two versions when the brief's people agree (the agreed-versions line), and the client's logo with a site's own mark without one (the logo line). Each line's entry stands below, under a heading that says which line wrote it. On their own branches both numbered themselves 0.14.0; the eighth join gives the two this one version. Two other pieces of the round change no file of the core: the review screen lists the facts a draft marks "to confirm" for the decision-maker to confirm, correct or drop, and the assistant test's stripped copy keeps only the host of another site's address.
 
-Built on the seventh join's 0.13.0. On its own branch; a join that meets another 0.14.0 renumbers one.
+The brief's format changes in the token table alone (`primary_dials.when_agreed`); `brief.schema.json` and `marks.json` are as at 0.13.0. Its lock (`core/schema/format.lock.json`) is written anew for the joined format, and the intake's copy of the format is renewed with it.
+
+A minor version, as each part below is one. No site's folder has to change to build again. A site builds as before, bar the core's version and digest, a wordmark and drawn icon where it has no logo, and a different structure where a direction centres the words of a statement, figures or journal first screen.
+
+### Two versions when the brief's people agree (the agreed-versions line)
 
 When everyone in a brief agreed on the look (the first screen locked, or fewer than four of the seven main settings left free), no two directions could differ on four of the seven and always on the first screen, so the brief by chat made one, and the brief's format, which asks two directions of a brief whose version was chosen, then refused every choice on the review screen. Such a brief now gets two, each true to everything agreed and put together differently, from the core's fixed arrangements.
 
@@ -21,6 +25,19 @@ The brief's format changes in the token table alone (`taste-tokens.json`: `prima
 A minor version. No site's folder has to change to build again. A brief whose directions differ on four main settings is checked as before. A direction with its words centred and a statement, figures or journal first screen draws differently, as above; no brief in this repository has one.
 
 Outside the core: the brief by chat makes the second direction of an agreed brief by moving only what nobody fixed (the first screen where it is free and the content can fill another, the grid, the alignment, the density) and gives its home page another order of sections; it names the two by how they differ ("The Showcase, side by side" and "The Showcase, stacked") and says why in the brief's notes, or why only one could be made. The review's refusal of a one-direction brief says when the merge still makes one.
+
+### The client's logo, and a site's own mark without one (the logo line)
+
+No step of the brief asked for the company's logo, so the intake's site writer gave every site the generator's test fixture's logo, icons and social card: another business's name and mark. Now the logo is asked for, checked, and worn; and where there is none, the site wears its own name.
+
+- A logo is a stranger's file, so the core checks it before anything keeps it (`core/foundation/logo.js`, `checkLogo`): a PNG, JPEG or WebP known by its first bytes, at most 200 KB and at least 64 pixels on its shorter side; or an SVG of at most 100 KB that is a drawing and nothing more. An SVG is read element by element against lists of what a drawing uses and written out again from what was read: a script, a handler, a link to anything outside the file, a document type or entity, a style that imports or links, or an element that is no part of a drawing is refused, with the reason in words; what an editor leaves (its notes, comments, metadata) is dropped.
+- The build refuses an SVG in a site's assets, under any name, that this check refuses: it is served from the site's own address, where a script in it would run as the site's own.
+- Without a logo, the header's brand is a wordmark: the name in the site's heading type, with the site's icon before it, decorative, so it says nothing twice (`brand--wordmark`). On a phone the name wraps between words, never inside one, and the header's button wraps its own words before it pushes the menu off the screen. The schema data then names the icon's 192-pixel picture as the organisation's logo, so a site without a logo keeps the logo's 4 schema points with a mark of its own. With a logo, nothing changes.
+- A mark drawn from the company's name (`core/foundation/mark.js`): one or two initials in an even line with round ends, from the core's own small alphabet of strokes and arcs, on a rounded square in the site's button colours; as an SVG and as PNGs, with no browser and no font, so it draws the same everywhere. A name whose initials the alphabet cannot draw (an accent, another script) gets a ring, never a wrong letter. The same alphabet sets the name on a default social card, or leaves it off when it can't draw all of it.
+
+A minor version. A site with a logo builds as before, bar the core's version and digest. A site without one shows its icon beside its name and states the icon as its logo.
+
+Outside the core: the brief by chat asks for the file after question 7 and after a pasted brief that doesn't say there is none, and its new tool `send_logo` gives the person an upload page of their own (one file, for a day) or takes an SVG's text; the merged brief's logo is the decision-maker's, else the first sent; the export writes it beside `brief.json`; the site writer puts it in the site, checked again, and draws the icon and the social card from the name, in the brief's own colours, in place of the test fixture's pictures. The logo line leaves the brief's format unchanged.
 
 ## 0.13.0
 
