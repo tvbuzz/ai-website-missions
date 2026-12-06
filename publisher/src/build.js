@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto';
 import { contentTypeOf } from './mime.js';
 import { assetHash, MAX_FILE_BYTES, MAX_RULE_FILE_BYTES, SPECIAL_FILES } from './cloudflare-rules.js';
 import { sha256Hex } from './record.js';
-import { carriesDraftStrip, isPage } from './draft.js';
+import { carriesDraftStrip, headersUnread, isPage, readingOf, readXmlFile } from './draft.js';
 import { formDigestLine, postTargetsOf } from './form-options.js';
 
 // A path segment the publisher accepts. Cloudflare's page on the upload calls
@@ -91,6 +91,8 @@ export async function readBuild(dir, { maxFiles = Infinity, tooMany = 'that is m
   const files = [];
   const special = {};
   const draftPages = [];
+  const draftDocuments = [];
+  const unread = [];
   const posts = new Map();
   const origins = new Map();
   let pageCount = 0;
@@ -132,6 +134,14 @@ export async function readBuild(dir, { maxFiles = Infinity, tooMany = 'that is m
       if (files.length >= maxFiles) throw new Error(`The build has more than ${maxFiles} files; ${tooMany}`);
       const bytes = await readRegularFile(join(dir, diskPath), diskPath, MAX_FILE_BYTES, `Cloudflare takes at most ${MAX_FILE_BYTES} a file`);
       const path = `/${diskPath}`;
+      const contentType = contentTypeOf(path);
+      if (!isPage(path) && readingOf(contentType) === 'xml') {
+        // A drawing, a feed or any other file a browser builds a page of
+        // elements from as XML (draft.js).
+        const read = readXmlFile(bytes);
+        if (read.strip) draftDocuments.push(path);
+        else if (read.why) unread.push({ path, why: read.why });
+      }
       if (isPage(path)) {
         pageCount += 1;
         if (carriesDraftStrip(bytes)) draftPages.push(path);
@@ -148,7 +158,7 @@ export async function readBuild(dir, { maxFiles = Infinity, tooMany = 'that is m
         size: bytes.length,
         sha256: sha256Hex(bytes),
         assetHash: assetHash(bytes, path),
-        contentType: contentTypeOf(path),
+        contentType,
       });
     }
   }
@@ -157,8 +167,13 @@ export async function readBuild(dir, { maxFiles = Infinity, tooMany = 'that is m
   if (files.length === 0) throw new Error(`"${dir}" holds no files`);
   files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   draftPages.sort();
+  draftDocuments.sort();
+  unread.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  // A _headers file that could change how a browser reads a file is named
+  // first: it may stand for every file of the build.
+  if (special._headers !== undefined) unread.unshift(...headersUnread(special._headers).map((why) => ({ path: '/_headers', why })));
   for (const pages of posts.values()) pages.sort();
-  return { files, special, draftPages, pageCount, posts, origins };
+  return { files, special, draftPages, pageCount, draftDocuments, unread, posts, origins };
 }
 
 // One hash for a whole build: the same files, script and settings give the

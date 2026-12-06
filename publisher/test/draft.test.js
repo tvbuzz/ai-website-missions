@@ -248,6 +248,86 @@ test('where a browser may be reading by other rules than plain HTML\'s, both rea
   }
 });
 
+test('a slash with a blank before the bracket closes nothing, and a template that starts with a column passes over the tags that follow', () => {
+  // Two shapes that the reading missed, both found by setting it against
+  // Chromium 158 on pages made at random. Chromium builds the element with
+  // data-draft in every page of this first list.
+  for (const page of [
+    // A tag is closed by itself only where its slash stands right before the
+    // ">". "<svg / >" is an <svg> left open, and <style> in it holds elements.
+    '<svg / ><style><b data-draft>x</b></style>',
+    '<svg x="a" / ><style><b data-draft></b></style>',
+    '<svg\t/\n><style><b data-draft></b></style>',
+    // An unquoted value takes the slash as its own: the drawing stays open.
+    '<svg x=a/><style><b data-draft></b></style>',
+    '<svg><g / ><style><b data-draft></b></style></svg>',
+    '<svg><path d="M0 0" / ><style><g data-draft></g></style></svg>',
+    // A drawing's name left open reads HTML inside: "<![CDATA[" there is
+    // dropped up to the first ">".
+    '<svg><title / ><g><![CDATA[><aside data-draft>]]>',
+    // Inside a <template>, a <col> before any other element puts a browser
+    // in a column group's mode, where it passes over every other start tag:
+    // <style>, <script>, <title>, <textarea>, <xmp>, <svg> open nothing, and
+    // what follows them is tags.
+    '<template><col><style></template><aside data-draft>x</aside></style>',
+    '<template><col><script></template><aside data-draft>x</aside></script>',
+    '<template><col><title></template><aside data-draft>x</aside></title>',
+    '<template><col><textarea></template><aside data-draft>',
+    '<template><col><svg><title></template><aside data-draft>',
+    // Text, a comment, or a <style> of the template's own before the <col>
+    // leave the mode to it.
+    '<template>x<col><style></template><aside data-draft>',
+    '<template><!-- c --><col><xmp></template><aside data-draft>',
+    '<template><style>a</style><col><script></template><aside data-draft>',
+    '<template><col><col><template></template><style></template><aside data-draft>',
+  ]) {
+    assert.equal(carriesDraftStrip(page), true, page);
+  }
+  // Chromium builds no such element in any of these, and the reading sees none.
+  for (const page of [
+    '<svg x="a"/><title><aside data-draft></title>',
+    '<svg / ></svg><style><aside data-draft></style>',
+    '<svg><path d="M0 0" / ></svg><title><aside data-draft></title>',
+    // A table with no template, and a template with no part of a table,
+    // leave the reading as sure as before.
+    '<table><colgroup><col></colgroup><tr><td>a</td></tr></table><style>/* <aside data-draft> */</style>',
+    '<template><p>a</p></template><style>/* <aside data-draft> */</style>',
+  ]) {
+    assert.equal(carriesDraftStrip(page), false, page);
+  }
+  // The price: after a template, any part of a table makes the reading
+  // follow both rules to the end of the page, so a whole tag with the
+  // attribute in a script or a style sheet counts, though Chromium builds
+  // none here. Only <col> changes how Chromium 158 reads a template; the
+  // other parts are taken in to err on the careful side.
+  for (const page of [
+    '<template><col></template><script>var s = "<aside data-draft>";</script>',
+    '<template><tr><style><aside data-draft></style></template>',
+  ]) {
+    assert.equal(carriesDraftStrip(page), true, page);
+  }
+});
+
+test('a page that starts with the mark of UTF-16 is read as UTF-16, as a browser reads it whatever the server says', () => {
+  const little = (text) => Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]);
+  const big = (text) => Buffer.from(little(text)).swap16();
+  // Two characters whose bytes spell "<!--", "<!--" in the other order, and
+  // "<style>": text to a browser, which builds the strip after them in
+  // Chromium 158, with the page served as text/html and as UTF-8 alike.
+  for (const page of [
+    little('ℼⴭ<aside data-draft>x</aside>'),
+    big('㰡ⴭ<aside data-draft>x</aside>'),
+    little('猼祴敬><aside data-draft>x</aside>'),
+    little(`<!doctype html><html><body>${STRIP}</body></html>`),
+    // An odd byte at the end is no character, and takes nothing with it.
+    Buffer.concat([little(STRIP), Buffer.from([0x3c])]),
+  ]) {
+    assert.equal(carriesDraftStrip(page), true, page.toString('hex'));
+  }
+  assert.equal(carriesDraftStrip(little('<p>No strip.</p><!-- <aside data-draft> -->')), false);
+  assert.equal(carriesDraftStrip(big('<p>No strip.</p><style>[data-draft] { color: red }</style>')), false);
+});
+
 test('a very large page, or one that repeats a tag without end, is read in one pass', () => {
   const kept = (text, times) => Buffer.from(text.repeat(times));
   const started = Date.now();
@@ -270,6 +350,14 @@ test('a very large page, or one that repeats a tag without end, is read in one p
     Buffer.concat([Buffer.from('<math>'), kept('<', 3000000)]),
     kept('<noscript><svg><!--</noscript>-->', 100000),
     kept('<select><option>', 200000),
+    // After a template and a part of a table, and with slashes and blanks.
+    Buffer.concat([Buffer.from('<template><col>'), kept('<style><!--</style><title><a b="</title><script><!--<script></script>', 60000)]),
+    kept('<template><col><noscript><style></noscript>', 100000),
+    kept('<svg / ><title / >', 200000),
+    // Scripts with no end among them, where every <script> is followed: the
+    // way to their end was once read over for each, 35 seconds for 40,000.
+    Buffer.concat([Buffer.from('<math>'), kept('<script>a', 200000), Buffer.from('</script>')]),
+    Buffer.concat([Buffer.from('<template><col>'), kept('<script>a</script>', 200000)]),
   ]) {
     assert.equal(carriesDraftStrip(page), false);
   }

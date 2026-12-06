@@ -29,9 +29,9 @@ const COMPLETION_TOKEN = '<completion token>';
 const VERSION_ID = '<id of the new version>';
 
 export async function planPublish({ buildDir, settings, stateDir = null, apiBase = REAL_API_BASE, message = '', draftForPreview = false }) {
-  const { files, special, draftPages, pageCount, posts, origins } = await readBuild(buildDir, { htmlHandling: settings.htmlHandling });
+  const { files, special, draftPages, pageCount, draftDocuments, unread, posts, origins } = await readBuild(buildDir, { htmlHandling: settings.htmlHandling });
   // The same stop as a real publish, before anything else is planned.
-  const word = await draftWordOf({ buildDir, draftPages, pageCount });
+  const word = await draftWordOf({ buildDir, draftPages, pageCount, draftDocuments, unread });
   const draft = draftGate(word, {
     site: settings.site,
     asked: draftForPreview === true,

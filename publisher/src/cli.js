@@ -21,8 +21,11 @@ const HELP = `publisher: puts a built static site on Cloudflare, as a Worker wit
   publisher publish <folder> --settings <file> --state <dir> [--message <text>] [${DRAFT_PREVIEW_FLAG}] --real
       Send the folder up as a new version. It is not live yet.
       A build that is a draft is refused, here and by dry-run: build.json
-      beside the folder says so, or a page carries the draft strip. So is a
-      build whose build.json cannot be read.
+      beside the folder says so, or a page, or a file a browser shows as XML
+      (a drawing, a feed), carries the draft strip. So is a build whose
+      build.json cannot be read, one with an XML file the check cannot vouch
+      for, and one whose _headers file sets a Content-Type a browser could
+      show as a page, takes it away, or sets Content-Encoding.
       ${DRAFT_PREVIEW_FLAG} says that the draft is wanted up for a look: it
       goes up as a version that can be looked at and can never be made live.
       Said for a build that is no draft, the word is refused.

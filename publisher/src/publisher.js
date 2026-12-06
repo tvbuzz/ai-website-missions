@@ -73,7 +73,8 @@ import { MAX_FILES, SPECIAL_FILES } from './cloudflare-rules.js';
 import { CloudflareError } from './cloudflare-client.js';
 import { scrub } from './redact.js';
 import { assertSameWorker, firstWorker, sameWorkerAgain, certainlyNotDone, NotThisSitesWorker } from './worker.js';
-import { carriesDraftStrip, draftGate, draftWordOf, isPage, refuseDraftSwitch } from './draft.js';
+import { carriesDraftStrip, draftGate, draftWordOf, headersUnread, isPage, readingOf, readXmlFile, refuseDraftSwitch, unreadWords } from './draft.js';
+import { contentTypeOf } from './mime.js';
 
 const VERIFY_AGENT = 'ai-website-publisher/0.1 (checks that a site serves the files of its build)';
 
@@ -348,20 +349,46 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
     if (action === 'take-back' && data.history.some((entry) => entry.to === version.number)) return;
     let pages;
     const marked = [];
+    const unread = headersUnread(version.special?._headers ?? '').map((why) => ({ path: '/_headers', why }));
     try {
-      pages = (await record.readBuild(version.number)).files.filter((file) => isPage(file.path));
+      const files = (await record.readBuild(version.number)).files;
+      pages = files.filter((file) => isPage(file.path));
       for (const file of pages) if (carriesDraftStrip(await record.readBlob(file.sha256))) marked.push(file.path);
+      // The other files a browser reads as a page, by the type each was sent with.
+      for (const file of files) {
+        if (isPage(file.path) || readingOf(file.contentType ?? contentTypeOf(file.path)) !== 'xml') continue;
+        const read = readXmlFile(await record.readBlob(file.sha256));
+        if (read.strip) marked.push(file.path);
+        else if (read.why) unread.push({ path: file.path, why: read.why });
+      }
     } catch (error) {
       throw new Error(
         `Whether version ${version.number} of site "${settings.site}" is a draft cannot be told, so nothing was switched: the record has no word on it, and our own copy of its pages could not be read (${error.message}). ` +
           'Publish the build again, and make that version live.',
       );
     }
-    if (marked.length > 0) {
-      refuse(
-        `The record has no word on whether it is one, and ${marked.length} of the ${pages.length} pages of our copy carry the draft strip (${marked.slice(0, 3).join(', ')}${marked.length > 3 ? ` and ${marked.length - 3} more` : ''}).`,
+    if (marked.length === 0 && unread.length > 0) {
+      throw new Error(
+        `Whether version ${version.number} of site "${settings.site}" is a draft cannot be told, so nothing was switched: the record has no word on it, no page of our copy carries the draft strip, and ${unreadWords(unread)}. ` +
+          'There a browser could show a strip that the check does not see. Build the site again with the generator, publish that build, and make that version live.',
       );
     }
+    if (marked.length > 0) {
+      refuse(
+        `The record has no word on whether it is one, and ${markedWords(marked, pages.length)} the draft strip (${marked.slice(0, 3).join(', ')}${marked.length > 3 ? ` and ${marked.length - 3} more` : ''}).`,
+      );
+    }
+  }
+
+  // "4 of the 4 pages of our copy carry", and the other files a browser
+  // shows as a page beside them.
+  function markedWords(marked, pageCount) {
+    const markedPages = marked.filter((path) => isPage(path)).length;
+    const others = marked.length - markedPages;
+    const ofPages = `${markedPages} of the ${pageCount} pages of our copy`;
+    if (others === 0) return `${ofPages} carry`;
+    const ofOthers = `${others} other ${others === 1 ? 'file' : 'files'} that a browser shows as a page of XML`;
+    return markedPages === 0 ? `${ofOthers} ${others === 1 ? 'carries' : 'carry'}` : `${ofPages} and ${ofOthers} carry`;
   }
 
   // Said by "publish" when it leaves a live version with a newer copy that
@@ -559,12 +586,12 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
   // is not said out of habit.
   async function publish(buildDir, { message = '', draftForPreview = false } = {}) {
     const limit = MAX_FILES[settings.plan];
-    const { files, special, draftPages, pageCount, posts, origins } = await readBuild(buildDir, {
+    const { files, special, draftPages, pageCount, draftDocuments, unread, posts, origins } = await readBuild(buildDir, {
       maxFiles: limit,
       tooMany: `a ${settings.plan} Cloudflare plan takes ${limit} files a version`,
       htmlHandling: settings.htmlHandling,
     });
-    const word = await draftWordOf({ buildDir, draftPages, pageCount });
+    const word = await draftWordOf({ buildDir, draftPages, pageCount, draftDocuments, unread });
     const draft = draftGate(word, {
       site: settings.site,
       asked: draftForPreview === true,
