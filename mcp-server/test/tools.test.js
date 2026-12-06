@@ -124,8 +124,14 @@ test('the everyday edits land on the built pages', async () => {
     assert.equal(fix.updated, today);
     // One more question on a page.
     await ok('edit_page', { path: '/energy-audit/', add_faq: [{ question: 'Do you work outside Yorkshire?', answer: 'Yes. We cover the whole of the North of England, and travel is included in the fee.' }] });
-    // A new phone number, everywhere at once.
-    await ok('update_settings', { contact: { telephone: '0113 496 0456' } });
+    // A new phone number is refused while the site's brief names the old one as
+    // a rule of every page: the brief is the studio's, and no tool here changes it.
+    const phone = await tool(S, T, 'update_settings', { contact: { telephone: '0113 496 0456' } });
+    assert.equal(phone.isError, true);
+    assert.match(phone.said, /Nothing was saved/);
+    assert.match(phone.said, /The brief's rule "Our phone number where a visitor never has to look for it"/);
+    // A new email address, everywhere at once.
+    await ok('update_settings', { contact: { email: 'office@larkfield.example' } });
     // A link in the menu, in its place.
     await ok('update_settings', { add_menu_link: { label: 'Free checklist', href: '/audit-checklist/', after: 'About' } });
     // A new page with a form.
@@ -152,14 +158,15 @@ test('the everyday edits land on the built pages', async () => {
     const audit = live(w, 'north', 'energy-audit/index.html');
     assert.ok(audit.includes('Do you work outside Yorkshire?') && audit.includes('travel is included in the fee'));
     const contact = live(w, 'north', 'contact/index.html');
-    assert.ok(contact.includes('<a href="tel:01134960456">0113 496 0456</a>'));
+    assert.ok(contact.includes('<a href="mailto:office@larkfield.example">office@larkfield.example</a>'));
+    assert.ok(contact.includes('<a href="tel:+441134960123">+44 113 496 0123</a>'), 'and the phone number is the one the brief names');
     const home = live(w, 'north');
-    assert.ok(home.includes('"telephone":"0113 496 0456"') || home.includes('"telephone": "0113 496 0456"'));
+    assert.ok(home.includes('"email":"office@larkfield.example"') || home.includes('"email": "office@larkfield.example"'));
     let withMenu = 0;
     for (const file of fs.readdirSync(path.join(w.dataDir, 'published', 'north', 'live', 'public'), { recursive: true })) {
       if (!String(file).endsWith('.html')) continue;
       const html = live(w, 'north', String(file));
-      assert.equal(html.includes('496 0123'), false, `${file} still has the old number`);
+      assert.equal(html.includes('hello@larkfield.example'), false, `${file} still has the old email address`);
       assert.equal(html.includes('href="/certificates/"'), false, `${file} still links to the removed page`);
       // Pages that show the top menu (the checklist's own landing page and the thank-you page do not).
       if (html.includes('<nav class="nav" aria-label="Main">')) { withMenu += 1; assert.match(html, /<a[^>]*href="\/about\/"[^>]*>About<\/a>[\s\S]{0,400}?<a[^>]*href="\/audit-checklist\/"[^>]*>Free checklist<\/a>/, `${file} has the new menu entry after About`); }
@@ -327,13 +334,13 @@ test('two changes at the same moment both land, one after the other', async () =
   try {
     const [a, b, c] = await Promise.all([
       tool(w.server, w.north, 'edit_page', { path: '/about/', eyebrow: 'First' }),
-      tool(w.server, w.north, 'update_settings', { contact: { telephone: '0113 496 0456' } }),
+      tool(w.server, w.north, 'update_settings', { contact: { email: 'office@larkfield.example' } }),
       tool(w.server, w.north, 'edit_page', { path: '/contact/', eyebrow: 'Third' }),
     ]);
     assert.deepEqual([a.data.draft_version, b.data.draft_version, c.data.draft_version].sort(), [2, 3, 4]);
     const site = w.stores.north;
     assert.ok(site.readText(4, 'content/pages/about.md').includes('eyebrow: First'));
-    assert.ok(site.readText(4, 'site.json').includes('0113 496 0456'));
+    assert.ok(site.readText(4, 'site.json').includes('office@larkfield.example'));
     assert.ok(site.readText(4, 'content/pages/contact.md').includes('eyebrow: Third'));
   } finally { await w.close(); }
 });
@@ -512,9 +519,12 @@ test('find_text also sees the words the studio set, and says that no tool change
   const w = await world();
   try {
     // The home page's list of services comes from the site's brief, not from a page.
+    // (The joined sample's home page has the same words in one design direction's
+    // list of services, which is the home page's own and is found as such.)
     let r = await tool(w.server, w.north, 'find_text', { text: 'reports a landlord or lender asks for' });
-    assert.equal(r.data.places, 1, JSON.stringify(r.data));
-    assert.equal(r.data.found_in[0].where, 'the words the studio set for the site');
+    assert.equal(r.data.places, 2, JSON.stringify(r.data));
+    assert.deepEqual(r.data.found_in.map((f) => f.where), ['the home page (/)', 'the words the studio set for the site']);
+    assert.match(r.data.note, /^1 of these are in the words the studio set for the site/);
     assert.match(r.data.note, /No tool here changes those/);
     // Proof the client has not agreed to show is not on the site, and is not searched.
     r = await tool(w.server, w.north, 'find_text', { text: 'Calder Mills' });

@@ -44,12 +44,17 @@ export function readSite(store, n) {
   const library = libraryText ? json(libraryText, LIBRARY) : {};
   const doc = (file) => ({ file, ...parseDoc(store.readText(n, file), file) });
   const slugOf = (file) => file.replace(/^.*\//, '').replace(/\.md$/, '');
+  // A page's name is its file's place under its folder, so a page in a folder
+  // of its own (content/pages/case-studies/<name>.md) keeps that folder when
+  // it is removed and brought back, and two pages of one name in two folders
+  // stay two.
+  const pageSlugOf = (file) => file.replace(/^(content|archive)\/pages\//, '').replace(/\.md$/, '');
   const home = doc(HOME);
-  const pages = store.list(n, 'content/pages/').map((f) => ({ slug: slugOf(f), ...doc(f) })).map((p) => ({ ...p, path: normalPath(p.meta.path) }));
+  const pages = store.list(n, 'content/pages/').map((f) => ({ slug: pageSlugOf(f), ...doc(f) })).map((p) => ({ ...p, path: normalPath(p.meta.path) }));
   const articlesPath = settings.articles.path;
   const posts = store.list(n, 'content/articles/').map((f) => ({ slug: slugOf(f), ...doc(f) })).map((p) => ({ ...p, path: `${articlesPath}${p.slug}/` }))
     .sort((a, b) => String(b.meta.date).localeCompare(String(a.meta.date)) || a.slug.localeCompare(b.slug));
-  const archivedPages = store.list(n, 'archive/pages/').map((f) => ({ slug: slugOf(f), ...doc(f) }));
+  const archivedPages = store.list(n, 'archive/pages/').map((f) => ({ slug: pageSlugOf(f), ...doc(f) }));
   const archivedPosts = store.list(n, 'archive/articles/').map((f) => ({ slug: slugOf(f), ...doc(f) }));
   const assets = store.list(n, 'assets/').map((f) => f.slice('assets/'.length));
   return { version: n, settings, brief, library, home, pages, posts, archivedPages, archivedPosts, assets, articlesPath };

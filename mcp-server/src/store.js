@@ -58,8 +58,10 @@ const ALLOWED = [
   /^site\.json$/,
   /^library\.json$/,
   /^content\/home\.md$/,
-  new RegExp(`^content/(pages|articles)/${SLUG}\\.md$`),
-  new RegExp(`^archive/(pages|articles)/${SLUG}\\.md$`),
+  // A page may sit in a folder, or two, as the generator's case studies do
+  // (content/pages/case-studies/<name>.md); a post never does.
+  new RegExp(`^(content|archive)/pages/(${SLUG}/){0,2}${SLUG}\\.md$`),
+  new RegExp(`^(content|archive)/articles/${SLUG}\\.md$`),
   new RegExp(`^(assets|art)/${SEG}(/${SEG})*$`),
 ];
 export const isStorePath = (p) => typeof p === 'string' && p.length <= 200 && ALLOWED.some((re) => re.test(p));

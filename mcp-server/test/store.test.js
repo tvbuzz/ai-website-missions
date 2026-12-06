@@ -105,11 +105,13 @@ test('a change that changes nothing is refused', async () => {
 
 test('a file can only be where a site keeps files', async () => {
   const { done, store } = await fresh();
-  for (const bad of ['../outside.md', '/etc/passwd', 'content/pages/../../site.json', 'content/pages/Bad Name.md', 'content/pages/a/b.md', 'worker/index.js', 'assets/../site.json', 'assets/.hidden', 'content/pages/x.html', '']) {
+  for (const bad of ['../outside.md', '/etc/passwd', 'content/pages/../../site.json', 'content/pages/Bad Name.md', 'content/pages/a/b/c/d.md', 'content/pages/A/b.md', 'content/pages/a/../b.md', 'content/articles/a/b.md', 'archive/articles/a/b.md', 'worker/index.js', 'assets/../site.json', 'assets/.hidden', 'content/pages/x.html', '']) {
     assert.equal(isStorePath(bad), false, bad);
     await assert.rejects(() => store.commit({ base: 1, changes: [{ path: bad, data: 'x' }], by: WHO }), (e) => e.code === 'bad_path', bad);
     assert.throws(() => store.applyChanges(1, [{ path: bad, data: 'x' }]), (e) => e.code === 'bad_path', bad);
   }
+  // A page may sit in a folder or two, as the generator's case studies do.
+  for (const good of ['content/pages/case-studies/print-works-roof.md', 'archive/pages/case-studies/print-works-roof.md', 'content/pages/a/b/c.md']) assert.equal(isStorePath(good), true, good);
   assert.equal(store.head(), 1);
   done();
 });

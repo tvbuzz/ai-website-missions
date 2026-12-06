@@ -34,7 +34,7 @@ const STILL_OPEN = 3000;
 // temporary folder names, and with file names turned into what a client calls them.
 export function plainProblems(list, siteDir) {
   return [].concat(list).map((p) => String(p).split(siteDir).join('the site')
-    .replace(/content\/pages\/([a-z0-9-]+)\.md/g, 'the page file "$1"')
+    .replace(/content\/pages\/((?:[a-z0-9-]+\/){0,2}[a-z0-9-]+)\.md/g, 'the page file "$1"')
     .replace(/content\/articles\/([a-z0-9-]+)\.md/g, 'the post "$1"')
     .replace(/content\/home\.md/g, 'the home page')
     .replace(/site\.json/g, 'the settings')
