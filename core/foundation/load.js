@@ -271,6 +271,12 @@ export function loadSite(siteDir, { allowDraft = false } = {}) {
     if (p.offer && !brief.offers.some((o) => o.id === p.offer)) problems.push(`${p.source}: the brief has no offer "${p.offer}"`);
     for (const k of [].concat(p.lead_offers || [])) if (!offers.has(k)) problems.push(`${p.source}: site.json has no lead offer "${k}"`);
     if ([].concat(p.lead_offers || []).length > 10) problems.push(`${p.source}: "lead_offers" names more than ten offers, and the form's function refuses a form with more`);
+    // The words of the thank-you pages the build makes for a download and a newsletter (core/foundation/next-steps.js).
+    for (const k of Object.keys(p.after || {})) {
+      if (p.template !== 'thanks') { problems.push(`${p.source}: "after" is read on the site's thank-you page alone; this page's template is ${p.template}`); break; }
+      const o = (settings.lead_offers || []).find((x) => x.key === k);
+      if (!['download', 'newsletter'].includes(k) && !(o && ['download', 'newsletter'].includes(o.kind))) problems.push(`${p.source}: "after" names "${k}", which is neither download, newsletter nor the key of a download or newsletter of site.json`);
+    }
   }
   for (const a of articles) {
     if (!/^[a-z0-9][a-z0-9-]*$/.test(a.slug)) problems.push(`${a.source}: the file name must be lower-case letters, digits and hyphens`);

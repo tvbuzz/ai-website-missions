@@ -16,6 +16,7 @@ import path from 'node:path';
 import Ajv2020 from 'ajv/dist/2020.js';
 import { InputError } from './input-error.js';
 import { readSite, todayIn, normalPath, parseDoc } from './content.js';
+import { NEXT_KINDS, NEXT_WORDS } from './next-steps.js';
 import { treeHash, StoreError } from './store.js';
 import { cleanup } from './build.js';
 import { BUSY, readBack } from './work.js';
@@ -83,6 +84,8 @@ async function getSite(ctx) {
     topics: s.topics.map((t) => ({ slug: t.slug, name: t.name })),
     people: signs.people.map((p) => ({ id: p.id, name: p.name, job_title: p.job_title, ...(p.from_brief ? { from_the_brief: 'Named in the site\'s brief, which the studio set: a post can name them, and no tool here changes them.' } : {}) })),
     form_offers: (s.lead_offers || []).map((o) => ({ key: o.key, title: o.title, kind: o.kind, button: o.button, ...(o.page ? { page: o.page } : {}) })),
+    // What the settings change of the next step each kind of page offers; a kind not named offers the usual (update_settings, next_steps).
+    next_steps: s.next_steps || {},
     removed: { pages: site.archivedPages.map((p) => normalPath(p.meta.path)), posts: site.archivedPosts.map((p) => p.slug) },
     ...(() => { const w = waitingArticles(store); return w.length ? { waiting_articles: w } : {}; })(),
     ...(ctx.hold ? { changes_paused: { since: ctx.hold.since, why: ctx.hold.reason, still_works: 'Reading the site; the live site stays as it is.' } } : {}),
@@ -625,7 +628,7 @@ export const TOOLS = [
   },
   {
     name: 'update_settings', title: 'Change contact details, menu and other settings', scope: SCOPES.write, annotations: DRAFT,
-    description: `Changes site-wide settings in the draft: contact details (phone, email, address), the top menu, the footer links, social links, the people and topics lists, and the wording of form offers. ${FLOW} Give only what should change. For the menu, add_menu_link and remove_menu_link change one entry and leave the rest as it is; "navigation" replaces the whole menu. Contact details appear on every page and in the data search engines read, so changing them here changes them everywhere. The design, the site's address, where forms are sent, tracking and forwarding rules cannot be changed here.`,
+    description: `Changes site-wide settings in the draft: contact details (phone, email, address), the top menu, the footer links, social links, the people and topics lists, the wording of form offers, and the next step each kind of page offers. ${FLOW} Give only what should change. For the menu, add_menu_link and remove_menu_link change one entry and leave the rest as it is; "navigation" replaces the whole menu. Contact details appear on every page and in the data search engines read, so changing them here changes them everywhere. The design, the site's address, where forms are sent, tracking and forwarding rules cannot be changed here.`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -640,6 +643,15 @@ export const TOOLS = [
         topics: { type: 'array', description: 'Adds or changes topics for posts (matched by slug; a new topic needs name and description).', items: { type: 'object', properties: { slug: str('The topic\'s slug from get_site. Leave out for a new topic.'), name: str('The topic\'s name.'), description: str('What posts on this topic are about: 50 to 170 characters.') }, additionalProperties: false } },
         lead_offers: { type: 'array', description: 'Changes the wording of an existing form offer.', items: { type: 'object', properties: { key: str('The offer\'s key from form_offers in get_site.'), title: str('Its heading.'), text: str('Its one or two sentences.'), button: str('The words on its button.') }, required: ['key'], additionalProperties: false } },
         posts_section: { type: 'object', description: 'The heading and description of the posts list.', properties: { title: str('Its name, such as Insights or Blog.'), description: str('50 to 170 characters.') }, additionalProperties: false },
+        next_steps: {
+          type: 'object',
+          description: `The next step a page offers, by the kind of page. Each page offers the first two steps of its kind's list that lead somewhere other than itself and what it already shows; every visitor sees the same, and nothing about them is kept. A step is ${NEXT_WORDS.join(', ')}, or a page's address such as /about/: primary is the site's main action (such as booking a call), secondary its lighter one (such as a guide), service the service the page is about, method the page that shows how the business works. after_download, after_newsletter and after_enquiry are the thank-you pages that follow each kind of form, which never offer again what that form asked for. A list replaces that kind's list; null puts back the usual one. Give only the kinds that change; get_site shows what is set.`,
+          properties: {
+            ...Object.fromEntries(NEXT_KINDS.map((k) => [k, nullable({ type: 'array', minItems: 1, maxItems: 4, items: { type: 'string' } })])),
+            services: nullable({ type: 'object', description: 'Which service page an article on a topic leads to: the topic\'s slug from get_site, and the address of a service page. null removes one; null for the whole leads every article to the first service.', additionalProperties: nullable(str('The service page\'s address, such as /energy-audit/.')) }),
+          },
+          additionalProperties: false,
+        },
         note,
       },
       additionalProperties: false,

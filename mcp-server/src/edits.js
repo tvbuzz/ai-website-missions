@@ -14,6 +14,7 @@
 import path from 'node:path';
 import { InputError, plainText, markdownText, markdownFits, markdownImages, markdownLinks, altForMarkdown, slugify, pageAddress, linkTarget, LIBRARY_PATH } from './text.js';
 import { postPeople, postAuthor } from './signing.js';
+import { NEXT_KINDS, NEXT_WORDS } from './next-steps.js';
 import { HOME, SETTINGS, LIBRARY, pageFile, postFile, archivedPageFile, archivedPostFile, composeDoc, findPage, findPost, mustFindPage, mustFindPost, knownPaths, libraryImages, sameImage, normalPath } from './content.js';
 
 const clone = (v) => structuredClone(v);
@@ -161,6 +162,21 @@ function removeLinksTo(site, target, { skipFile } = {}) {
     settings.footer.columns = cols.filter((c) => c.links.length);
   }
   if (settings.actions?.secondary?.some((h) => normalPath(h) === target)) { settings.actions.secondary = settings.actions.secondary.filter((h) => normalPath(h) !== target); touched = true; }
+  // The next steps the settings name: a kind of page stops offering it, and a topic that led to
+  // it leads to the site's first service again.
+  const ns = settings.next_steps;
+  if (ns) {
+    const isIt = (x) => typeof x === 'string' && x.startsWith('/') && normalPath(x) === target;
+    for (const [kind, steps] of Object.entries(ns)) {
+      if (kind === 'services' || !Array.isArray(steps) || !steps.some(isIt)) continue;
+      const kept = steps.filter((x) => !isIt(x));
+      if (kept.length) ns[kind] = kept; else delete ns[kind];
+      touched = true; notes.push(`${kind.replace(/_/g, ' ')} pages no longer offer ${target} as their next step.`);
+    }
+    for (const [slug, to] of Object.entries(ns.services || {})) if (isIt(to)) { delete ns.services[slug]; touched = true; notes.push(`Articles on the topic "${slug}" now lead to the site's first service in place of ${target}.`); }
+    if (ns.services && !Object.keys(ns.services).length) delete ns.services;
+    if (!Object.keys(ns).length) delete settings.next_steps;
+  }
   if (touched) changes.push(settingsFile(settings));
 
   const docs = [{ file: HOME, doc: site.home, name: 'the home page' }, ...site.pages.map((p) => ({ file: p.file, doc: p, name: `the page ${p.path}` })), ...site.posts.map((p) => ({ file: p.file, doc: p, name: `the post "${p.meta.title}"` }))];
@@ -561,7 +577,7 @@ function removePost(site, args) {
 
 // ---- settings ---------------------------------------------------------------
 
-const SETTINGS_ARGS = ['contact', 'social_links', 'notice', 'navigation', 'add_menu_link', 'remove_menu_link', 'footer_columns', 'people', 'topics', 'lead_offers', 'posts_section', 'note'];
+const SETTINGS_ARGS = ['contact', 'social_links', 'notice', 'navigation', 'add_menu_link', 'remove_menu_link', 'footer_columns', 'people', 'topics', 'lead_offers', 'posts_section', 'next_steps', 'note'];
 const NOT_HERE = 'The site\'s address, the place its forms are sent to, its tracking tags, its forwarding rules, its legal pages, its icons and logo, and its design are not changed through this connection.';
 
 function link(value, name, known) {
@@ -711,6 +727,46 @@ export function updateSettings(site, args) {
     if (has(p, 'title')) s.articles.title = plainText(p.title, 'posts_section.title', { min: 2, max: 40 });
     if (has(p, 'description')) s.articles.description = description(p.description, 'posts_section.description');
     did.push('posts section heading');
+  }
+  if (has(args, 'next_steps')) {
+    const n = obj(args.next_steps, 'next_steps');
+    only(n, [...NEXT_KINDS, 'services'], 'next_steps');
+    const cur = clone(s.next_steps || {});
+    const pageAt = (to) => site.pages.find((p) => p.path === to);
+    const step = (v, name) => {
+      const w = typeof v === 'string' ? v.trim() : '';
+      if (NEXT_WORDS.includes(w)) return w;
+      if (!w.startsWith('/')) throw new InputError(`${name} is "${v}": a step is one of ${NEXT_WORDS.join(', ')}, or the address of a page of the site, such as /about/.`);
+      const to = normalPath(w);
+      if (!known.has(to)) throw new InputError(`${name} is ${to}, which is no page of the site.`);
+      if (pageAt(to)?.meta.template === 'thanks') throw new InputError(`${name} is ${to}, a page that thanks a visitor for a form: nobody should be sent there from another page.`);
+      return to;
+    };
+    for (const kind of NEXT_KINDS) {
+      if (n[kind] === null) { if (cur[kind]) { delete cur[kind]; did.push(`next step of ${kind.replace(/_/g, ' ')} pages back to the usual`); } continue; }
+      if (!has(n, kind)) continue;
+      const steps = list(n[kind], `next_steps.${kind}`, 4).map((v, i) => step(v, `next_steps.${kind}[${i}]`));
+      if (!steps.length) throw new InputError(`next_steps.${kind} is empty: give at least one step, or null for what such a page offers when nothing is set.`);
+      if (new Set(steps).size !== steps.length) throw new InputError(`next_steps.${kind} names a step twice.`);
+      cur[kind] = steps;
+      did.push(`next step of ${kind.replace(/_/g, ' ')} pages`);
+    }
+    if (n.services === null) { if (cur.services) { delete cur.services; did.push('which service each topic leads to'); } }
+    else if (has(n, 'services')) {
+      const m = obj(n.services, 'next_steps.services');
+      const out = { ...(cur.services || {}) };
+      const services = site.pages.filter((p) => p.meta.template === 'service').map((p) => p.path);
+      for (const [slug, v] of Object.entries(m)) {
+        if (!s.topics.some((t) => t.slug === slug)) throw new InputError(`next_steps.services names the topic "${slug}", which the site does not have. Its topics are: ${s.topics.map((t) => t.slug).join(', ')}.`);
+        if (v === null) { delete out[slug]; continue; }
+        const to = normalPath(typeof v === 'string' ? v : '');
+        if (!services.includes(to)) throw new InputError(`next_steps.services.${slug} is "${v}", which is not a service page of the site.${services.length ? ` They are: ${services.join(', ')}.` : ' It has none.'}`);
+        out[slug] = to;
+      }
+      if (Object.keys(out).length) cur.services = out; else delete cur.services;
+      did.push('which service each topic leads to');
+    }
+    if (Object.keys(cur).length) s.next_steps = cur; else delete s.next_steps;
   }
   if (!did.length) throw new InputError(`Nothing to change was given. update_settings takes: ${SETTINGS_ARGS.filter((k) => k !== 'note').join(', ')}. ${NOT_HERE}`);
   if (JSON.stringify(s) === JSON.stringify(site.settings)) throw new InputError('The settings already say that; nothing changes.');

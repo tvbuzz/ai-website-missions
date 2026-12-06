@@ -120,7 +120,7 @@ test('the cover page lists the directions, says it is a draft, and loads nothing
     ['2', 'On site', 'A real building, and the people who walk round it.', 'd2', 'On site'],
     ['3', 'Briefing', 'A trade journal that happens to do surveys.', 'd3', 'Briefing'],
   ]);
-  for (const [, , , pages, places] of listed) { assert.equal(pages, '27'); assert.ok(Number(places) >= 5); }
+  for (const [, , , pages, places] of listed) { assert.equal(pages, '29'); assert.ok(Number(places) >= 5); }
   assert.equal(cover.split('<h1').length, 2);
   assert.doesNotMatch(cover, /<script|<img|<link|https?:\/\/| style="/, 'the cover asks no host for anything');
   assert.match(cover, /<li>Forms are switched off here, and no visit is counted: these are files, not a site that is live\.<\/li>/);

@@ -15,6 +15,7 @@ import { S } from '../strings.js';
 import { TRAP_FIELD } from './names.js';
 import { greets, greeting } from './returning.js';
 import { CHOICE_FIELD, UNASKED } from './choice.js';
+import { formNext } from '../../blocks/next.js';
 
 // Whether a site's forms tell the form function of the visitor's choice.
 export const tells = (site) => greets(site) || site?.campaignTags === 'unasked';
@@ -27,9 +28,12 @@ export function leadForm(ctx, { offers = [], enquiry = false, button, cls = '' }
   const n = page.forms;
   const id = (f) => `f${n}-${f}`;
   const first = site.leadOffers.find((o) => o.key === offers[0]);
-  const thanks = first?.thanks || site.forms.thanks;
+  // The thank-you page that fits the offer: its own, or the one the build made for it (foundation/next-steps.js).
+  const thanks = first?.thanks || (first && site.thanksFor?.get(first.key)) || site.forms.thanks;
   // contact: a visitor can write a message. Otherwise the kind of the offer the form is for.
   const kind = enquiry ? 'contact' : ['newsletter', 'download'].includes(first?.kind) ? first.kind : 'contact';
+  // What the thank-you page offers next, shown in place once the form's script has sent it.
+  const next = ctx.next ? formNext(ctx.next.afterForm(thanks, kind)) : '';
   return html`<form class="lead-form ${cls}" method="post" action="${site.forms.action}" data-form="${kind}" data-lead-form data-success="${S.formSuccess}" data-error="${S.formError}">
 <div class="lead-form__fields" data-form-fields>
 <p class="field"><label for="${id('name')}">${S.name}</label><input${attrs({ id: id('name'), name: 'name', type: 'text', autocomplete: 'name', required: true, maxlength: 100 })}></p>
@@ -44,6 +48,7 @@ ${enquiry ? html`<p class="field field--wide"><label for="${id('message')}">${S.
 ${site.forms.privacyNote ? html`<p class="lead-form__note">${site.forms.privacyNote} <a href="${site.urls.privacyPath}">Privacy</a></p>` : ''}${greets(site) ? html`
 ${greeting()}` : ''}
 </div>
-<p class="lead-form__status" data-form-status role="status" tabindex="-1" hidden></p>
+<p class="lead-form__status" data-form-status role="status" tabindex="-1" hidden></p>${next ? html`
+${next}` : ''}
 </form>`;
 }

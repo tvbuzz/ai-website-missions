@@ -17,6 +17,7 @@ import { quotation, quoteFor, pageFigures, caseResults, unnamed } from '../figur
 import { articleCard } from '../cards.js';
 import { buying } from '../buying.js';
 import { mailLink } from '../../foundation/email-off.js';
+import { stepButton, thanksNext } from '../next.js';
 
 const prose = (ctx) => (ctx.page.bodyHtml ? html`<div class="prose">${raw(ctx.page.bodyHtml)}</div>` : '');
 const offerFor = (ctx) => ctx.site.leadOffers.find((o) => o.key === [].concat(ctx.page.source.lead_offers || [])[0]);
@@ -37,6 +38,9 @@ const proofBar = (ctx) => (ctx.page.source.proof_bar ? sections.proof_bar(ctx, c
 function layout(ctx, { open = {}, strips = [], body = '', offer = '', faq: asked = '', tail = [], cta = false, more = false, proof = false }) {
   const { page, theme, articles } = ctx;
   const s = page.source;
+  // What the page offers next, by where it sits in a buyer's path (foundation/next-steps.js):
+  // its closing band's buttons. The band carries the brief's main action in any case.
+  const steps = cta ? closingSteps(ctx) : [];
   const as = theme.structure.inside;
   const { dateline = true, ...words } = open;
   const head = { crumbs: breadcrumb(ctx), eyebrow: s.eyebrow, headline: s.headline || page.title, lead: s.lead || page.description, ...words };
@@ -55,7 +59,7 @@ function layout(ctx, { open = {}, strips = [], body = '', offer = '', faq: asked
     ? html`<nav class="rail toc" aria-label="${S.onThisPage}"><p class="eyebrow">${S.onThisPage}</p><ol role="list">${page.headings.map((h) => html`<li><a href="#${h.id}">${raw(h.text)}</a></li>`)}</ol></nav>` : '';
   if (as === 'split' && body && (offer || cta)) {
     // The words, and beside them what to do next: the offer with its form, or the page's call.
-    const next = offer || html`<aside class="offer offer--next"><p class="offer__title">${unnamed(cta.heading || ctx.home?.cta_band?.heading) || S.ctaHeading}</p><p>${btn(ctx.actions.primary, 'btn--sm')}</p></aside>`;
+    const next = offer || html`<aside class="offer offer--next"><p class="offer__title">${unnamed(cta.heading || ctx.home?.cta_band?.heading) || S.ctaHeading}</p><p>${steps.length ? stepButton(steps[0], 0, 'btn--sm') : btn(ctx.actions.primary, 'btn--sm')}</p></aside>`;
     main = rail(html`<div class="rail rail--sticky">${next}</div>`, 'with-rail--right', html`${lede}${body}`);
     if (asked) after.unshift(section('faq', asked, { cls: 'section--faq-wide' }));
   } else if (as === 'figures' && asked && body) {
@@ -82,7 +86,15 @@ ${quote ? html`<div class="section section--quote section--tight"><div class="wr
 ${strips}
 ${main}
 ${after}
-${cta ? ctaBand(ctx, cta) : ''}`;
+${cta ? ctaBand(ctx, cta, steps) : ''}`;
+}
+function closingSteps(ctx) {
+  const { page, actions } = ctx;
+  const steps = ctx.next?.stepsFor(page) || [];
+  const main = actions.primary;
+  if (steps.length && main?.href && main.href !== page.path && !steps.some((x) => x.action === 'primary')) steps.splice(1, 1, { step: 'primary', ...main });
+  page.next = steps;
+  return steps;
 }
 // A case study's page as an entry of a list.
 const caseItem = (p) => ({ title: p.title, words: p.description, href: p.path, item: p.caseStudy.item, result: p.caseStudy.headline, page: p });
@@ -136,8 +148,10 @@ export function legal(ctx) {
 }
 
 export function thanks(ctx) {
-  const next = ctx.page.source.next || [];
-  return layout(ctx, { open: { dateline: false }, body: html`${prose(ctx)}${next.length ? html`<ul class="next" role="list">${next.map((l) => html`<li>${a(l, ctx.page, 'btn btn--ghost')}</li>`)}</ul>` : ''}` });
+  // First what fits the form that led here (foundation/next-steps.js), then the page's own links.
+  const steps = ctx.next?.stepsFor(ctx.page) || [];
+  ctx.page.next = steps;
+  return layout(ctx, { open: { dateline: false }, body: html`${prose(ctx)}${thanksNext(steps, ctx.page.source.next || [], (l) => a(l, ctx.page, 'btn btn--ghost'))}` });
 }
 
 // A page of words and nothing else the other kinds add: a method, a history, a statement.
