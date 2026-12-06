@@ -317,6 +317,22 @@ test('the check service: one check at a time, its secret only, its folders gone 
   } finally { await svc.close(); rm(dir); }
 });
 
+// The preview's note that it drew a post's share picture (build.js) comes back
+// from the check service too, as it does from a check on the same machine.
+test('the check service sends back which share pictures the check drew', async () => {
+  const dir = tmp('check-service-');
+  const key = secret();
+  const svc = await serve(checkService({ dir: path.join(dir, 'svc'), secret: key, check: async (store, n) => ({ ...(await buildCheck(store, n)), drawn: ['a-post-written-today'] }) }));
+  try {
+    const site = path.join(dir, 'site');
+    fs.cpSync(SAMPLE, site, { recursive: true });
+    const r = await remoteCheck({ url: svc.url, secret: key, scratchDir: dir })({ materialize: (n, to) => fs.cpSync(site, to, { recursive: true }) }, 1);
+    assert.equal(r.passed, true, r.summary);
+    assert.deepEqual(r.drawn, ['a-post-written-today']);
+    rm(r.dir);
+  } finally { await svc.close(); rm(dir); }
+});
+
 test('a packed folder unpacks to the same files, and a pack that climbs out is refused', () => {
   const dir = tmp('pack-');
   try {

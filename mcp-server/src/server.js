@@ -154,7 +154,7 @@ function logGate({ perCaller, overall, write }) {
 //   front          { secret }: every request comes through the front Worker,
 //                  which sends the secret, and the caller's address, in
 //                  headers of its own. A request without the secret is refused.
-export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check = runCheck, fetchAllowOrigins = [], clientDocumentOrigins = [], allowedOrigins = ASSISTANT_ORIGINS, limits = {}, log, fetchDocument, db, bucket, mailer, publisher: makePublisher, publicUrl, front } = {}) {
+export async function startServer({ dataDir, port = 0, host = '127.0.0.1', uploadSweepMs = 60000, check = runCheck, fetchAllowOrigins = [], clientDocumentOrigins = [], allowedOrigins = ASSISTANT_ORIGINS, limits = {}, log, fetchDocument, db, bucket, mailer, publisher: makePublisher, publicUrl, front } = {}) {
   if (!dataDir) throw new Error('startServer needs dataDir');
   if (front && (typeof front.secret !== 'string' || front.secret.length < 32)) throw new Error('The front\'s secret must be at least 32 characters');
   // Stops the start if a limit was given a figure it cannot have.
@@ -198,8 +198,11 @@ export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check
       const grant = toMcp ? await app.signedIn(req.headers.authorization) : null;
       if (grant) { unsigned = null; holder = `grant:${grant.id}`; }
       // An upload link is its own sign-in: a body is taken only for a link
-      // that still takes a photo, up to the photo's limit, and is held as that
-      // upload's (uploads.js). Its page is a person's browser step.
+      // that still takes a photo, up to the photo's limit (uploads.js). It is
+      // held as its site's, however many links the site has open, so that one
+      // client holds at most one photo's worth at a time beside its own calls,
+      // as a signed-in caller holds an eighth of the pool. Its page is a
+      // person's browser step.
       const toUpload = UPLOAD_PATH.exec(u.pathname);
       const rate = BROWSER_STEPS.has(u.pathname) || toUpload ? app.signInRate : MACHINE_STEPS.has(u.pathname) ? app.machineRate : null;
       if (rate && rate.over(caller)) {
@@ -208,7 +211,7 @@ export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check
         return;
       }
       const upload = toUpload && !['GET', 'HEAD'].includes(req.method) ? await app.env.uploads.byToken(toUpload[1]) : null;
-      if (upload) { unsigned = null; holder = `upload:${upload.id}`; }
+      if (upload) { unsigned = null; holder = `uploads:${upload.site}`; }
       const most = grant ? SIGNED_BODY : upload ? UPLOAD_BODY : UNSIGNED_BODY;
       const take = (n) => {
         const by = heldBy.get(holder) || 0;
@@ -238,11 +241,12 @@ export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check
       }
       const got = signInAgain ? await letGo(req, SIGNED_BODY) : declared > most ? (req.resume(), { refuse: 413 }) : await readBody(req, most, take);
       if (got.refuse && upload && got.refuse === 413) got.refuse = 'upload-too-large';
-      if (got.refuse === 'upload-too-large') {
-        const r = app.env.uploads.tooLarge(upload);
+      if (got.refuse && upload && got.refuse === 503) got.refuse = 'upload-busy';
+      if ((got.refuse === 'upload-too-large' || got.refuse === 'upload-busy') && !got.gone) {
+        const r = got.refuse === 'upload-busy' ? app.env.uploads.busy(upload) : app.env.uploads.tooLarge(upload);
         const out = {};
         r.headers.forEach((v, k) => { out[k] = v; });
-        res.writeHead(r.status, { ...out, connection: 'close' }).end(Buffer.from(await r.arrayBuffer()));
+        res.writeHead(r.status, { ...out, connection: 'close', ...(r.status === 503 ? { 'retry-after': '5' } : {}) }).end(Buffer.from(await r.arrayBuffer()));
         note({ level: 'access', host: hostHeader, method: req.method, path: '/upload/…', status: r.status }, null);
         return;
       }
@@ -318,6 +322,17 @@ export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check
   const work = createWork({ root: path.join(dataDir, 'work'), limits, log: safeLog });
   const previews = { held: 0 };
   const uploads = new Uploads({ db: database, bucket: storage, baseUrl: url, log: safeLog });
+  // Uploads that ran out are removed every minute, for every site, whether
+  // or not anyone asks for one: a photo sent and never used goes after its
+  // 24 hours, as its page says. A sweep that fails is written, and the next
+  // one tries again.
+  let sweeping = false;
+  const sweepTimer = setInterval(async () => {
+    if (sweeping) return;
+    sweeping = true;
+    try { await uploads.sweep(); } catch (e) { safeLog({ level: 'error', error: `the sweep of uploads that ran out failed: ${e?.message || e}` }); } finally { sweeping = false; }
+  }, uploadSweepMs);
+  sweepTimer.unref();
   const env = { publisher, check, fetchAllowOrigins, limits, log: safeLog, work, previews, uploads };
   const mcp = createMcp({ sites, auth, env, serverInfo: SERVER_INFO, allowedOrigins, limits });
 
@@ -379,7 +394,7 @@ export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check
   };
   return {
     url, port: actual, mcpUrl: `${url}/mcp`, sites, auth, publisher, env, handle, db: database, bucket: storage, mailer: mail,
-    close: async () => { await new Promise((resolve) => { server.closeAllConnections?.(); server.close(() => resolve()); }); gate.close(); await work.close(); await publisher.close?.(); if (local) local.db.close(); },
+    close: async () => { clearInterval(sweepTimer); await new Promise((resolve) => { server.closeAllConnections?.(); server.close(() => resolve()); }); gate.close(); await work.close(); await publisher.close?.(); if (local) local.db.close(); },
     // Takes no new request, lets the answers under way go out, and comes back
     // when the last one has gone, or after graceMs with the rest cut off.
     finish: (graceMs) => new Promise((resolve) => {

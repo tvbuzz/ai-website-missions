@@ -68,6 +68,7 @@ CREATE TABLE IF NOT EXISTS uploads (
   created TEXT NOT NULL, until INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, made_by TEXT,
   hash TEXT, ext TEXT, type TEXT, width INTEGER, height INTEGER, size INTEGER, received TEXT);
 CREATE INDEX IF NOT EXISTS uploads_by_site ON uploads(site);
+CREATE INDEX IF NOT EXISTS uploads_by_until ON uploads(until);
 `;
 
 // The schema, made where it is not there yet. Each statement on its own: D1's

@@ -279,8 +279,11 @@ photo", and then tells the assistant, which calls `swap_image` with
   over the limit is read off and thrown away, never held.
 - A link takes one photo and runs out after 30 minutes; a sent photo is kept 24
   hours in the site's own file storage (`sites/<site>/uploads/`). A site has at
-  most 10 links open. What runs out is removed, bytes and all, and an upload is
-  removed as soon as `swap_image` has put it in the library.
+  most 10 links open. What runs out is removed, bytes and all: the server
+  sweeps every site's uploads each minute, whether or not anyone uses them. An
+  upload is removed as soon as `swap_image` has put it in the library.
+- A link is claimed before its photo is stored: of two sends at once (a double
+  tap), one is stored and the other told the link has had its photo.
 - `swap_image` checks the stored bytes against the hash taken when they came,
   and tells the assistant what the client sent and how many files the page
   refused before it, so that it need not guess which file arrived.
@@ -1000,7 +1003,11 @@ is let go as it arrives, none of it held, and the answer waits for its end so
 the caller is not cut off while still sending; past 1 MB it comes at once. A
 signed-in caller may send 1 MB, as before. While bodies arrive, the server holds at most
 `bodies-held` (64 MB, sixty-four changes of the largest size) and one caller
-an eighth of that; past either, "503, try again in a moment".
+an eighth of that; past either, "503, try again in a moment". A photo sent
+through an upload link is held as its site's, however many links the site has
+open: one photo's worth (8 MB) at a time, beside the client's own calls. A
+second photo for the same site that does not fit is answered on its page:
+send it again in a moment.
 
 **Sign-ins: `signin-per-minute` 30, `signins-per-address` 20,
 `signins-pending` 1,000, `clients-unused` 1,000.** Every request that begins
@@ -1701,7 +1708,9 @@ What it showed, and what was mended (each held by a test in
   returned the site to version 1 and so also dropped a post not yet published,
   and said so only afterwards. `undo`'s description now says to tell the client
   first, and to make the opposite change when one change is to go and later
-  ones to stay. On the second run it put the old photo back with `swap_image`
+  ones to stay. That is guidance to the assistant, tried with Claude Code only:
+  `undo` itself is unchanged, and still takes back everything after the
+  version it returns to. On the second run it put the old photo back with `swap_image`
   from the library and kept the newer photo and the post; asked to undo that, it
   used `undo` for the one step.
 - **A preview sent with a change could have come before it.** Claude Code sends

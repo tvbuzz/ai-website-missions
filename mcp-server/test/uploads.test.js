@@ -2,6 +2,7 @@
 // page at it, what it takes and refuses, and swap_image with from_upload.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { world, tool, makePng, sha256 } from './helpers.js';
 import { LIMITS, formFile } from '../src/uploads.js';
 
@@ -218,4 +219,98 @@ test('the form is read for its photo field, and a broken form is told apart from
   assert.equal(formFile(body.subarray(0, body.length - 30), type, 'photo'), undefined);
   assert.equal(formFile(body, 'multipart/form-data', 'photo'), undefined);
   assert.equal(formFile(Buffer.from('no form at all'), type, 'photo'), undefined);
+});
+
+// ---- what a check of the trial found (each failed before its mend) ------------
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const ago = (w, id) => w.server.db.prepare('UPDATE uploads SET until = ? WHERE id = ?').bind(Math.floor(Date.now() / 1000) - 1, id).run();
+const kept = async (w, site) => (await w.server.bucket.list({ prefix: `sites/${site}/uploads/` })).objects.length;
+const rows = async (w, site) => (await w.server.db.prepare('SELECT COUNT(*) AS n FROM uploads WHERE site = ?').bind(site).first('n'));
+
+test('a sent photo nobody took is removed when its time is up, whichever site uses uploads next', async () => {
+  const w = await world();
+  try {
+    const u = await link(w, w.north);
+    assert.equal((await sendForm(u.upload_address, makePng(800, 600))).status, 200);
+    assert.equal(await kept(w, 'north'), 1);
+    await ago(w, u.upload_id);
+    // Another site asks for a link: north's photo, past its time, goes with it.
+    assert.equal((await tool(w.server, w.south, 'request_upload')).isError, false);
+    assert.equal(await rows(w, 'north'), 0);
+    assert.equal(await kept(w, 'north'), 0);
+  } finally { await w.close(); }
+});
+
+test('a sent photo nobody took is removed when its time is up, though no site uses uploads again', async () => {
+  const w = await world({ uploadSweepMs: 40 });
+  try {
+    const u = await link(w, w.north);
+    assert.equal((await sendForm(u.upload_address, makePng(800, 600))).status, 200);
+    await ago(w, u.upload_id);
+    for (let i = 0; i < 50 && await kept(w, 'north'); i++) await sleep(20);
+    assert.equal(await rows(w, 'north'), 0);
+    assert.equal(await kept(w, 'north'), 0);
+  } finally { await w.close(); }
+});
+
+test('two sends at once on one link (a double tap): one is kept whole, and swap_image takes that one', async () => {
+  const w = await world();
+  const S = w.server;
+  try {
+    const u = await link(w);
+    // The storage takes its time over the first photo it is given, as a
+    // store far away may: the second send overtakes the first.
+    const real = S.env.uploads.bucket;
+    let first = true;
+    S.env.uploads.bucket = {
+      get: (k) => real.get(k), delete: (k) => real.delete(k), list: (o) => real.list(o),
+      put: async (k, d) => { if (first) { first = false; await sleep(300); } return real.put(k, d); },
+    };
+    const a = makePng(900, 600, [200, 30, 30]), b = makePng(900, 600, [30, 30, 200]);
+    const [ra, rb] = await Promise.all([sendForm(u.upload_address, a), sendForm(u.upload_address, b)]);
+    S.env.uploads.bucket = real;
+    assert.deepEqual([ra.status, rb.status].sort(), [200, 409], `${ra.status} ${rb.status}`);
+    const sent = ra.status === 200 ? a : b;
+    const r = await tool(S, w.north, 'swap_image', { current: 'img/site-survey.jpg', page: '/about/', from_upload: u.upload_id, description: 'Our survey team on a site visit' });
+    assert.equal(r.isError, false, r.said || JSON.stringify(r.error));
+    const store = w.stores.north;
+    assert.equal(sha256(store.read(store.head(), `assets/${r.data.image}`)), sha256(sent), 'the library holds the photo whose page said "received"');
+    assert.equal(await kept(w, 'north'), 0);
+  } finally { await w.close(); }
+});
+
+// A body that arrives slowly and is held while it does: `size` declared, `send` written.
+function trickle(server, path, size, send, headers = {}) {
+  const url = new URL(server.url);
+  const req = http.request({ host: '127.0.0.1', port: url.port, path, method: 'POST', headers: { 'content-type': 'image/png', 'content-length': String(size), ...headers } });
+  req.on('error', () => {});
+  req.answer = new Promise((resolve) => req.on('response', (res) => { let text = ''; res.on('data', (c) => { text += c; }); res.on('end', () => resolve({ status: res.statusCode, text })); res.on('error', () => resolve({ status: res.statusCode, text })); }));
+  return new Promise((resolve) => req.write(Buffer.alloc(send, 1), () => resolve(req)));
+}
+
+test('one client with many links open cannot fill the server\'s intake: other clients\' requests still go in', async () => {
+  const w = await world();
+  const S = w.server;
+  const open = [];
+  try {
+    const links = [];
+    for (let i = 0; i < 8; i++) links.push(await link(w, w.north));
+    for (const u of links) open.push(await trickle(S, new URL(u.upload_address).pathname, LIMITS.bytes, LIMITS.bytes - 100 * 1024));
+    await sleep(500);
+    // A signed-in call of 900 KB from another client, and from the same one.
+    const big = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_history', arguments: {}, pad: 'x'.repeat(900 * 1024) } };
+    for (const token of [w.south, w.north]) {
+      const r = await fetch(S.mcpUrl, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'mcp-protocol-version': '2026-07-28', 'mcp-method': 'tools/call', 'mcp-name': 'get_history' }, body: JSON.stringify(big) });
+      await r.text();
+      assert.notEqual(r.status, 503, 'the server said it holds as many requests as it can');
+    }
+    // The site's photos are held one photo's worth at a time: the first link's
+    // body is held, the others are told on their page to send again shortly.
+    const told = await Promise.all(open.slice(1).map((req) => Promise.race([req.answer, sleep(2000).then(() => null)])));
+    for (const t of told) {
+      assert.equal(t?.status, 503, JSON.stringify(t)?.slice(0, 200));
+      assert.match(t.text, /Several photos are arriving for this website just now/);
+    }
+  } finally { for (const req of open) req.destroy(); await w.close(); }
 });

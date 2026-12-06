@@ -12,7 +12,11 @@
 //   - keeps what arrives in the site's own file storage, under
 //     sites/<site>/uploads/<id>, for LIMITS.keepHours, until swap_image takes
 //     it into the library with from_upload. Then, or when its time is up, it
-//     is removed, row and bytes.
+//     is removed, row and bytes: the server sweeps every site's uploads each
+//     minute (server.js), and each request for a link or a photo sweeps too.
+//   - takes a photo only once it has claimed the link: of two sends at once
+//     (a double tap), the first to claim it is stored, the other is told the
+//     link has had its photo, and nothing of it is written.
 // A site may have LIMITS.open uploads at once (asked for, sent or not, and
 // not yet used or run out); one more is refused.
 //
@@ -23,7 +27,7 @@ import crypto from 'node:crypto';
 import { InputError } from './input-error.js';
 import { sniffImage, inspectImage, LIMITS as IMAGE } from './images.js';
 
-export const LIMITS = { open: 10, openMinutes: 30, keepHours: 24, tries: 5, bytes: IMAGE.bytes };
+export const LIMITS = { open: 10, openMinutes: 30, keepHours: 24, tries: 5, bytes: IMAGE.bytes, storeMinutes: 10 };
 // What one request to a link may carry: the photo and a form's wrapping.
 export const UPLOAD_BODY = LIMITS.bytes + 64 * 1024;
 // A body past UPLOAD_BODY is read to its end without being held, up to this,
@@ -70,7 +74,9 @@ export class Uploads {
   }
   #q(sql, ...values) { return this.db.prepare(sql).bind(...values); }
 
-  // Removes what has run out: links nobody used in time, photos nobody took.
+  // Removes what has run out: links nobody used in time, photos nobody took,
+  // and a photo whose storing was cut off (a server that stopped mid-way).
+  // Without `site`, every site's.
   async sweep(site = null) {
     const now = seconds();
     const gone = (await (site
@@ -78,7 +84,7 @@ export class Uploads {
       : this.#q('SELECT id, site, state FROM uploads WHERE until < ?', now)).all()).results;
     for (const u of gone) {
       try {
-        if (u.state === 'received') await this.bucket.delete(key(u.site, u.id));
+        if (u.state !== 'open') await this.bucket.delete(key(u.site, u.id));
         await this.#q('DELETE FROM uploads WHERE id = ?', u.id).run();
       } catch (e) { this.log({ level: 'error', site: u.site, error: `an upload that ran out could not be removed: ${e?.message || e}` }); }
     }
@@ -88,7 +94,7 @@ export class Uploads {
   // A new link for a site. `what` is a few plain words for the page ("the new
   // photo for the About page"); `by` the account and assistant that asked.
   async request(site, { what = null, by = null } = {}) {
-    await this.sweep(site);
+    await this.sweep();
     const open = await this.#q('SELECT COUNT(*) AS n FROM uploads WHERE site = ?', site).first('n');
     if (open >= LIMITS.open) throw new InputError(`This site has ${LIMITS.open} upload links open already (asked for, or sent and not yet used). Use one of those: swap_image with from_upload takes a photo that was sent. A link that is not used runs out ${LIMITS.openMinutes} minutes after it was made, and a sent photo after ${LIMITS.keepHours} hours.`);
     const token = crypto.randomBytes(16).toString('base64url');
@@ -124,6 +130,8 @@ export class Uploads {
   }
   gone() { return this.page('This link has run out', '<h1>This link has run out</h1><p>It was used already, or its time is up. Ask your assistant for a new link to send a photo.</p>', 404); }
   tooLarge(u) { return u && u.state === 'open' ? this.#formWith(u, `That file is larger than ${mb(LIMITS.bytes)}, the most this site takes. Send a smaller copy: most phones can share a photo at a smaller size.`, 413) : this.gone(); }
+  // The server holds as many photos as it takes at once from this site (server.js).
+  busy(u) { return u && u.state === 'open' ? this.#formWith(u, 'Several photos are arriving for this website just now. Wait a moment, then send this one again.', 503) : this.gone(); }
   #formWith(u, error, status) { const r = this.#form(u, error); return new Response(r.body, { status, headers: r.headers }); }
 
   // GET: the page; POST or PUT: the photo, from the page's form or as raw bytes.
@@ -160,12 +168,26 @@ export class Uploads {
     let about;
     try { about = inspectImage(bytes); } catch (e) { if (e instanceof InputError) return refuse(e.message); throw e; }
     const hash = crypto.createHash('sha256').update(bytes).digest('hex');
-    await this.bucket.put(key(u.site, u.id), bytes);
+    // Only an open link takes a photo, and it is claimed before anything is
+    // stored: of two sends at once, the one that claims it is kept, and the
+    // other writes nothing. The claim holds for storeMinutes, so that a sweep
+    // leaves a photo being stored alone, and removes one whose storing was
+    // cut off.
+    const claim = await this.#q('UPDATE uploads SET state = ?, until = ? WHERE id = ? AND state = ? AND until >= ?',
+      'receiving', seconds() + LIMITS.storeMinutes * 60, u.id, 'open', seconds()).run();
+    if (!claim.meta?.changes) return this.#done(u);
+    try {
+      await this.bucket.put(key(u.site, u.id), bytes);
+    } catch (e) {
+      // Not stored: the link takes a photo again, until its own time.
+      try { await this.#q('UPDATE uploads SET state = ?, until = ? WHERE id = ? AND state = ?', 'open', u.until, u.id, 'receiving').run(); } catch { /* the sweep removes it */ }
+      throw e;
+    }
     const keep = seconds() + LIMITS.keepHours * 3600;
-    // Only an open link takes a photo: of two sends at once, one is kept.
     const r = await this.#q('UPDATE uploads SET state = ?, until = ?, hash = ?, ext = ?, type = ?, width = ?, height = ?, size = ?, received = ? WHERE id = ? AND state = ?',
-      'received', keep, hash, about.ext, about.type, about.width, about.height, bytes.length, new Date().toISOString(), u.id, 'open').run();
-    if (!r.meta?.changes) return this.#done(u);
+      'received', keep, hash, about.ext, about.type, about.width, about.height, bytes.length, new Date().toISOString(), u.id, 'receiving').run();
+    // Swept while it was stored (it took past storeMinutes): the bytes go too.
+    if (!r.meta?.changes) { try { await this.bucket.delete(key(u.site, u.id)); } catch { /* nothing more to do */ } return this.gone(); }
     this.log({ level: 'info', site: u.site, upload: u.id, received: bytes.length });
     return this.page('Photo received', `<h1>Photo received</h1><p>Thank you. Your photo (${about.width} by ${about.height} pixels, ${mb(bytes.length)}) is with your website's draft. Go back to your assistant and tell it the photo is sent.</p><p class="note">Nothing is public yet. The photo is kept for ${LIMITS.keepHours} hours for your assistant to use.</p>`);
   }
@@ -176,9 +198,10 @@ export class Uploads {
   // The photo that was sent through upload `id` of `site`, as a fetched photo is.
   async take(site, id) {
     if (typeof id !== 'string' || !/^up-[0-9a-f]{10}$/.test(id)) throw new InputError('"from_upload" is the id that request_upload returned, such as up-1a2b3c4d5e.');
-    await this.sweep(site);
+    await this.sweep();
     const u = await this.#q('SELECT * FROM uploads WHERE id = ? AND site = ?', id, site).first();
     if (!u) throw new InputError(`There is no upload "${id}" for this site: it was used already, or its time ran out (a link after ${LIMITS.openMinutes} minutes, a sent photo after ${LIMITS.keepHours} hours). Ask for a new link with request_upload.`);
+    if (u.state === 'receiving') throw new InputError(`The photo of upload "${id}" is arriving just now. Try again in a moment.`);
     if (u.state !== 'received') throw new InputError(`Nothing has been sent through the link of upload "${id}" yet. Ask the client to open the link, choose the photo and press "Send the photo", then try again. The link runs out at ${new Date(u.until * 1000).toISOString()}.`);
     const object = await this.bucket.get(key(site, id));
     if (!object) throw new InputError(`The photo of upload "${id}" is no longer kept. Ask for a new link with request_upload.`);
