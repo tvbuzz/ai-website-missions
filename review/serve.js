@@ -24,7 +24,9 @@ function readHeaders(text) {
   return rules;
 }
 
-const schema = () => fs.readFileSync(new URL('./migrations/0001_init.sql', import.meta.url), 'utf8');
+// Every migration, in order, as Cloudflare applies them.
+const migrations = new URL('./migrations/', import.meta.url);
+const schema = () => fs.readdirSync(migrations).filter((f) => f.endsWith('.sql')).sort().map((f) => fs.readFileSync(new URL(f, migrations), 'utf8')).join('\n');
 
 // Serve a round's folder. `clock` moves the store's time, for a test of the silence rules.
 export async function serveReview({ dir, port = 0, clock = Date.now, log = () => {} } = {}) {

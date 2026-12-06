@@ -5,7 +5,7 @@
 // round's screen: the folder `npm run review` writes, served as the Worker's assets.
 //
 // Bindings and secrets it reads from `env`:
-//   DB                  the D1 database (migrations/0001_init.sql)
+//   DB                  the D1 database (migrations/, applied in order)
 //   ASSETS              the round's folder of static files (index.html, _review/, v/)
 //   ADMIN_TOKEN_SHA256  secret: the SHA-256 of the admin token, as 64 hex characters. Only
 //                       where it is set can a round be opened; a store without it has no admin.

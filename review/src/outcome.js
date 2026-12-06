@@ -8,8 +8,14 @@
 //                from which link, when, the two widths it was seen at, the checks, the ticks
 //                a person gave, and the sentence they approved with.
 //
-// Beside it: the changes kept for after approval, the declined ones, and every score, so that
-// the product can learn which settings people change most between the first look and the end.
+// Both say how the person who decided came to decide: `link` is where their link came from
+// (the round's opening, or the account holder's naming of a new decision-maker), and `moves`
+// lists each time the decision moved in the round, so that the next build can follow it from
+// the brief's decision-maker to the one who decided, and check each step.
+//
+// Beside it: the changes kept for after approval, the declined ones, and the scores of everyone
+// who handed in, so that the product can learn which settings people change most between the
+// first look and the end.
 import { SECTION_ORDER, moved } from './lines.js';
 
 export const OUTCOME_FORMAT = 'review-outcome/1';
@@ -60,6 +66,8 @@ export function outcomeOf(round, lines, decision) {
       kind: decision.kind,
       by: decision.by,
       account: decision.account,
+      link: decision.link,
+      moves: round.moves ?? [],
       at: decision.at,
       version: decision.version,
       ...(decision.kind === 'approved' ? {
@@ -72,6 +80,6 @@ export function outcomeOf(round, lines, decision) {
     changes,
     later: answered('later').map(brief),
     declined: answered('decline').map(brief),
-    scores: round.scores.map((s) => ({ by: s.by, version: s.version, score: s.score, ...(s.works ? { works: s.works } : {}), ...(s.turn_down ? { turn_down: s.turn_down } : {}) })),
+    scores: round.scores.filter((s) => round.people.some((p) => p.id === s.by && p.handed_in_at != null)).map((s) => ({ by: s.by, version: s.version, score: s.score, ...(s.works ? { works: s.works } : {}), ...(s.turn_down ? { turn_down: s.turn_down } : {}) })),
   };
 }

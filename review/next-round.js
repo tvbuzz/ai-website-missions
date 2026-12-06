@@ -11,9 +11,17 @@
 // The brief is changed only here, on purpose, by our tooling, never by the store or a screen:
 // a round's outcome is read from the store with the account holder's token and handed to this.
 // Nothing is applied twice, nor to a brief that has moved on since the round was opened.
+//
+// The decision is the brief's decision-maker's, or of the person it moved to in the round: handed
+// over by the decision-maker, or named by the account holder once the one named had been silent
+// for five working days. The outcome lists each move; each is checked here, from the brief's
+// decision-maker to the one who decided, and the brief then names that person to decide.
 import { BuildError } from '../core/foundation/util.js';
 import { parseVersion, roundsOf, versionOf } from '../core/theme/versions.js';
 import { OUTCOME_FORMAT } from './src/outcome.js';
+import { workingDaysAfter } from './src/days.js';
+
+const seconds = (iso) => Math.floor(Date.parse(iso) / 1000);
 
 export function applyOutcome(brief, outcome) {
   const bad = (why) => { throw new BuildError(`This outcome cannot be applied to the brief: ${why}`); };
@@ -30,10 +38,28 @@ export function applyOutcome(brief, outcome) {
   // The version decided on is the newest one, as the round showed it.
   const newest = a.chosen_direction ? (roundsOf(brief, a.chosen_direction).at(-1)?.version ?? a.chosen_direction) : version.direction;
   if (d.version !== newest) bad(`the decision is on ${d.version}, and the newest version of that direction is ${newest}`);
-  const decider = (brief.stakeholders || []).find((s) => s.id === d.by);
-  if (!decider?.is_decider) bad(`${d.by} is not the brief's decision-maker`);
+  // From the brief's decision-maker to the one who decided, one move at a time.
+  if (!['opening', 'named'].includes(d.link)) bad(`the decision came from a link the account holder gave in place of ${d.by}'s own (${d.link ?? 'its origin not recorded'}), which does not decide`);
+  const stakeholder = (id) => (brief.stakeholders || []).find((s) => s.id === id);
+  const moves = d.moves ?? [];
+  let holder = (brief.stakeholders || []).find((s) => s.is_decider)?.id;
+  for (const m of moves) {
+    if (m.from !== holder) bad(`the decision moved from ${m.from}, and at that point the decision-maker was ${holder}`);
+    if (!stakeholder(m.to)) bad(`the decision moved to ${m.to}, who is not one of the brief's people`);
+    if (stakeholder(m.to).status === 'passed_over') bad(`the decision moved to ${m.to}, whom the brief passed over`);
+    if (m.how === 'named') {
+      if (!m.silent_since || seconds(m.at) < workingDaysAfter(seconds(m.silent_since))) bad(`${m.to} was named to decide before ${m.from} had been silent for five working days`);
+    } else if (m.how !== 'hand_over') bad(`the decision moved in a way this does not know: ${m.how}`);
+    holder = m.to;
+  }
+  if (d.by !== holder) bad(`${d.by} is not the brief's decision-maker${moves.length ? `: the decision moved to ${holder}` : ''}`);
+  // A link given with a naming decides only for a person the account holder named under the five-day rule.
+  if (d.link === 'named' && !moves.some((m) => m.how === 'named' && m.to === d.by)) bad(`${d.by} decided from a link given with a naming, but the decision did not come to them that way`);
+  const decider = stakeholder(d.by);
 
   const next = structuredClone(brief);
+  // The brief names the one who decided as its decision-maker from now on.
+  if (moves.length) for (const s of next.stakeholders) s.is_decider = s.id === d.by;
   const approval = next.approval = { ...structuredClone(a) };
   if (d.kind === 'next_round') {
     if (!outcome.changes.length) bad('it accepts no change; a version kept as it is, is approved');

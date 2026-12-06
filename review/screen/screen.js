@@ -80,6 +80,8 @@
   const myMark = (version, page, part) => state.mine.marks.find((m) => m.version === version && m.page === page && m.part === part);
   const myScore = (version) => state.mine.scores.find((s) => s.version === version);
   const roleOf = (id) => state.people.find((p) => p.id === id)?.role ?? id;
+  // Once handed in, a person's scores, marks and sets taken are kept as they gave them.
+  const frozen = () => state.me.handed_in || state.round.state !== 'open';
   const pageOf = (version, path) => v(version)?.pages.find((p) => p.path === path) ?? v(version)?.pages[0];
   const fileOf = (version, path) => `/v/${encodeURIComponent(version)}${path}index.html`;
   // The pages to choose from: those of the first version, by their kind.
@@ -99,7 +101,7 @@
         h('span', {}, `${state.mine.marks.length} mark${state.mine.marks.length === 1 ? '' : 's'}`)),
       state.round.state !== 'open' ? h('span', { class: 'pill pill--done' }, state.round.state === 'approved' ? 'Approved' : 'Decided')
         : me.handed_in ? h('span', { class: 'pill pill--done' }, 'Handed in')
-          : h('button', { class: 'btn btn--primary', type: 'button', disabled: scored < choosable.length, title: scored < choosable.length ? 'Score every version first' : null, onclick: () => call('POST', 'hand-in', {}).then(() => say('Handed in. You can still change your marks until the round is decided.')).catch(() => {}) }, 'Hand in my marks'));
+          : h('button', { class: 'btn btn--primary', type: 'button', disabled: scored < choosable.length, title: scored < choosable.length ? 'Score every version first' : 'Your scores and marks are then kept as you gave them, and you see everyone else\'s', onclick: () => call('POST', 'hand-in', {}).then(() => say('Handed in. Your scores and marks are kept as you gave them; now you can see everyone else\'s.')).catch(() => {}) }, 'Hand in my marks'));
   }
 
   function tabs() {
@@ -125,9 +127,9 @@
     const set = (patch) => call('PUT', 'score', { version, score: patch.score ?? s?.score, works: patch.works ?? s?.works ?? '', turn_down: patch.turn_down ?? s?.turn_down ?? '' }).catch(() => {});
     const group = h('div', { class: 'score', role: 'radiogroup', 'aria-label': `If ${v(version).name} were our site: a score from 1 to 5` },
       h('span', { class: 'score__label' }, 'If this were our site'),
-      [1, 2, 3, 4, 5].map((n) => h('button', { type: 'button', role: 'radio', 'aria-checked': s?.score === n ? 'true' : 'false', class: 'score__n', 'data-key': `score:${version}:${n}`, onclick: () => set({ score: n }) }, String(n))));
+      [1, 2, 3, 4, 5].map((n) => h('button', { type: 'button', role: 'radio', 'aria-checked': s?.score === n ? 'true' : 'false', class: 'score__n', 'data-key': `score:${version}:${n}`, disabled: frozen(), onclick: () => set({ score: n }) }, String(n))));
     const line = (key, label) => h('label', { class: 'line' }, h('span', {}, label),
-      h('input', { type: 'text', maxlength: 200, value: s?.[key] ?? '', disabled: !s, 'data-key': `${key}:${version}`, placeholder: s ? 'One line' : 'Score it first', onchange: (e) => set({ [key]: e.target.value }) }));
+      h('input', { type: 'text', maxlength: 200, value: s?.[key] ?? '', disabled: !s || frozen(), 'data-key': `${key}:${version}`, placeholder: s ? 'One line' : 'Score it first', onchange: (e) => set({ [key]: e.target.value }) }));
     return h('div', { class: 'scorebox' }, group, line('works', 'One thing that works'), line('turn_down', 'One thing that would make you turn it down'));
   }
 
@@ -194,6 +196,12 @@
   function editor() {
     const e = ui.editing;
     const mine = myMark(e.version, e.page, e.part);
+    if (frozen()) {
+      return h('div', { class: 'editor', role: 'group', 'aria-label': `Your mark on ${partLabel(e.part)} of ${v(e.version).name}` },
+        h('p', { class: 'editor__what' }, h('strong', {}, partLabel(e.part)), ` · ${v(e.version).name}: `, mine ? `${markSays(mine)}${mine.comment ? ` ("${mine.comment}")` : ''}` : 'not marked'),
+        h('p', { class: 'hint' }, state.me.handed_in ? 'You have handed in: your marks are kept as you gave them. What you think now counts in the next round.' : 'This round is decided: what you think now counts in the next round.'),
+        h('div', { class: 'editor__actions' }, h('button', { type: 'button', class: 'btn btn--quiet', onclick: () => { ui.editing = null; ui.draft = null; render(); } }, 'Close')));
+    }
     const draft = ui.draft && ui.draft.key === `${e.version}|${e.page}|${e.part}` ? ui.draft : (ui.draft = { key: `${e.version}|${e.page}|${e.part}`, verdict: mine?.verdict ?? null, aspect: mine?.aspect ?? null, way: mine?.way ?? null, comment: mine?.comment ?? '' });
     const save = () => {
       if (!draft.verdict) return say('Choose keep, change or drop first.');
@@ -223,7 +231,7 @@
         h('span', { class: 'choices__label' }, `From ${y.name}:`),
         Object.entries(SETS).map(([set, label]) => {
           const on = mine.some((b) => b.from === y.id && b.set === set);
-          return h('button', { type: 'button', class: 'choice', 'aria-pressed': on ? 'true' : 'false', onclick: () => call(on ? 'DELETE' : 'PUT', 'borrow', { into: x.id, from: y.id, set }).catch(() => {}) }, label);
+          return h('button', { type: 'button', class: 'choice', 'aria-pressed': on ? 'true' : 'false', disabled: frozen(), onclick: () => call(on ? 'DELETE' : 'PUT', 'borrow', { into: x.id, from: y.id, set }).catch(() => {}) }, label);
         }))));
   }
 

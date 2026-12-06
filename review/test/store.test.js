@@ -98,7 +98,7 @@ test('what people ask becomes one list for the chosen version: the same ask is o
   const d = (await md.state()).data.decide;
   const byKey = Object.fromEntries(d.lines.map((l) => [l.key, l]));
   assert.deepEqual(Object.keys(byKey).sort(), [
-    'borrow:d2:type', 'borrow:d2:voice', 'note:/about/:body:change:words:shorter', 'order:drop:faq', 'order:move_up:method',
+    'borrow:d2:type', 'borrow:d2:voice', 'borrow:d2:voice:locked', 'note:/about/:body:change:words:shorter', 'order:drop:faq', 'order:move_up:method',
     'set:/taste/colour/saturation:"muted"', 'set:/taste/colour/saturation:"vivid"', 'set:/taste/imagery/amount:"rich"',
   ]);
   const calmer = byKey['set:/taste/colour/saturation:"muted"'];
@@ -111,16 +111,18 @@ test('what people ask becomes one list for the chosen version: the same ask is o
   assert.equal(byKey['note:/about/:body:change:words:shorter'].kind, 'record');
   assert.match(byKey['note:/about/:body:change:words:shorter'].what, /^Main text on About Larkfield: Words, shorter$/);
   assert.deepEqual(byKey['borrow:d2:type'].changes.map((c) => c.setting), ['/taste/type/heading_class', '/taste/type/heading_weight']);
-  // A locked setting is never borrowed in passing: d2's technicality stays d2's.
+  // A locked setting is never borrowed in passing: d2's technicality is a line of its own, which reopens that point.
   assert.deepEqual(byKey['borrow:d2:voice'].changes, [{ setting: '/taste/tone/warmth', from: 4, to: 5 }]);
-  assert.deepEqual(d.send, ['8 changes have no answer yet.', 'No change is accepted: to keep a version as it is, approve it.']);
+  assert.deepEqual(byKey['borrow:d2:voice:locked'].changes, [{ setting: '/taste/tone/technicality', from: 2, to: 3 }]);
+  assert.deepEqual(byKey['borrow:d2:voice:locked'].reopens, ['The trade terms was agreed and locked in the brief']);
+  assert.deepEqual(d.send, ['9 changes have no answer yet.', 'No change is accepted: to keep a version as it is, approve it.']);
 
   // Calmer and stronger cannot both be accepted.
   assert.equal((await md.put('answer', { line: calmer.key, answer: 'accept' })).status, 200);
   const clash = await md.put('answer', { line: 'set:/taste/colour/saturation:"vivid"', answer: 'accept' });
   assert.equal(clash.status, 409);
   assert.match(clash.data.message, /You accepted another change to the same thing/);
-  for (const [line, answer] of [['set:/taste/colour/saturation:"vivid"', 'decline'], ['set:/taste/imagery/amount:"rich"', 'decline'], ['order:drop:faq', 'accept'], ['order:move_up:method', 'accept'], ['note:/about/:body:change:words:shorter', 'accept'], ['borrow:d2:type', 'later'], ['borrow:d2:voice', 'decline']]) {
+  for (const [line, answer] of [['set:/taste/colour/saturation:"vivid"', 'decline'], ['set:/taste/imagery/amount:"rich"', 'decline'], ['order:drop:faq', 'accept'], ['order:move_up:method', 'accept'], ['note:/about/:body:change:words:shorter', 'accept'], ['borrow:d2:type', 'later'], ['borrow:d2:voice', 'decline'], ['borrow:d2:voice:locked', 'decline']]) {
     const r = await md.put('answer', { line, answer });
     assert.equal(r.status, 200, `${line}: ${r.text}`);
   }
@@ -133,7 +135,7 @@ test('what people ask becomes one list for the chosen version: the same ask is o
   const outcome = (await s.manage(opened.manage).get('outcome')).data;
   assert.equal(outcome.format, 'review-outcome/1');
   assert.deepEqual([outcome.site, outcome.brief_id, outcome.round], ['sample', 'sample-larkfield', 1]);
-  assert.deepEqual({ ...outcome.decision, account: undefined, at: undefined }, { kind: 'next_round', by: 's1', account: undefined, at: undefined, version: 'd1' });
+  assert.deepEqual({ ...outcome.decision, account: undefined, at: undefined }, { kind: 'next_round', by: 's1', account: undefined, link: 'opening', moves: [], at: undefined, version: 'd1' });
   // In the brief's own form for a round's changes. The home page's order: leaving out first, then moving.
   assert.deepEqual(outcome.changes.map((c) => [c.setting ?? null, c.from ?? null, c.to ?? null, c.asked_by]), [
     ['/taste/colour/saturation', 'moderate', 'muted', 's2'],
@@ -145,7 +147,7 @@ test('what people ask becomes one list for the chosen version: the same ask is o
   assert.equal(outcome.changes[0].problem, 'Managing director: Quieter.');
   assert.equal(outcome.changes[1].problem, 'Office and marketing manager: Half as long.');
   assert.deepEqual(outcome.later.map((l) => l.key), ['borrow:d2:type']);
-  assert.deepEqual(outcome.declined.map((l) => l.key).sort(), ['borrow:d2:voice', 'set:/taste/colour/saturation:"vivid"', 'set:/taste/imagery/amount:"rich"']);
+  assert.deepEqual(outcome.declined.map((l) => l.key).sort(), ['borrow:d2:voice', 'borrow:d2:voice:locked', 'set:/taste/colour/saturation:"vivid"', 'set:/taste/imagery/amount:"rich"']);
   assert.equal(outcome.scores.length, 9);
 
   // Once decided, nothing more is marked here: a late view counts in the next round.
@@ -270,11 +272,14 @@ test('a decision-maker silent for five working days can be replaced by the accou
   s.time.ms = Date.parse('2026-03-09T09:00:00Z');
   const moved = await holder.post('decider', { to: 's2' });
   assert.equal(moved.status, 200, moved.text);
-  const people = (await s.as(opened.links.s2).state()).data.people;
+  // The person named gets a link of their own that decides, given with the naming; their old one stops.
+  assert.match(moved.data.link, /^rv_p_[A-Za-z0-9_-]{43}$/);
+  assert.equal((await s.as(opened.links.s2).state()).status, 401);
+  const people = (await s.as(moved.data.link).state()).data.people;
   assert.deepEqual(people.map((p) => [p.id, p.decider]), [['s1', false], ['s2', true], ['s3', false]]);
   assert.equal((await s.as(opened.links.s1).put('base', { version: 'd1' })).status, 403);
   const record = (await holder.get('round')).data.history.at(-1);
-  assert.deepEqual([record.act, record.by, record.body.from, record.body.to, record.body.silent_since], ['decider', 'account', 's1', 's2', '2026-03-02T09:00:00.000Z']);
+  assert.deepEqual([record.act, record.by, record.body.from, record.body.to, record.body.silent_since, record.body.link], ['decider', 'account', 's1', 's2', '2026-03-02T09:00:00.000Z', 'named']);
 });
 
 test('a link names one person in one round; a new link stops the old one, and the marks stay theirs', async () => {

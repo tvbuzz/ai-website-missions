@@ -176,7 +176,7 @@ test('round 2 ends with the decision-maker\'s approval, which the brief keeps an
 
 test('an outcome is applied only to its own brief, by its decision-maker, on the newest version', () => {
   const brief = briefAsOf(readBrief(sample), 1);
-  const outcome = { format: 'review-outcome/1', site: 'sample', brief_id: brief.brief_id, round: 1, decision: { kind: 'next_round', by: 's1', account: 'rv_a_x', at: '2026-03-02T09:00:00.000Z', version: 'd2' }, changes: [{ setting: '/taste/density', from: 'airy', to: 'balanced', what: 'Tighter', asked_by: 's2' }], later: [], declined: [], scores: [] };
+  const outcome = { format: 'review-outcome/1', site: 'sample', brief_id: brief.brief_id, round: 1, decision: { kind: 'next_round', by: 's1', account: 'rv_a_x', link: 'opening', moves: [], at: '2026-03-02T09:00:00.000Z', version: 'd2' }, changes: [{ setting: '/taste/density', from: 'airy', to: 'balanced', what: 'Tighter', asked_by: 's2' }], later: [], declined: [], scores: [] };
   assert.equal(applyOutcome(brief, outcome).version, 'd2-r1');
   assert.throws(() => applyOutcome(brief, { ...outcome, brief_id: 'another' }), /it is the outcome of a review of brief another/);
   assert.throws(() => applyOutcome(brief, { ...outcome, decision: { ...outcome.decision, by: 's2' } }), /s2 is not the brief's decision-maker/);

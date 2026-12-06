@@ -13,7 +13,9 @@ import { d1Standin } from '../../lead-store/test/d1-standin.js';
 export const here = path.dirname(fileURLToPath(import.meta.url));
 export const root = path.join(here, '..', '..');
 export const sample = path.join(root, 'sites', 'sample');
-const schema = fs.readFileSync(path.join(here, '..', 'migrations', '0001_init.sql'), 'utf8');
+// Every migration, in order, as Cloudflare applies them.
+const migrations = path.join(here, '..', 'migrations');
+const schema = fs.readdirSync(migrations).filter((f) => f.endsWith('.sql')).sort().map((f) => fs.readFileSync(path.join(migrations, f), 'utf8')).join('\n');
 
 // Not a secret: a made-up value that exists only inside one test run.
 export const ADMIN = 'review-test-admin-token-not-a-secret-0123456789';

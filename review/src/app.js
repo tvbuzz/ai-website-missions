@@ -7,10 +7,17 @@
 //                             the decision-maker, also the round's decisions. A link names one
 //                             person in one round: no request can name another.
 //   the round's MANAGE token  (rv_m_) for the account holder, or our tooling on their behalf:
-//                             read the round and what it decided, give a person a new link,
-//                             and name a new decision-maker once the one named has been silent
-//                             for five working days.
+//                             read the round and what it decided, give a person who is not the
+//                             decision-maker a new link, and name a new decision-maker once the
+//                             one named has been silent for five working days.
 //   the ADMIN token           opens a round. Only where ADMIN_TOKEN_SHA256 is set.
+//
+// The manage token never acts as the decision-maker. It cannot give the decision-maker a new
+// link; a link it gave in place of someone's own can mark but not decide; and the one link it
+// gives that can decide is the one it gets when it names a new decision-maker under the
+// five-day rule, which the outcome records as such. Marks, scores and sets taken are a person's
+// own until they hand in: the manage token sees none of them before, and the person can change
+// none of them after.
 //
 // Every statement binds the round that the token names. No token is kept, only its SHA-256.
 // What a person types is outside text: bounded, cleaned, refused where it holds a character
@@ -60,15 +67,16 @@ function checkDefinition(d) {
 // --- what the store keeps, read back as one round ---------------------------------------------
 async function loadRound(db, id) {
   const q = (sql) => db.prepare(sql).bind(id);
-  const [r, people, marks, scores, views, borrows, answers, ticks] = await db.batch([
+  const [r, people, marks, scores, views, borrows, answers, ticks, moves] = await db.batch([
     q('SELECT * FROM rounds WHERE id = ?1'),
-    q('SELECT id, role, decider, account, handed_in_at, last_act_at FROM people WHERE round_id = ?1 ORDER BY rowid'),
+    q('SELECT id, role, decider, account, link_from, handed_in_at, last_act_at FROM people WHERE round_id = ?1 ORDER BY rowid'),
     q('SELECT by, version, page, part, verdict, aspect, way, comment, at, late FROM marks WHERE round_id = ?1 ORDER BY at, rowid'),
     q('SELECT by, version, score, works, turn_down, at FROM scores WHERE round_id = ?1 ORDER BY at, rowid'),
     q('SELECT by, version, width, at FROM views WHERE round_id = ?1 ORDER BY at, rowid'),
     q('SELECT by, into_v, from_v, set_name, at, late FROM borrows WHERE round_id = ?1 ORDER BY at, rowid'),
     q('SELECT line, answer, reopen, by, at FROM answers WHERE round_id = ?1'),
     q('SELECT version, rule, by, at FROM ticks WHERE round_id = ?1'),
+    q("SELECT by, act, body, at FROM history WHERE round_id = ?1 AND act IN ('hand-over', 'decider') ORDER BY seq"),
   ]);
   const row = r.results[0];
   if (!row) return null;
@@ -83,6 +91,14 @@ async function loadRound(db, id) {
     borrows: borrows.results.map((b) => ({ by: b.by, into: b.into_v, from: b.from_v, set: b.set_name, at: b.at, late: b.late === 1 })),
     answers: Object.fromEntries(answers.results.map((a) => [a.line, { answer: a.answer, reopen: a.reopen === 1, by: a.by, at: a.at }])),
     ticks: ticks.results,
+    // How the decision moved in this round, in order: handed over by the decision-maker, or
+    // named by the account holder after five working days of silence.
+    moves: moves.results.map((h) => {
+      const body = JSON.parse(h.body);
+      return h.act === 'hand-over'
+        ? { how: 'hand_over', from: h.by, to: body.to, at: iso(h.at) }
+        : { how: 'named', from: body.from, to: body.to, by: 'account', silent_since: body.silent_since, at: iso(h.at) };
+    }),
   };
 }
 
@@ -99,8 +115,8 @@ export function createReviewStore({ clock = Date.now, log = (line) => console.er
     if (!m) return null;
     const hash = await sha256hex(m[1]);
     if (m[1].startsWith('rv_p_')) {
-      const row = await env.DB.prepare('SELECT round_id, id, account FROM people WHERE token_hash = ?1').bind(hash).first();
-      return row ? { person: row.id, round: row.round_id, account: row.account } : null;
+      const row = await env.DB.prepare('SELECT round_id, id, account, link_from FROM people WHERE token_hash = ?1').bind(hash).first();
+      return row ? { person: row.id, round: row.round_id, account: row.account, link: row.link_from } : null;
     }
     if (m[1].startsWith('rv_m_')) {
       const row = await env.DB.prepare('SELECT id FROM rounds WHERE manage_hash = ?1').bind(hash).first();
@@ -201,6 +217,11 @@ export function createReviewStore({ clock = Date.now, log = (line) => console.er
     const b = body.value ?? {};
     if (round.state !== 'open') return refuse(409, 'decided', round.state === 'approved' ? 'This round ended with an approval: nothing more can be marked here.' : 'This round is decided. Your view counts in the next round.');
     const late = personState(round, self, at) === 'passed_over' || personState(round, self, at) === 'handed_in_late';
+    // What a person handed in is kept as they gave it: the others, and the decision-maker's
+    // answers, rest on it. Changing it afterwards would put words in the outcome that the
+    // decision-maker never saw, and let a first look be rewritten after seeing everyone else's.
+    const own = ['PUT mark', 'DELETE mark', 'PUT score', 'PUT borrow', 'DELETE borrow'];
+    if (self.handed_in_at != null && own.includes(`${request.method} ${path}`)) return refuse(409, 'handed_in', 'You have handed in: your scores and marks are kept as you gave them. What you think now counts in the next round.');
     const version = (id) => round.def.versions.find((v) => v.id === id);
     const done = (name, kept, statements) => act(env.DB, round, who, name, kept, statements).then(async (stop) => stop || json(200, stateFor(await loadRound(env.DB, round.id), who.person, now(clock))));
 
@@ -266,6 +287,7 @@ export function createReviewStore({ clock = Date.now, log = (line) => console.er
     const decisions = ['PUT base', 'PUT answer', 'PUT tick', 'POST send', 'POST approve', 'POST hand-over'];
     if (!decisions.includes(`${request.method} ${path}`)) return refuse(404, 'no_route', 'Nothing answers at this address.');
     if (!self.decider) return refuse(403, 'not_decider', `Only ${deciderOf(round)?.role ?? 'the decision-maker'} decides in this round.`);
+    if (who.link === 'replaced') return refuse(403, 'replaced_link', 'This link was given by the account holder in place of your own, so it can mark but not decide: nobody but you may act as the decision-maker. Hand the role to another person, or wait: after five working days of silence the account holder can name a new decision-maker, who gets a link that decides.');
     if (self.handed_in_at == null && path !== 'hand-over') return refuse(409, 'hand_in_first', 'Hand in your own marks first: you decide once you have given yours.');
     const lines = round.base ? countedLines(round) : [];
     switch (path) {
@@ -299,7 +321,7 @@ export function createReviewStore({ clock = Date.now, log = (line) => console.er
       case 'send': {
         const why = sendGate(round, lines, at);
         if (why.length) return refuse(409, 'not_yet', why.join(' '), { why });
-        const outcome = outcomeOf(round, lines, { kind: 'next_round', by: who.person, account: who.account, at: iso(at), version: round.base });
+        const outcome = outcomeOf(round, lines, { kind: 'next_round', by: who.person, account: who.account, link: who.link, at: iso(at), version: round.base });
         return done('send', { base: round.base, changes: outcome.changes.length }, (t) => [env.DB.prepare("UPDATE rounds SET state = 'decided', decided_at = ?1, decided_by = ?2, outcome = ?3 WHERE id = ?4 AND state = 'open'").bind(t, who.person, JSON.stringify(outcome), round.id)]);
       }
       case 'approve': {
@@ -309,12 +331,13 @@ export function createReviewStore({ clock = Date.now, log = (line) => console.er
         // The press carries the sentence it was shown with: an approval of other words, or of
         // another version, is not this one.
         if (b.statement !== approvalStatement(v)) return refuse(422, 'statement', 'The approval must carry the sentence shown with it, for this version.');
-        const outcome = outcomeOf(round, lines, { kind: 'approved', by: who.person, account: who.account, at: iso(at), version: v.id, statement: b.statement });
+        const outcome = outcomeOf(round, lines, { kind: 'approved', by: who.person, account: who.account, link: who.link, at: iso(at), version: v.id, statement: b.statement });
         return done('approve', { version: v.id, statement: b.statement }, (t) => [env.DB.prepare("UPDATE rounds SET state = 'approved', base = ?1, decided_at = ?2, decided_by = ?3, outcome = ?4 WHERE id = ?5 AND state = 'open'").bind(v.id, t, who.person, JSON.stringify(outcome), round.id)]);
       }
       case 'hand-over': {
         const to = round.people.find((p) => p.id === b.to);
         if (!to || to.id === who.person) return refuse(422, 'invalid', 'Name another person of this round.');
+        if (to.link_from === 'replaced') return refuse(409, 'replaced_link', `${to.role}'s link was given by the account holder in place of their own, so it cannot decide. Hand the role to another person.`);
         return done('hand-over', { to: to.id }, () => deciderMoves(env.DB, round, to.id));
       }
     }
@@ -337,8 +360,15 @@ export function createReviewStore({ clock = Date.now, log = (line) => console.er
     const at = now(clock);
     if (request.method === 'GET' && path === 'round') {
       const history = await env.DB.prepare('SELECT seq, by, account, act, body, at FROM history WHERE round_id = ?1 ORDER BY seq').bind(round.id).all();
-      const { def, ...rest } = round;
-      return json(200, { ok: true, round: { ...rest, opened_at: iso(round.opened_at), passed_over_at: iso(passedOverAt(round)), site: def.site, brief_id: def.brief_id, versions: def.versions.map((v) => v.id), people: round.people.map((p) => ({ ...p, account: undefined, state: personState(round, p, at) })) }, history: history.results.map((h) => ({ ...h, body: JSON.parse(h.body) })) });
+      const { def, moves, ...rest } = round;
+      // A person's marks, scores and sets taken are theirs until they hand in, here as on every
+      // screen: the account holder sees that they are at work, and not what they think yet.
+      const done = new Set(round.people.filter((p) => p.handed_in_at != null).map((p) => p.id));
+      const ownActs = ['mark', 'unmark', 'score', 'borrow', 'unborrow'];
+      return json(200, { ok: true,
+        round: { ...rest, marks: round.marks.filter((m) => done.has(m.by)), scores: round.scores.filter((x) => done.has(x.by)), borrows: round.borrows.filter((b) => done.has(b.by)),
+          opened_at: iso(round.opened_at), passed_over_at: iso(passedOverAt(round)), site: def.site, brief_id: def.brief_id, versions: def.versions.map((v) => v.id), people: round.people.map((p) => ({ ...p, account: undefined, state: personState(round, p, at) })) },
+        history: history.results.map((h) => ({ ...h, body: ownActs.includes(h.act) && !done.has(h.by) ? null : JSON.parse(h.body) })) });
     }
     if (request.method === 'GET' && path === 'outcome') return round.outcome ? json(200, round.outcome) : refuse(404, 'not_decided', 'This round is not decided yet.');
     if (request.method !== 'POST') return refuse(405, 'method', 'That is not something this address does.');
@@ -355,17 +385,30 @@ export function createReviewStore({ clock = Date.now, log = (line) => console.er
       const silentSince = Math.max(round.opened_at, current?.last_act_at ?? round.opened_at);
       const free = workingDaysAfter(silentSince);
       if (current && at < free) return refuse(409, 'not_silent', `The decision-maker can be replaced once they have been silent for five working days: from ${iso(free).slice(0, 10)}. Until then only they can hand the role on.`);
-      const stop = await act(env.DB, round, who, 'decider', { from: current?.id ?? null, to: to.id, silent_since: iso(silentSince) }, () => deciderMoves(env.DB, round, to.id));
-      return stop || json(200, { ok: true, decider: to.id });
+      // The one new link the account holder gets that can decide: the named person's, given
+      // with the naming, recorded so here and in the outcome. Their old link stops.
+      const token = randomToken('p');
+      const account = randomId('a');
+      const hash = await sha256hex(token);
+      const stop = await act(env.DB, round, who, 'decider', { from: current?.id ?? null, to: to.id, silent_since: iso(silentSince), link: 'named' }, () => [
+        ...deciderMoves(env.DB, round, to.id),
+        env.DB.prepare("UPDATE people SET token_hash = ?1, account = ?2, link_from = 'named' WHERE round_id = ?3 AND id = ?4").bind(hash, account, round.id, to.id),
+      ]);
+      return stop || json(200, { ok: true, decider: to.id, link: token });
     }
     if (path === 'link') {
       const person = round.people.find((p) => p.id === b.person);
       if (!person) return refuse(422, 'invalid', 'Name a person of this round.');
+      // Never the decision-maker's: a link the account holder holds must not decide or approve
+      // as them, nor shut them out. If theirs went astray, after five working days of silence
+      // the account holder names a new decision-maker, and the outcome says so.
+      if (person.decider) return refuse(409, 'decider_link', `A new link for the decision-maker is not given here: only ${person.role} acts as the decision-maker, from their own link. Once they have been silent for five working days, the account holder can name a new decision-maker.`);
       const token = randomToken('p');
       const account = randomId('a');
       const hash = await sha256hex(token);
-      // The old link stops at once; the person's marks stay theirs. A new link is a new account.
-      const stop = await act(env.DB, round, who, 'link', { person: person.id }, () => [env.DB.prepare('UPDATE people SET token_hash = ?1, account = ?2 WHERE round_id = ?3 AND id = ?4').bind(hash, account, round.id, person.id)]);
+      // The old link stops at once; the person's marks stay theirs. A new link is a new account,
+      // and it marks but does not decide.
+      const stop = await act(env.DB, round, who, 'link', { person: person.id }, () => [env.DB.prepare("UPDATE people SET token_hash = ?1, account = ?2, link_from = 'replaced' WHERE round_id = ?3 AND id = ?4").bind(hash, account, round.id, person.id)]);
       return stop || json(200, { ok: true, person: person.id, link: token });
     }
     return refuse(404, 'no_route', 'Nothing answers at this address.');

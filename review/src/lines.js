@@ -92,10 +92,16 @@ export function linesFor(def, marks, borrows, base) {
     const other = def.versions.find((v) => v.id === b.from);
     const set = SETS[b.set];
     if (!other || !set || other.id === base) continue;
-    const changes = set.settings.filter((s) => !locked.has(s) && !same(version.settings[s], other.settings[s]) && other.settings[s] !== undefined)
+    const differ = set.settings.filter((s) => other.settings[s] !== undefined && !same(version.settings[s], other.settings[s]))
       .map((s) => ({ setting: s, from: version.settings[s], to: other.settings[s] }));
-    const l = line(`borrow:${b.from}:${b.set}`, () => ({ kind: 'borrow', what: changes.length ? `Take the ${set.label.toLowerCase()} of ${other.name}: ${changes.map((c) => settingLabel(c.setting)).join(', ')}` : `Take the ${set.label.toLowerCase()} of ${other.name}: they are the same already`, changes }));
-    add(l, { by: b.by, late: b.late });
+    // What the brief locked is never taken in passing, nor dropped in silence: it is a line of
+    // its own, which reopens those points and is accepted only as a reopening. The rest of the
+    // set is a line the build makes.
+    const changes = differ.filter((c) => !locked.has(c.setting));
+    const shut = differ.filter((c) => locked.has(c.setting));
+    const label = set.label.toLowerCase();
+    if (changes.length || !shut.length) add(line(`borrow:${b.from}:${b.set}`, () => ({ kind: 'borrow', what: changes.length ? `Take the ${label} of ${other.name}: ${changes.map((c) => settingLabel(c.setting)).join(', ')}` : `Take the ${label} of ${other.name}: they are the same already`, changes })), { by: b.by, late: b.late });
+    if (shut.length) add(line(`borrow:${b.from}:${b.set}:locked`, () => ({ kind: 'borrow', what: `Take the ${label} of ${other.name} where the brief locked it: ${shut.map((c) => `${settingLabel(c.setting)} from ${sayValue(c.setting, c.from)} to ${sayValue(c.setting, c.to)}`).join(', ')}`, changes: shut })), { by: b.by, late: b.late });
   }
 
   // The order lines each change the order the line before them left, so their changes are

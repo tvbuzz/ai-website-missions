@@ -65,6 +65,12 @@ test('at a desktop: the versions side by side; a part clicked in the page is mar
   await page.locator('.bar__progress', { hasText: '3 of 3 scored' }).waitFor();
   await hand.click();
   await page.locator('.pill--done', { hasText: 'Handed in' }).waitFor();
+  // Handed in, their scores and marks are kept as they gave them: the screen offers no change.
+  assert.equal(await page.getByRole('radiogroup', { name: 'If Measured were our site: a score from 1 to 5' }).getByRole('radio', { name: '5' }).isDisabled(), true);
+  await frame.locator('[data-section="proof_bar"]').click({ position: { x: 30, y: 10 } });
+  const kept1 = page.getByRole('group', { name: 'Your mark on Proof bar of Measured' });
+  await kept1.getByText('You have handed in: your marks are kept as you gave them.').waitFor();
+  assert.equal(await kept1.getByRole('button', { name: 'Save mark' }).count(), 0);
 
   const kept = await stateOf(served.tokens.s2);
   assert.deepEqual(kept.mine.marks.map((m) => [m.version, m.page, m.part, m.verdict, m.aspect, m.way, m.comment]), [['d1', '/', 'proof_bar', 'change', 'colour', 'calmer', 'The green shouts.']]);
