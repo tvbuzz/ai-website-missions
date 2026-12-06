@@ -1236,7 +1236,10 @@ assistants know), `FRONT_SECRET` and `INTERNAL_SECRET` (32 characters or more,
 shared with the front), `INTERNAL_URL` (the front, as the container reaches
 it), `CLOUDFLARE_ACCOUNT_ID`, `WORKERS_SUBDOMAIN` and `CLOUDFLARE_API_TOKEN`
 (the account the sites' Workers go on), and `MAIL_URL`, `MAIL_KEY`,
-`MAIL_FROM` (the mail service).
+`MAIL_FROM` (the mail service). Two more are optional: `LEAD_STORE_WORKER`,
+the lead store's Worker on the same account, which links each site's form to
+it (without it, a published form tells each visitor to write directly), and
+`SERVER_NAME`, which the supervisor sets.
 
 ### Measured in the hosted form
 
@@ -1409,12 +1412,13 @@ seconds at the first call after a quiet spell.
 - **Speed.** Every database or storage call is a request from the container to
   the front. A tool call makes several. Tried here only on one machine, where
   each takes a millisecond.
-- **The site's form.** The joined Worker answers the lead form, but the place
-  leads are stored is not linked to it yet; until it is, the form says it is
-  not set up.
-- **The generator.** The sample site of the joined generator has case-study
-  pages in folders of their own; this module was built on the generator as it
-  stood, and joining the two is a separate piece of work.
+- **The site's form: linked.** With `LEAD_STORE_WORKER` set, each site's live
+  Worker is linked to the lead store and its token is set at its first
+  publish; without it, a published form tells each visitor to write directly.
+  See "Joined with the joined generator" below.
+- **The generator: joined.** This module now runs on the joined generator
+  (core 0.9.0) and go-live module, case-study pages in folders of their own
+  included. See "Joined with the joined generator" below.
 
 ### Mended after the look at the hosted form, and what is left
 
@@ -1538,6 +1542,65 @@ and a name in quotes through. Both are now refused (`src/answers.js`,
 `test/front.test.js`). Five asks still lock an address's codes for an hour, as
 above: a mend needs a column the table does not have, and the route takes no
 change of schema.
+
+### Joined with the joined generator
+
+This module was built on the generator as it stood before the generator and
+the go-live module were joined. It now runs on the joined one, with the go-live
+module's own copy in `publisher/` (the joined copy, with this module's hook for
+each write of its record carried onto it). Each change has a test that failed
+before it:
+
+- **Pages in folders of their own.** The joined sample site keeps its case
+  studies in `content/pages/case-studies/`. A page's name is now its place
+  under `content/pages/`, so such a page is listed, read, changed, removed to
+  the archive under the same folder, brought back and published like any
+  other (`src/store.js`, `src/content.js`, `test/nested-pages.test.js`). At
+  most two folders deep; a new page is still made at the top. One of the two
+  sample case studies waits on a figure the studio has not confirmed, so the
+  generator leaves it out of the site until it is: it is a page of the draft,
+  not of the live site.
+- **The form's script.** The joined generator writes the form function as
+  `worker/lead-handler.js`, one file with no imports, and `worker/index.js`
+  only passes it on. That one file now goes up as it is, and the settings the
+  generator writes beside it (`wrangler.example.jsonc`) go to the go-live
+  module as the site's form options, which it sends up with each version. A
+  setting this server does not know is refused, not dropped (`src/golive.js`,
+  `siteScript`; `test/golive.test.js`).
+- **The lead store.** With `LEAD_STORE_WORKER` (the name of the lead store's
+  Worker on the same account), every build that goes up to a site's live
+  Worker names the link to the store; a preview's never does, so a form on a
+  preview keeps nothing. Before a site's first publish, the go-live module's
+  own step sets the site's token for the store, through the store's own
+  database and with Cloudflare's key, and adds the site to the store with its
+  name, its address and the client's sign-in address for the store's notes of
+  each enquiry. The token is held for one call and is in no log, record or
+  stored file. After that, Cloudflare carries the token from version to
+  version. A host with no store of that name refuses the preview in plain
+  words; a store whose token cannot be set stops the publish, as the module
+  stops any switch to a version whose form would keep nothing, and the studio
+  sees why in the log (`test/lead-store.test.js`: a form sent on a published
+  site lands in the store under that site alone, and still does after an edit
+  and an undo).
+- **The check service's answer.** A build of the joined generator leaves a
+  note at the top of its folder (`.ai-website-build`) so that the next build
+  may empty it. The check service sent it back with the build, and this
+  server refuses hidden names in what it unpacks, so every check through the
+  service failed. The note no longer travels (`src/checker.js`,
+  `test/front.test.js`).
+- **A refused preview.** A preview that the host refused ended in a general
+  server error. It is now one plain refusal for the client (`src/tools.js`).
+
+And one change in what a client can ask for: the joined sample brief holds the
+firm's telephone number itself (its rule that the number is on every page), so
+a change of number through `update_settings` is refused with that rule's
+words. A client's own brief need not hold it.
+
+What a first real run must show, beyond the list below: that a service
+binding to the store and a secret carried over with an inherit binding act as
+the go-live module's read-me says. That rests on Cloudflare's own SDK types
+and command-line tool, read for the module; Cloudflare's documentation itself
+was out of reach.
 
 ### What a first real run must show
 
