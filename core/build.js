@@ -495,7 +495,9 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
   const typedNames = [...pages.map((p) => [p.path, p.html]), ...Object.entries(files)]
     .map(([where, t]) => {
       const text = typeof t === 'string' ? t : '';
-      const m = /\]\(\s*proof:[^)\s]*\s*[^)\s]{0,20}\)?/i.exec(text);
+      // Also as a field escapes it: "](<proof:p8>)" as "](&lt;proof:p8&gt;)" or "\u003c" in schema
+      // data, "\](proof:p8)" in llms.txt, "proof\:p8", which Markdown reads as the same name.
+      const m = /\]\\?\(\s*(?:<|&lt;|\\u003c)?\s*proof\s*(?:\\{1,2})?:[^)\s]*\s*[^)\s]{0,20}\)?/i.exec(text);
       return m && [where, `…${text.slice(Math.max(0, m.index - 300), m.index).replace(/<[^>]*>/g, '').slice(-30)}${m[0]}`];
     })
     .filter(Boolean);

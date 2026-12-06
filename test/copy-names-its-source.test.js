@@ -75,6 +75,8 @@ test('two numbers of one named line: the source is given once, and a number left
 
 test('the unit as the sentence says it, and emphasis inside the name, are kept', async () => {
   assert.deepEqual(figuresIn(await headline('Heating on for [38 percent](proof:p8) fewer hours')), [['38 percent', ABOUT.p8]]);
+  assert.deepEqual(figuresIn(await headline('Heating on for [38&#37;](proof:p8) fewer hours')), [['38%', ABOUT.p8]]);
+  assert.deepEqual(figuresIn(await headline('Heating on for [38%](<proof:p8>) fewer hours')), [['38%', ABOUT.p8]]);
   const h1 = await headline('Heating on for [*38%*](proof:p8) fewer hours');
   assert.match(h1, /<span class="fig" data-stat><em>38%<\/em><a class="source"/);
 });
@@ -82,7 +84,9 @@ test('the unit as the sentence says it, and emphasis inside the name, are kept',
 test('a named line with no source is a figure without a link, and the build notes it', async () => {
   const b = await build(site('Most clients get a visit within [48](proof:p26) hours', ['p26']));
   assert.deepEqual(figuresIn(h1Of(b)), [['48', 'no link']]);
-  assert.ok(b.warnings.some((w) => /^\/ shows (?:a figure|\d figures) with no source \("48"/.test(w)), b.warnings.join('\n'));
+  assert.ok(b.warnings.some((w) => /^\/ shows (?:a figure|\d figures) with no source \("48: p26 has no source_url"/.test(w)), b.warnings.join('\n'));
+  const em = await build(site('Most clients get a visit within [*48*](proof:p26) hours', ['p26']));
+  assert.ok(em.warnings.some((w) => /^\/ shows (?:a figure|\d figures) with no source \("48: p26 has no source_url"/.test(w)), 'the warning gives the words, not their markup');
 });
 
 test('a line that waits: a draft marks the named figure once, and a build to publish stops', async () => {
@@ -108,18 +112,25 @@ const WRONG = [
   ['the line\'s number in another unit', 'Reports from [£2012](proof:p1)', /names the proof line "p1" for £2012[^\n]*does not hold £2012/],
   ['the line\'s number with another kind of thing', 'Heating hours cut [38](proof:p8)', /names the proof line "p8" for 38 \(/],
   ['more than the number in the name', 'Heating [hours cut 38%](proof:p8)', /with the words "hours cut 38%"[^\n]*must be one number alone/],
+  ['a unit written as an entity, which the line does not give', 'Visits booked within [48&#37;](proof:p26) of calls', /names the proof line "p26" for 48% [^\n]*does not hold 48%/],
+  ['a short year with its apostrophe written as an entity', 'Booked in Q1 [&rsquo;48](proof:p26)', /with the words "’48"[^\n]*must be one number alone/],
   ['no number in the name', 'Heating [hours](proof:p8) cut 38%', /with the words "hours"[^\n]*must be one number alone/],
   ['a space after the colon: the name would stand as typed', 'Heating hours cut [38%](proof: p8)', /^\/ shows the name of a proof line as it was typed \("…[^\n]*\]\(proof: p8\)"\)/m],
 ];
 for (const [what, sentence, pattern] of WRONG) {
   test(`a wrong name stops the build, in a draft too: ${what}`, async () => {
-    for (const draft of [false, true]) await assert.rejects(build(site(sentence), { draft }), refused(pattern));
+    for (const draft of [false, true]) await assert.rejects(build(site(sentence, ['p26']), { draft }), refused(pattern));
   });
 }
 
 test('a name where nothing reads it stops the build: a page\'s description, a field of plain words, a page\'s text', async () => {
   const description = site(null, [], (edit) => edit('content/pages/about.md', (t) => t.replace(/^description: Larkfield is/m, 'description: Since [2012](proof:p1) Larkfield is')));
   await assert.rejects(build(description), refused(/^\/about\/ shows the name of a proof line as it was typed \("…[^\n]*Since \[2012\]\(proof:p1\)"\)/m));
+  // The same name as a field escapes it: in angle brackets, or with the colon escaped, Markdown reads it as the same name.
+  for (const name of ['[2012](<proof:p1>)', '[2012](proof\\:p1)']) {
+    const escaped = site(null, [], (edit) => edit('content/pages/about.md', (t) => t.replace(/^description: Larkfield is/m, `description: Since ${name} Larkfield is`)));
+    await assert.rejects(build(escaped, { draft: true }), refused(/^\/about\/ shows the name of a proof line as it was typed/m));
+  }
   const body = site(null, [], (edit) => edit('content/pages/about.md', (t) => `${t.trimEnd()}\n\nWe have surveyed since [2012](proof:p1).\n`));
   await assert.rejects(build(body), refused(/a text of Markdown names a line of the brief's proof as a link \("proof:p1"\)/));
 });
@@ -137,4 +148,32 @@ test('a section\'s lead can name its line too, as every short line of the copy c
   const lead = /<p class="lead">(Each figure is read off[\s\S]*?)<\/p>/.exec(page)[1];
   assert.deepEqual(figuresIn(lead), [['38%', ABOUT.p8]]);
   assert.ok(lead.startsWith('Each figure is read off the client&#39;s own meter: one site now runs its boilers <span class="fig" data-stat>38%<a class="source"'), lead);
+});
+
+test('the closing band\'s heading can name its line, in every direction, also where a page repeats it beside its text', async () => {
+  // A direction that sets a page's text beside a box of what to do next prints the band's heading
+  // there again, as plain words: the name is taken out there, and the number stays.
+  const dir = site(null, [], (edit) => edit('content/home.md', (t) => t.replace('heading: Start with a twenty-minute call', 'heading: "Heating hours cut [38%](proof:p8): start with a call"')));
+  for (const direction of ['d1', 'd2', 'd3']) for (const draft of [false, true]) {
+    const b = await build(dir, { direction, draft });
+    const home = fs.readFileSync(path.join(b.pub, 'index.html'), 'utf8');
+    const band = /<section class="section section--cta_band[\s\S]*?<h2>([\s\S]*?)<\/h2>/.exec(home)[1];
+    assert.deepEqual(figuresIn(band), [['38%', ABOUT.p8]], `${direction}${draft ? ', draft' : ''}`);
+    for (const p of b.manifest.pages) assert.ok(!/\(proof:|x-proof/.test(fs.readFileSync(path.join(b.pub, p.file), 'utf8')), `${p.file}, ${direction}`);
+  }
+});
+
+test('a named line whose source is the page it stands on: the figure has no link, and the build notes it', async () => {
+  const dir = site(null, [], (edit) => {
+    edit('brief.json', (b) => { b.proof.find((p) => p.id === 'p8').source_url = 'https://larkfield.example/'; });
+    edit('content/home.md', (t) => t.replace(/^(\s*headline: ).*$/m, (m, a) => `${a}"One site now runs its boilers [38%](proof:p8) less"`));
+  });
+  const b = await build(dir);
+  assert.deepEqual(figuresIn(h1Of(b)), [['38%', 'no link']]);
+  assert.ok(b.warnings.some((w) => /^\/ shows (?:a figure|\d figures) with no source \("38%: p8's source is this page"\)/.test(w)), b.warnings.join('\n'));
+});
+
+test('a brief with a line called "none" cannot use proof:none, and is told why', async () => {
+  const dir = site('Heating hours cut [38%](proof:none) at one business park', [], (edit) => edit('brief.json', (b) => { b.proof.push({ id: 'none', type: 'statistic', text: 'A made-up line of 38% that happens to be called none', may_show: 'yes' }); }));
+  await assert.rejects(build(dir), refused(/"none" is both a line of the brief's proof and the word for "no line"/));
 });

@@ -185,8 +185,16 @@ const NAMED = /^<x-proof ref="([^"]*)">$/;
 // [38%](proof:none) says that the number states no line: it stays plain text, and the words rule is
 // not asked either. So a writer can withhold a source for sure, as well as give one.
 export const NO_LINE = 'none';
+// The link's words as a reader reads them: no tags, and each entity as its character ("48&#37;" is
+// "48%", "&rsquo;24" is "’24"), so that the number and its unit are read as they are shown. An
+// entity not known here stays as typed, and so is no number alone.
+const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0', pound: '£', euro: '€', dollar: '$', percnt: '%', rsquo: '’', lsquo: '‘' };
+const plainOf = (markup) => markup.replace(/<[^>]*>/g, '').replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z]+));/gi, (m, d, h, n) => {
+  if (d || h) { const c = parseInt(d || h, d ? 10 : 16); return c > 0 && c <= 0x10ffff ? String.fromCodePoint(c) : m; }
+  return ENTITIES[n.toLowerCase()] ?? m;
+}).trim();
 function named(ctx, ref, inner) {
-  const words = inner.replace(/<[^>]*>/g, '').replace(/&#39;/g, "'").replace(/&[a-z0-9#]+;/gi, ' ').trim();
+  const words = plainOf(inner);
   const shown = `[${words}](proof:${ref})`;
   const items = ctx?.brief?.proof || [];
   const said = numbersOf(blankIdiom(words));
@@ -209,6 +217,9 @@ function named(ctx, ref, inner) {
   }
   return item;
 }
+// A line of the copy printed as plain words in a second place (the closing band's heading beside a
+// page's text): the name of a proof line is taken out, and the number stays as the sentence says it.
+export const unnamed = (text) => (typeof text === 'string' ? text.replace(/\[([^\]]*)\]\(\s*<?\s*proof\\?:[^)]*\)/gi, '$1') : text);
 export function line(ctx, text) {
   const markup = inlineMarkdown(text, { proofs: true });
   const names = markup.includes('<x-proof ');
@@ -248,7 +259,7 @@ export function line(ctx, text) {
       const away = source && [ctx.page?.url, ctx.page?.path].includes(source.href); // a source that is this very page says nothing
       const { words } = naming;
       naming = null;
-      if (!source) ctx.page?.unsourced.push(words);
+      if ((!source || away) && !sourced.has(item.id)) ctx.page?.unsourced.push(`${plainOf(words)}: ${away ? `${item.id}'s source is this page` : `${item.id} has no source_url`}`);
       return String(figure(words, item, away ? null : source));
     }
     const opens = NAMED.exec(part);
