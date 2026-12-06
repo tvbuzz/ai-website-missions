@@ -1,4 +1,4 @@
-// The scorecard: four numbers, each 0 to 100, for any site, built here or live.
+// The scorecard: four numbers, each 0 to 100, for any site, built here or live, and a fifth beside them.
 //
 //   speed   - what a visitor on a phone waits for, measured in Chromium under a fixed slow network
 //   schema  - the structured data a search engine or an AI reader can take from the served HTML
@@ -69,13 +69,26 @@ const median = (xs) => {
 };
 const round = (n, d = 0) => Math.round(n * 10 ** d) / 10 ** d;
 const share = (n, d) => (d ? n / d : 0);
-const part = (name, max, fraction, value, note = '') => ({ name, max, points: round(max * Math.max(0, Math.min(1, fraction)), 1), value, note });
+// Rounding never hides a miss: a part shows all its points, and a score shows 100, only when
+// nothing was lost. One broken link among 2,000 targets leaves its part at 29.9 of 30 and the
+// score at 99, where plain rounding would show 30 and 100. (A share within a billionth of whole
+// is whole: that is floating point, not a miss.)
+const WHOLE = 1 - 1e-9;
+const part = (name, max, fraction, value, note = '') => {
+  const f = Math.max(0, Math.min(1, fraction));
+  return { name, max, points: f >= WHOLE ? max : Math.min(round(max * f, 1), round(max - 0.1, 1)), value, note };
+};
+// Speed keeps Lighthouse's own rounding, so that its 100 means what Lighthouse's 100 means.
+const lighthousePart = (name, max, fraction, value) => ({ name, max, points: round(max * Math.max(0, Math.min(1, fraction)), 1), value, note: '' });
 // A part that does not apply to a site (articles, on a site with none) is left out, and the score
 // is the points won out of the points that apply, as a share of 100.
 const na = (p) => ({ ...p, points: 0, na: true });
-const total = (parts) => {
+const total = (parts, { lighthouse = false } = {}) => {
   const max = parts.filter((p) => !p.na).reduce((s, p) => s + p.max, 0);
-  return max ? round((100 * parts.reduce((s, p) => s + (p.na ? 0 : p.points), 0)) / max) : 0;
+  if (!max) return 0;
+  const won = parts.reduce((s, p) => s + (p.na ? 0 : p.points), 0);
+  const score = round((100 * won) / max);
+  return !lighthouse && won < max * WHOLE ? Math.min(score, 99) : score;
 };
 
 // One page's speed: `runs` is a list of measurements of that page ({ fcp, lcp, tbt, cls, bytes }).
@@ -85,8 +98,8 @@ export function scorePageSpeed(runs) {
   // A paint or a byte count of 0 means nothing was measured: it wins nothing. (A blocking time or
   // a layout shift of 0 is a real, perfect result.)
   const measured = (k) => Number.isFinite(m[k]) && (!['fcp', 'lcp', 'bytes'].includes(k) || m[k] > 0);
-  const parts = Object.entries(SPEED_CURVES).map(([k, c]) => part(c.label, c.weight, measured(k) ? logNormalScore(c, m[k]) : 0, m[k]));
-  return { metrics: m, parts, score: total(parts) };
+  const parts = Object.entries(SPEED_CURVES).map(([k, c]) => lighthousePart(c.label, c.weight, measured(k) ? logNormalScore(c, m[k]) : 0, m[k]));
+  return { metrics: m, parts, score: total(parts, { lighthouse: true }) };
 }
 
 // The site's speed is the mean of its pages' scores; each part is the mean of the pages' points.
@@ -320,7 +333,35 @@ export function scoreSchema(pages) {
 // ---------------------------------------------------------------------------------------------
 // Feeds. `feed` is what was read of the site's main feed (RSS or Atom), or null:
 //   { url, linked: true|false, status, contentType, parsed: { kind, error, channel: {title, link, description, language, self, updated}, items: [{title, link, id, date, content, author, categories}] } }
-// `pages` are the crawled pages ({ url, feedLinks, isArticle, published }); `itemStatus` maps an item's link to the status it answered.
+// `pages` are the crawled pages ({ url, path, feedLinks, ogType, isArticle, published }); `itemStatus` maps an item's link to the status it answered.
+
+// Which pages the feed should carry: its posts. A page is a post when it says it is one, or when it
+// sits under the feed's own listing:
+//   - its Open Graph type is "article";
+//   - or it sits one level under the address the feed gives as its own listing (the channel link,
+//     /insights/ or /blog/), unless that listing is the home page, and it is not a topic, tag or
+//     paged listing;
+//   - or, with no Open Graph type at all, it looks like an article (looksLikeArticle).
+// A page whose Open Graph type names something else ("website" on a case study or a service page)
+// is believed: a page may carry an Article node in its data and still not be a post. The reference
+// site's feeds, and ours, carry articles only, so a dated case study is not a post missing from them.
+// The rule is the same for every site: Open Graph is what a page says of itself to every reader.
+const NOT_A_POST = /^(topics?|tags?|category|categories|page|authors?)$/i;
+export function isFeedPost(page, listing = null) {
+  const og = String(page.ogType ?? '').trim().toLowerCase();
+  if (og === 'article') return true;
+  if (listing && page.path) {
+    const base = listing.endsWith('/') ? listing : `${listing}/`;
+    if (base !== '/' && page.path.startsWith(base)) {
+      const rest = page.path.slice(base.length);
+      if (/^[^/]+\/?(index\.html)?$/.test(rest) && !NOT_A_POST.test(rest.split('/')[0])) return true;
+    }
+  }
+  if (og) return false;
+  return page.isArticle ?? looksLikeArticle(page);
+}
+// The path of the listing a feed names as its own (its channel link, or Atom's alternate link).
+const listingOf = (link) => { try { return link ? new URL(link).pathname : null; } catch { return null; } };
 
 export function scoreFeeds({ feed, pages, itemStatus = new Map(), homeLinked = false }) {
   const n = pages.length;
@@ -331,8 +372,9 @@ export function scoreFeeds({ feed, pages, itemStatus = new Map(), homeLinked = f
   const dated = (it) => Number.isFinite(Date.parse(it.date || ''));
   const itemComplete = items.filter((it) => it.title && it.link && it.id && dated(it)).length;
   const resolving = items.filter((it) => itemStatus.get(it.link) === 200).length;
-  // The newest articles of the site: are they in the feed? (The feed may list only the newest N.)
-  const datedArticles = pages.filter((x) => x.isArticle && Number.isFinite(Date.parse(x.published || ''))).sort((a, b) => Date.parse(b.published) - Date.parse(a.published));
+  // The newest posts of the site: are they in the feed? (The feed may list only the newest N.)
+  const listing = ok ? listingOf(p.channel.link) : null;
+  const datedArticles = pages.filter((x) => isFeedPost(x, listing) && Number.isFinite(Date.parse(x.published || ''))).sort((a, b) => Date.parse(b.published) - Date.parse(a.published));
   // An item is matched to a page by the address it lands on, after any redirect.
   const inFeed = new Set(items.map((it) => it.final || it.link));
   const newestN = Math.min(datedArticles.length, Math.max(items.length, 1), 20);
@@ -347,7 +389,7 @@ export function scoreFeeds({ feed, pages, itemStatus = new Map(), homeLinked = f
     part('Each item has title, address, id and a readable date', 10, items.length ? share(itemComplete, items.length) : 0, `${itemComplete} of ${items.length}`),
     part('Each item\'s address answers', 15, items.length ? share(resolving, items.length) : 0, `${resolving} of ${items.length}`),
     part('The site\'s newest articles are in the feed', 10, newest.length ? share(newestIn, newest.length) : 0, newest.length ? `${newestIn} of the newest ${newest.length}` : 'no dated article pages found',
-      'the newest N dated article pages of the crawl, N the feed\'s own length (at most 20)'),
+      'the newest N dated posts of the crawl, N the feed\'s own length (at most 20); a post is a page whose Open Graph type is article, or one level under the feed\'s own listing; a page typed otherwise is not one'),
     part('Items carry the full text (in the content element, or a description of 500 characters or more)', 5, items.length ? share(items.filter((it) => it.content).length, items.length) : 0, `${items.filter((it) => it.content).length} of ${items.length}`),
     part('Items name an author', 5, items.length ? share(items.filter((it) => it.author).length, items.length) : 0, `${items.filter((it) => it.author).length} of ${items.length}`),
     part('Items carry categories', 5, items.length ? share(items.filter((it) => it.categories > 0).length, items.length) : 0, `${items.filter((it) => it.categories > 0).length} of ${items.length}`),
@@ -443,7 +485,8 @@ export function scoreLinks(crawl) {
   const ctx = median(html.map((p) => p.contextualLinks));
   const r = crawl.robots || {};
   const parts = [
-    part('Internal links that answer', 30, targets.length ? 1 - 5 * share(broken.length, targets.length) : 0, `${targets.length - broken.length} of ${targets.length} distinct targets`,
+    part('Internal links that answer', 30, targets.length ? 1 - 5 * share(broken.length, targets.length) : 0,
+      `${targets.length - broken.length} of ${targets.length} distinct targets${crawl.targetsSkipped ? `; ${crawl.targetsSkipped} more not checked (the limit is ${crawl.maxTargets})` : ''}`,
       'every 1% of targets that are broken costs 5% of these points'),
     part('A sitemap that parses', 5, sm?.parsed ? 1 : 0, sm?.found ? (sm.parsed ? `${smUrls.length} addresses` : 'does not parse') : 'none found', ''),
     part('Sitemap addresses answer 200 with no redirect, open to indexing and canonical', 5, smUrls.length ? share(smOk, smUrls.length) : 0, `${smOk} of ${smUrls.length}`),
@@ -520,6 +563,25 @@ export function looksLikeArticle({ path, ogType, jsonld = [] }) {
   if (ogType === 'article') return true;
   if (jsonld.some((t) => /"@type"\s*:\s*(\[[^\]]*)?"(Article|BlogPosting|NewsArticle|TechArticle)"/.test(t))) return true;
   return /^\/(blog|articles?|insights|news|posts?|journal)\/(?!(topics?|tags?|category|categories|page|authors?)(\/|$))[^/]+\/?(index\.html)?$/.test(path);
+}
+
+// A page's publication date: its Open Graph article:published_time; else the datePublished of the
+// first article in its data (not of whatever node comes first: a list of related articles may lead);
+// else the first datePublished in its data; else none.
+export function publishedOf({ published = null, jsonld = [] }) {
+  if (published) return published;
+  let first = null;
+  for (const text of jsonld) {
+    let doc;
+    try { doc = JSON.parse(text); } catch { continue; }
+    for (const n of nodesOf(doc)) {
+      const d = [].concat(n.datePublished ?? []).find((x) => typeof x === 'string' && x.trim());
+      if (!d) continue;
+      if (isType(n, ARTICLE_TYPES)) return d;
+      first ??= d;
+    }
+  }
+  return first ?? ((jsonld.join('\n').match(/"datePublished"\s*:\s*"([^"]+)"/) || [])[1] || null);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -612,11 +674,14 @@ async function pool(items, n, fn) {
 // One address read as a crawler reads it: redirects followed one by one (at most 5). A host that
 // answers "too many requests" (429) or "unavailable" (503) is asked again, up to three times, after
 // the wait it names (at most 10 s) or 2 s, so a busy live host does not read as broken links.
-async function fetchFollow(api, url, { body = true } = {}) {
+// `allow`, if given, says which addresses may be asked: any other, a redirect's included, is not
+// asked, and comes back with status 0 and `offHost`.
+async function fetchFollow(api, url, { body = true, allow = null } = {}) {
   const chain = [];
   let u = url;
   let retries = 0;
   for (let hop = 0; hop < 6; hop++) {
+    if (allow && !allow(u)) return { url, finalUrl: u, status: 0, error: 'on another host: not asked', offHost: true, chain };
     let res;
     try { res = await api.get(u, { maxRedirects: 0, timeout: 30000, failOnStatusCode: false }); } catch (e) { return { url, finalUrl: u, status: 0, error: String(e.message).split('\n')[0], chain }; }
     const status = res.status();
@@ -642,24 +707,45 @@ async function fetchFollow(api, url, { body = true } = {}) {
   return { url, finalUrl: u, status: 0, error: 'more than 5 redirects', chain };
 }
 
-// Addresses are compared without their fragment or query (a tracking tag or a sort order makes no
-// new page here), and "x/index.html" is the same page as "x/".
+// Addresses are compared without their fragment or their tracking tags (utm_ and the like, which
+// make no new page), and "x/index.html" is the same page as "x/". Any other query is kept, sorted:
+// "?page=2" is a page of its own, as a search engine reads it.
+const TRACKING = /^(utm_[a-z0-9_]+|gclid|gbraid|wbraid|dclid|fbclid|msclkid|yclid|igshid|mc_cid|mc_eid|_ga|_gl|_hsenc|_hsmi|ref)$/i;
 export function normalise(href, base, aliases = []) {
   let u;
   if (typeof href !== 'string' || !href.trim()) return null;
   try { u = new URL(href, base); } catch { return null; }
   if (!/^https?:$/.test(u.protocol)) return null;
   u.hash = '';
-  u.search = '';
+  for (const k of [...new Set(u.searchParams.keys())]) if (TRACKING.test(k)) u.searchParams.delete(k);
+  u.searchParams.sort();
+  if (!u.searchParams.size) u.search = '';
   for (const a of aliases) if (u.origin === a.from) { const v = new URL(u.pathname + u.search, a.to); u = v; }
   u.pathname = u.pathname.replace(/\/index\.html$/, '/');
   return u.href;
 }
 
+// Is this address on this machine? (A site served here for scoring.)
+export function isLocalAddress(u) {
+  try { const h = new URL(u).hostname; return h === 'localhost' || h.endsWith('.localhost') || /^127\.\d+\.\d+\.\d+$/.test(h) || h === '[::1]'; } catch { return false; }
+}
+
 // Crawls a site from its home page. `origin` is where it is served; the home page's canonical
 // origin, if another, is read as the same site (a site built here names its future address).
+// A site served on this machine is scored without leaving it: every request (robots, sitemaps and
+// their entries, pages, canonical addresses, the feed and its items, and each redirect) goes to
+// the address it is served at, or is not made; what was not asked is listed in `notAsked`. Only a
+// live address reaches outside.
 export async function crawlSite({ api, parser, home, maxPages = 600, maxTargets = 1500, concurrency = 4, log = () => {} }) {
-  const first = await fetchFollow(api, home);
+  const homeOrigin = new URL(home).origin;
+  const allow = isLocalAddress(home) ? (u) => { try { return new URL(u).origin === homeOrigin; } catch { return false; } } : null;
+  const notAsked = new Set();
+  const get = async (u, opts = {}) => {
+    const r = await fetchFollow(api, u, { ...opts, allow });
+    if (r.offHost) notAsked.add(r.finalUrl);
+    return r;
+  };
+  const first = await get(home);
   if (first.status !== 200) throw new Error(`the home page answered ${first.status || first.error}`);
   // A home address that redirects to another host (a "www" form to the bare one) is read as the
   // site it lands on, and the redirect is recorded.
@@ -674,7 +760,7 @@ export async function crawlSite({ api, parser, home, maxPages = 600, maxTargets 
   const internal = (u) => u && new URL(u).origin === origin;
 
   // robots and sitemap
-  const robotsRes = await fetchFollow(api, `${origin}/robots.txt`);
+  const robotsRes = await get(`${origin}/robots.txt`);
   const robotsText = robotsRes.status === 200 ? robotsRes.text : '';
   const robots = parseRobots(robotsText);
   const sitemapUrls = (robots.sitemaps.length ? robots.sitemaps : [`${origin}/sitemap.xml`]).map((s) => norm(s, origin)).filter(Boolean);
@@ -683,7 +769,7 @@ export async function crawlSite({ api, parser, home, maxPages = 600, maxTargets 
   const readMap = async (u) => {
     if (seenMaps.has(u) || seenMaps.size > 25) return;
     seenMaps.add(u);
-    const r = await fetchFollow(api, u);
+    const r = await get(u);
     if (!sitemap) sitemap = { found: false, parsed: false, urls: [] };
     if (r.status !== 200) return;
     sitemap.found = true;
@@ -705,7 +791,7 @@ export async function crawlSite({ api, parser, home, maxPages = 600, maxTargets 
     const batch = queue.splice(0, concurrency * 4);
     await pool(batch, concurrency, async ({ url, depth, prefetched }) => {
       if (pages.size >= maxPages) { capped = true; return; }
-      const r = prefetched || await fetchFollow(api, url);
+      const r = prefetched || await get(url);
       const type = r.headers?.['content-type'] || '';
       const finalUrl = norm(r.finalUrl, origin);
       targetStatus.set(url, r.status);
@@ -724,8 +810,7 @@ export async function crawlSite({ api, parser, home, maxPages = 600, maxTargets 
         url: finalUrl, status: 200, depth, isHtml: true, isHome: depth === 0, path,
         noindex: /noindex/i.test(d.robots + ' ' + xRobots), robotsBlocked: !robots.allowed(path, 'Googlebot'),
         canonical: d.canonical ? norm(d.canonical, base) : null,
-        // The publication date: the Open Graph tag, else the first datePublished in the page's data.
-        ogType: d.ogType, published: d.published || (d.jsonld.join('\n').match(/"datePublished"\s*:\s*"([^"]+)"/) || [])[1] || null, jsonld: d.jsonld, microdata: d.microdata, rdfa: d.rdfa,
+        ogType: d.ogType, published: publishedOf(d), jsonld: d.jsonld, microdata: d.microdata, rdfa: d.rdfa,
         feeds: d.feeds.map((f) => ({ ...f, href: norm(f.href, base) })), jsonFeeds: d.jsonFeeds.map((h) => norm(h, base)),
         feedLinks: d.feeds.length, outLinks: out, contextualLinks: contextual.size, basics: d.basics,
       });
@@ -742,9 +827,12 @@ export async function crawlSite({ api, parser, home, maxPages = 600, maxTargets 
 
   // every internal link target answers? (pages already read count as read)
   const allTargets = [...new Set([...pages.values()].flatMap((p) => p.outLinks))];
-  const toCheck = allTargets.filter((u) => !targetStatus.has(u)).slice(0, maxTargets);
+  const unchecked = allTargets.filter((u) => !targetStatus.has(u));
+  const toCheck = unchecked.slice(0, maxTargets);
+  const targetsSkipped = unchecked.length - toCheck.length;
+  if (targetsSkipped) log(`  ${targetsSkipped} link targets beyond the limit of ${maxTargets} not checked`);
   await pool(toCheck, concurrency, async (u) => {
-    const r = await fetchFollow(api, u, { body: false });
+    const r = await get(u, { body: false });
     targetStatus.set(u, r.status);
     const f = norm(r.finalUrl, origin);
     if (f) finals.set(u, f);
@@ -756,7 +844,7 @@ export async function crawlSite({ api, parser, home, maxPages = 600, maxTargets 
   if (sitemap?.urls.length) {
     await pool(sitemap.urls, concurrency, async (e) => {
       if (pages.has(e.loc) && targetStatus.get(e.loc) === 200 && !redirectedTargets.has(e.loc)) { e.status = 200; e.redirected = false; return; }
-      const r = await fetchFollow(api, e.loc, { body: false });
+      const r = await get(e.loc, { body: false });
       e.status = r.status;
       e.redirected = r.chain.length > 0;
       e.final = norm(r.finalUrl, origin);
@@ -766,32 +854,33 @@ export async function crawlSite({ api, parser, home, maxPages = 600, maxTargets 
   // canonical addresses answer?
   for (const p of pages.values()) {
     if (!p.canonical) continue;
-    if (!targetStatus.has(p.canonical)) { const r = await fetchFollow(api, p.canonical, { body: false }); targetStatus.set(p.canonical, r.chain.length ? 300 : r.status); }
+    if (!targetStatus.has(p.canonical)) { const r = await get(p.canonical, { body: false }); targetStatus.set(p.canonical, r.chain.length ? 300 : r.status); }
     p.canonicalStatus = targetStatus.get(p.canonical);
   }
 
   return {
     origin, aliases, homeRedirect, pages: [...pages.values()], targets, finals, redirectedTargets: redirectedTargets.size,
     sitemap, robots: { status: robotsRes.status, text: robotsText, blocksAll: robotsRes.status === 200 && robots.blocksAll, namesSitemap: robots.sitemaps.length > 0, crawlers: robotsRes.status === 200 ? robots.crawlers : null },
-    capped,
+    capped, maxPages, targetsSkipped, maxTargets, get, notAsked,
   };
 }
 
 // The site's main feed: the first RSS or Atom feed the home page names, else the first that any
 // page names, else one at a usual address (found that way it earns no points for being named).
 export async function readFeed({ api, parser, crawl, concurrency = 4 }) {
+  const get = crawl.get || ((u, o) => fetchFollow(api, u, o));
   const home = crawl.pages.find((p) => p.isHome);
   const named = home?.feeds[0]?.href || crawl.pages.find((p) => p.feeds.length)?.feeds[0].href;
   let url = named;
   let r = null;
   if (!url) {
     for (const guess of ['/feed.xml', '/rss.xml', '/feed', '/atom.xml', '/index.xml', '/feed/', '/rss/']) {
-      const x = await fetchFollow(api, crawl.origin + guess);
+      const x = await get(crawl.origin + guess);
       if (x.status === 200 && /<(rss|feed)[\s>]/.test(x.text.slice(0, 2000))) { url = crawl.origin + guess; r = x; break; }
     }
   }
   if (!url) return { feed: null, itemStatus: new Map(), homeLinked: false };
-  r = r || await fetchFollow(api, url);
+  r = r || await get(url);
   const parsed = r.status === 200 ? await parser.evaluate(PARSE_XML, r.text) : null;
   const norm = (h) => normalise(h, url, crawl.aliases);
   // An item with no link has none: it is not given the feed's own address.
@@ -800,7 +889,7 @@ export async function readFeed({ api, parser, crawl, concurrency = 4 }) {
   const known = new Map(crawl.pages.map((p) => [p.url, 200]));
   await pool((parsed?.items || []).filter((it) => it.link), concurrency, async (it) => {
     if (known.has(it.link)) { itemStatus.set(it.link, 200); it.final = it.link; return; }
-    const x = await fetchFollow(api, it.link, { body: false });
+    const x = await get(it.link, { body: false });
     // An item whose address redirects is not counted as answering: a feed should give the page's own address.
     itemStatus.set(it.link, x.chain.length ? 300 + (x.status === 200 ? 0 : 1) : x.status);
     it.final = normalise(x.finalUrl, url, crawl.aliases) || it.link;
@@ -932,7 +1021,7 @@ export async function scoreSite({ chromium, home, label, maxPages, speedPages = 
   };
   try {
     log(`${label}: crawling ${home}`);
-    const crawl = await crawlSite({ api, parser: parserPage, home, maxPages, log });
+    const crawl = await crawlSite({ api, parser: parserPage, home, ...(maxPages ? { maxPages } : {}), log });
     for (const p of crawl.pages) p.isArticle = looksLikeArticle(p);
     const feedRead = await readFeed({ api, parser: parserPage, crawl });
     const speedUrls = pickSpeedPages(crawl.pages, speedPages);
@@ -947,7 +1036,8 @@ export async function scoreSite({ chromium, home, label, maxPages, speedPages = 
     const dates = crawl.pages.filter((p) => p.isArticle).length;
     return {
       label, home, readAt: new Date().toISOString(),
-      pages: crawl.pages.length, articles: dates, capped: crawl.capped, aliases: crawl.aliases, homeRedirect: crawl.homeRedirect,
+      pages: crawl.pages.length, articles: dates, capped: crawl.capped, maxPages: crawl.maxPages, targetsSkipped: crawl.targetsSkipped, maxTargets: crawl.maxTargets,
+      notAsked: [...crawl.notAsked].sort(), aliases: crawl.aliases, homeRedirect: crawl.homeRedirect,
       // A site that shuts itself: robots closes it, or its home page or most pages say noindex.
       draft: crawl.robots.blocksAll || Boolean(crawl.pages.find((p) => p.isHome)?.noindex) || crawl.pages.filter((p) => p.noindex).length > crawl.pages.length / 2,
       feed: feedRead.feed ? { url: feedRead.feed.url, kind: feedRead.feed.parsed?.kind, items: feedRead.feed.parsed?.items?.length ?? 0, bytes: feedRead.feed.bytes } : null,
