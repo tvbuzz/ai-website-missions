@@ -243,8 +243,8 @@ Built, to the authorization part of the MCP specification:
 - access tokens of one hour, refresh tokens that are replaced on use (a reused
   one cuts the connection), and revocation; tokens are stored only as hashes.
   Two exceptions: Google asks that a refresh token is kept, so for a client
-  whose return addresses are all Google's (the Gemini app's, Gemini
-  Enterprise's) the token stays and its life is extended instead; and so it is
+  whose return addresses are all the Gemini app's (on
+  googleusercontent.com, by https) the token stays and its life is extended instead; and so it is
   for a client that proves itself at every refresh with a secret or an
   assertion. What each assistant asks, with its source, is in
   `../docs/assistant-trial.md`;

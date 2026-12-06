@@ -215,6 +215,9 @@ test('ChatGPT\'s assertion is refused when it is missing, copied, made out to an
       const r = await tryWith(extra);
       assert.deepEqual([r.status, r.json.error], [401, 'invalid_client'], what);
     }
+    // Made out to this server and another besides: one of them could have asked for it.
+    const two = await tryWith(signed(claims({ aud: [w.server.url, 'https://other.example'] })));
+    assert.deepEqual([two.status, two.json.error], [401, 'invalid_client']);
     // An unsigned token ("alg": "none") is no assertion.
     const enc = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
     const none = await tryWith({ client_assertion_type: ASSERTION_TYPE, client_assertion: `${enc({ alg: 'none' })}.${enc(claims())}.` });
@@ -473,4 +476,53 @@ test('on the hosted database: the studio\'s client by the command line, then Gem
     back();
     assert.deepEqual(refused, [], 'every statement passed the front\'s route');
   } finally { await w.close(); await new Promise((r) => front.close(r)); fs.rmSync(bucketDir, { recursive: true, force: true }); }
+});
+
+test('a client is held to its own way of proving itself: a record let go is not a public client, a public client sends no proof, and a changed identity document counts at the next refresh', async () => {
+  const docs = chatgptDocuments();
+  // ChatGPT's keys given in the document itself this time, not at an address.
+  docs.documents[CHATGPT_DOCUMENT] = { ...docs.documents[CHATGPT_DOCUMENT], jwks: { keys: [docs.jwk] } };
+  delete docs.documents[CHATGPT_DOCUMENT].jwks_uri;
+  const w = await world({ fetchDocument: docs.fetchDocument });
+  try {
+    // A client that registered with a secret, its record let go between sign-in and exchange.
+    const reg = await (await fetch(`${w.server.url}/register`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ client_name: 'Confidential', redirect_uris: [GEMINI_APP_RETURN], token_endpoint_auth_method: 'client_secret_post' }) })).json();
+    const { verifier, challenge } = pkce();
+    const u = new URL(`${w.server.url}/authorize`);
+    for (const [k, v] of Object.entries({ response_type: 'code', client_id: reg.client_id, redirect_uri: GEMINI_APP_RETURN, code_challenge: challenge, code_challenge_method: 'S256' })) u.searchParams.set(k, v);
+    const { location } = await inBrowser(w, u);
+    await w.server.db.prepare('DELETE FROM clients WHERE client_id = ?').bind(reg.client_id).run();
+    await w.server.db.prepare('DELETE FROM client_auth WHERE client_id = ?').bind(reg.client_id).run();
+    const gone = await exchange(w, { grant_type: 'authorization_code', code: location.searchParams.get('code'), client_id: reg.client_id, redirect_uri: GEMINI_APP_RETURN, code_verifier: verifier });
+    assert.deepEqual([gone.status, gone.json.error], [401, 'invalid_client'], 'not taken as a public client');
+
+    // A public client that sends a secret or an assertion is told it is wrong.
+    const pub = await (await fetch(`${w.server.url}/register`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ client_name: 'Public', redirect_uris: [CHATGPT_RETURN] }) })).json();
+    for (const extra of [{ client_secret: 'made-up' }, { client_assertion_type: ASSERTION_TYPE, client_assertion: 'a.b.c' }]) {
+      const r = await exchange(w, { grant_type: 'refresh_token', refresh_token: 'rt_none', client_id: pub.client_id, ...extra });
+      assert.deepEqual([r.status, r.json.error], [401, 'invalid_client'], JSON.stringify(extra));
+    }
+    // Basic that cannot be read: 401, and the answer says Basic.
+    const unreadable = await exchange(w, { grant_type: 'refresh_token', refresh_token: 'rt_none' }, { authorization: 'Basic !!!' });
+    assert.equal(unreadable.status, 401);
+    assert.match(unreadable.headers.get('www-authenticate') || '', /^Basic/);
+
+    // ChatGPT signs in with keys inline; then drops that key from its document.
+    const provider = keeper({ redirect: CHATGPT_RETURN, documentUrl: CHATGPT_DOCUMENT, metadata: { client_name: 'ChatGPT', redirect_uris: [CHATGPT_RETURN] }, addClientAuthentication: createPrivateKeyJwtAuth({ issuer: CHATGPT_DOCUMENT, subject: CHATGPT_DOCUMENT, privateKey: docs.privateKey, alg: 'ES256' }) });
+    await signIn(w, provider);
+    const next = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    docs.documents[CHATGPT_DOCUMENT].jwks = { keys: [{ ...next.publicKey.export({ format: 'jwk' }), kid: 'chatgpt-test-2', use: 'sig', alg: 'ES256' }] };
+    const signedNow = (key, kid) => ({ client_assertion_type: ASSERTION_TYPE, client_assertion: assertion({ privateKey: key, kid, claims: { iss: CHATGPT_DOCUMENT, sub: CHATGPT_DOCUMENT, aud: w.server.url, exp: Math.floor(w.server.auth.now() / 1000) + 120, jti: crypto.randomUUID() } }) });
+    // Within the hour the document is not read again, and the old key still holds.
+    const within = await exchange(w, { grant_type: 'refresh_token', refresh_token: provider.kept.tokens.refresh_token, ...signedNow(docs.privateKey, 'chatgpt-test-1') });
+    assert.equal(within.status, 200, JSON.stringify(within.json));
+    // Past it, at the next refresh, the document is read again: the dropped key no longer holds, the new one does.
+    const back = later(w, 3700);
+    try {
+      const old = await exchange(w, { grant_type: 'refresh_token', refresh_token: provider.kept.tokens.refresh_token, ...signedNow(docs.privateKey, 'chatgpt-test-1') });
+      assert.deepEqual([old.status, old.json.error], [401, 'invalid_client']);
+      const fresh = await exchange(w, { grant_type: 'refresh_token', refresh_token: provider.kept.tokens.refresh_token, ...signedNow(next.privateKey, 'chatgpt-test-2') });
+      assert.equal(fresh.status, 200, JSON.stringify(fresh.json));
+    } finally { back(); }
+  } finally { await w.close(); }
 });

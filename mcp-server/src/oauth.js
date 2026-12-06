@@ -86,12 +86,10 @@ export function redirectMatches(registered, given) {
 // guide for connected apps in the Gemini app says to "avoid rotating the
 // Refresh Token" and to return the same one with a later expiry. Those apps
 // come back through oauth-redirect(-sandbox, -test).googleusercontent.com.
-// Gemini Enterprise comes back through vertexaisearch.cloud.google.com, and
-// its page says nothing on rotation; it is held to Google's rule too, as the
-// safer reading. The others expect a new one each time. So the rule goes by
-// the client's return addresses.
-const GOOGLE_RETURN = (u) => /^oauth-redirect(-sandbox|-test)?\.googleusercontent\.com$/.test(u.hostname) || (u.hostname === 'vertexaisearch.cloud.google.com' && u.pathname === '/oauth-redirect');
-export const keepsRefreshToken = (client) => client.redirect_uris.length > 0 && client.redirect_uris.every((r) => { try { const u = new URL(r); return u.protocol === 'https:' && GOOGLE_RETURN(u); } catch { return false; } });
+// The others expect a new one each time. So the rule goes by the client's
+// return addresses. (Gemini Enterprise, which comes back elsewhere, always
+// holds a secret; site control keeps the refresh token of such a client.)
+export const keepsRefreshToken = (client) => client.redirect_uris.length > 0 && client.redirect_uris.every((r) => { try { const u = new URL(r); return u.protocol === 'https:' && /^oauth-redirect(-sandbox|-test)?\.googleusercontent\.com$/.test(u.hostname); } catch { return false; } });
 
 // ---- reading a request ---------------------------------------------------------
 
@@ -170,8 +168,9 @@ export function checkRegistration(body, { secretMethods = [] } = {}) {
   if (uris.join('').length > REDIRECTS_MOST) throw new OAuthError('invalid_redirect_uri', `The redirect addresses come to more than ${REDIRECTS_MOST} characters together`);
   if (!uris.every(validRedirect)) throw new OAuthError('invalid_redirect_uri', 'Each redirect address must be https, or http on localhost, without a fragment');
   if (body.grant_types !== undefined && (!Array.isArray(body.grant_types) || !body.grant_types.every((g) => typeof g === 'string') || !body.grant_types.includes('authorization_code'))) throw new OAuthError('invalid_client_metadata', 'Only the authorization_code grant (with refresh_token) is offered');
-  const method = secretMethods.includes(body.token_endpoint_auth_method) ? body.token_endpoint_auth_method : 'none';
-  return { client_id: `client_${crypto.randomBytes(12).toString('base64url')}`, client_name: label(body.client_name) || 'An assistant', redirect_uris: uris, token_endpoint_auth_method: method };
+  const client = { client_id: `client_${crypto.randomBytes(12).toString('base64url')}`, client_name: label(body.client_name) || 'An assistant', redirect_uris: uris };
+  if (secretMethods.length) client.token_endpoint_auth_method = secretMethods.includes(body.token_endpoint_auth_method) ? body.token_endpoint_auth_method : 'none';
+  return client;
 }
 
 export async function readRegistration(request) {

@@ -119,8 +119,10 @@ export function checkAssertion({ assertion, assertionType, clientId, jwks, audie
   const data = Buffer.from(`${parts[0]}.${parts[1]}`, 'ascii');
   if (!keys.some((k) => verifies(header.alg, k, data, signature))) { const e = invalidClient('The client assertion\'s signature does not match the client\'s published keys'); e.keys = true; throw e; }
   if (claims.iss !== clientId || claims.sub !== clientId) throw invalidClient('The client assertion is not from this client');
-  const aud = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
-  if (!aud.some((a) => typeof a === 'string' && audiences.includes(a.replace(/\/$/, '')))) throw invalidClient('The client assertion is made out to another server');
+  // One audience, this server: an assertion made out to others besides could
+  // have been asked for by one of them (RFC 7523bis, audience injection).
+  const aud = Array.isArray(claims.aud) && claims.aud.length === 1 ? claims.aud[0] : claims.aud;
+  if (typeof aud !== 'string' || !audiences.includes(aud.replace(/\/$/, ''))) throw invalidClient('The client assertion must be made out to this server alone');
   if (typeof claims.exp !== 'number' || claims.exp < nowSeconds - SKEW) throw invalidClient('The client assertion has expired');
   if (claims.exp > nowSeconds + ASSERTION_LIFE) throw invalidClient('The client assertion lives too long');
   if (claims.nbf !== undefined && (typeof claims.nbf !== 'number' || claims.nbf > nowSeconds + SKEW)) throw invalidClient('The client assertion is not valid yet');

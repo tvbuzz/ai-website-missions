@@ -91,6 +91,7 @@ export class Auth {
     this.allowOrigins = allowOrigins;
     this.fetchDocument = fetchDocument || (async (url) => JSON.parse((await guardedFetch(url, { allowOrigins: this.allowOrigins, maxBytes: 64 * 1024, ms: 5000, redirects: 0, accept: 'application/json' })).body.toString('utf8')));
     this.swept = 0;
+    this.keysFailed = new Map();
     // The codes mailed in this minute, by this process. Each server process
     // counts its own; there is one where the server is hosted.
     this.mailMinute = { start: 0, n: 0 };
@@ -218,8 +219,11 @@ export class Auth {
     if (!/^https:\/\/[^/]+\/.+/.test(clientId) && !this.allowOrigins.some((o) => clientId.startsWith(`${o}/`))) return null;
     if (known && known.fetched > this.#seconds() - TTL.clientDoc) return known;
     // A client that publishes its identity: its id is the address of a document that names it.
+    // A document read before, which cannot be read just now, stands for up to
+    // a day from its last reading, so that a short fault at the client's host
+    // does not end its connections; past that, the client is not known.
     let doc;
-    try { doc = await this.fetchDocument(clientId); } catch { return null; }
+    try { doc = await this.fetchDocument(clientId); } catch { return known && known.fetched > this.#seconds() - UNUSED_FOR ? known : null; }
     if (!doc || typeof doc !== 'object' || doc.client_id !== clientId) return null;
     if (!Array.isArray(doc.redirect_uris) || !doc.redirect_uris.length || doc.redirect_uris.length > 20 || !doc.redirect_uris.every((r) => typeof r === 'string' && r.length < 500 && validRedirect(r)) || doc.redirect_uris.join('').length > REDIRECTS_MOST) return null;
     // A public client with PKCE (none, the default), or one that signs an
@@ -278,11 +282,28 @@ export class Auth {
   // its id alone (PKCE, checked with the code, proves the rest). Throws
   // invalid_client (401) when the proof is missing or wrong.
   async #authenticate(request, f) {
+    try { return await this.#authenticateClient(request, f); } catch (e) {
+      // RFC 6749 5.2: a client that tried HTTP Basic is told so in the answer.
+      if (e instanceof OAuthError && e.status === 401 && /^Basic\b/i.test(request.headers.get('authorization') || '')) e.challenge = 'Basic realm="token"';
+      throw e;
+    }
+  }
+  async #authenticateClient(request, f) {
     const p = presented(request, f);
     if (typeof p.clientId !== 'string' || !p.clientId) throw new OAuthError('invalid_request', 'The request names no client');
+    // The client must be one this server knows now: its record, and so how it
+    // proves itself, is never taken as gone (a record let go is not a public
+    // client). An identity document read too long ago is read again here, so
+    // a key it drops, or a change of method, holds at the next refresh.
+    if (!(await this.client(p.clientId))) throw new OAuthError('invalid_client', 'This server does not know that client', 401);
     const how = await this.#q('SELECT * FROM client_auth WHERE client_id = ?', p.clientId).first();
-    // A public client: whatever else it sent is not needed, and is not read.
-    if (!how) return p.clientId;
+    // A public client: PKCE (with the code) proves it. A secret or an
+    // assertion from one is a mistake of the client's, and is refused rather
+    // than passed over.
+    if (!how) {
+      if (p.assertion || (p.secret != null && p.secret !== '')) throw new OAuthError('invalid_client', 'This client is a public one: it proves itself by PKCE alone', 401);
+      return p.clientId;
+    }
     if (SECRET_METHODS.includes(how.method)) {
       if (p.assertion) throw new OAuthError('invalid_client', 'This client proves itself with its secret', 401);
       checkSecret(p.secret, how.secret_hash, p.via);
@@ -290,7 +311,9 @@ export class Auth {
     }
     if (how.method === 'private_key_jwt') {
       const t = this.#seconds();
-      const audiences = [`${this.issuer}/token`, this.issuer];
+      // The issuer, as RFC 7523bis asks; and the token endpoint, as RFC 7523
+      // had it, since what ChatGPT signs could not be read. One audience only.
+      const audiences = [this.issuer, `${this.issuer}/token`];
       const check = (jwks) => checkAssertion({ assertion: p.assertion, assertionType: p.assertionType, clientId: p.clientId, jwks, audiences, nowSeconds: t });
       let keys = how.jwks ? JSON.parse(how.jwks) : null;
       const stale = !keys || (how.jwks_uri && (how.keys_fetched || 0) < t - TTL.keys);
@@ -310,11 +333,20 @@ export class Auth {
   }
 
   // The key set at a client's jwks_uri, kept for TTL.keys; null if it cannot be read.
+  // A set that could not be read is not asked for again for a minute, by this
+  // process: a slow or failing host costs one wait a minute, not one a request.
   async #fetchKeys(how) {
     if (!how.jwks_uri) return null;
+    const t = this.#seconds();
+    if ((this.keysFailed.get(how.client_id) || 0) > t - 60) return null;
     let jwks;
-    try { jwks = await this.fetchDocument(how.jwks_uri); } catch { return null; }
-    if (!jwks || !Array.isArray(jwks.keys) || JSON.stringify(jwks).length > 16 * 1024) return null;
+    try { jwks = await this.fetchDocument(how.jwks_uri); } catch { jwks = null; }
+    if (!jwks || !Array.isArray(jwks.keys) || JSON.stringify(jwks).length > 16 * 1024) {
+      this.keysFailed.set(how.client_id, t);
+      if (this.keysFailed.size > 1000) this.keysFailed.delete(this.keysFailed.keys().next().value);
+      return null;
+    }
+    this.keysFailed.delete(how.client_id);
     await this.#q('UPDATE client_auth SET jwks = ?, keys_fetched = ? WHERE client_id = ?', JSON.stringify(jwks), this.#seconds(), how.client_id).run();
     return jwks;
   }

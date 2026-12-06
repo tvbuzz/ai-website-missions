@@ -134,7 +134,7 @@ not by the app itself.
 | Gemini Enterprise | Streamable HTTP only | Met | docs.cloud.google.com/gemini/enterprise/docs/connectors/custom-mcp-server/set-up-custom-mcp-server |
 | Gemini Enterprise | Authorization URL, token URL, client ID, client secret, scopes typed in; HTTP Basic by default | Met (new: client secrets, Basic or form) | same |
 | Gemini Enterprise | PKCE is a checkbox | Met when ticked; refused unticked, on purpose | same |
-| Gemini Enterprise | Return address `https://vertexaisearch.cloud.google.com/oauth-redirect` | Met; its refresh token is kept as Google asks elsewhere (the page is silent) | same |
+| Gemini Enterprise | Return address `https://vertexaisearch.cloud.google.com/oauth-redirect` | Met; its refresh token is kept, since it proves itself with its secret at every refresh (the page is silent) | same |
 | Gemini Enterprise | Refresh by `offline_access`, or `access_type=offline&prompt=consent` | Met: a refresh token is always given; those are passed over | same |
 | Gemini Enterprise | Public-CA certificate, full chain, RSA or ECDSA P-256; not IPv6 only; domains allow-listed | The host's and the admin's steps | same |
 | Gemini CLI | `httpUrl` for Streamable HTTP | Met | raw.githubusercontent.com/google-gemini/gemini-cli/main/docs/tools/mcp-server.md |
@@ -149,6 +149,6 @@ The MCP specification of 2026-07-28 (modelcontextprotocol.io) asks the same
 in the main. Two departures, both on purpose: `offline_access` is listed in the
 authorization server's scopes (Gemini Enterprise asks for it; the protected
 resource's list leaves it out, as the specification asks), and a refresh token
-is kept, not replaced, for Google's return addresses and for clients that prove
+is kept, not replaced, for the Gemini app's return address and for clients that prove
 themselves at every refresh (the specification asks for a new one each time of
 a public client; Google asks for the same one).
