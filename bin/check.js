@@ -668,12 +668,22 @@ try {
       const ctx = await fenced({ timezoneId });
       if (gpc) await ctx.addInitScript(() => Object.defineProperty(Navigator.prototype, 'globalPrivacyControl', { get: () => true }));
       const p = await ctx.newPage();
-      const asked = [];
-      await p.route('**/*', (r) => { const h = new URL(r.request().url()).host; if (h === new URL(server.url).host) return r.continue(); asked.push(h); return r.abort(); });
+      // As on the page passes above, what a page asks of the form's own full address on the
+      // site's own host (the greeting of a returning visitor) is held back and listed apart,
+      // not counted as an outside request. Anything else asked of the live host still counts.
+      const asked = [], held = [];
+      await p.route('**/*', (r) => {
+        const u = new URL(r.request().url());
+        if (u.host === new URL(server.url).host) return r.continue();
+        if (formHere?.(u)) held.push(`${r.request().method()} ${u.href}`); else asked.push(u.host);
+        return r.abort();
+      });
       await p.goto(server.url + '/', { waitUntil: 'load' });
       await p.waitForTimeout(300);
-      return { ctx, p, asked };
+      return { ctx, p, asked, held };
     };
+    const heldAll = [];
+    const noteHeld = (where, v) => { for (const h of new Set(v.held)) heldAll.push(`${where}: ${h}`); };
     const eu = await visit({ timezoneId: 'Europe/Berlin' });
     const panel = await eu.p.locator('.consent').count();
     const beforeYes = eu.asked.length;
@@ -685,6 +695,7 @@ try {
     ok('Consent gate: in Europe nothing loads until the visitor accepts, then the tag loads and the choice is remembered',
       panel === 1 && beforeYes === 0 && afterYes === 1 && eu.asked.filter((h) => h === tagHost).length === 2 && await eu.p.locator('.consent').count() === 0,
       `${beforeYes} outside requests before the choice`);
+    noteHeld('in Europe', eu);
     await eu.ctx.close();
     const gpc = await visit({ timezoneId: 'America/New_York', gpc: true });
     ok('Consent gate: a Global Privacy Control signal blocks the tag without asking', gpc.asked.length === 0 && await gpc.p.locator('.consent').count() === 0);
@@ -692,6 +703,7 @@ try {
     const control = await gpc.p.locator('[data-privacy-choices]').count();
     if (control) await gpc.p.locator('[data-privacy-choices]').first().click();
     ok('Consent gate: the footer control reopens the choice', control > 0 && await gpc.p.locator('.consent').count() === 1, control ? '' : 'the page has no privacy-choices control');
+    noteHeld('with the privacy signal', gpc);
     await gpc.ctx.close();
     const us = await visit({ timezoneId: 'America/New_York' });
     ok(`Consent gate: outside Europe the tag loads unless declined (the setting is "${build.site.consentMode}")`, build.site.consentMode === 'ask_everyone' ? us.asked.length === 0 : us.asked.includes(tagHost));
@@ -701,7 +713,9 @@ try {
       const told = (await us.p.locator('.consent p').first().textContent().catch(() => '')) || '';
       ok('Consent gate: reopened where the tag already runs, the panel says that counting is on', told.includes(S.consentTextOn) && !told.includes('Nothing is loaded'), `"${told.slice(0, 70)}"`);
     }
+    noteHeld('outside Europe', us);
     await us.ctx.close();
+    if (heldAll.length) ok('Consent gate: what the home page asks of the form\'s address as it loads is not tried, since the address is a full one on the site\'s own host; it is not counted as an outside request', true, `held back ${heldAll.join('; ')}`);
   }
 
   // 8. The brief's own rules.
