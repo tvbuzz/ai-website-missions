@@ -10,7 +10,8 @@
 // be written. Every page, every feed and every other file of words the build is about to
 // write is read as a reader or a program reads it (its text, the words in its attributes,
 // the strings of its schema data), and looked through for each fact that waits.
-//   - A build to publish stops on any find.
+//   - A build to publish stops on any find. No mark counts there, whoever wrote it: a page,
+//     a feed or a picture that says "to confirm" would say it to every visitor.
 //   - A draft marks each find "to confirm" where it stands, and says where it could not.
 //   - What the brief says may not be shown at all stops every build.
 // A block, a field or a file that is added later is read like the rest: nothing has to be
@@ -572,10 +573,9 @@ function readHtml(src, ctx) {
     hits.sort((a, b) => a.end - b.end);
     const place = `${where}, ${scope.name === 'title' ? 'the title' : scope.name.startsWith('#') ? 'its text' : `a <${scope.name}>`}`;
     // A block is marked by the element that says so. A title takes no element: there the mark is
-    // its words, as a draft's build sets them. A build to publish takes no typed words for a mark
-    // in a title: it stops there as it always did.
+    // its words, as a draft's build sets them. (A build to publish takes no mark at all: see the gate.)
     // What may not be shown at all is covered by no such words: a draft stops on it there, as before.
-    const has = scope.marked || Boolean(scope.holder?.marked) || (ctx.draftMarks && PLAIN.has(scope.name) && whole.includes(MARK.trim()) && hits.every((h) => h.fact.state !== 'no'));
+    const has = scope.marked || Boolean(scope.holder?.marked) || (PLAIN.has(scope.name) && whole.includes(MARK.trim()) && hits.every((h) => h.fact.state !== 'no'));
     const markable = !has && hits.every((h) => can(h.fact));
     for (const h of hits) say({ fact: h.fact, words: h.words, end: h.end, place, around: around(whole, h.end), marked: has || markable, dated: Boolean(h.dated) });
     if (!markable) continue;
@@ -601,9 +601,10 @@ function readHtml(src, ctx) {
 }
 
 // XML: a feed, or a picture drawn in SVG. Text is read where it stands; a CDATA section of a
-// feed holds a page's markup and is read as one. In a picture nothing can be marked; a mark
-// that the picture's maker drew counts for the whole text element it stands in, also from a
-// span of its own (tspan), since a reader sees the element's words as one line.
+// feed holds a page's markup and is read as one. In a picture nothing can be marked; in a draft
+// a mark that the picture's maker drew counts for the whole text element it stands in, also from
+// a span of its own (tspan), since a reader sees the element's words as one line. A build to
+// publish takes no drawn mark either (see the gate): the live picture would say "to confirm".
 const XML_TOKEN = /<!\[CDATA\[([\s\S]*?)\]\]>|<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<\/?[a-zA-Z][^>]*>|<![^>]*>/g;
 // Elements whose text is a moment the build wrote, or code. A moment is read as a date.
 const XML_BUILT = new Set(['lastmod', 'pubdate', 'lastbuilddate', 'updated', 'published', 'style', 'script']);
@@ -640,19 +641,12 @@ function readXml(src, ctx) {
   const line = (nodes) => {
     const spaced = nodes.join(' '), joined = nodes.join('');
     const has = spaced.includes(MARK.trim());
-    // A build to publish is as strict as it was when each span was read alone: there a mark
-    // counts only in the span that holds the whole find, and every span that holds the find
-    // must carry one. The same for what may not be shown at all, in a draft too.
-    const alone = (h) => {
-      const holding = nodes.filter((n) => look.markup(n).some((x) => x.fact === h.fact && x.words === h.words));
-      return holding.length > 0 && holding.every((n) => n.includes(MARK.trim()));
-    };
     const told = new Set();
     for (const t of [spaced, joined]) for (const h of look.markup(t)) {
       const key = `${h.fact.id}\n${h.words}`;
       if (told.has(key)) continue;
       told.add(key);
-      say({ ...h, place: `${where}, <text>`, around: around(t, h.end), marked: ctx.draftMarks && h.fact.state !== 'no' ? has : alone(h), picture });
+      say({ ...h, place: `${where}, <text>`, around: around(t, h.end), marked: has, picture });
     }
   };
   for (const m of src.matchAll(XML_TOKEN)) {
@@ -714,10 +708,14 @@ export const NOT_READ = { 'sitemap.xml': 'addresses, and dates that are read as 
 // name, `pictures` the site's own SVG files by address. In a draft the pages and files are
 // changed in place where a find was marked. `again` says that finished files are read once
 // more (readAgain). In a draft and in that reading, a mark counts where no element can carry
-// it: a title's own words, a span of its own in a picture's text. A build to publish takes
-// neither for a mark, and stops there as it always did.
-//   stops     finds that end this build: anything in a build to publish; in a draft, what
-//             the brief says may not be shown at all
+// it: a title's own words, a span of its own in a picture's text.
+// A build to publish counts no mark at all, wherever it stands and whoever wrote it: the words
+// "(to confirm)" typed beside a fact in a description, a field of schema data, a feed, a line
+// of text or a picture, or an element that says to-confirm. Each of them would tell every
+// visitor of the live site "to confirm". So every find stops it. This is decided once, here,
+// where every find is recorded, and not in each reader.
+//   stops     finds that end this build: anything in a build to publish, marked or not; in a
+//             draft, what the brief says may not be shown at all
 //   marked    finds a draft carries with their mark (the build set it, or a block had)
 //   unmarked  finds a draft could not mark: words inside a picture, or in a mark of the build's
 //             own; a date where a program reads it (machine)
@@ -732,7 +730,8 @@ export function exitGate({ pages, files, pictures = new Map(), facts, draft, aga
   // a mark in the same heading, paragraph, attribute, line or picture is there for a fact that
   // waits, and says nothing of one the client refused. So every such find stops, in a draft too,
   // and in a reading of finished files, whatever stands beside it.
-  const ctx = (file, extra = {}) => ({ look, can, where: file, draftMarks: draft || again, say: (f) => finds.push({ file, fact: f.fact, words: shown(f.words), place: f.place, around: shown(f.around), marked: f.fact.state !== 'no' && Boolean(f.marked), picture: Boolean(f.picture), dated: Boolean(f.dated), machine: Boolean(f.machine) }), ...extra });
+  const marks = draft || again;
+  const ctx = (file, extra = {}) => ({ look, can, where: file, say: (f) => finds.push({ file, fact: f.fact, words: shown(f.words), place: f.place, around: shown(f.around), marked: marks && f.fact.state !== 'no' && Boolean(f.marked), typedMark: !marks && Boolean(f.marked), picture: Boolean(f.picture), dated: Boolean(f.dated), machine: Boolean(f.machine) }), ...extra });
   // For a file of addresses: no words are looked for in it, and its dates are read as dates.
   const datesOnly = Object.assign(() => [], { markup: () => [], dates: look.dates });
   for (const p of pages) p.html = readHtml(p.html, ctx(p.file));
@@ -809,5 +808,7 @@ export function sayFinds(finds, { limit = 40 } = {}) {
 // What to do about a date that stopped a build, said once after the ways out.
 const DATE_WAY_OUT = 'A date among these may be one that the build wrote from a page\'s own "date" or "updated" line. Such a date is found because a word of unconfirmed in site.json is that day or its month and nothing else, or because a waiting line of the brief gives that day. Once the date is confirmed, take it off that list. Where the page\'s date is another matter than the one that waits, give the entry more words than the date alone ("the release of April 2018"): they are looked for as words, and held against no date';
 export const WAYS_OUT = 'Each of these is settled in one of three ways. The company confirms the line, and the brief says so (may_show: yes). Or the words come out of the content, or a line of the brief is given other words in site.json (organization.one_liner, organization.description, offers). Or, where the words found say something else, site.json says what to look for in that line\'s place (unconfirmed: the line\'s id, words, and instead: true)';
+// Said once where a find that stopped a build to publish carried the words "(to confirm)" or a block's mark.
+const TYPED_WAY_OUT = `A find among these carries the mark "${MARK.trim()}" where it stands. A build to publish takes no mark for a way out, whoever wrote it: the live site would say "${S.toConfirm}" to every visitor. A draft (--draft) shows it marked`;
 // The ways out for the finds that stopped a build: none where nothing stopped it.
-export const waysOut = (stops) => (stops.length ? [WAYS_OUT, ...(stops.some((f) => f.dated) ? [DATE_WAY_OUT] : [])] : []);
+export const waysOut = (stops) => (stops.length ? [WAYS_OUT, ...(stops.some((f) => f.dated) ? [DATE_WAY_OUT] : []), ...(stops.some((f) => f.typedMark) ? [TYPED_WAY_OUT] : [])] : []);
