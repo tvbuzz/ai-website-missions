@@ -13,7 +13,7 @@ import { pageHero } from '../hero.js';
 import { breadcrumb, a } from '../frame.js';
 import { sections, ctaBand, faq, people, offerBox, caseList } from '../sections.js';
 import { section, sectionHead, grid, toConfirm, picture, btn } from '../parts.js';
-import { quotation, quoteFor, pageFigures, caseResults } from '../figures.js';
+import { quotation, quoteFor, pageFigures, caseResults, unnamed } from '../figures.js';
 import { articleCard } from '../cards.js';
 
 const prose = (ctx) => (ctx.page.bodyHtml ? html`<div class="prose">${raw(ctx.page.bodyHtml)}</div>` : '');
@@ -53,7 +53,7 @@ function layout(ctx, { open = {}, strips = [], body = '', offer = '', faq: asked
     ? html`<nav class="rail toc" aria-label="${S.onThisPage}"><p class="eyebrow">${S.onThisPage}</p><ol role="list">${page.headings.map((h) => html`<li><a href="#${h.id}">${raw(h.text)}</a></li>`)}</ol></nav>` : '';
   if (as === 'split' && body && (offer || cta)) {
     // The words, and beside them what to do next: the offer with its form, or the page's call.
-    const next = offer || html`<aside class="offer offer--next"><p class="offer__title">${cta.heading || ctx.home?.cta_band?.heading || S.ctaHeading}</p><p>${btn(ctx.actions.primary, 'btn--sm')}</p></aside>`;
+    const next = offer || html`<aside class="offer offer--next"><p class="offer__title">${unnamed(cta.heading || ctx.home?.cta_band?.heading) || S.ctaHeading}</p><p>${btn(ctx.actions.primary, 'btn--sm')}</p></aside>`;
     main = rail(html`<div class="rail rail--sticky">${next}</div>`, 'with-rail--right', html`${lede}${body}`);
     if (asked) after.unshift(section('faq', asked, { cls: 'section--faq-wide' }));
   } else if (as === 'figures' && asked && body) {

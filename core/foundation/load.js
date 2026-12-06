@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Ajv2020 from 'ajv/dist/2020.js';
 import YAML from 'yaml';
-import { BuildError, toDate, CONTROL } from './util.js';
+import { BuildError, toDate, dayProblem, CONTROL } from './util.js';
 import { pagePath } from './urls.js';
 import { siteRoot, readInside, listInside } from './files.js';
 
@@ -17,8 +17,9 @@ function newAjv() {
   const ajv = new Ajv2020({ allErrors: true, strict: false });
   const isUrl = (s) => { try { return Boolean(new URL(s)); } catch { return false; } };
   ajv.addFormat('uri', isUrl);
-  ajv.addFormat('date', (s) => /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s)));
-  ajv.addFormat('date-time', (s) => /^\d{4}-\d{2}-\d{2}T/.test(s) && !Number.isNaN(Date.parse(s)));
+  // A day must be on the calendar: Date.parse reads 2026-02-30 as 2 March.
+  ajv.addFormat('date', (s) => /^\d{4}-\d{2}-\d{2}$/.test(s) && !dayProblem(s) && !Number.isNaN(Date.parse(s)));
+  ajv.addFormat('date-time', (s) => /^\d{4}-\d{2}-\d{2}T/.test(s) && !dayProblem(s) && !Number.isNaN(Date.parse(s)));
   // The length is looked at first: on a very long string the pattern alone would run for minutes.
   ajv.addFormat('email', (s) => s.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s));
   return ajv;
@@ -34,11 +35,13 @@ export function validate(schemaFile, data, label) {
 // Front matter is YAML. Two things are settled here, before any template sees it:
 //  - a number stays the text the author typed ("1.50" is not 1.5, "007" is not 7);
 //  - a field left empty counts as left out.
+// "lines" gives the line of the file on which each top-level field starts, for messages.
 export function parseFrontMatter(text, file) {
   // Some editors put an unseen mark (a byte-order mark) before the first character.
   const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(String(text).replace(/^\uFEFF/, ''));
   if (!m) throw new BuildError(`${file}: no front matter (the file must open with a --- block)`);
-  const doc = YAML.parseDocument(m[1]);
+  const lineCounter = new YAML.LineCounter();
+  const doc = YAML.parseDocument(m[1], { lineCounter });
   if (doc.errors.length) throw new BuildError(`${file}: front matter is not valid YAML: ${doc.errors[0].message}`);
   YAML.visit(doc, { Scalar(_, node) { if (typeof node.value === 'number' || typeof node.value === 'bigint') node.value = typeof node.source === 'string' ? node.source : String(node.value); } });
   let meta;
@@ -49,7 +52,12 @@ export function parseFrontMatter(text, file) {
     else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) { if (x === null || x === undefined || (typeof x === 'string' && x.trim() === '')) delete v[k]; else dropEmpty(x); }
   };
   dropEmpty(meta);
-  return { meta, body: m[2] };
+  const lines = {};
+  // The block starts on the file's second line, after the opening ---.
+  for (const item of YAML.isMap(doc.contents) ? doc.contents.items : []) {
+    if (item.key?.range && YAML.isScalar(item.key)) lines[String(item.key.value)] ??= lineCounter.linePos(item.key.range[0]).line + 1;
+  }
+  return { meta, body: m[2], lines };
 }
 
 // What is in a field that should hold text, said so that the author can mend it.
@@ -144,15 +152,23 @@ export function loadSite(siteDir, { allowDraft = false } = {}) {
   if (!READY.includes(brief.status) && !allowDraft && settings.draft !== true) problems.push(`brief.json has status "${brief.status}"; a build needs one of: ${READY.join(', ')} (or the draft switch)`);
   if (problems.length) throw new BuildError(problems);
 
+  // Where a field stands, so that the author can go straight to it: "file, line 4".
+  const lineOf = new Map();
+  const at = (src, key) => { const n = lineOf.get(src)?.[key]; return n ? `${src}, line ${n}` : src; };
+  // A date line that is no real day stops the build, said as what is wrong with it; null if it is a day.
+  const notADate = (src, key, v) => {
+    try { toDate(v, key); return null; } catch (e) { return `${at(src, key)}: "${key}" is not a date: ${e.message.replace(/^Not a date \([^)]*\): /, '')}`; }
+  };
   const read = (kind) => (rel) => {
     const typedText = readInside(dir, rel, 'utf8');
     const raw = typedText.replace(CONTROL, '');
     if (raw !== typedText) notes.push(`${rel} ${held(typedText.length - raw.length)}`);
-    const { meta, body } = parseFrontMatter(raw, rel);
+    const { meta, body, lines } = parseFrontMatter(raw, rel);
+    lineOf.set(rel, lines);
     const typed = frontMatterProblems(kind, meta, rel);
     problems.push(...typed);
     for (const k of ['title', 'description', 'updated']) if (!meta[k]) problems.push(`${rel}: front matter needs "${k}"`);
-    if (typeof meta.updated === 'string') try { toDate(meta.updated); } catch { problems.push(`${rel}: "updated" is not a date`); }
+    if (typeof meta.updated === 'string') { const bad = notADate(rel, 'updated', meta.updated); if (bad) problems.push(bad); }
     // "source" names the file from here on; a page's own source line (label, href) is kept beside it.
     return { ...meta, body, source: rel, sourceGiven: meta.source, raw };
   };
@@ -176,14 +192,26 @@ export function loadSite(siteDir, { allowDraft = false } = {}) {
     try { p.path = pagePath(p.path); } catch (e) { problems.push(`${p.source}: ${e.message}`); continue; }
     if (seen.has(p.path)) problems.push(`${p.source}: the address ${p.path} is already used by ${seen.get(p.path)}`);
     seen.set(p.path, p.source);
+    // A case study may name the day it was first published; no other page takes one.
+    if (p.date !== undefined) {
+      if (p.template !== 'case_study') problems.push(`${p.source}: "date" is read on a case study alone; this page's template is ${p.template}. Leave it out`);
+      else {
+        const bad = notADate(p.source, 'date', p.date);
+        if (bad) problems.push(bad);
+        else if (p.updated && !notADate(p.source, 'updated', p.updated) && toDate(p.updated) < toDate(p.date)) problems.push(`${p.source}: "updated" is earlier than "date"`);
+      }
+    }
     if (p.offer && !brief.offers.some((o) => o.id === p.offer)) problems.push(`${p.source}: the brief has no offer "${p.offer}"`);
     for (const k of [].concat(p.lead_offers || [])) if (!offers.has(k)) problems.push(`${p.source}: site.json has no lead offer "${k}"`);
   }
   for (const a of articles) {
     if (!/^[a-z0-9][a-z0-9-]*$/.test(a.slug)) problems.push(`${a.source}: the file name must be lower-case letters, digits and hyphens`);
     if (!a.date) problems.push(`${a.source}: front matter needs "date"`);
-    else try { toDate(a.date); } catch { problems.push(`${a.source}: "date" is not a date`); }
-    if (a.date && a.updated) try { if (toDate(a.updated) < toDate(a.date)) problems.push(`${a.source}: "updated" is earlier than "date"`); } catch { /* reported above */ }
+    else {
+      const bad = notADate(a.source, 'date', a.date);
+      if (bad) problems.push(bad);
+      else if (a.updated && !notADate(a.source, 'updated', a.updated) && toDate(a.updated) < toDate(a.date)) problems.push(`${a.source}: "updated" is earlier than "date"`);
+    }
     if (!Array.isArray(a.topics) || !a.topics.length) problems.push(`${a.source}: front matter needs at least one topic`);
     for (const t of a.topics || []) if (!topics.has(t)) problems.push(`${a.source}: site.json has no topic "${t}"`);
     for (const k of ['author', 'reviewer']) if (a[k] && a[k] !== 'team' && !people.has(a[k])) problems.push(`${a.source}: site.json has no person "${a[k]}" (${k})`);

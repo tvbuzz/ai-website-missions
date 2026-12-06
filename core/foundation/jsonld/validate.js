@@ -2,6 +2,7 @@
 // fault; the check command runs it again on what the browser actually received.
 // It checks shape and wiring. It does not know schema.org's whole vocabulary.
 import { unmarked } from '../unconfirmed.js';
+import { dayProblem } from '../util.js';
 
 const PAGE = ['url', 'name', 'isPartOf'];
 const REQUIRED = {
@@ -20,7 +21,7 @@ const REQUIRED = {
 const URL_KEYS = new Set(['url', 'item', 'license', 'publishingPrinciples', 'sameAs']);
 const DATE_KEYS = new Set(['datePublished', 'dateModified']);
 const isUrl = (s) => { try { return ['https:', 'http:'].includes(new URL(s).protocol); } catch { return false; } };
-const isDate = (s) => /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2})?(\.\d+)?(Z|[+-]\d{2}:\d{2}))?$/.test(s) && !Number.isNaN(Date.parse(s));
+const isDate = (s) => /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2})?(\.\d+)?(Z|[+-]\d{2}:\d{2}))?$/.test(s) && !dayProblem(s) && !Number.isNaN(Date.parse(s));
 
 export function validateGraph(doc, { requireSiteNodes = true } = {}) {
   const problems = [];

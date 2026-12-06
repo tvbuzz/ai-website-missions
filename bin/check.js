@@ -220,8 +220,12 @@ try {
   for (const name of ['feed.xml', 'feed.json', 'llms.txt']) served[name] = (await get(`/${name}`)).text;
   // What a draft could not mark is in the build's notes already, and is a person's to read.
   const known = new Set((manifest.unconfirmed.not_marked || []).map((f) => `${f.file}\n${f.fact}`));
-  const unconfirmed = readAgain(served, build.waiting).filter((f) => !known.has(`${f.file}\n${f.fact.id}`));
-  ok(draft ? 'Draft: every unconfirmed fact a served page or file states carries its mark' : 'No served page or file states a fact that is not confirmed', unconfirmed.length === 0, unconfirmed.length ? sayFinds(unconfirmed, { limit: 3 }).join('; ') : `${Object.keys(served).length} pages and files read for ${build.waiting.length} waiting fact${build.waiting.length === 1 ? '' : 's'}`);
+  // A date takes no mark where a program reads it (schema data, the head, a feed). The reading
+  // lets it through in a file whose title says "Draft", and hands it back to be said here.
+  const report = {};
+  const unconfirmed = readAgain(served, build.waiting, report).filter((f) => f.fact.state === 'no' || !known.has(`${f.file}\n${f.fact.id}`));
+  const datesSaid = report.dates.length ? `; ${report.dates.length} date${report.dates.length === 1 ? '' : 's'} that wait${report.dates.length === 1 ? 's' : ''} in ${new Set(report.dates.map((f) => f.file)).size} of them, where a program reads a date and no mark can stand` : '';
+  ok(draft ? 'Draft: every unconfirmed fact a served page or file states carries its mark' : 'No served page or file states a fact that is not confirmed', unconfirmed.length === 0, unconfirmed.length ? sayFinds(unconfirmed, { limit: 3 }).join('; ') : `${Object.keys(served).length} pages and files read for ${build.waiting.length} waiting fact${build.waiting.length === 1 ? '' : 's'}${datesSaid}`);
 
   const robotsTxt = (await get('/robots.txt')).text;
   if (draft) {

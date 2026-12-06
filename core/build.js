@@ -22,7 +22,7 @@ import { gateScript } from './foundation/consent/gate.js';
 import { campaignMode, pageScript, formScript } from './foundation/forms/campaign.js';
 import { evaluateRules, avoidedWords } from './foundation/rules.js';
 import { saidIn, findLeaks, strings, proseOf, markdownLeft } from './foundation/leaks.js';
-import { waitingFacts, watcher, watchList, exitGate, sayFinds, WAYS_OUT } from './foundation/unconfirmed.js';
+import { waitingFacts, watcher, watchList, exitGate, sayFinds, waysOut } from './foundation/unconfirmed.js';
 import { DESCRIPTION } from './foundation/head-rules.js';
 import { S } from './foundation/strings.js';
 import { pagePath, fileFor } from './foundation/urls.js';
@@ -288,6 +288,11 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
       // The figure a list shows for this page is marked by its own line of the proof, where it names one.
       const own = first?.proof == null ? null : brief.proof.find((x) => x.id === first.proof);
       p.caseStudy = { item, headline: first ? `${first.value} ${first.label}` : null, headlineItem: own || item, headlineSource: first?.source || null };
+      // The day it was first published comes from the page's own "date" line, and from nowhere else:
+      // its "updated" day is when it last changed, which may be long after. Without one, the data
+      // states no publication date, and the build says so.
+      p.caseStudy.published = src.date ? isoFull(src.date) : null;
+      if (!src.date) warnings.push(`${src.source} gives no "date", the day the case study was first published, so its article data states no datePublished; search engines and AI readers then cannot tell how fresh it is. Add the day from the company's own records (date: YYYY-MM-DD), never a guess`);
     }
     if (src.template === 'case_studies') p.items = [];
     p.noindex = src.template === 'thanks' || src.noindex === true;
@@ -481,14 +486,27 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
   // In a draft every page is marked noindex, so the list of pages is taken from all of them.
   const listed = draft ? pages.filter((p) => p.kind !== 'notfound' && p.kind !== 'thanks' && p.source?.noindex !== true) : indexable;
   const files = {
-    'feed.xml': xmlSafe(rss(site, articles)),
-    'feed.json': jsonFeed(site, articles),
+    'feed.xml': xmlSafe(rss(site, articles, { draft })),
+    'feed.json': jsonFeed(site, articles, { draft }),
     'sitemap.xml': xmlSafe(sitemap(indexable)),
     'robots.txt': robots(site, site.forms.action, { draft }),
     'llms.txt': llmsTxt(site, listed, messages, { draft: draftNotice }),
     '_headers': headersFile(site, { formAction: site.forms.action, tags: site.tags, styleHashes: [sha256b64(inlineCss)], hstsSubdomains: settings.security?.hsts_include_subdomains === true }),
     '_redirects': redirectsFile(settings.redirects),
   };
+
+  // A proof line named where no block reads the name ([38%](proof:p8) in a title, a description or
+  // another field of plain words) would stand on the page as it was typed. It stops every build.
+  const typedNames = [...pages.map((p) => [p.path, p.html]), ...Object.entries(files)]
+    .map(([where, t]) => {
+      const text = typeof t === 'string' ? t : '';
+      // Also as a field escapes it: "](<proof:p8>)" as "](&lt;proof:p8&gt;)" or "\u003c" in schema
+      // data, "\](proof:p8)" in llms.txt, "proof\:p8", which Markdown reads as the same name.
+      const m = /\]\\?\(\s*(?:<|&lt;|\\u003c)?\s*proof\s*(?:\\{1,2})?:[^)\s]*\s*[^)\s]{0,20}\)?/i.exec(text);
+      return m && [where, `…${text.slice(Math.max(0, m.index - 300), m.index).replace(/<[^>]*>/g, '').slice(-30)}${m[0]}`];
+    })
+    .filter(Boolean);
+  if (typedNames.length) throw new BuildError(typedNames.map(([where, words]) => `${where} shows the name of a proof line as it was typed ("${words}"): only a headline, a lead, a section's heading or lead, a card's, a step's or an offer's line and the closing band's line can name the line a number states, written [38%](proof:p8) with no space. Write the number alone in that field`));
 
   // The gate. Everything this build is about to write is read for what still waits to be
   // confirmed: every page, every feed, every other file, the site's own drawn pictures. It
@@ -497,8 +515,9 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
   const held = [...nowhere, ...sayFinds(gate.stops)];
   // The licence and the editorial standards are the company's to agree: a build to publish does not state them before.
   if (!draft && site.termsWait) held.push('site.json says that the content licence and the editorial standards wait to be confirmed (legal.to_confirm), and every article and the feed name them as the company\'s own. A build to publish states them only once the company has agreed to both pages: then take that line out of site.json');
-  if (held.length) throw new BuildError([...held, ...(gate.stops.length ? [WAYS_OUT] : [])]);
-  for (const line of sayFinds(gate.unmarked)) warnings.push(`${line}. A draft cannot mark it there (words inside a picture or a comment, a field's value, or a name the build itself wrote into the page): read it yourself`);
+  if (held.length) throw new BuildError([...held, ...waysOut(gate.stops)]);
+  for (const line of sayFinds(gate.unmarked.filter((f) => !f.machine))) warnings.push(`${line}. A draft cannot mark it there (words inside a picture or a comment, a field's value, or a name the build itself wrote into the page): read it yourself`);
+  for (const line of sayFinds(gate.unmarked.filter((f) => f.machine))) warnings.push(`${line}. A date takes no mark where a program reads it (schema data, the head, a feed): this draft marks the date where a page shows it to a reader, and a build to publish stops on it`);
 
   for (const page of pages) {
     problems.push(...checkPage(page, page.html, site));
@@ -586,7 +605,8 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
     // What this build looked for in everything it wrote, and where a draft carries it marked.
     unconfirmed: {
       watched: watchList(waiting.facts),
-      ...(draft ? { marked: tally(gate.marked), not_marked: tally(gate.unmarked) } : {}),
+      // not_marked is a person's to read; a date where a program reads it takes no mark, and is listed apart.
+      ...(draft ? { marked: tally(gate.marked), not_marked: tally(gate.unmarked.filter((f) => !f.machine)), dates_not_marked: tally(gate.unmarked.filter((f) => f.machine)) } : {}),
     },
     warnings,
   };

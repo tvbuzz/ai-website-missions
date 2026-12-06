@@ -430,6 +430,10 @@
           "$ref": "#/$defs/picture",
           "description": "The page's picture: beside the opening's words in a direction whose inside pages are split, above the body in the others."
         },
+        "date": {
+          "$ref": "#/$defs/day",
+          "description": "Case study: the day it was first published, as the company's own records give it. Its article data takes it as datePublished. Without it the data states no publication date, and the build says so: a date nobody gave is never written."
+        },
         "order": {
           "$ref": "#/$defs/text",
           "description": "Case study: its place in every list of case studies (1, 2, ...). Without it, the order of the file names."

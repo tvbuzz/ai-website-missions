@@ -171,7 +171,7 @@
         "properties": {
           "proof": { "type": "string", "minLength": 1, "description": "The id of a line of the brief's proof that these words also say." },
           "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$", "description": "A name for a fact of its own, which the brief's proof does not hold." },
-          "words": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 }, "description": "Words or figures that state the fact. Compared without capitals, accents and punctuation; a figure alone (17%) is found as a figure." },
+          "words": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 }, "description": "Words or figures that state the fact. Compared without capitals, accents and punctuation; a figure alone (17%) is found as a figure. A date alone, to the day or to the month (April 2018, 2018-04-01), also waits as a date: it is held against every date the build writes." },
           "instead": { "type": "boolean", "default": false, "description": "With proof: look for these words in place of what the build takes from the line itself. The way out when a figure or a one-word name of that line is found in sentences that say something else." },
           "note": { "type": "string", "description": "Why, for the next reader of this file. Never printed." }
         }

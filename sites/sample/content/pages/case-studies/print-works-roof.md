@@ -5,6 +5,7 @@ proof: p9
 order: 2
 title: A print works that lost its heat through the roof
 description: An uninsulated roof over a heated press hall. The first year after insulation is in; the second winter's readings are not, so this case waits to be confirmed.
+date: 2026-11-19
 updated: 2026-11-19
 facts:
   - label: Building

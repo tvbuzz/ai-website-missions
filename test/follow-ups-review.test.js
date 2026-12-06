@@ -7,7 +7,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { buildSite, BuildError } from '../core/index.js';
 import { llmsTxt } from '../core/foundation/outputs/llms.js';
-import { root, minimal, tmp, copyOf } from './helpers.js';
+import { root, minimal, tmp, copyOf, browserTests } from './helpers.js';
 
 const origin = JSON.parse(fs.readFileSync(path.join(minimal, 'site.json'), 'utf8')).origin;
 const withForm = (action, cookie) => copyOf(minimal, (edit) => edit('site.json', (s) => { s.forms.action = action; if (cookie) s.forms.visitor_cookie = true; }));
@@ -60,17 +60,19 @@ test('the change log has no doubled blank line', () => {
   assert.doesNotMatch(fs.readFileSync(path.join(root, 'core', 'CHANGELOG.md'), 'utf8'), /\n\n\n/);
 });
 
-// The check command, with a form address that is a full one. It needs a browser.
-let chromium = null;
-try { ({ chromium } = await import('playwright')); } catch { /* not installed */ }
-const skip = !chromium || !fs.existsSync(chromium.executablePath()) ? 'Playwright with its Chromium is not on this machine' : false;
+// The check command, with a form address that is a full one. It needs a browser, found as the
+// other browser tests find it: missing, these tests fail by name; SKIP_BROWSER_TESTS=1 leaves them out.
+const { skip, need } = browserTests();
 const check = (args) => spawnSync(process.execPath, [path.join(root, 'bin', 'check.js'), ...args], { encoding: 'utf8', timeout: 180000 });
 
 test('the check sends no form to its own server at a full address, and none to another host', { skip }, () => {
+  need();
   const away = check([withForm('https://forms.example.com/lead'), '--out', tmp('away')]);
   assert.match(away.stdout, /Lead form: not tried, since it is sent to another host; this check asks no host but its own server\s+\| pass\s+\| https:\/\/forms\.example\.com\/lead/);
   assert.doesNotMatch(away.stdout, /Lead form: (a visitor sends it|works with scripts off|a filled trap)/);
   assert.match(away.stdout, /Lead form: no key, token or store address in any served file\s+\| pass/);
+  // The campaign-tag rows that need a form sent from a browser are not tried, and a row says so.
+  assert.match(away.stdout, /Campaign tags: what the pages keep in a browser, read from it and send with a form is not tried, since the form's address is a full one\s+\| pass\s+\| only the build's record is held/);
   assert.doesNotMatch(away.stdout, /Lead form:[^|]*\| MISS/);
   assert.doesNotMatch(away.stderr, /Invalid URL|TypeError/);
 
@@ -80,10 +82,12 @@ test('the check sends no form to its own server at a full address, and none to a
   assert.doesNotMatch(own.stdout, /Lead form: a visitor sends it/);
   assert.match(own.stdout, /Lead form: works with scripts off \(plain post, then the thank-you page\)\s+\| pass/);
   assert.match(own.stdout, /Lead form: a post from another site is refused\s+\| pass/);
+  assert.match(own.stdout, /Campaign tags: what the pages keep in a browser, read from it and send with a form is not tried, since the form's address is a full one\s+\| pass\s+\| the build's record and the plain post with scripts off are still held/);
   assert.equal(own.status, 0, own.stdout.slice(-800) + own.stderr.slice(-600));
 });
 
 test('the check\'s server takes the form at the path the site names, not only at the usual one', { skip }, () => {
+  need();
   const run = check([withForm('/enquire'), '--out', tmp('path')]);
   assert.match(run.stdout, /Lead form: a visitor sends it and sees the thank-you[^|]*\| pass/);
   assert.match(run.stdout, /Lead form: works with scripts off \(plain post, then the thank-you page\)\s+\| pass/);
