@@ -28,7 +28,10 @@
     "one_liner": "Independent energy audits and retrofit plans for small commercial buildings. We sell no equipment.",
     "description": "Larkfield surveys offices, workshops, shops and small industrial units, shows where the energy goes, and writes a costed plan to cut it. The firm sells no equipment and takes no commission from installers.",
     "based_in": "Leeds, United Kingdom",
-    "since": "Surveying since 2012, as a company a little later"
+    "since": "Surveying since 2012, as a company a little later",
+    "profiles": [
+      "https://profiles.example/larkfield-energy-audits"
+    ]
   },
   "stakeholders": [
     {

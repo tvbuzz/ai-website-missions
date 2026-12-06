@@ -184,7 +184,13 @@ export function individualBrief(iv, ctx) {
   const order = ['hero', 'proof_bar', 'problem', 'offers', 'method', 'results', 'case_studies', 'insights', 'about', 'team', 'faq', 'pricing', 'lead_magnet', 'newsletter', 'cta_band', 'contact_form'];
   const homeSections = order.filter((t) => sections.has(t)).map((t) => ({ type: t, ...(sections.get(t) ? { required: true } : {}) }));
 
-  const company = { name: q1?.name || '', one_liner: q1?.one_liner || '', ...(q1?.current_site ? { current_site: q1.current_site } : {}) };
+  // The one person the site should name, and the company's own pages elsewhere: only as the
+  // person answering gave them (question 7). A person with no job is left out, and said.
+  const named = q7.person?.name && q7.person.job_title
+    ? { name: q7.person.name, job_title: q7.person.job_title, ...(q7.person.profiles?.length ? { profiles: q7.person.profiles } : {}), ...(q7.person.signs_articles === true ? { signs_articles: true } : {}) }
+    : null;
+  if (q7.person?.name && !named) notes.push(`${q7.person.name} is not in the brief as the person the site names: no job was given for them. Say their job to add them.`);
+  const company = { name: q1?.name || '', one_liner: q1?.one_liner || '', ...(q1?.current_site ? { current_site: q1.current_site } : {}), ...(q7.company_profiles?.length ? { profiles: q7.company_profiles } : {}), ...(named ? { person: named } : {}) };
   const keyMessages = (iv.key_messages?.length ? iv.key_messages : iv.key_messages_from_paste?.length ? iv.key_messages_from_paste : [company.one_liner]).filter(Boolean).slice(0, 3);
 
   const brief = {
@@ -237,6 +243,8 @@ export function playback(iv, ctx) {
   if (brief.audience[0]) heard.push(`The site must win over ${brief.audience[0].label}, who want ${lower(brief.audience[0].wants)}${brief.audience[0].worries ? ` and worry about ${lower(brief.audience[0].worries)}` : ''}.`);
   heard.push(`The one thing a visitor should do: ${brief.goals.primary_action.label}${brief.goals.primary_action.note ? ' (a default: you named none)' : ''}${brief.goals.secondary_actions?.length ? `; also ${brief.goals.secondary_actions.map((s) => s.label).join(', ')}` : ''}.`);
   if (brief.offers.length) heard.push(`What you sell: ${brief.offers.map((o) => o.name).join('; ')}.`);
+  const named = brief.company.person;
+  if (named) heard.push(`The site names ${named.name}, ${named.job_title}${named.signs_articles ? ', who signs your articles' : ''}.`);
   if (brief.proof.length) heard.push(`Proof: ${brief.proof.map((p) => `${p.text} (${{ yes: 'may be shown', confirm_first: 'check first', no: 'not shown' }[p.may_show]})`).join('; ')}.`);
   const liked = brief.references.liked.map((r) => `${r.name || r.url || r.description} for ${r.because.map((b) => lower(b.note)).join(' and ')}`);
   if (liked.length) heard.push(`You like ${liked.join('; ')}.`);

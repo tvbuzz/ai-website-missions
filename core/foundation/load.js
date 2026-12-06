@@ -8,6 +8,7 @@ import { BuildError, toDate, dayProblem, CONTROL } from './util.js';
 import { pagePath } from './urls.js';
 import { siteRoot, readInside, listInside } from './files.js';
 import { yomliSettings } from './inbound/yomli.js';
+import { personId } from './authors.js';
 
 // What the lead store takes out of a line (lead-store/src/util.js): control characters but the
 // line feed, and the marks that turn the text's direction.
@@ -168,6 +169,13 @@ export function loadSite(siteDir, { allowDraft = false } = {}) {
   if (!READY.includes(brief.status) && !allowDraft && settings.draft !== true) problems.push(`brief.json has status "${brief.status}"; a build needs one of: ${READY.join(', ')} (or the draft switch)`);
   if (problems.length) throw new BuildError(problems);
 
+  // The one person the brief names (company.person) is a person of the site, as the settings'
+  // people are, unless the settings list them already: then the settings' entry stands, as it
+  // does for every fact the settings confirm. The brief gives only what the client's people
+  // said; nothing is added to it.
+  const signer = briefPerson(brief, settings, problems);
+  if (problems.length) throw new BuildError(problems);
+
   // Where a field stands, so that the author can go straight to it: "file, line 4".
   const lineOf = new Map();
   const at = (src, key) => { const n = lineOf.get(src)?.[key]; return n ? `${src}, line ${n}` : src; };
@@ -191,7 +199,11 @@ export function loadSite(siteDir, { allowDraft = false } = {}) {
 
   const home = read('home')('content/home.md');
   const pages = walk(dir, 'content/pages').map(read('page'));
-  const articles = walk(dir, 'content/articles').map((f) => ({ ...read('article')(f), slug: path.basename(f, '.md') }));
+  const articles = walk(dir, 'content/articles').map((f) => ({ ...read('article')(f), slug: path.basename(f, '.md') }))
+    // The brief's person signs the company's articles only where the client said so, and only
+    // an article that names no author: "team", a person named in the article and an article
+    // from Yomli keep their own.
+    .map((a) => (signer && a.author === undefined && !a.yomli ? { ...a, author: signer } : a));
   // A field of the wrong type is reported alone: what follows would only trip over it.
   if (problems.length) throw new BuildError(problems);
 
@@ -284,4 +296,20 @@ export function loadSite(siteDir, { allowDraft = false } = {}) {
   }
   if (problems.length) throw new BuildError(problems);
   return { dir, brief, settings, home, pages, articles, notes };
+}
+
+// The brief's person, joined to the settings' people. Returns the id of the person who signs
+// articles that name no author, or null.
+export function briefPerson(brief, settings, problems) {
+  const p = brief.company?.person;
+  if (!p) return null;
+  const fold = (s) => String(s).normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+  const id = personId(p.name);
+  const people = settings.people || [];
+  const same = people.find((x) => fold(x.name) === fold(p.name));
+  if (same) return p.signs_articles === true ? same.id : null;
+  const taken = people.find((x) => x.id === id);
+  if (taken) { problems.push(`brief.json: the brief's person ${p.name} would take the id "${id}", which is site.json's person ${taken.name}. Give the settings' person another id, or name the brief's person as site.json does if it is them`); return null; }
+  settings.people = [...people, { id, name: p.name.trim(), job_title: p.job_title.trim(), ...(p.profiles?.length ? { same_as: [...p.profiles] } : {}), from_brief: true }];
+  return p.signs_articles === true ? id : null;
 }

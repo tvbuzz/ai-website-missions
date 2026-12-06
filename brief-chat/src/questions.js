@@ -131,6 +131,26 @@ function rule(x, where) {
 
 const ask = (about, text, opinion = false) => ({ about, ask: text, opinion });
 
+// Addresses of pages elsewhere that say who someone is: kept as given when they are public web
+// addresses; anything else is kept as words, to be asked about, and never written as an address.
+function profilesOf(v, where, key) {
+  const given = list(v, where, 5, (x, w) => words(x, w, 300) || null).items;
+  const ok = [...new Set(given.map(address).filter(Boolean))];
+  const bad = given.filter((g) => !address(g));
+  return { ...(ok.length ? { [key]: ok } : {}), ...(bad.length ? { [`${key}_not_addresses`]: bad } : {}) };
+}
+// The one person the site should name, as the person answering gave them. A name is never
+// guessed: with no name there is no person.
+function personOf(v) {
+  if (v == null) return {};
+  const f = fields(v, ['name', 'job_title', 'profiles', 'signs_articles'], 'reading.person');
+  const name = words(f.name, 'reading.person.name', LIMITS.word);
+  if (!name) return {};
+  const job = words(f.job_title, 'reading.person.job_title', LIMITS.word);
+  const signs = bool(f.signs_articles, 'reading.person.signs_articles');
+  return { person: { name, ...(job ? { job_title: job } : {}), ...profilesOf(f.profiles, 'reading.person.profiles', 'profiles'), ...(signs != null ? { signs_articles: signs } : {}) } };
+}
+
 // ---------------------------------------------------------------------------------------------
 // The questions.
 // ---------------------------------------------------------------------------------------------
@@ -249,10 +269,10 @@ export const QUESTIONS = [
   },
   {
     n: 7, part: 'The business',
-    words: () => 'What exists already. A logo? Photos of your own? Brand colours: keep them exactly, freshen them, start again, or you have none? And should articles that you publish elsewhere appear on the site by themselves: through Yomli, through another feed, no, or not decided?',
-    reading: { logo: 'have | need | unknown', photos: 'have_own | need | none_wanted | unknown', brand_colours: `{policy: keep_exact | evolve | replace | none_exist | ${DONT_MIND}, colours: six-digit codes such as #0A6B4D, named: anything else they call them}`, articles_feed: FEEDS.join(' | '), brand_guidelines: 'have | none | unknown (unknown unless they said)' },
+    words: () => 'What exists already. A logo? Photos of your own? Brand colours: keep them exactly, freshen them, start again, or you have none? And should articles that you publish elsewhere appear on the site by themselves: through Yomli, through another feed, no, or not decided? Is there one person the site should name, such as the founder or your lead expert? If so: their name as they want it shown, their job, a public profile of theirs if they want it linked, and whether they sign your articles. And the addresses of the company\'s own pages elsewhere, such as its LinkedIn page.',
+    reading: { logo: 'have | need | unknown', photos: 'have_own | need | none_wanted | unknown', brand_colours: `{policy: keep_exact | evolve | replace | none_exist | ${DONT_MIND}, colours: six-digit codes such as #0A6B4D, named: anything else they call them}`, articles_feed: FEEDS.join(' | '), brand_guidelines: 'have | none | unknown (unknown unless they said)', person: '{name: as they gave it, job_title, profiles: only addresses they gave, signs_articles: true only if they said this person signs the articles}, only if they named someone; never a name they did not give', company_profiles: 'a list of up to five addresses of the company\'s own pages elsewhere, only addresses they gave' },
     read(r) {
-      const f = fields(r, ['logo', 'photos', 'brand_colours', 'articles_feed', 'brand_guidelines'], 'reading');
+      const f = fields(r, ['logo', 'photos', 'brand_colours', 'articles_feed', 'brand_guidelines', 'person', 'company_profiles'], 'reading');
       const bc = fields(f.brand_colours, ['policy', 'colours', 'named'], 'reading.brand_colours');
       const policy = f.brand_colours == null ? null : choice(bc.policy, ['keep_exact', 'evolve', 'replace', 'none_exist'], 'reading.brand_colours.policy', { dontMind: true });
       const colours = list(bc.colours, 'reading.brand_colours.colours', 6, (c, w) => {
@@ -267,9 +287,17 @@ export const QUESTIONS = [
         brand_guidelines: choice(f.brand_guidelines, ['have', 'none', 'unknown'], 'reading.brand_guidelines') || 'unknown',
         brand_colours: policy && policy !== DONT_MIND ? { policy, ...(colours.length ? { colours } : {}), ...(named.length ? { named } : {}) } : null,
         articles_feed: choice(f.articles_feed, FEEDS, 'reading.articles_feed') || 'not_decided',
+        ...personOf(f.person),
+        ...profilesOf(f.company_profiles, 'reading.company_profiles', 'company_profiles'),
       };
     },
-    thin: () => null,
+    // A person named with no job is asked for it once; an address that is not one, once.
+    thin(a) {
+      if (a.person && !a.person.job_title) return ask('person', `What is ${a.person.name}'s job, as the site should show it?`);
+      const bad = a.person?.profiles_not_addresses?.[0] || a.company_profiles_not_addresses?.[0];
+      if (bad) return ask('profiles', `"${bad}" doesn't read as a web address. What is the address of that page?`);
+      return null;
+    },
   },
   {
     n: 8, part: 'What you like, and what you would turn down',

@@ -30,7 +30,7 @@ export const READING_RULES = [
   'Quote every value. "quotes" maps the path of a value in the reading to the words it rests on, copied exactly from the text, at least two words: "name", "buyers.0", "buyers.0.wants", "scheme", "sites.1.because.0". A quote for a list item or a group covers what is inside it. A value with no quote is not used.',
   'Whether a piece of proof may be shown (may_show) is "yes" only where the text says it may be shown or is public; "no" only where it says not to show it; otherwise leave it out.',
   'Sites: copy an address only if the text gives it; never guess one. A site named without an address goes under name, with description if the text describes it.',
-  'Record people by their job, never by name.',
+  'Record people by their job, never by name. The one exception: the person the text says the site should name, such as the founder or the lead expert, goes under question 7\'s person, as the text gives them, with the text\'s own name and job. signs_articles is true only where the text says that person writes or signs the articles. Never a name the text does not give.',
   'key_messages: up to three sentences from the text that say what the company stands for, copied exactly. Leave it out if there are none.',
 ];
 

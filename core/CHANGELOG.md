@@ -4,6 +4,18 @@ Every site records the core version it was built with, in its `build.json` and i
 
 How versions move: a patch for a fix that changes no page's meaning; a minor version for something added to every site (a schema type, a head tag, a check); a major version when a site's folder must change to build again.
 
+## 0.13.0
+
+### The company's profiles and its named person (the schema-points line)
+
+- The brief's format has two more optional lines under `company`: `profiles`, the company's own pages elsewhere (its LinkedIn page, its entry in a register: https addresses the client's people gave, at most five), and `person`, the one person the client wants the site to name, such as the founder or the lead expert (`name` and `job_title`, and optionally `profiles` and `signs_articles`). Nothing else in the format changes, and a brief without them reads as before.
+- `profiles` are the organisation's `sameAs` on every page, after `site.json`'s `organization.same_as`, once each.
+- `person` is a person of the site, as a person of `site.json` is: on the about page, in the schema data with their job title, their profiles as `sameAs`, the about page as their page and the business as their employer. Where `site.json` already names them (the same name, however capitalised or spaced) the settings' entry stands. A brief's person whose id is another person's of the settings stops the build, said.
+- With `signs_articles: true`, the person is the author of every article that names no author. An article that names one, says `team`, or came from Yomli keeps its own. A case study is never signed this way: the company's own case studies stay the company's.
+- The build never adds a name: a brief whose people named nobody gives no person, and every article stays the business's, as before.
+
+A minor version. A brief without the two lines builds byte for byte as before, bar the core's version and digest. The sample's brief gains one profile (an invented address), and its organisation now states it.
+
 ## 0.12.0
 
 ### The round of sample first screens (the taste line)
