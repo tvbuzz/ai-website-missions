@@ -24,22 +24,48 @@
 //   THANKS_PATH       where a plain form post is sent after success
 //   LEAD_PATH         the form's address on the site (default /api/lead)
 //   VISITOR_COOKIE    "on" to set the cookie that recognises a returning visitor. It is
-//                     off unless a site asks for it: a cookie of this kind needs the
-//                     visitor's consent in several countries, and a site should need no
-//                     consent banner as it comes. While it is off, a cookie that a browser
+//                     off unless a site asks for it, so that a site as it comes sets no
+//                     cookie of this kind. While it is off, a cookie that a browser
 //                     still holds from before is never read, and is taken away with the
-//                     next answer that browser gets from here
+//                     next answer that browser gets from here. While it is on, the cookie
+//                     goes by the visitor's choice, as said below
 //   CAMPAIGN_FROM_ADDRESS  "on" to read campaign tags from the address of the page a form
-//                     was sent from, when the form itself carries none (a plain post, with
-//                     scripts off). Off unless a site's settings say that it serves only
-//                     places with no consent rule: the function cannot know whether a
-//                     visitor accepted in the site's consent gate, so on a site as it comes
-//                     it takes only the tags that the page's own script sent
+//                     was sent from, when the form itself says nothing of them (a plain
+//                     post, with scripts off). Off unless a site's settings say that it
+//                     serves only places with no consent rule: the function cannot know
+//                     whether a visitor accepted in the site's consent gate, so on a site as
+//                     it comes it takes only the tags that the page's own script sent
+//   CAMPAIGN_TAGS     the site's way with campaign tags, as its build chose it (campaign.js):
+//                     "none", "after_yes" or "unasked". Only "none" changes anything here:
+//                     a site built to keep no campaign tags has no page that sends them, so
+//                     a campaign field in a post, or a tag in a plain post's own fields, is
+//                     dropped before the lead goes to the store, whoever sent it. No setting,
+//                     or any other word, keeps them as before: a site with a consent gate
+//                     takes the page's tags after a yes, and the function cannot know of it
 //
 // The form's address answers three methods:
 //   POST    takes a form (JSON from the page's script, or a plain form post)
 //   GET     says whether this browser has handed in a form before: { known }
-//   DELETE  forgets this browser (so does a plain post with a field "forget")
+//   DELETE  forgets this browser (so does a plain post with a field "forget"). The page asks
+//           for it at "Not you?", and also when the visitor says no: at a click on Decline,
+//           and on the next page with a form after Global Privacy Control was turned on
+//           (returning.js), so that a cookie goes at once and not with the next form
+//
+// A visitor's no holds for all that a form keeps about them, on every site. A form tells the
+// function of the visitor's choice in its field "consent" (choice.js, lead-form.js), and the
+// browser may say "do not sell or share" for itself (the header Sec-GPC):
+//   "no", or Sec-GPC   the lead carries no campaign tag, by whichever way one came: sent by
+//                      the page, or standing in the address of the page the form was sent
+//                      from. No cookie is set, and one that the browser still holds is taken
+//                      away
+//   "yes"              the cookie is set, where the site asked for it
+//   "unasked"          the form of a site that does not wait for a yes, from a visitor who
+//                      has not chosen: the cookie is set, where the site asked for it
+//   nothing else       the form of a site that waits for the visitor's yes, before one: no
+//                      cookie is set, and one that the browser still holds is taken away.
+//                      So also for a post that names no choice at all
+// With scripts off a form says only what it came with, so there the function can go by the
+// browser's header alone.
 //
 // Never deployed. Run only by the local tests, the check command and the lead store's trials.
 
@@ -65,6 +91,10 @@ const CAMPAIGN = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_c
 // signature, nothing of the person.
 const TRAP_FIELD = 'hold_blank';
 const VISITOR_COOKIE = '__Host-lv';
+// The field by which a form tells of the visitor's choice, and the word of a form whose site
+// does not wait for a yes: copies of the two in choice.js, kept the same by a test.
+const CHOICE_FIELD = 'consent';
+const UNASKED = 'unasked';
 const VISITOR_DAYS = 180;
 const STORE_PATH = 'https://lead-store/v1/leads';
 
@@ -221,7 +251,8 @@ export async function handleLead(request, env = {}, deps = {}) {
   // handler runs on the site's host and has a key to sign with.
   const cookies = askedFor && !away && Boolean(key);
   // A browser that says "do not sell or share" (Global Privacy Control) is not recognised
-  // and not remembered, and a cookie it still holds from before is taken away with its next form.
+  // and not remembered, a cookie it still holds from before is taken away with its next form,
+  // and no campaign tag is kept with a form that it sends.
   const optedOut = request.headers.get('sec-gpc') === '1';
 
   if (request.method === 'OPTIONS' && away) {
@@ -285,11 +316,24 @@ export async function handleLead(request, env = {}, deps = {}) {
     return answer(422, { ok: false, error: 'invalid', message: Object.values(checked.fields).join(' '), fields: checked.fields });
   }
 
+  // The visitor's choice, as the form tells it, and the browser's own signal. Either no holds
+  // for everything below: the campaign tags and the cookie.
+  const told = typeof input[CHOICE_FIELD] === 'string' ? input[CHOICE_FIELD] : '';
+  const saidNo = optedOut || told === 'no';
+
+  // A site built to keep no campaign tags keeps none, whoever sent the post. Only the word
+  // "none" drops them: a site with a consent gate takes the page's tags after a yes.
+  const keepsNone = String(env.CAMPAIGN_TAGS || '').trim().toLowerCase() === 'none';
+  // After a no the lead carries no campaign tag, whatever the form sent; nor on such a site.
+  if (saidNo || keepsNone) checked.lead.campaign = {};
   // A plain form carries no campaign tags of its own. If the page it was sent from still has
   // them in its address, they are read from there: the browser names that page to its own site.
   // Only on a site that asked for it. Only the word "on" switches it on, as for the cookie.
+  // Never after a no, nor on a site that keeps none. And only where the form says nothing of campaign tags: the page's script
+  // always says what it found, and when it found none, or was told to send none, the address
+  // of its page is not read behind its back.
   const fromAddress = String(env.CAMPAIGN_FROM_ADDRESS || '').trim().toLowerCase() === 'on';
-  if (fromAddress && !Object.keys(checked.lead.campaign).length) {
+  if (fromAddress && !saidNo && !keepsNone && input.campaign === undefined && !Object.keys(checked.lead.campaign).length) {
     try {
       const from = new URL(request.headers.get('referer') || '');
       if (from.origin === siteOrigin) for (const k of CAMPAIGN) { const v = text(from.searchParams.get(k), 100); if (v) checked.lead.campaign[k] = v; }
@@ -309,10 +353,13 @@ export async function handleLead(request, env = {}, deps = {}) {
     return fail(503, 'not_configured', 'We could not take your details just now. Please write to us directly.');
   }
 
-  const remember = cookies && !optedOut;
+  // The cookie, where the site asked for it: only for a visitor who said yes, or whose form
+  // comes from a site that does not wait for a yes and who did not say no. Anyone else is not
+  // recognised and not remembered, and a cookie that their browser still holds is taken away.
+  const remember = cookies && !saidNo && (told === 'yes' || told === UNASKED);
   const returning = remember ? await knownVisitor(request, key) : '';
   const visitor = returning || (remember ? b64url(crypto.getRandomValues(new Uint8Array(16))) : '');
-  const forgetOld = cookies && optedOut && cookieValue(request, VISITOR_COOKIE) ? { 'set-cookie': clearVisitor } : {};
+  const forgetOld = cookies && !remember && cookieValue(request, VISITOR_COOKIE) ? { 'set-cookie': clearVisitor } : {};
 
   const lead = {
     id: crypto.randomUUID(),

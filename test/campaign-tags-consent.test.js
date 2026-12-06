@@ -91,7 +91,7 @@ test('a site as it comes, with a consent gate: every page loads the gate first, 
     assert.doesNotMatch(text, /localStorage|document\.cookie|indexedDB/, `${name} keeps something longer than the tab`);
   }
   assert.doesNotMatch(small, /fetch|XMLHttpRequest|sendBeacon|\.src\b/, 'the small script sends nothing');
-  assert.ok(small.length < 1100, `the small script is ${small.length} bytes`);
+  assert.ok(small.length < 1300, `the small script is ${small.length} bytes`); // 1,062 before it carried the question for the visitor's choice (choice.js)
   // The panel says what a yes is a yes to, in both of its texts; the gate tells the other scripts of a click.
   const words = JSON.parse(/<script type="application\/json" id="consent-config">(.*?)<\/script>/.exec(home)[1]).words;
   assert.ok(words.text.endsWith(S.consentCampaign) && words.textOn.endsWith(S.consentCampaign), 'the panel names the campaign tags');
@@ -112,13 +112,13 @@ test('the setting: a plain yes or no in site.json, under "serves"; the build say
   const note = asking.warnings.filter((w) => /serves\.only_places_without_consent_rule/.test(w));
   assert.equal(note.length, 1, 'the build says once what the setting does');
   assert.match(note[0], /kept in the browser tab and sent with a form without asking/);
-  assert.match(note[0], /also for a visitor who declined in the consent gate/);
+  assert.match(note[0], /A visitor's no still holds: for one who declined in the consent gate, or whose browser sends Global Privacy Control, none is kept or sent, and what was kept is taken away/);
   assert.match(note[0], /go-live module/);
   assert.match(note[0], /what its privacy page says of it, is its owner's to settle/);
   // A site with no gate has nobody who declined there, and its note does not speak of one.
   const gateless = await buildSite({ siteDir: copyOf(minimal, (edit) => edit('site.json', saysSo)), outDir: tmp('unasked-no-gate'), quiet: true });
   assert.equal(gateless.manifest.campaign_tags, 'unasked');
-  assert.ok(gateless.warnings.some((w) => /serves\.only_places_without_consent_rule/.test(w) && !/declined/.test(w)));
+  assert.ok(gateless.warnings.some((w) => /serves\.only_places_without_consent_rule/.test(w) && !/declined/.test(w) && /for one whose browser sends Global Privacy Control, none is kept or sent/.test(w)));
   const words = JSON.parse(/<script type="application\/json" id="consent-config">(.*?)<\/script>/.exec(read(asking, 'index.html'))[1]).words;
   assert.ok(!words.text.includes('campaign') && !words.textOn.includes('campaign'), 'the gate of such a site is not asked about campaign tags, and does not say it is');
   // No is the same as nothing.
@@ -162,7 +162,9 @@ test('the scripts are whole in each of the three ways, and the form\'s script mu
 
 // A made-up page outside any browser, which writes down what a script reaches for. Its address,
 // the page that led to it and its list of addresses all carry a tag.
-function madeUpPage(script, { choice, gate = true }) {
+// `gate`: the gate's script ran and answers. `panel`: the page is of a site that has a gate at
+// all. `gpc`: the browser sends Global Privacy Control.
+function madeUpPage(script, { choice, gate = true, panel = true, gpc = false }) {
   const seen = [];
   const kept = new Map();
   const listeners = [];
@@ -172,9 +174,9 @@ function madeUpPage(script, { choice, gate = true }) {
     setItem: (k, v) => { seen.push('storage write'); kept.set(k, v); },
     removeItem: (k) => { seen.push('storage removal'); kept.delete(k); },
   };
-  const document = { addEventListener: (name, fn) => { if (name === 'consent:change') listeners.push(fn); }, querySelectorAll: () => [] };
+  const document = { addEventListener: (name, fn) => { if (name === 'consent:change') listeners.push(fn); }, querySelectorAll: () => [], getElementById: (id) => (panel && id === 'consent-config' ? {} : null) };
   Object.defineProperty(document, 'referrer', { get() { seen.push('referrer'); return address; } });
-  const world = { URL, URLSearchParams, document, window: gate ? { consentChoice: () => choice.value } : {}, addEventListener: () => {} };
+  const world = { URL, URLSearchParams, document, navigator: gpc ? { globalPrivacyControl: true } : {}, window: gate && panel ? { consentChoice: () => choice.value } : {}, addEventListener: () => {} };
   Object.defineProperty(world, 'sessionStorage', { get: () => storage });
   Object.defineProperty(world, 'navigation', { get() { seen.push('list'); return { entries: () => [{ url: address }] }; } });
   Object.defineProperty(world, 'location', { get() { seen.push('address'); return new URL(address); } });
@@ -191,9 +193,22 @@ test('outside a browser, the two scripts of a site with a consent gate: with no 
       assert.deepEqual(page.seen, [], `${name}, with the gate answering ${String(said)}`);
       assert.equal(page.kept.size, 0);
     }
+    // A gate whose script did not run cannot say that the visitor did not decline: that is a no,
+    // so nothing is read, and what an earlier yes kept is taken away. So is Global Privacy
+    // Control, also beside a yes in the gate. Neither reads or keeps anything.
     const noGate = madeUpPage(script, { gate: false });
     noGate.told();
-    assert.deepEqual(noGate.seen, [], `${name}, on a page whose gate did not load`);
+    assert.deepEqual([...new Set(noGate.seen)], ['storage removal'], `${name}, on a page whose gate did not load`);
+    for (const said of [null, 'yes']) {
+      const signal = madeUpPage(script, { choice: { value: said }, gpc: true });
+      signal.told();
+      assert.deepEqual([...new Set(signal.seen)], ['storage removal'], `${name}, in a browser that sends Global Privacy Control, the gate answering ${String(said)}`);
+      assert.equal(signal.kept.size, 0);
+    }
+    // A page with no gate at all has no yes.
+    const bare = madeUpPage(script, { panel: false });
+    bare.told();
+    assert.deepEqual(bare.seen, [], `${name}, on a page with no gate`);
     const choice = { value: 'no' };
     const page = madeUpPage(script, { choice });
     assert.deepEqual(page.seen, ['storage removal'], `${name}, after a no`);
@@ -503,6 +518,8 @@ test('in a browser, a site as it comes with a consent gate: no campaign tag is k
     assert.deepEqual(await v.kept(), keptTags, 'found in the tab\'s list, after the yes');
   });
 
+  // The signal is a no: the scripts take away what an earlier yes may have kept, and reach for nothing else.
+  const ONLY_TAKES_AWAY = ['storage.removeItem(lead-campaign)'];
   it('a browser that sends Global Privacy Control is not asked, and nothing is kept, read or sent', async (open) => {
     const v = await open({ zone: 'America/New_York', lacks: { gpc: true } });
     await v.lands(study.path + tagged);
@@ -510,8 +527,17 @@ test('in a browser, a site as it comes with a consent gate: no campaign tag is k
     await v.follows(contact.path);
     sentNothing(await v.sends());
     assert.deepEqual(v.asked, []);
-    assert.deepEqual(await v.reached(), []);
+    assert.deepEqual(await v.reached(), ONLY_TAKES_AWAY);
     await nothingKept(v);
+  });
+
+  it('a browser that sends Global Privacy Control and whose visitor accepted in the gate all the same: the signal holds for the form, and nothing is kept, read or sent', async (open) => {
+    const v = await open({ zone: 'America/New_York', lacks: { gpc: true }, choice: 'yes' });
+    await v.lands(study.path + tagged);
+    await v.follows(contact.path);
+    sentNothing(await v.sends());
+    assert.deepEqual(await v.reached(), ONLY_TAKES_AWAY);
+    await nothingKept(v, 'yes');
   });
 
   it('a browser that does not load the gate at all (a blocker took it out): there is no yes, so nothing is kept, read or sent', async (open) => {
@@ -521,7 +547,7 @@ test('in a browser, a site as it comes with a consent gate: no campaign tag is k
     await v.follows(about.path);
     await v.follows(contact.path);
     sentNothing(await v.sends());
-    assert.deepEqual(await v.reached(), []);
+    assert.deepEqual(await v.reached(), ONLY_TAKES_AWAY, 'a gate that cannot answer is taken as a no');
     await nothingKept(v);
     assert.ok(v.errors.length > 0 && v.errors.every((e) => /Failed to load resource/.test(e)), 'the only errors are the file that was blocked');
   }, { errorsOk: true });
@@ -808,12 +834,14 @@ test('the check command names a site as it comes whose pages keep campaign tags 
   browser.need();
   // A core that builds every site as if its settings had said "unasked", and records what the settings do say.
   const broken = generatorCopy((edit) => edit('core/build.js', (text) => swap(swap(text,
-    "formScript(read('foundation/forms/client.js'), site.campaignTags)", "formScript(read('foundation/forms/client.js'), 'unasked')"),
-    "site.campaignTags === 'none' ? null : assets.generated('campaign.js', pageScript(site.campaignTags))", "assets.generated('campaign.js', pageScript('unasked'))")));
+    "formScript(read('foundation/forms/client.js'), site.campaignTags, {", "formScript(read('foundation/forms/client.js'), 'unasked', {"),
+    "site.campaignTags === 'none' ? null : assets.generated('campaign.js', pageScript(site.campaignTags, { forgets: greets(site), forgetAt: greets(site) ? site.forms.action : '' }))", "assets.generated('campaign.js', pageScript('unasked'))")));
   const run = check([path.join(broken, 'bin', 'check.js'), minimal, '--out', tmp('kept-anyway')]);
   // The build's own record still names the right way: only the rows that open the pages can tell.
   assert.match(run.stdout, /Campaign tags: the build's record names the way that the site's settings ask for \("none"\)\s+\| pass/);
-  assert.match(run.stdout, /Campaign tags: before a visitor accepts, none is kept in the browser, read from it or sent with a form\s+\| MISS\s+\| landed on \/about\/, sent from \/contact\/; tags \{"utm_source":"check","utm_campaign":"landing"\}; kept in the browser \{"lead-campaign":/);
+  // The form function of a site that keeps none drops the tags that such pages send, so the lead
+  // carries none: what the browser keeps shows the fault.
+  assert.match(run.stdout, /Campaign tags: before a visitor accepts, none is kept in the browser, read from it or sent with a form\s+\| MISS\s+\| landed on \/about\/, sent from \/contact\/; tags \{\}; kept in the browser \{"lead-campaign":/);
   assert.equal(run.status, 1, run.stdout.slice(-600) + run.stderr.slice(-600));
 });
 
@@ -821,11 +849,12 @@ test('the check command names a site as it comes whose scripts only look before 
   browser.need();
   const broken = generatorCopy((edit) => edit('core/foundation/forms/campaign.js', (text) => [
     // The form's script looks into the tab's storage before it asks the gate. It sends nothing of it.
-    ["    const choice = said();\n", "    try { sessionStorage.getItem(KEY); } catch { /* looked too early */ }\n    const choice = said();\n"],
+    ["  const campaign = () => {\n    const choice = said();\n", "  const campaign = () => {\n    try { sessionStorage.getItem(KEY); } catch { /* looked too early */ }\n    const choice = said();\n"],
     // The form's script goes on after a no.
+    ["    if (choice === 'no') { try { sessionStorage.removeItem(KEY); } catch { /* nothing was kept */ } return {}; }\n", ''],
     ["    if (choice !== 'yes') return {};\n", "    if (!choice) return {};\n"],
     // The small script never keeps anything.
-    ["      if (said !== 'yes') return;\n", "      return;\n"],
+    ["      if (choice !== 'yes') return;\n", "      return;\n"],
   ].reduce((now, [find, put]) => swap(now, find, put), text)));
   const run = check([path.join(broken, 'bin', 'check.js'), sample, '--out', tmp('three-faults')]);
   assert.match(run.stdout, /Campaign tags: before a visitor accepts, none is kept in the browser, read from it or sent with a form\s+\| MISS\s+\|[^|]*; tags \{\}; kept in the browser \{\}; cookies with a tag 0; a script reached for: storage\.getItem\(lead-campaign\)\s+\|/);
@@ -836,7 +865,7 @@ test('the check command names a site as it comes whose scripts only look before 
 
 test('the check command names a site as it comes whose form page leaves in the tab what it kept, after a no, though it sends none', { skip: browser.skip }, () => {
   browser.need();
-  const broken = generatorCopy((edit) => edit('core/foundation/forms/campaign.js', (text) => swap(text, "    if (choice === 'no') { try { sessionStorage.removeItem(KEY); } catch { /* nothing was kept */ } }\n", '')));
+  const broken = generatorCopy((edit) => edit('core/foundation/forms/campaign.js', (text) => swap(text, "    if (choice === 'no') { try { sessionStorage.removeItem(KEY); } catch { /* nothing was kept */ } return {}; }\n", "    if (choice === 'no') return {};\n")));
   const run = check([path.join(broken, 'bin', 'check.js'), sample, '--out', tmp('left-after-no')]);
   assert.match(run.stdout, /Campaign tags: after a no, what was kept is taken away and a form carries none\s+\| MISS\s+\| tags \{\}; kept while the yes stood \["lead-campaign"\], after the no \{"lead-campaign":/);
   assert.match(run.stdout, /Campaign tags: after a yes in the consent gate, the tags of the page the visitor landed on go with the form sent later\s+\| pass/);
@@ -853,7 +882,9 @@ test('the check command names a site as it comes that keeps a campaign tag in a 
 
 test('the check command names a site whose form function reads tags from the posting page\'s address unasked, and exits 1', { skip: browser.skip }, () => {
   browser.need();
-  const broken = generatorCopy((edit) => edit('core/foundation/forms/lead-handler.js', (text) => swap(text, 'if (fromAddress && !Object.keys(checked.lead.campaign).length) {', 'if (!Object.keys(checked.lead.campaign).length) {')));
+  // A site as it comes is held by two guards there: the setting that asks for the address to be
+  // read, and its way with campaign tags ("none"), by which the function drops every tag. Both go.
+  const broken = generatorCopy((edit) => edit('core/foundation/forms/lead-handler.js', (text) => swap(text, 'if (fromAddress && !saidNo && !keepsNone && input.campaign === undefined && !Object.keys(checked.lead.campaign).length) {', 'if (!saidNo && input.campaign === undefined && !Object.keys(checked.lead.campaign).length) {')));
   const run = check([path.join(broken, 'bin', 'check.js'), minimal, '--out', tmp('from-address')]);
   assert.match(run.stdout, /Campaign tags: with scripts off none is read from the address of the page the form was sent from\s+\| MISS\s+\| tags \{"utm_source":"check","utm_campaign":"plain"\}/);
   assert.match(run.stdout, /Campaign tags: before a visitor accepts, none is kept in the browser, read from it or sent with a form\s+\| MISS/);

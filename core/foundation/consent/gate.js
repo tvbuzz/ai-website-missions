@@ -2,10 +2,12 @@
 // The two functions below are pure, tested in Node, and written into the page's
 // script as they stand, so what is tested is what runs.
 
+// inEurope answers true for a zone in Europe, and for the zones of places that belong to a
+// European country but lie elsewhere (the Canaries, Madeira, the Azores, Réunion and others).
+// Whether any of them has a rule on consent, and what it asks, is not judged here.
 export function inEurope(timeZone) {
   // No zone, or one that names no place (UTC, Etc/..., GMT): unknown, so ask.
   if (!timeZone || !/^[A-Z][A-Za-z]+\/./.test(timeZone) || /^Etc\//.test(timeZone)) return true;
-  // Europe, and the parts of European countries that lie elsewhere and keep the same law.
   return /^(Europe\/|Atlantic\/(Reykjavik|Canary|Madeira|Azores|Faroe)|Arctic\/Longyearbyen|Asia\/(Nicosia|Famagusta)|Africa\/Ceuta|Indian\/(Reunion|Mayotte)|America\/(Guadeloupe|Martinique|Cayenne|Marigot))/.test(timeZone);
 }
 
