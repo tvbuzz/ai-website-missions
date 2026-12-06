@@ -204,6 +204,12 @@ export function merge({ people, decisions = {}, opened = {}, today, since = toda
     integrations: {},
     conflicts: [],
   };
+  // The person the site names: the lead's, else the first who named one. The company's own
+  // pages elsewhere: every address anyone gave, once each, five at most. Nothing is made up.
+  const person = B(lead).company.person || said.map((p) => B(p).company.person).find(Boolean);
+  if (person) merged.company.person = structuredClone(person);
+  const profiles = [...new Set(said.flatMap((p) => B(p).company.profiles || []))].slice(0, 5);
+  if (profiles.length) merged.company.profiles = profiles;
   const keeps = said.map((p) => B(p).references.current_site).filter(Boolean);
   if (keeps.length) merged.references.current_site = { keep: [...new Set(keeps.flatMap((k) => k.keep))], lose: [...new Set(keeps.flatMap((k) => k.lose))] };
 

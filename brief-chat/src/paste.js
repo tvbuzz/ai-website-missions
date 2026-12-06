@@ -94,6 +94,8 @@ const CUES = {
   density: { airy: /\b(space|spacious|room|air|airy|breath\w*|uncluttered|calm|sparse|minimal|one idea|simple|clean)\b/, dense: /\b(dense|packed|lots?|scan\w*|detail\w*|information|data|busy|rich|full)\b/, balanced: /\b(balance\w*|between|middle|mix)\b/ },
   saturation: { muted: /\b(muted|quiet|soft|subtle|calm|understated|neutral|pastel|restrained|earthy|natural|subdued|toned down)\b/, vivid: /\b(bold|bright|vivid|strong|loud|vibrant|saturated|punchy|colou?rful)\b/, moderate: /\b(moderate|between|balance\w*|middle)\b/ },
   motion: { none: /\b(no|none|static|still|without|never)\b/, subtle: /\b(subtle|little|gentle|slight|light|small|some)\b/, expressive: /\b(lots?|animated|animations?|expressive|lively|dynamic|movement everywhere)\b/ },
+  // That the person the site names signs the articles: the quote must say they write or sign them.
+  signs_articles: { true: /\b(sign\w*|writ\w*|wrote|author\w*|byline)\b/, false: /\b(not|never|no|don t|doesn t|someone else|others?)\b/ },
   may_show: { yes: /\b(may|can|fine|ok|okay|happy|public|publish\w*|show\w*|use|quote\w*|allowed|permission|approved)\b/, no: /\b(not|never|no|private|confidential|internal|don t)\b/, confirm_first: /\b(check\w*|confirm\w*|ask|first|before|approval|sign off|pending)\b/ },
   action: {
     phone_call: /\b(phon\w*|ring|call us|telephon\w*)\b/, book_call: /\b(book\w*|call|meeting|consult\w*|appointment|chat)\b/, request_demo: /\b(demo\w*|trial)\b/,
@@ -101,16 +103,17 @@ const CUES = {
     download: /\b(download\w*|guide|pdf|report|whitepaper|checklist)\b/, buy: /\b(buy\w*|shop|order\w*|checkout|purchas\w*|store|basket|cart|sell\w* online)\b/,
   },
 };
-const CHOICE_KEYS = new Set(['lens', 'knows_the_field', 'type', 'lead_delivery', 'may_show', 'aspect', 'kind', 'section', 'scope', 'logo', 'photos', 'policy', 'articles_feed', 'brand_guidelines', 'scheme', 'density', 'saturation', 'motion', 'hero', 'voice', 'claim', 'imagery', 'fight_for', 'walk_away']);
-const ADDRESS_KEYS = new Set(['url', 'current_site', 'source_url']);
+const CHOICE_KEYS = new Set(['signs_articles', 'lens', 'knows_the_field', 'type', 'lead_delivery', 'may_show', 'aspect', 'kind', 'section', 'scope', 'logo', 'photos', 'policy', 'articles_feed', 'brand_guidelines', 'scheme', 'density', 'saturation', 'motion', 'hero', 'voice', 'claim', 'imagery', 'fight_for', 'walk_away']);
+const ADDRESS_KEYS = new Set(['url', 'current_site', 'source_url', 'profiles', 'company_profiles']);
 // What an item of each list cannot be without: an item that loses it is dropped whole.
 const ITEM_NEEDS = { buyers: ['label'], offers: ['name'], proof: ['text', 'type'], sites: [['url', 'name', 'description']], because: ['aspect', 'note'], must_haves: ['text', 'kind'], must_nots: ['text', 'kind'], secondary_actions: ['type'] };
-const GROUP_NEEDS = { primary_action: ['type'], brand_colours: ['policy'] };
+const GROUP_NEEDS = { primary_action: ['type'], brand_colours: ['policy'], person: ['name'] };
 
 function cueFor(n, key, path) {
   if (key === 'type' && n === 4) return CUES.action;
   if (n === 11 && CUES[key]) return CUES[key];
   if (key === 'may_show') return CUES.may_show;
+  if (key === 'signs_articles') return CUES.signs_articles;
   return null;
 }
 
@@ -213,7 +216,7 @@ function gaps(n, value, raw, ctx) {
   const has = (k) => raw && raw[k] != null;
   if (n === 4 && !value.primary) return 'Your brief doesn\'t say the one thing a visitor should do: phone you, book a call, ask for a demo, ask for a quote, fill in a form, subscribe, download something, or buy?';
   if (n === 7) {
-    const miss = [!has('logo') && 'whether you have a logo', !has('photos') && 'whether you have photos of your own', !has('brand_colours') && 'what to do with your brand colours (keep them exactly, freshen them, start again, or you have none)', !has('articles_feed') && 'whether articles you publish elsewhere should appear on the site by themselves (through Yomli, another feed, no, or not decided)'].filter(Boolean);
+    const miss = [!has('logo') && 'whether you have a logo', !has('photos') && 'whether you have photos of your own', !has('brand_colours') && 'what to do with your brand colours (keep them exactly, freshen them, start again, or you have none)', !has('articles_feed') && 'whether articles you publish elsewhere should appear on the site by themselves (through Yomli, another feed, no, or not decided)', !has('person') && 'whether the site should name one person, such as the founder or your lead expert (their name as they want it shown, their job, a public profile if they want it linked, and whether they sign your articles)', !has('company_profiles') && 'the addresses of the company\'s own pages elsewhere, such as its LinkedIn page'].filter(Boolean);
     return miss.length ? `Your brief doesn't say ${miss.join('; ')}.` : null;
   }
   if (n === 11) {

@@ -47,8 +47,10 @@ export function writeSite(dir, brief, SITE) {
     { path: '/editorial-standards/', template: 'legal', title: 'Editorial standards', description: `How ${name} writes and checks the pages on this site, and how to report a mistake.`, body: 'Every page is read by a second person before it is published.' },
   ];
   const a = SITE.article;
+  // The brief's person signs the article where the client said they sign the articles; else the team does.
+  const signed = brief.company.person?.signs_articles === true;
   fs.mkdirSync(path.join(dir, 'content/articles'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'content/articles', `${a.slug}.md`), `${page({ title: a.title, description: a.description, date: SITE.updated, updated: SITE.updated }, a.body).replace('\n---\n', `\ntopics: [${a.topic.slug}]\nauthor: "team"\n---\n`)}`);
+  fs.writeFileSync(path.join(dir, 'content/articles', `${a.slug}.md`), `${page({ title: a.title, description: a.description, date: SITE.updated, updated: SITE.updated }, a.body).replace('\n---\n', `\ntopics: [${a.topic.slug}]\n${signed ? '' : 'author: "team"\n'}---\n`)}`);
   for (const p of pages) {
     const file = p.path.replace(/^\/|\/$/g, '') || 'index';
     fs.writeFileSync(path.join(dir, 'content/pages', `${file}.md`), page({ title: p.title, description: p.description, updated, template: p.template, path: p.path }, p.body));

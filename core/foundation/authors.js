@@ -34,6 +34,31 @@ export function personId(name) {
   return slug ? `${slug}-${digest}` : `p-${digest}`;
 }
 
+// The one person the brief names (company.person), as a person of the site, and whether they
+// sign the company's articles. Where the settings list them already (the same name, as a reader
+// compares names), the settings' entry stands, as it does for every fact the settings confirm;
+// else they are the brief's own words, marked from_brief. Returns null for a brief that names
+// nobody, and { clash } where their id is another person's of the settings. Nothing is changed.
+// The site builder (load.js) and site control (mcp-server) both ask this, so the two cannot
+// differ on who the person is or whether they sign.
+export function briefPersonOf(brief, settings) {
+  const p = brief?.company?.person;
+  if (!p) return null;
+  const signs = p.signs_articles === true;
+  const people = settings?.people || [];
+  const listed = people.find((x) => fold(x.name) === fold(p.name));
+  if (listed) return { person: listed, listed: true, signs };
+  const id = personId(p.name);
+  const clash = people.find((x) => x.id === id);
+  if (clash) return { clash, name: p.name, id };
+  return { person: { id, name: p.name.trim(), job_title: p.job_title.trim(), ...(p.profiles?.length ? { same_as: [...p.profiles] } : {}), from_brief: true }, listed: false, signs };
+}
+
+// Who an article names as its author: its own author line, or, where it has none and is no
+// article from Yomli, the id of the brief's person who signs the articles (signer). undefined
+// and "team" are the business. An author line of "team" or of a person is always kept.
+export const authorOf = (article, signer) => (article.author === undefined && !article.yomli && signer ? signer : article.author);
+
 const when = (src) => { try { return toDate(src.date || src.updated).getTime(); } catch { return 0; } };
 
 // sources: every article and case study, as read. everyone: every person of site.json, shown

@@ -120,7 +120,7 @@ export const INSTRUCTIONS = [
   'This server takes a design brief for a company\'s new website by conversation: thirteen questions, one at a time, then a playback for the person to correct.',
   'Call start_interview first, every time: it says who the person is, where they stand and what to ask. Ask only the question it gives, in its words or close to them, and record each answer with answer: their words as "said", your reading as "reading". When the server sends a follow-up, ask it once.',
   'A person who already has a brief, from Claude, ChatGPT or anywhere, may paste it: pass it whole to paste_my_brief, and then ask only the questions it left open.',
-  'Never open or describe a website the person names, never guess an address, never invent facts about the company, and record people by their job only.',
+  'Never open or describe a website the person names, never guess an address, never invent facts about the company, and record people by their job only, but for the one person they want the site to name (question 7), as they give them.',
   'Each person answers for themself alone. The decision-maker may invite colleagues; each signs in with an invitation of their own, in their own assistant. Once everyone has answered, intake_status shows the disagreements, and settle_disagreement records a decision by the person a card names.',
 ].join(' ');
 

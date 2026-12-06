@@ -174,7 +174,8 @@ function siteModel({ brief, settings: s }, assets, pages, notes, { look, draft }
     kind,
     openingHours: org.opening_hours || [],
     areaServed: s.organization.area_served,
-    sameAs: s.organization.same_as,
+    // The company's own pages elsewhere: the settings' list, then the brief's (what the client's people gave), once each.
+    sameAs: [...new Set([...(s.organization.same_as || []), ...(c.profiles || [])])].filter(Boolean),
     contactType: org.contact_type,
     people: everyone.filter((p) => draft || p.to_confirm !== true).map((p) => ({ id: p.id, name: p.name, jobTitle: p.job_title, bio: p.bio, sameAs: p.same_as, imageFile: p.image, image: p.image && image(p.image) })),
     // The licence and the editorial standards are placeholders until the settings say otherwise.

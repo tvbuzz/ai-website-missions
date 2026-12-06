@@ -64,7 +64,7 @@ export function startView(iv, ctx) {
       'Pass what they typed, word for word, as "said", and your reading of it as "reading", in the fields the question lists. Use only the choices listed.',
       'They answer for themselves only. If they say "skip", "none" or "don\'t mind", pass skipped: true or the dont_mind choice and move on. Never press them.',
       'Never open, fetch or describe a site they name: record it as they said it. Never guess an address.',
-      'Do not invent facts about their company. Record people by their job, never by name, and no client\'s name unless they say it is public.',
+      'Do not invent facts about their company. Record people by their job, never by name, and no client\'s name unless they say it is public. The one exception is the person they want the site to name (question 7): record that person as they give them, and never a name they did not give.',
     ],
   };
   if (iv.pasted) out.how_to_run_it.push('They pasted a brief they already had. Its answers are kept: ask only the questions this server gives, which are those their brief did not answer, or answered in part.');

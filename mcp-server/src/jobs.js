@@ -14,6 +14,7 @@ import crypto from 'node:crypto';
 import { imageSize } from 'image-size';
 import { InputError, plainText, markdownImages, setTextLimits } from './text.js';
 import { readSite, mustFindPage, mustFindPost, libraryImages, sameImage } from './content.js';
+import { postAuthor, signing } from './signing.js';
 import { editPage, savePost, updateSettings, swapImage } from './edits.js';
 import { SiteStore, StoreError, treeHash, isStorePath } from './store.js';
 import { plainProblems } from './build.js';
@@ -125,7 +126,7 @@ function getPost(store, n, args) {
   const p = mustFindPost(site, args.slug), m = p.meta;
   return {
     slug: p.slug, address: p.path, title: m.title, description: m.description, published: String(m.date), updated: String(m.updated),
-    topics: m.topics, author: m.author || 'team', reviewer: m.reviewer ?? null, form_offer: m.lead_offer ?? null,
+    topics: m.topics, author: postAuthor(site, p), reviewer: m.reviewer ?? null, form_offer: m.lead_offer ?? null,
     in_short: m.in_short ?? null, faq: faqOut(m.faq), image: m.image ?? null, image_description: m.image_alt ?? null,
     body: p.body.trim(), images: imagesIn(site, p.body),
   };
@@ -264,6 +265,7 @@ export async function runJob(job, dir) {
     case 'page': return { ok: true, data: getPage(store, job.base, job.args) };
     case 'post': return { ok: true, data: getPost(store, job.base, job.args) };
     case 'images': return { ok: true, data: listImages(store, job.base) };
+    case 'signing': return { ok: true, data: signing(readSite(store, job.base)) };
     // The few words of a note, where no change is made with them (undo).
     case 'note': return { ok: true, reason: plainText(job.note, 'note', { max: 300 }) };
     case 'inbox': return inbox(store, job, dir);

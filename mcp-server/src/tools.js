@@ -65,6 +65,7 @@ async function getSite(ctx) {
   const site = readSite(store, store.head());
   const liveCopy = store.live() ? await env.publisher.liveUrl(store.site.id) : null;
   const s = site.settings;
+  const signs = await whoSigns(ctx, site);
   return {
     name: siteName(site, store),
     public_address: s.origin,
@@ -74,19 +75,37 @@ async function getSite(ctx) {
     live_copy_address: liveCopy,
     home_page: { path: '/', title: site.home.meta.title, updated: String(site.home.meta.updated), sections: Object.keys(site.home.meta.sections || {}) },
     pages: site.pages.map((p) => ({ path: p.path, title: p.meta.title, template: p.meta.template, updated: String(p.meta.updated), ...(p.meta.lead_offers ? { form: [].concat(p.meta.lead_offers)[0] } : {}) })),
-    posts: { address: site.articlesPath, heading: s.articles.title, list: site.posts.map((p) => ({ slug: p.slug, address: p.path, title: p.meta.title, published: String(p.meta.date), updated: String(p.meta.updated), topics: p.meta.topics, author: p.meta.author || 'team' })) },
+    posts: { address: site.articlesPath, heading: s.articles.title, signed_by_default: signs.byDefault, list: site.posts.map((p) => ({ slug: p.slug, address: p.path, title: p.meta.title, published: String(p.meta.date), updated: String(p.meta.updated), topics: p.meta.topics, author: signs.authors?.[p.slug] ?? (p.meta.author || 'team') })) },
     menu: s.navigation,
     footer_columns: s.footer?.columns || [],
     contact: { email: s.organization.email ?? null, telephone: s.organization.telephone ?? null, address: s.organization.address ?? null, area_served: s.organization.area_served ?? null },
     social_links: s.organization.same_as || [],
     topics: s.topics.map((t) => ({ slug: t.slug, name: t.name })),
-    people: (s.people || []).map((p) => ({ id: p.id, name: p.name, job_title: p.job_title })),
+    people: signs.people.map((p) => ({ id: p.id, name: p.name, job_title: p.job_title, ...(p.from_brief ? { from_the_brief: 'Named in the site\'s brief, which the studio set: a post can name them, and no tool here changes them.' } : {}) })),
     form_offers: (s.lead_offers || []).map((o) => ({ key: o.key, title: o.title, kind: o.kind, button: o.button, ...(o.page ? { page: o.page } : {}) })),
     removed: { pages: site.archivedPages.map((p) => normalPath(p.meta.path)), posts: site.archivedPosts.map((p) => p.slug) },
     ...(() => { const w = waitingArticles(store); return w.length ? { waiting_articles: w } : {}; })(),
     ...(ctx.hold ? { changes_paused: { since: ctx.hold.since, why: ctx.hold.reason, still_works: 'Reading the site; the live site stays as it is.' } } : {}),
     not_changed_through_this_connection: 'The design (colours, type, layout, which sections the home page has), the logo and icons, the site\'s address, where forms are sent, tracking tags, forwarding rules and the legal pages\' place.',
   };
+}
+
+// Who signs a post that names no author, and so each post. Only a brief that names a person
+// can have someone sign the articles; the builder's rule for it is read in the work process
+// (signing.js), as the server's own process loads nothing of the generator. If that read
+// cannot be made now, the rest of the overview still comes back, and says so.
+async function whoSigns(ctx, site) {
+  const settingsPeople = (site.settings.people || []).map((p) => ({ id: p.id, name: p.name, job_title: p.job_title }));
+  const team = { id: 'team', why: 'No one person signs the articles: a post that names no author is the business\'s.' };
+  if (!site.brief?.company?.person) return { people: settingsPeople, byDefault: team, authors: null };
+  let r;
+  try { r = await read(ctx, 'signing', {}); } catch (e) {
+    return { people: settingsPeople, byDefault: { unknown: `Could not be read just now (${String(e?.message || e).slice(0, 200)}). get_post says who signs a post; get_site can be asked again shortly.` }, authors: null };
+  }
+  const byDefault = r.signer
+    ? { ...r.signer, why: 'The site\'s brief names this person and says they sign the company\'s articles, so every post that names no author is signed by them. A post that names an author, or "team", keeps it.' }
+    : team;
+  return { people: r.people, byDefault, authors: r.authors };
 }
 
 // Articles that Yomli handed over and that wait (content/held, see
@@ -473,7 +492,7 @@ async function leadsBySource({ store, env }, args) {
 export const TOOLS = [
   {
     name: 'get_site', title: 'Read the site', scope: SCOPES.read, annotations: READ,
-    description: 'Start here. Returns an overview of the client\'s website as it stands in the draft: every page and post with its address, the menu, the footer links, contact details, topics, people, the forms a page can carry, which version is live and what has changed since. Use get_page or get_post for the words of one page or post.',
+    description: 'Start here. Returns an overview of the client\'s website as it stands in the draft: every page and post with its address, the menu, the footer links, contact details, topics, people, who signs a post that names no author (posts.signed_by_default), the forms a page can carry, which version is live and what has changed since. Use get_page or get_post for the words of one page or post.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     run: (ctx) => getSite(ctx),
   },
@@ -562,7 +581,7 @@ export const TOOLS = [
         description: str('One or two sentences that say what the post tells the reader; shown under the headline and in search results. 50 to 170 characters, plain words.'),
         body: str('The whole text in Markdown. Open with a paragraph, then use ## headings for the sections. Do not repeat the title in it. Links: [words](/about/) or [words](https://example.com). Pictures only from the library: ![what it shows](image-name).'),
         topics: { type: 'array', items: str('A topic\'s slug or name, from topics in get_site.'), minItems: 1, description: 'One or more of the site\'s topics.' },
-        author: str('The id or name of a person from people in get_site, or "team" for the editorial team. Default "team".'),
+        author: nullable(str('The id or name of a person from people in get_site, or "team" for the editorial team. Leave it out for a new post to be signed as get_site\'s posts.signed_by_default says: by the person the site\'s brief names, where the client said they sign the articles, else by the team. null takes a post\'s own author away, so that it is signed that way too.')),
         reviewer: nullable(str('The id or name of the person who checked the post, if any.')),
         in_short: nullable({ type: 'object', description: 'The summary box at the top of the post.', properties: { text: str('One or two sentences.'), points: { type: 'array', items: str('One short point.') } }, required: ['text'], additionalProperties: false }),
         add_faq: faqList('Questions and answers shown at the end of the post.'),
