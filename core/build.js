@@ -17,6 +17,8 @@ import { jsonFeed } from './foundation/outputs/jsonfeed.js';
 import { sitemap } from './foundation/outputs/sitemap.js';
 import { robots } from './foundation/outputs/robots.js';
 import { llmsTxt } from './foundation/outputs/llms.js';
+import { buyingFacts } from './foundation/buying.js';
+import { keepAddressesReadable } from './foundation/email-off.js';
 import { headersFile, redirectsFile } from './foundation/outputs/headers.js';
 import { gateScript } from './foundation/consent/gate.js';
 import { campaignMode, pageScript, formScript, KEY as CAMPAIGN_KEY, CUT_KEY, MARK_KEY, KNOWN_KEY } from './foundation/forms/campaign.js';
@@ -165,8 +167,9 @@ function siteModel({ brief, settings: s }, assets, pages, notes, { look, draft }
     notice: s.notice,
     logoFile: org.logo,
     logo: org.logo && image(org.logo),
-    email: s.organization.email,
-    telephone: s.organization.telephone,
+    // The settings' confirmed address and number win; else the ones the brief heard (buying.contact).
+    email: s.organization.email || brief.buying?.contact?.email,
+    telephone: s.organization.telephone || brief.buying?.contact?.phone,
     address: s.organization.address,
     kind,
     openingHours: org.opening_hours || [],
@@ -208,6 +211,10 @@ function siteModel({ brief, settings: s }, assets, pages, notes, { look, draft }
     primary: { label: g.primary_action.label, href: primaryHref, action: 'primary' },
     secondary: (g.secondary_actions || []).map((a, i) => ({ label: a.label, href: s.actions?.secondary?.[i], action: 'secondary' })).filter((a) => a.href),
   };
+  // What it costs, how it starts, how to reach the business: what the brief says, and where it is silent, a warning.
+  const { warnings: gaps, ...buying } = buyingFacts({ brief, site, actions, contactPath });
+  site.buying = buying;
+  notes.push(...gaps);
   return { site, actions };
 }
 
@@ -484,6 +491,7 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
   const problems = [];
   for (const page of pages) {
     if (draft) page.noindex = true; // a draft is shown to the client, never to a search engine
+    page.faq = undefined; // the questions a page shows are gathered as it is drawn
     const ctx = { site, brief, theme, page, img: page.img, actions, proof, articles, servicePages, caseStudies, caseStudiesIndex, draft, home: homeCopy, shown: new Set() };
     placed(page.source?.source || page.path, () => {
       const main = TEMPLATES[page.kind](ctx);
@@ -492,11 +500,12 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
         css: inlineCss, cssHref, graph: registry.graph(page, site), coreVersion: core.version, data: consentData, draft,
         scripts: [consentScript, page.forms ? formsScript : campaignScript, page.forms ? returningFile : null].filter(Boolean),
       });
-      page.html = shell({
+      // Every address a page shows stays readable where Cloudflare would hide it (foundation/email-off.js).
+      page.html = keepAddressesReadable(shell({
         lang: site.language, head, main: markLinks(main, marks), draft: draftNotice, draftMark,
         header: markLinks(header(ctx, minimal ? { minimal } : undefined), marks), footer: markLinks(footer(ctx), marks),
         bodyClass: `page--${page.kind} scheme-${theme.scheme} density-${theme.density} motion-${theme.motion} struct-${theme.structure.family}${draft ? ' is-draft' : ''}`,
-      });
+      }));
     });
   }
 

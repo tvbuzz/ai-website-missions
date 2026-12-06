@@ -184,6 +184,16 @@ export function individualBrief(iv, ctx) {
   const order = ['hero', 'proof_bar', 'problem', 'offers', 'method', 'results', 'case_studies', 'insights', 'about', 'team', 'faq', 'pricing', 'lead_magnet', 'newsletter', 'cta_band', 'contact_form'];
   const homeSections = order.filter((t) => sections.has(t)).map((t) => ({ type: t, ...(sections.get(t) ? { required: true } : {}) }));
 
+  // What a buyer asks first: what it costs, how it starts, how to reach the business. Only what
+  // they said: a price whose showing they did not settle stays out, and says so.
+  const buying = {};
+  const pr = q5?.pricing;
+  if (pr?.published === true && pr.line) buying.pricing = { published: true, line: pr.line, ...(pr.free_first ? { free_first: pr.free_first } : {}) };
+  else if (pr?.published === false) buying.pricing = { published: false, ...(pr.line ? { line: pr.line } : {}), ...(pr.free_first ? { free_first: pr.free_first } : {}) };
+  else if (pr) notes.push(pr.published ? 'The prices were not given in a line, so the site will say pricing is on request until they are.' : 'Whether the prices may be shown was not said, so the site will say pricing is on request until it is.');
+  if (q4?.first_steps?.length) buying.first_steps = q4.first_steps.map((x) => ({ step: x.step, ...(x.takes ? { takes: x.takes } : {}) }));
+  if (q4?.contact && Object.keys(q4.contact).length) buying.contact = { ...q4.contact };
+
   const company = { name: q1?.name || '', one_liner: q1?.one_liner || '', ...(q1?.current_site ? { current_site: q1.current_site } : {}) };
   const keyMessages = (iv.key_messages?.length ? iv.key_messages : iv.key_messages_from_paste?.length ? iv.key_messages_from_paste : [company.one_liner]).filter(Boolean).slice(0, 3);
 
@@ -198,6 +208,7 @@ export function individualBrief(iv, ctx) {
     audience: buyers.map((b, i) => ({ id: `a${i + 1}`, label: b.label, primary: i === 0, wants: b.wants, ...(b.worries ? { worries: b.worries } : {}), ...(KNOWS[b.knows] ? { knows_the_field: KNOWS[b.knows] } : {}) })),
     goals: { primary_action: primary, ...(secondary.length ? { secondary_actions: secondary } : {}) },
     offers: (q5?.offers || []).map((o, i) => ({ id: `o${i + 1}`, name: o.name, one_liner: o.one_liner, priority: i + 1 })),
+    ...(Object.keys(buying).length ? { buying } : {}),
     proof,
     references: { liked: refs(8, true), disliked: refs(9, false), ...(q10 && (q10.keep.length || q10.lose.length) ? { current_site: { keep: q10.keep, lose: q10.lose } } : {}) },
     taste,
@@ -237,6 +248,13 @@ export function playback(iv, ctx) {
   if (brief.audience[0]) heard.push(`The site must win over ${brief.audience[0].label}, who want ${lower(brief.audience[0].wants)}${brief.audience[0].worries ? ` and worry about ${lower(brief.audience[0].worries)}` : ''}.`);
   heard.push(`The one thing a visitor should do: ${brief.goals.primary_action.label}${brief.goals.primary_action.note ? ' (a default: you named none)' : ''}${brief.goals.secondary_actions?.length ? `; also ${brief.goals.secondary_actions.map((s) => s.label).join(', ')}` : ''}.`);
   if (brief.offers.length) heard.push(`What you sell: ${brief.offers.map((o) => o.name).join('; ')}.`);
+  const b = brief.buying || {};
+  const buyer = [
+    b.pricing ? `what it costs: ${b.pricing.published ? lower(b.pricing.line) : `on request${b.pricing.line ? ` (${lower(b.pricing.line)})` : ''}`}${b.pricing.free_first ? `; free first: ${lower(b.pricing.free_first)}` : ''}` : '',
+    b.first_steps ? `first steps: ${b.first_steps.map((x) => `${lower(x.step)}${x.takes ? ` (${x.takes})` : ''}`).join(', then ')}` : '',
+    b.contact ? `buyers reach you at ${[b.contact.email, b.contact.phone].filter(Boolean).join(' or ') || 'the form'}${b.contact.reply_time ? `, and you reply ${b.contact.reply_time}` : ''}` : '',
+  ].filter(Boolean);
+  if (buyer.length) heard.push(`For a buyer: ${buyer.join('; ')}.`);
   if (brief.proof.length) heard.push(`Proof: ${brief.proof.map((p) => `${p.text} (${{ yes: 'may be shown', confirm_first: 'check first', no: 'not shown' }[p.may_show]})`).join('; ')}.`);
   const liked = brief.references.liked.map((r) => `${r.name || r.url || r.description} for ${r.because.map((b) => lower(b.note)).join(' and ')}`);
   if (liked.length) heard.push(`You like ${liked.join('; ')}.`);

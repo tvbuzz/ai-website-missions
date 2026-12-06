@@ -52,8 +52,9 @@ The assistant is the language layer and the server the rules layer. The assistan
 - A question the brief cannot do without (the company and what it does; one buyer and what they want; one thing it sells), when skipped, is asked once more; then it stays skipped and the playback says what is missing.
 - "It's nice" about a liked site is followed up ("What on the screen makes it nice?") at most three times in an interview, so the interview never turns into an interrogation.
 - A line of proof with no word on whether it may be shown is asked about, and stays "confirm first" until it is answered.
+- What a buyer asks first, in questions 4 and 5: once they get in touch, what happens first and how long each step takes, which address and number to use, and what it costs or whether prices are on request. Missing first steps, a missing address and number, a step with no time, or no word on pricing is asked about once, in that order; whatever is still missing stays out of the brief, and the site then says only what is true without it (no published prices, the main action with no time, the contact form). The playback reads all three back.
 - A reading "between the lines" is offered only at the playback, only for a setting the person did not state, and must quote at least three of their own words, one of which carries meaning. One that does not is refused.
-- A reading holds only what was said. A figure or a name in it that is not in the person's words: on a line of proof, the line is kept as "confirm first", with a note; anywhere else, the reading is refused. This is a check on words, not on meaning: it catches an invented figure or name, not a figure said in other words.
+- A reading holds only what was said. A figure or a name in it that is not in the person's words, or an email address they did not type: on a line of proof, the line is kept as "confirm first", with a note; anywhere else, the reading is refused. This is a check on words, not on meaning: it catches an invented figure or name, not a figure said in other words.
 
 ## Several people
 

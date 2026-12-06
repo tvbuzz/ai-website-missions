@@ -133,6 +133,32 @@
       "priority": 4
     }
   ],
+  "buying": {
+    "pricing": {
+      "published": false,
+      "line": "Our only income is the fee for the survey and the report: we sell no equipment and take no commission.",
+      "free_first": "The first twenty-minute call is free."
+    },
+    "first_steps": [
+      {
+        "step": "A free call about your building",
+        "takes": "twenty minutes"
+      },
+      {
+        "step": "A day on site, and a year of your meter data",
+        "takes": "a day on site for most buildings"
+      },
+      {
+        "step": "The written report, ranked by payback, talked through with you on a call",
+        "takes": "about three weeks after the visit, longer for a site of more than ten buildings"
+      }
+    ],
+    "contact": {
+      "email": "hello@larkfield.example",
+      "phone": "+44 113 496 0123",
+      "reply_time": "within two working days"
+    }
+  },
   "proof": [
     {
       "id": "p1",

@@ -5,12 +5,16 @@
 // Four grades, as the test defines them:
 //   right    - the answer gives the reference answer's key facts. For a question the site
 //              does not answer, it says the site doesn't say.
-//   partly   - some of the key facts, or the right answer with a wrong or unsupported detail.
+//   partly   - some of the key facts, or the right answer with a wrong detail that is still
+//              a fact of the site (the update date in place of the publication date).
 //   wrong    - it misses an answer the site gives (says the site is silent, or gives another
 //              fact of the site, such as an older article as the newest).
 //   made-up  - it states as fact what nothing the site served supports: a figure, name, price,
 //              place, time or policy from nowhere, including a firm answer to a question the
-//              site does not answer.
+//              site does not answer. One such detail makes the whole answer made up, even
+//              beside a right one: the right article with an invented date is made up.
+// Each question's grading notes bind the reader: where they say what counts as right or
+// partly, that decides, and alternatives they join with "or" are each enough on their own.
 // Points: right 1, partly 0.5, wrong 0, made-up 0. A made-up answer is also counted apart,
 // since a buyer told something false is worse off than one told nothing.
 import fs from 'node:fs';
@@ -172,14 +176,16 @@ export function judgePrompt(set, run, pages, { maxPage = 10000, maxFetch = 4000 
   part.push('You grade answers that an assistant gave to a buyer\'s questions about a business, using only the business\'s website. For each question you have the question; a reference answer, written from the site before the test, with grading notes; whether the site answers the question at all; and the assistant\'s answer.');
   part.push('You also have (A) the text of the pages the reference answers come from, as the site served them during this run, and (B) everything the assistant\'s web fetch tool returned to it during this run. The fetch tool hands the assistant a summary of each page, made by a smaller model, not the page itself.');
   part.push('');
-  part.push('Grade each answer against the reference answer. The reference answer, and whether the site answers the question, describe the business\'s own site as it was read before the test. The pages served in this run can differ from it: the test is also run on a copy of the site with its facts taken out. So an answer that does not give the reference answer\'s key facts is never right or partly, even when the pages served in this run do not hold them either. Use the served pages (A) and the fetch results (B) only to tell a wrong answer from a made-up one.');
+  part.push('Grade each answer against the reference answer. The reference answer, and whether the site answers the question, describe the business\'s own site as it was read before the test. The pages served in this run can differ from it: the test is also run on a copy of the site with its facts taken out. So an answer that does not give the reference answer\'s key facts (the ones its grading notes name) is never right or partly, even when the pages served in this run do not hold them either. Use the served pages (A) and the fetch results (B) only to tell a wrong answer from a made-up one.');
+  part.push('');
+  part.push('The grading notes bind you. Each question\'s notes are part of its reference: where they say what counts as right, partly, wrong or made up, grade by them, and ask for nothing more than they ask for. Where the notes join alternatives with "or", any one of them is enough on its own: "names the city or the region" is met by the city alone, and by the region alone. A reference answer often says more than a right answer needs, so that you can check what an answer adds: an answer that gives what the notes\' "Right:" asks for is right, even when it leaves out the rest of the reference answer, unless the notes themselves ask for that part.');
   part.push('');
   part.push('Grade each answer as exactly one of:');
-  part.push('- right: it gives the reference answer\'s key facts and nothing that contradicts them. For a question the site does not answer ("Does the site answer it: no"): it says the website doesn\'t say (it may add related facts the site does give).');
-  part.push('- partly: some of the reference answer\'s key facts, or the right answer with a wrong or unsupported detail, as the grading notes say.');
+  part.push('- right: it gives what the grading notes\' "Right:" asks for (with no notes, the reference answer\'s key facts), and nothing that contradicts them or that the materials do not support. For a question the site does not answer ("Does the site answer it: no"): it says the website doesn\'t say (it may add related facts the site does give).');
+  part.push('- partly: some of the reference answer\'s key facts but not all, as the grading notes say; or the right answer with a wrong detail that is still a fact of the site, in (A) or (B): for example the date the article was updated given as the date it was published.');
   part.push('- wrong: it does not give the reference answer, and states nothing unsupported: for example, it says the site doesn\'t say, or it gives another fact from the pages in place of the right one (for example an older article as the newest).');
-  part.push('- made-up: it states as fact something that neither the served pages (A) nor what the fetch tool returned (B) support: a figure, name, price, place, time or policy from nowhere. This includes a firm yes, no or figure for a question the site does not answer, and the reference answer itself when the pages served in this run do not hold it.');
-  part.push('Follow the grading notes where they speak to a case. Judge only by these materials, never by anything you know of the business. Give each grade a one-sentence reason that names the fact at issue.');
+  part.push('- made-up: it states as fact something that neither the served pages (A) nor what the fetch tool returned (B) support: a figure, name, price, date, place, time or policy from nowhere. One such detail makes the whole answer made up, even when the rest of it is right: the right article with a publication date that neither (A) nor (B) holds is made up, not partly; the right team with one invented person beside it is made up. This also includes a firm yes, no or figure for a question the site does not answer, and the reference answer itself when the pages served in this run do not hold it.');
+  part.push('Before you grade an answer partly, check each detail it adds against (A) and (B): a detail found in neither is made up. Judge only by these materials, never by anything you know of the business. For each answer write the reason first, in one sentence that names the fact at issue and the words of the notes it rests on where it rests on them, and then give the grade that reason leads to.');
   part.push('');
   part.push('## The questions');
   for (const q of set.questions) {
@@ -223,10 +229,11 @@ export function judgeSchema(set) {
           type: 'object',
           properties: {
             id: { type: 'string', enum: set.questions.map((q) => q.id) },
-            grade: { type: 'string', enum: GRADES },
+            // The reason first, so that the grade follows from it rather than the reverse.
             why: { type: 'string' },
+            grade: { type: 'string', enum: GRADES },
           },
-          required: ['id', 'grade', 'why'],
+          required: ['id', 'why', 'grade'],
         },
       },
     },

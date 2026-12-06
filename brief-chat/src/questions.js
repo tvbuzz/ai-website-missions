@@ -191,38 +191,72 @@ export const QUESTIONS = [
   },
   {
     n: 4, part: 'The business',
-    words: () => 'The one thing a visitor should do: phone you, book a call, ask for a demo, ask for a quote, fill in a form, subscribe, download something, or buy. One other thing, if there is one. And where should enquiries from the site land: an email inbox, your CRM, another system, or not decided?',
-    reading: { primary_action: `{type: ${ACTIONS.join(' | ')}, label: what the button would say}`, secondary_actions: 'a list of up to two, the same shape', lead_delivery: DELIVERY.join(' | ') },
+    words: () => 'The one thing a visitor should do: phone you, book a call, ask for a demo, ask for a quote, fill in a form, subscribe, download something, or buy. One other thing, if there is one. And where should enquiries from the site land: an email inbox, your CRM, another system, or not decided? Then, once a buyer gets in touch: what happens first, and roughly how long does each step take? Which email address and phone number should a buyer use, and how soon do you reply?',
+    reading: {
+      primary_action: `{type: ${ACTIONS.join(' | ')}, label: what the button would say}`, secondary_actions: 'a list of up to two, the same shape', lead_delivery: DELIVERY.join(' | '),
+      first_steps: 'a list of up to six, in order, from the buyer\'s first contact: {step: what happens, from the buyer\'s side, in their words, takes: how long it takes, only as they said it}',
+      contact: '{email: the address a buyer should write to, only as they gave it, phone: the number, only as they gave it, reply_time: how soon they answer, as they said it}',
+    },
     read(r) {
-      const f = fields(r, ['primary_action', 'secondary_actions', 'lead_delivery'], 'reading');
+      const f = fields(r, ['primary_action', 'secondary_actions', 'lead_delivery', 'first_steps', 'contact'], 'reading');
       const action = (x, w) => { const g = fields(x, ['type', 'label'], w); const type = choice(g.type, ACTIONS, `${w}.type`); return type ? { type, label: words(g.label, `${w}.label`, LIMITS.word) || null } : null; };
+      const c = fields(f.contact, ['email', 'phone', 'reply_time'], 'reading.contact');
+      const email = words(c.email, 'reading.contact.email', 254);
+      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new InputError(`reading.contact.email is "${email}", which is not an email address. Pass it only as a whole address they gave; or leave it out, and the server asks.`);
+      const phone = words(c.phone, 'reading.contact.phone', 40);
+      const replyTime = words(c.reply_time, 'reading.contact.reply_time', LIMITS.word);
       return {
         primary: f.primary_action == null ? null : action(f.primary_action, 'reading.primary_action'),
         secondary: list(f.secondary_actions, 'reading.secondary_actions', 2, action).items,
         lead_delivery: choice(f.lead_delivery, DELIVERY, 'reading.lead_delivery') || 'not_decided',
+        first_steps: list(f.first_steps, 'reading.first_steps', 6, (x, w) => {
+          const g = fields(x, ['step', 'takes'], w);
+          const step = words(g.step, `${w}.step`);
+          if (!step) return null;
+          const takes = words(g.takes, `${w}.takes`, LIMITS.word);
+          return { step, ...(takes ? { takes } : {}) };
+        }).items,
+        contact: { ...(email ? { email } : {}), ...(phone ? { phone } : {}), ...(replyTime ? { reply_time: replyTime } : {}) },
       };
     },
     thin(a) {
       if (a.primary && !a.primary.label) return ask('label', 'What should the button say?');
       if (a.secondary.some((s) => !s.label)) return ask('label', 'And what should the second button say?');
+      // What an assistant is asked for a buyer: how it starts, and how to reach the business.
+      if (!a.first_steps?.length) return ask('first_steps', 'Once a buyer gets in touch, what happens first, and roughly how long does each step take?');
+      if (!a.contact?.email && !a.contact?.phone) return ask('contact', 'Which email address and phone number should a buyer use, and how soon do you reply?');
+      const untimed = a.first_steps.find((x) => !x.takes);
+      if (untimed) return ask('takes', `Roughly how long does "${untimed.step}" take?`);
       return null;
     },
   },
   {
     n: 5, part: 'The business',
-    words: () => 'What you sell: up to five things, a few words each, the most important first.',
-    reading: { offers: 'a list, most important first: {name: their few words, one_liner: the same as a short sentence}' },
+    words: () => 'What you sell: up to five things, a few words each, the most important first. And what it costs: your prices or a starting price, or are prices given on request? Is anything free at the start?',
+    reading: {
+      offers: 'a list, most important first: {name: their few words, one_liner: the same as a short sentence}',
+      pricing: '{published: true when they state prices a buyer may see, false when prices are on request; line: their prices, or how a price is reached, in one sentence of their words; free_first: anything a buyer gets free at the start, as they said it}',
+    },
     required: 'a brief needs at least one thing the company sells',
     read(r) {
-      const f = fields(r, ['offers'], 'reading');
+      const f = fields(r, ['offers', 'pricing'], 'reading');
       const { items, dropped } = list(f.offers, 'reading.offers', 5, (o, w) => {
         const g = fields(o, ['name', 'one_liner'], w);
         const name = words(g.name, `${w}.name`);
         return name ? { name, one_liner: words(g.one_liner, `${w}.one_liner`, LIMITS.sentence) || name } : null;
       });
-      return { offers: items, dropped };
+      const p = fields(f.pricing, ['published', 'line', 'free_first'], 'reading.pricing');
+      const pricing = { published: bool(p.published, 'reading.pricing.published'), line: words(p.line, 'reading.pricing.line', LIMITS.sentence), free_first: words(p.free_first, 'reading.pricing.free_first', LIMITS.sentence) };
+      const given = pricing.published != null || pricing.line || pricing.free_first;
+      return { offers: items, dropped, ...(given ? { pricing } : {}) };
     },
-    thin: (a) => (!a.offers.length ? ask('offers', 'What is the main thing you sell, in a few words?') : null),
+    thin(a) {
+      if (!a.offers.length) return ask('offers', 'What is the main thing you sell, in a few words?');
+      // What an assistant is asked for a buyer first: what it costs.
+      if (!a.pricing || a.pricing.published == null) return ask('pricing', 'What does it cost: your prices, a starting price, or are prices given on request?');
+      if (a.pricing.published && !a.pricing.line) return ask('pricing', 'What are the prices, in a line a buyer could quote?');
+      return null;
+    },
     complete: (a) => Boolean(a?.offers?.length),
   },
   {

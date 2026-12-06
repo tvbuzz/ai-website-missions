@@ -15,6 +15,8 @@ import { sections, ctaBand, faq, people, offerBox, caseList } from '../sections.
 import { section, sectionHead, grid, toConfirm, picture, btn, author } from '../parts.js';
 import { quotation, quoteFor, pageFigures, caseResults, unnamed } from '../figures.js';
 import { articleCard } from '../cards.js';
+import { buying } from '../buying.js';
+import { mailLink } from '../../foundation/email-off.js';
 
 const prose = (ctx) => (ctx.page.bodyHtml ? html`<div class="prose">${raw(ctx.page.bodyHtml)}</div>` : '');
 const offerFor = (ctx) => ctx.site.leadOffers.find((o) => o.key === [].concat(ctx.page.source.lead_offers || [])[0]);
@@ -113,8 +115,9 @@ export function contact(ctx) {
     strips: [
       s.routes?.length ? section('routes', grid(ctx, s.routes, (r) => html`<h2 class="h3">${r.title}</h2>${r.text ? html`<p>${r.text}</p>` : ''}<p>${a({ href: r.href, label: r.label }, page)}</p>`)) : '',
       section('contact_form', html`<div class="split"><div>${sectionHead(ctx, { heading: s.form_heading || 'Send us a message' })}${prose(ctx)}
-<address class="contact-lines">${site.email ? html`<a href="mailto:${site.email}">${site.email}</a><br>` : ''}${site.telephone ? html`<a href="tel:${site.telephone.replace(/[^+\d]/g, '')}">${site.telephone}</a><br>` : ''}${where}</address></div>
+<address class="contact-lines">${site.email ? html`${mailLink(site.email)}<br>` : ''}${site.telephone ? html`<a href="tel:${site.telephone.replace(/[^+\d]/g, '')}">${site.telephone}</a><br>` : ''}${where}</address></div>
 ${leadForm(ctx, { offers: [].concat(s.lead_offers || []), enquiry: true, button: s.button })}</div>`, { cls: 'tint' }),
+      buying(ctx, { cls: '' }),
     ],
     faq: questions(ctx),
   });

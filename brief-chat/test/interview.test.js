@@ -6,6 +6,8 @@ import { server, call } from './helpers.js';
 import { createIntake } from '../src/intake.js';
 
 const Q1 = { question: 1, said: 'Fernhollow Bakery. Sourdough for cafes in town.', reading: { name: 'Fernhollow Bakery', one_liner: 'Sourdough for cafes in town.' } };
+const Q4 = { question: 4, said: 'Ask for a quote, to email. First we talk about what you need, then a week of trial deliveries. Write to orders@fernhollow.example, we answer the same day.', reading: { primary_action: { type: 'get_quote', label: 'Ask for a quote' }, lead_delivery: 'email', first_steps: [{ step: 'A talk about what you need', takes: 'a few minutes' }, { step: 'Trial deliveries', takes: 'a week' }], contact: { email: 'orders@fernhollow.example', reply_time: 'the same day' } } };
+const Q5 = { question: 5, said: 'Sourdough, delivered daily. We price by the size of the daily order, on request.', reading: { offers: [{ name: 'Daily sourdough', one_liner: 'Delivered by seven.' }], pricing: { published: false, line: 'We price by the size of the daily order.' } } };
 
 function fresh() {
   const srv = server();
@@ -19,8 +21,8 @@ async function through7(ask) {
   await ask('answer', Q1);
   await ask('answer', { question: 2, said: 'Owner.', reading: { role: 'Owner', lens: 'commercial' } });
   await ask('answer', { question: 3, said: 'Cafe owners who want bread by seven.', reading: { buyers: [{ label: 'Cafe owners', wants: 'Bread delivered by seven.', knows_the_field: 'familiar' }] } });
-  await ask('answer', { question: 4, said: 'Ask for a quote, to email.', reading: { primary_action: { type: 'get_quote', label: 'Ask for a quote' }, lead_delivery: 'email' } });
-  await ask('answer', { question: 5, said: 'Sourdough, delivered daily.', reading: { offers: [{ name: 'Daily sourdough', one_liner: 'Delivered by seven.' }] } });
+  await ask('answer', Q4);
+  await ask('answer', Q5);
   await ask('answer', { question: 6, said: 'Nothing yet.', skipped: true });
   await ask('answer', { question: 7, said: 'Logo yes. No photos. Colours I do not mind. No articles.', reading: { logo: 'have', photos: 'need', brand_colours: { policy: 'dont_mind' }, articles_feed: 'none' } });
 }

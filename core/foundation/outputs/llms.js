@@ -1,6 +1,8 @@
 // The file for AI crawlers, in the llms.txt convention: who this is, where the
 // feeds and reuse terms are, then every page with its one-line description.
 import { MARK } from '../unconfirmed.js';
+import { buyingAnswers } from '../buying.js';
+import { S } from '../strings.js';
 
 const GROUPS = [
   ['Pages', (p) => ['home', 'about', 'contact', 'landing', 'page'].includes(p.kind)],
@@ -26,6 +28,11 @@ export function llmsTxt(site, pages, keyMessages = [], { draft = '' } = {}) {
   if (draft) out.push(`${one(draft)} Do not quote this file or these pages as the company's published statements.`, '');
   if (site.description) out.push(one(site.description), '');
   if (keyMessages.length) out.push(...keyMessages.map((m) => `- ${one(m)}`), '');
+  // What a buyer asks first, in the words the home page and the contact page show (foundation/buying.js).
+  if (site.buying) {
+    const formUrl = site.buying.contact.form && site.origin + site.buying.contact.form;
+    out.push(`## ${label(`${S.buyingHeading} ${site.name}`)}`, '', ...buyingAnswers(site.buying, { formUrl }).map((x) => `- ${x.q} ${one(x.a)}`), '');
+  }
   out.push(`Full text of the newest articles: ${site.urls.rss} (RSS) and ${site.urls.jsonFeed} (JSON Feed). How this content may be quoted and reused: ${site.urls.licence}. How it is written and checked: ${site.urls.standards}.${site.termsWait ? MARK : ''}`, '');
   for (const [title, f] of GROUPS) {
     // The page that lists the others comes first.

@@ -12,6 +12,7 @@ import { btn, section, sectionHead, grid, line, number, toConfirm, picture, with
 import { hero } from './hero.js';
 import { figures, statedFigure, quotation, quoteFor, proofFor, sourceOf, sourceMark, shownIds, caseFigure, caseResults } from './figures.js';
 import { articleCard } from './cards.js';
+import { buying } from './buying.js';
 
 // Proof that is a name, and proof that is a figure. A figure is shown with its source.
 const NAMES = ['client_name', 'partner', 'certification', 'award', 'press', 'publication'];
@@ -176,6 +177,9 @@ ${quote ? quotation(ctx, quote) : ''}`);
 
   cta_band: (ctx, d) => ctaBand(ctx, d),
 
+  // What it costs, how it starts, how to reach the business: on every home page (pages/home.js).
+  buying: (ctx) => buying(ctx),
+
   contact_form(ctx, d) {
     return section('contact_form', html`<div class="split">${sectionHead(ctx, d)}${leadForm(ctx, { offers: [d.offer].filter(Boolean), enquiry: true, button: ctx.actions.primary.label })}</div>`, { cls: 'tint' });
   },
@@ -209,8 +213,9 @@ ${d.text ? html`<p class="lead">${line(ctx, d.text)}</p>` : ''}
 }
 
 // Questions shown on the page; the same list becomes the FAQPage node.
+// A page that shows other questions too (the buying block's) keeps them: each joins the list.
 export function faq(ctx, items, heading) {
-  ctx.page.faq = items.map((f) => ({ q: f.q, a: f.a }));
+  ctx.page.faq = [...(ctx.page.faq || []), ...items.map((f) => ({ q: f.q, a: f.a }))];
   return html`<div class="faq"><h2>${heading || S.faq}</h2><dl>${items.map((f) => html`<div><dt>${f.q}</dt><dd>${f.a}</dd></div>`)}</dl></div>`;
 }
 

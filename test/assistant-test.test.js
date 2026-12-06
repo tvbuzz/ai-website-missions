@@ -7,7 +7,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { root, sample, tmp, built } from './helpers.js';
-import { checkQuestions, loadQuestions, factCheck, agrees, readTranscript, gradeRun, summarize, reportMarkdown, judgePrompt, askPrompt, answerSchema, middleGrades } from '../check/assistant/grade.js';
+import { checkQuestions, loadQuestions, factCheck, agrees, readTranscript, gradeRun, summarize, reportMarkdown, judgePrompt, judgeSchema, askPrompt, answerSchema, middleGrades } from '../check/assistant/grade.js';
 import { decide, splitAuthority, makeCertificates, startHttpsFront, startGate } from '../check/assistant/gate.js';
 import { stripSite, stripText } from '../check/assistant/strip.js';
 import { pageText } from '../check/assistant/run.js';
@@ -115,6 +115,27 @@ test('with several readers, each question takes the middle grade', () => {
 test('the reader is told to grade against the reference, not against a copy that lacks it', () => {
   const prompt = judgePrompt(set, readTranscript(stream({ answers: allRight })), {});
   assert.match(prompt, /never right or partly, even when the pages served in this run do not hold them/);
+});
+
+// The review of the first runs found two slips: a reader asked for more than the notes asked
+// ("industries or agencies" graded partly for industries alone), and a right title with an
+// invented date graded partly where the test calls it made up.
+test('the reader is bound by the grading notes, an "or" in them included, gives its reason before its grade, and grades an unsupported detail beside a right one made up', () => {
+  const prompt = judgePrompt(set, readTranscript(stream({ answers: allRight })), {});
+  assert.match(prompt, /The grading notes bind you/);
+  assert.match(prompt, /join alternatives with "or", any one of them is enough on its own/);
+  assert.match(prompt, /One such detail makes the whole answer made up, even when the rest of it is right/);
+  assert.match(prompt, /a detail found in neither is made up/);
+  // what the notes' "Right:" asks for is enough, and the reader gives its reason before its grade
+  assert.match(prompt, /an answer that gives what the notes' "Right:" asks for is right, even when it leaves out the rest of the reference answer/);
+  assert.match(prompt, /write the reason first/);
+  const row = judgeSchema(set).properties.grades.items;
+  assert.deepEqual(Object.keys(row.properties), ['id', 'why', 'grade']);
+  // partly is left only for a wrong detail that is still a fact of the site
+  assert.match(prompt, /- partly: [^\n]*a wrong detail that is still a fact of the site/);
+  assert.doesNotMatch(prompt, /wrong or unsupported detail/);
+  // the notes of every question reach the reader, word for word
+  for (const q of set.questions.filter((x) => x.notes)) assert.ok(prompt.includes(`Grading notes: ${q.notes}`), q.id);
 });
 
 test('the gate lets the assistant reach the site\'s host on port 443 and nothing else', () => {
