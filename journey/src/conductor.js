@@ -199,7 +199,8 @@ export function createConductor({
       save(rec);
     } else store = await server.sites.open(ids.site);
     // Already live (a tick that stopped after the switch): the fee is what is left to do.
-    if (!store.live()) await goLive({ store, publisher: server.publisher, check });
+    // db: the core roll-out's hold is asked, as for any first go-live (rollout.js).
+    if (!store.live()) await goLive({ store, publisher: server.publisher, db: server.db, check });
     const address = await server.publisher.liveUrl(ids.site);
     // That the site is live is a fact; the fee follows. If Stripe cannot be reached now,
     // the sign-up module's own timer starts the fee later, since it was told the site is live,

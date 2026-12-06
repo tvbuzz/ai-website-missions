@@ -23,7 +23,7 @@ if (!values.data || !values.site || !values.account) { console.error('Usage: nod
 const data = await openData(values.data, values.url);
 const store = await seedSite(data, { id: values.site, account: values.account, email: values.email, from: values.from, name: values.name, timezone: values.timezone });
 console.log(`Site "${values.site}" of account "${values.account}": version ${store.head()} from ${values.from}`);
-if (values.live) { const n = await goLive({ store, publisher: data.publisher, check: values.check === 'build-only' ? buildOnlyCheck : runCheck }); console.log(`Version ${n} is live in the stand-in publisher.`); }
+if (values.live) { const n = await goLive({ store, publisher: data.publisher, db: data.db, check: values.check === 'build-only' ? buildOnlyCheck : runCheck }); console.log(`Version ${n} is live in the stand-in publisher.`); }
 // The build-only check runs in a work process; its runner is closed with the command.
 await closeSharedWork();
 data.close();

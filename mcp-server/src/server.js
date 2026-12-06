@@ -33,6 +33,8 @@ import { startInbox } from './inbox.js';
 import { allLimits } from './limits.js';
 import { callerOf, perMinute } from './rate.js';
 import { Uploads, PATH as UPLOAD_PATH, UPLOAD_BODY, UPLOAD_DRAIN } from './uploads.js';
+import { coreRollout, scoreBuilds, heldCoreRefusal } from './rollout.js';
+import { inSiteLine } from './tools.js';
 
 export const SERVER_INFO = { name: 'ai-website-site-control', title: 'Website control', version: '0.1.0' };
 // The pages of these assistants may call from a browser. Their servers send no Origin at all.
@@ -155,7 +157,11 @@ function logGate({ perCaller, overall, write }) {
 //   front          { secret }: every request comes through the front Worker,
 //                  which sends the secret, and the caller's address, in
 //                  headers of its own. A request without the secret is refused.
-export async function startServer({ dataDir, port = 0, host = '127.0.0.1', uploadSweepMs = 60000, check = runCheck, fetchAllowOrigins = [], clientDocumentOrigins = [], allowedOrigins = ASSISTANT_ORIGINS, limits = {}, log, fetchDocument, db, bucket, mailer, publisher: makePublisher, publicUrl, front, inbox } = {}) {
+//   rollout        the core roll-out (rollout.js): true, or its options
+//                  ({ everyMs, policy, core, score, check }). With everyMs, a pass
+//                  runs that often; without, only when server.rollout.run()
+//                  is called. Off by default.
+export async function startServer({ dataDir, port = 0, host = '127.0.0.1', uploadSweepMs = 60000, check = runCheck, fetchAllowOrigins = [], clientDocumentOrigins = [], allowedOrigins = ASSISTANT_ORIGINS, limits = {}, log, fetchDocument, db, bucket, mailer, publisher: makePublisher, publicUrl, front, inbox, rollout: rolloutOptions } = {}) {
   if (!dataDir) throw new Error('startServer needs dataDir');
   if (front && (typeof front.secret !== 'string' || front.secret.length < 32)) throw new Error('The front\'s secret must be at least 32 characters');
   if (inbox && (typeof inbox.secret !== 'string' || inbox.secret.length < 32)) throw new Error('The Yomli inbox\'s wake needs the internal secret, 32 characters or more');
@@ -335,7 +341,8 @@ export async function startServer({ dataDir, port = 0, host = '127.0.0.1', uploa
     try { await uploads.sweep(); } catch (e) { safeLog({ level: 'error', error: `the sweep of uploads that ran out failed: ${e?.message || e}` }); } finally { sweeping = false; }
   }, uploadSweepMs);
   sweepTimer.unref();
-  const env = { publisher, check, fetchAllowOrigins, limits, log: safeLog, work, previews, uploads };
+  // heldCore: the refusal, while the core roll-out's hold names the core a build records (rollout.js).
+  const env = { publisher, check, fetchAllowOrigins, limits, log: safeLog, work, previews, uploads, heldCore: (core) => heldCoreRefusal(database, core) };
   // The Yomli inbox's runner (inbox.js): its jobs are in this database, its
   // hand-overs in this storage, and its builds run in the work process.
   const yomli = inbox ? startInbox({ sites, db: database, bucket: storage, publisher, work, secret: inbox.secret, log: safeLog }) : null;
@@ -391,6 +398,27 @@ export async function startServer({ dataDir, port = 0, host = '127.0.0.1', uploa
   // serves (golive.js, recover), and the live log follows it here.
   if (publisher.recover) await bringLiveInStep({ sites, publisher, log: safeLog });
 
+  // The core roll-out, in the same line as the tools for each site it moves.
+  let rollout = null, rolloutTimer = null;
+  if (rolloutOptions) {
+    const { everyMs, setting, ...given } = rolloutOptions === true ? {} : rolloutOptions;
+    // The scorecard where it applies: it runs where a browser is installed, and says so where none is.
+    rollout = coreRollout({ sites, db: database, publisher, check: (store, n) => env.check(store, n, { work: env.work }), score: scoreBuilds, inSiteLine, log: safeLog, ...given });
+    // The hosted setting: "hold" turns the switch on; "on" turns off a hold
+    // that the setting turned on, and leaves any other.
+    if (setting === 'hold') await rollout.hold({ why: 'the server\'s CORE_ROLLOUT setting is "hold"', by: SETTING });
+    else if (setting === 'on') { const { hold } = await rollout.status(); if (hold?.on && hold.by === SETTING) await rollout.release({ by: SETTING }); }
+    if (everyMs) {
+      let busy = false;
+      rolloutTimer = setInterval(() => {
+        if (busy) return;
+        busy = true;
+        rollout.run().catch((e) => safeLog({ level: 'error', rollout: `a pass stopped: ${String(e?.message || e).slice(0, 500)}` })).finally(() => { busy = false; });
+      }, everyMs);
+      rolloutTimer.unref?.();
+    }
+  }
+
   app = {
     handle, env,
     // A line for the log: one for a request with no sign-in passes the gate.
@@ -401,8 +429,8 @@ export async function startServer({ dataDir, port = 0, host = '127.0.0.1', uploa
     machineRate: perMinute(L.machinePerMinute),
   };
   return {
-    url, port: actual, mcpUrl: `${url}/mcp`, sites, auth, publisher, env, handle, db: database, bucket: storage, mailer: mail, inbox: yomli,
-    close: async () => { clearInterval(sweepTimer); await new Promise((resolve) => { server.closeAllConnections?.(); server.close(() => resolve()); }); gate.close(); if (yomli) await yomli.idle().catch(() => {}); await work.close(); await publisher.close?.(); if (local) local.db.close(); },
+    url, port: actual, mcpUrl: `${url}/mcp`, sites, auth, publisher, env, handle, db: database, bucket: storage, mailer: mail, inbox: yomli, rollout,
+    close: async () => { clearInterval(sweepTimer); clearInterval(rolloutTimer); await new Promise((resolve) => { server.closeAllConnections?.(); server.close(() => resolve()); }); gate.close(); if (yomli) await yomli.idle().catch(() => {}); await work.close(); await publisher.close?.(); if (local) local.db.close(); },
     // Takes no new request, lets the answers under way go out, and comes back
     // when the last one has gone, or after graceMs with the rest cut off.
     finish: (graceMs) => new Promise((resolve) => {
@@ -412,6 +440,8 @@ export async function startServer({ dataDir, port = 0, host = '127.0.0.1', uploa
     }),
   };
 }
+
+const SETTING = 'the CORE_ROLLOUT setting';
 
 // Each site's live log against what its publisher says is live, after the
 // publisher has settled its own record. A log that names another build gets

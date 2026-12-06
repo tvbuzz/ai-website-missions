@@ -37,6 +37,7 @@ import { StoreError } from './store.js';
 import { InputError } from './input-error.js';
 import { readBack } from './work.js';
 import { oneAtATime as inLine } from './tools.js';
+import { heldCoreRefusal } from './rollout.js';
 
 // Who made a version that the inbox made, in its history.
 export const INBOX_BY = { account: 'yomli', assistant: { name: 'Yomli inbox' } };
@@ -119,7 +120,11 @@ export function storePrepare({ sites, work }) {
 
 // The runner's way to going live: the server's publisher, as preview and
 // publish use it, in the site's line for going live (tools.js).
-export function storeGoLive({ sites, publisher }) {
+// db: where the core roll-out keeps its hold (rollout.js). A build on a core
+// the hold names is not made live: the job is tried again later, as a
+// client's publish is refused and tried again, and its articles wait in
+// their version meanwhile.
+export function storeGoLive({ sites, publisher, db = null }) {
   return {
     async publish(site, build) {
       const store = await sites.open(site);
@@ -131,6 +136,8 @@ export function storeGoLive({ sites, publisher }) {
         const manifest = JSON.parse(readBack(path.join(build.out, 'build.json')).toString('utf8'));
         await store.recordPreview(version, {
           by: INBOX_BY, preview_address: url,
+          // The core it was built on, as a preview by the tools records it: the core roll-out and its hold read it.
+          ...(manifest.core ? { core: manifest.core } : {}),
           check: { ran: true, passed: true, kind: 'build-only', summary: `${manifest.pages.length} pages built by the Yomli inbox. (Build only: the browser check was not run.)`, problems: [], seconds: null },
           pages: manifest.pages.map((p) => ({ path: p.path, sha: p.sha })),
         });
@@ -149,6 +156,8 @@ export function storeGoLive({ sites, publisher }) {
         if (seen != null && liveMark(store) !== seen) {
           throw new LiveMoved(`what is live on the site changed while the articles were being sent (its client published or took a version back: version ${live?.version ?? 'none'} is live now), so the inbox did not make its version ${version} live over that; the articles are in version ${version}, and go live when the client publishes a version that holds them`);
         }
+        const held = db ? await heldCoreRefusal(db, store.preview(version)?.core) : null;
+        if (held) throw new Error(`version ${version} was not made live: the studio has held back the shared core it was built on; the articles are in version ${version}, and the inbox tries again later`);
         const out = await publisher.makeLive(site, version);
         await store.setLive(version, { by: INBOX_BY, how: 'yomli' });
         return out;
@@ -161,7 +170,7 @@ export function storeGoLive({ sites, publisher }) {
 // /_internal/inbox/run, with the internal secret only.
 export function startInbox({ sites, db, bucket, publisher, work, secret, log = () => {} }) {
   const runner = createRunner({
-    db, files: bucket, prepare: storePrepare({ sites, work }), goLive: storeGoLive({ sites, publisher }),
+    db, files: bucket, prepare: storePrepare({ sites, work }), goLive: storeGoLive({ sites, publisher, db }),
     log: (line) => log({ level: 'info', inbox: String(line).slice(0, 2000) }),
   });
   const door = createWakeHandler({ runner, secret, log: (line) => log({ level: 'error', inbox: String(line).slice(0, 2000) }) });

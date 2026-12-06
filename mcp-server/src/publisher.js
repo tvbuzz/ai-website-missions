@@ -166,6 +166,19 @@ export class LocalPublisher {
     if (preview) response.headers.set('x-robots-tag', 'noindex');
     return response;
   }
+  // The public files of a kept build, written into a new or empty folder, as
+  // the go-live module's adapter writes them (golive.js); null for a version
+  // with no kept build. The core roll-out compares a new build with it.
+  async exportVersion(siteId, version, dir) {
+    const v = version ?? this.liveVersion(siteId);
+    let src;
+    try { src = path.join(this.#buildDir(siteId, v), 'public'); } catch { return null; }
+    if (!fs.existsSync(path.join(src, 'index.html'))) return null;
+    if (fs.existsSync(dir) && fs.readdirSync(dir).length) throw new PublishError('A build is written into a new or an empty folder only');
+    fs.mkdirSync(path.dirname(path.resolve(dir)), { recursive: true });
+    fs.cpSync(src, dir, { recursive: true });
+    return dir;
+  }
   manifest(siteId, version) {
     try { return JSON.parse(fs.readFileSync(path.join(this.#buildDir(siteId, version), 'build.json'), 'utf8')); } catch { return null; }
   }

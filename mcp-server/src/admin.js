@@ -1,6 +1,7 @@
 // What the studio does around a site, outside any assistant: set a site up from
 // a folder in the generator's layout, and put its first version live.
 import { cleanup } from './build.js';
+import { heldCoreRefusal } from './rollout.js';
 
 export const STUDIO = (account) => ({ account, assistant: { name: 'studio setup' } });
 
@@ -14,13 +15,17 @@ export async function seedSite({ sites, auth }, { id, account, accountName, emai
 }
 
 // Previews the newest version and makes it live, the same way the tools do.
-export async function goLive({ store, publisher, check }) {
+// db: the database, where the core roll-out keeps its hold; given, a build
+// on a core the hold names does not go live (rollout.js, heldCoreRefusal).
+export async function goLive({ store, publisher, check, db = null }) {
   const n = store.head();
   const r = await check(store, n);
   try {
     if (!r.passed || !r.outDir) throw new Error(`Version ${n} of ${store.site.id} did not pass its check: ${r.summary} ${(r.problems || []).join('; ')}`);
+    const held = db ? await heldCoreRefusal(db, r.manifest?.core) : null;
+    if (held) throw new Error(`Version ${n} of ${store.site.id} was not made live: ${held}`);
     const { url } = await publisher.preview(store.site.id, n, r.outDir);
-    await store.recordPreview(n, { by: STUDIO(store.site.account), preview_address: url, check: { ran: true, passed: true, kind: r.kind, summary: r.summary, problems: [], seconds: r.seconds ?? null }, pages: r.manifest.pages.map((p) => ({ path: p.path, sha: p.sha })) });
+    await store.recordPreview(n, { by: STUDIO(store.site.account), preview_address: url, ...(r.manifest?.core ? { core: r.manifest.core } : {}), check: { ran: true, passed: true, kind: r.kind, summary: r.summary, problems: [], seconds: r.seconds ?? null }, pages: r.manifest.pages.map((p) => ({ path: p.path, sha: p.sha })) });
     await publisher.makeLive(store.site.id, n);
     await store.setLive(n, { by: STUDIO(store.site.account), how: 'publish' });
     return n;
