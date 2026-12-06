@@ -4,6 +4,18 @@ Every site records the core version it was built with, in its `build.json` and i
 
 How versions move: a patch for a fix that changes no page's meaning; a minor version for something added to every site (a schema type, a head tag, a check); a major version when a site's folder must change to build again.
 
+## 0.10.0
+
+The generator builds a version that a round of the client's review made, and says which (the design line).
+
+- A direction can be built as a version of it: `d1-r2` is direction `d1` with the changes of the approval's rounds 1 and 2 that worked on it, in order (`approval.rounds`, whose `version` names it). `--direction d1-r2` builds it, and `d1` alone is still the direction as the brief gives it. With no direction named, the build takes the approved version; else the newest version of the chosen direction; else the chosen direction, as before. The brief's format is not touched: the rounds and their changes are in it already.
+- A change that names a setting is made: a taste setting the brief has, or the order of the home page's sections (`/section_order`). It must say what it changes from, and that must be what the version has at that point, or the build stops and names the round and the change: a change made on top of something else than what the person saw is not the change they asked for. A change to a setting the brief has locked stops the build too, since that reopens a settled point, which is done in the brief itself. A change that names no setting (new words, a picture) is a record, and changes nothing the build makes.
+- A draft of a version says it on the line at its lower edge: `Draft · Direction 1 of 3: Measured · Version d1-r1`. A draft of a direction as the brief gives it says what it said. `build.json` names the version beside the direction (`theme.direction.version`).
+- The sample's brief is approved as version `d1-r1`, whose one change is a record: a build with no direction named makes the same pages as before, and its draft names the version.
+- The review of versions that these changes come from is its own part, `review/`, outside the core (its read-me).
+
+A minor version: something added. No site's folder has to change to build again, bar a brief whose approval's rounds name a change that cannot be made, which stops the build and names it.
+
 ## 0.9.0
 
 The second round of work, built apart from 0.8.0, is one core here: the generator's rules for figures in sentences, dates and what may never be shown, and named authors; the hand-over kept to its own folder; the forms line's visitor's no and the page's side of the cookie that recognises a returning visitor; the lead store's stricter addresses. Outside the core, the go-live module's form options, its store token and draft reader, the lead store's admin jobs and the scorecard came with them. No line numbered its own work this time; each line's entry stands below, under a heading that says which line wrote it. The forms line also amended its own entry under 0.7.0 in place, where it describes the build's record, the form function's reading of a page's address and the way of a site that keeps tags unasked: those bullets say what this version does.

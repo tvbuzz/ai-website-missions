@@ -1,0 +1,358 @@
+// The review screen: a client's people compare the versions of their site, mark what to keep,
+// change or drop, score each, and the one person named to decide chooses and approves.
+//
+// Everything it shows comes from the review store, through the person's own link; it sends
+// what they mark back there. Words a person typed are only ever set as text. It loads nothing
+// from any other host.
+(() => {
+  'use strict';
+  const app = document.getElementById('app');
+  const live = document.getElementById('live');
+
+  // --- the link ---------------------------------------------------------------------------
+  // The token comes in the address's fragment, which a browser never sends to a server, and is
+  // kept for this tab only. The address bar is cleared of it at once.
+  const KEY = 'review-link';
+  const fromHash = /(?:^#|&)t=(rv_p_[A-Za-z0-9_-]{40,60})(?:&|$)/.exec(location.hash);
+  if (fromHash) { try { sessionStorage.setItem(KEY, fromHash[1]); } catch { /* storage refused: kept in memory */ } history.replaceState(null, '', location.pathname); }
+  let token = fromHash?.[1];
+  try { token ??= sessionStorage.getItem(KEY); } catch { /* none */ }
+
+  // --- labels -----------------------------------------------------------------------------
+  const ASPECTS = {
+    words: ['Words', { shorter: 'Shorter', plainer: 'Plainer', other: 'Another way' }],
+    layout: ['Layout', { move_up: 'Higher on the page', move_down: 'Lower on the page', other: 'Another way' }],
+    pictures: ['Pictures', { fewer: 'Fewer pictures', more: 'More pictures', other: 'Another way' }],
+    colour: ['Colour', { calmer: 'Calmer colours', stronger: 'Stronger colours', other: 'Another way' }],
+    type: ['Type', { quieter: 'Quieter headings', bolder: 'Bolder headings', larger: 'Larger text', smaller: 'Smaller text', other: 'Another way' }],
+    space: ['Space', { more_room: 'More room', tighter: 'Tighter', other: 'Another way' }],
+    other: ['Something else', { other: 'Say what, below' }],
+  };
+  const SETS = { colour: 'Colours', type: 'Type', shape: 'Shapes', voice: 'Voice' };
+  const PARTS = {
+    header: 'Header and menu', footer: 'Footer', hero: 'First screen', proof_bar: 'Proof bar', problem: 'The problem', offers: 'What we offer',
+    method: 'How it works', results: 'Results', case_studies: 'Case studies', insights: 'Articles', about: 'About us', team: 'The team',
+    faq: 'Questions', pricing: 'Prices', lead_magnet: 'Free download', cta_band: 'Closing call', contact_form: 'Contact form',
+    newsletter: 'Newsletter', body: 'Main text', posts: 'List of articles', figures: 'Figures', cases: 'Case studies', more: 'More to read',
+  };
+  const KINDS = { home: 'Home page', service: 'A service page', about: 'About us', case_study: 'A case study', case_studies: 'All case studies', article: 'An article', listing: 'All articles', contact: 'Contact', landing: 'A download page', page: 'A plain page' };
+  const partLabel = (p) => PARTS[p] || String(p).replace(/[_-]+/g, ' ').replace(/^./, (c) => c.toUpperCase());
+  const VERDICT = { keep: 'Keep', change: 'Change', drop: 'Drop' };
+  const markSays = (m) => (m.verdict === 'change' ? `Change · ${ASPECTS[m.aspect]?.[0] ?? ''}${m.way && m.way !== 'other' ? `: ${ASPECTS[m.aspect]?.[1][m.way]}` : ''}` : VERDICT[m.verdict]);
+
+  // --- a small element builder: text is always text ------------------------------------------
+  function h(tag, attrs = {}, ...kids) {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v == null || v === false) continue;
+      if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+      else if (k === 'class') el.className = v;
+      // Through the style object: the screen's policy allows no style attribute written as text.
+      else if (k === 'style') el.style.cssText = v;
+      else el.setAttribute(k, v === true ? '' : String(v));
+    }
+    for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+    return el;
+  }
+  const say = (text) => { live.textContent = ''; setTimeout(() => { live.textContent = text; }, 30); };
+
+  // --- talking to the store -----------------------------------------------------------------
+  let state = null;
+  async function call(method, path, body) {
+    const res = await fetch(`/api/review/${path}`, {
+      method,
+      headers: { authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+      credentials: 'omit',
+      cache: 'no-store',
+    });
+    const data = await res.json().catch(() => ({ ok: false, message: 'The store gave no answer that could be read.' }));
+    if (!res.ok || data.ok === false) { say(data.message || 'That did not go through.'); throw Object.assign(new Error(data.message || 'refused'), { data }); }
+    state = data;
+    render();
+    return data;
+  }
+
+  // --- what is on screen --------------------------------------------------------------------
+  const ui = { mode: null, version: null, page: '/', width: 'desktop', picked: null, editing: null, compareWidth: 1280 };
+  const phoneScreen = () => window.matchMedia('(max-width: 760px)').matches;
+  const v = (id) => state.versions.find((x) => x.id === id);
+  const myMark = (version, page, part) => state.mine.marks.find((m) => m.version === version && m.page === page && m.part === part);
+  const myScore = (version) => state.mine.scores.find((s) => s.version === version);
+  const roleOf = (id) => state.people.find((p) => p.id === id)?.role ?? id;
+  const pageOf = (version, path) => v(version)?.pages.find((p) => p.path === path) ?? v(version)?.pages[0];
+  const fileOf = (version, path) => `/v/${encodeURIComponent(version)}${path}index.html`;
+  // The pages to choose from: those of the first version, by their kind.
+  const pagesOf = (version) => v(version).pages;
+
+  function bar() {
+    const me = state.me;
+    const choosable = state.versions.filter((x) => x.choosable);
+    const scored = choosable.filter((x) => myScore(x.id)).length;
+    return h('header', { class: 'bar' },
+      h('div', { class: 'bar__title' },
+        h('strong', {}, state.round.company),
+        h('span', { class: 'bar__round' }, ` · Round ${state.round.n} · ${state.versions.length} version${state.versions.length > 1 ? 's' : ''}`)),
+      h('div', { class: 'bar__me' }, me.role, me.decider ? h('span', { class: 'pill pill--decide' }, 'You decide') : null),
+      h('div', { class: 'bar__progress', 'aria-label': 'Your progress' },
+        h('span', {}, `${scored} of ${choosable.length} scored`), ' · ',
+        h('span', {}, `${state.mine.marks.length} mark${state.mine.marks.length === 1 ? '' : 's'}`)),
+      state.round.state !== 'open' ? h('span', { class: 'pill pill--done' }, state.round.state === 'approved' ? 'Approved' : 'Decided')
+        : me.handed_in ? h('span', { class: 'pill pill--done' }, 'Handed in')
+          : h('button', { class: 'btn btn--primary', type: 'button', disabled: scored < choosable.length, title: scored < choosable.length ? 'Score every version first' : null, onclick: () => call('POST', 'hand-in', {}).then(() => say('Handed in. You can still change your marks until the round is decided.')).catch(() => {}) }, 'Hand in my marks'));
+  }
+
+  function tabs() {
+    const modes = [['compare', 'Side by side'], ['one', 'One at a time']];
+    if (state.me.decider) modes.push(['decide', 'Decide']);
+    return h('nav', { class: 'modes', 'aria-label': 'Views' },
+      modes.filter(([m]) => !(m === 'compare' && phoneScreen())).map(([m, label]) => h('button', { type: 'button', class: 'tab', 'aria-pressed': ui.mode === m ? 'true' : 'false', onclick: () => { ui.mode = m; ui.editing = null; render(); } }, label)));
+  }
+
+  // A frame that shows a page at `width` CSS pixels, scaled to fit the room it is given.
+  function frame(version, path, width, room, label) {
+    const scale = Math.min(1, room / width);
+    const holder = h('div', { class: 'frame', style: `width:${Math.round(width * scale)}px;height:${Math.round((width >= 1000 ? 820 : 760) * Math.max(scale, 0.42))}px` });
+    const f = h('iframe', { src: fileOf(version, path), title: `${v(version).name}: ${pageOf(version, path)?.title ?? path}${label ? ` (${label})` : ''}`, loading: 'lazy',
+      style: `width:${width}px;height:${Math.round(parseInt(holder.style.height, 10) / scale)}px;transform:scale(${scale});transform-origin:0 0` });
+    f.dataset.version = version;
+    holder.append(f);
+    return holder;
+  }
+
+  function scoreRow(version) {
+    const s = myScore(version);
+    const set = (patch) => call('PUT', 'score', { version, score: patch.score ?? s?.score, works: patch.works ?? s?.works ?? '', turn_down: patch.turn_down ?? s?.turn_down ?? '' }).catch(() => {});
+    const group = h('div', { class: 'score', role: 'radiogroup', 'aria-label': `If ${v(version).name} were our site: a score from 1 to 5` },
+      h('span', { class: 'score__label' }, 'If this were our site'),
+      [1, 2, 3, 4, 5].map((n) => h('button', { type: 'button', role: 'radio', 'aria-checked': s?.score === n ? 'true' : 'false', class: 'score__n', 'data-key': `score:${version}:${n}`, onclick: () => set({ score: n }) }, String(n))));
+    const line = (key, label) => h('label', { class: 'line' }, h('span', {}, label),
+      h('input', { type: 'text', maxlength: 200, value: s?.[key] ?? '', disabled: !s, 'data-key': `${key}:${version}`, placeholder: s ? 'One line' : 'Score it first', onchange: (e) => set({ [key]: e.target.value }) }));
+    return h('div', { class: 'scorebox' }, group, line('works', 'One thing that works'), line('turn_down', 'One thing that would make you turn it down'));
+  }
+
+  // --- side by side -------------------------------------------------------------------------
+  function compare() {
+    const shown = state.versions;
+    const room = Math.max(260, Math.floor((Math.min(window.innerWidth, 1800) - 48 - (shown.length - 1) * 20) / shown.length));
+    const kinds = pagesOf(shown[0].id);
+    return h('section', { class: 'compare', 'aria-label': 'The versions side by side', 'data-view': 'compare' },
+      h('div', { class: 'toolbar', 'data-slot': 'toolbar' },
+        h('label', {}, 'Page ', h('select', { onchange: (e) => { ui.page = e.target.value; render(); } },
+          kinds.map((p) => h('option', { value: p.path, selected: p.path === ui.page }, KINDS[p.kind] ?? p.title)))),
+        h('p', { class: 'hint' }, 'Click any part of a page to mark it. Score each version below it.')),
+      h('div', { class: 'columns', style: `grid-template-columns:repeat(${shown.length}, minmax(0, 1fr))` },
+        shown.map((x) => h('article', { class: 'column' },
+          h('h2', {}, x.name, x.choosable ? null : h('span', { class: 'pill' }, 'Before')),
+          x.idea ? h('p', { class: 'idea' }, x.idea) : null,
+          frame(x.id, pageOf(x.id, ui.page)?.path ?? '/', 1280, room, 'scaled down'),
+          h('div', { 'data-slot': `score:${x.id}` },
+            x.choosable ? scoreRow(x.id) : h('p', { class: 'hint' }, 'Shown to compare: the changes since are in the version beside it.'),
+            h('button', { type: 'button', class: 'btn', onclick: () => { ui.mode = 'one'; ui.version = x.id; ui.editing = null; render(); } }, `Look closer at ${x.name}`))))),
+      h('div', { 'data-slot': 'editor' }, ui.editing ? editor() : null));
+  }
+
+  // --- one at a time ------------------------------------------------------------------------
+  function one() {
+    ui.version ??= state.versions[0].id;
+    const x = v(ui.version);
+    const page = pageOf(x.id, ui.page);
+    const phone = phoneScreen();
+    const room = phone ? window.innerWidth - 16 : Math.min(window.innerWidth - 420, 1280);
+    const width = ui.width === 'phone' ? 390 : 1280;
+    return h('section', { class: 'one', 'aria-label': `${x.name}, one at a time`, 'data-view': 'one' },
+      h('div', { class: 'toolbar', 'data-slot': 'toolbar' },
+        h('div', { class: 'seg', role: 'group', 'aria-label': 'Version' }, state.versions.map((y) => h('button', { type: 'button', 'aria-pressed': y.id === x.id ? 'true' : 'false', onclick: () => { ui.version = y.id; ui.editing = null; render(); } }, y.name))),
+        h('label', {}, 'Page ', h('select', { onchange: (e) => { ui.page = e.target.value; ui.editing = null; render(); } }, x.pages.map((p) => h('option', { value: p.path, selected: p.path === page.path }, KINDS[p.kind] ?? p.title)))),
+        h('div', { class: 'seg', role: 'group', 'aria-label': 'Width' }, [['desktop', 'Desktop'], ['phone', 'Phone']].map(([w, label]) => h('button', { type: 'button', 'aria-pressed': ui.width === w ? 'true' : 'false', onclick: () => { ui.width = w; render(); } }, label)))),
+      h('div', { class: 'one__body' },
+        h('div', { class: 'one__frame' }, frame(x.id, page.path, width, Math.max(300, room), ui.width)),
+        h('aside', { class: 'panel', 'aria-label': 'Your marks on this page', 'data-slot': 'panel' }, panel(x, page))));
+  }
+
+  function panel(x, page) {
+    const others = state.others?.marks.filter((m) => m.version === x.id && m.page === page.path) ?? [];
+    return [
+      h('h2', {}, x.name, ': ', KINDS[page.kind] ?? page.title),
+      x.choosable ? scoreRow(x.id) : h('p', { class: 'hint' }, 'Shown to compare only.'),
+      h('h3', {}, 'Parts of this page'),
+      h('p', { class: 'hint' }, 'Mark what to keep, change or drop. Click a part in the page, or choose it here.'),
+      h('ul', { class: 'parts' }, page.parts.map((part) => {
+        const mine = myMark(x.id, page.path, part);
+        const theirs = others.filter((m) => m.part === part);
+        const open = ui.editing && ui.editing.version === x.id && ui.editing.page === page.path && ui.editing.part === part;
+        return h('li', { class: `part${open ? ' part--open' : ''}` },
+          h('button', { type: 'button', class: 'part__name', 'data-key': `part:${part}`, 'aria-expanded': open ? 'true' : 'false', onclick: () => { ui.editing = open ? null : { version: x.id, page: page.path, part }; render(); } },
+            h('span', {}, partLabel(part)), mine ? h('span', { class: `chip chip--${mine.verdict}` }, markSays(mine)) : h('span', { class: 'chip chip--none' }, 'Not marked')),
+          theirs.length ? h('p', { class: 'theirs' }, theirs.map((m) => `${roleOf(m.by)}: ${markSays(m)}${m.comment ? ` ("${m.comment}")` : ''}`).join(' · ')) : null,
+          open ? editor() : null);
+      })),
+      x.choosable && state.versions.length > 1 ? borrowBox(x) : null,
+    ];
+  }
+
+  function editor() {
+    const e = ui.editing;
+    const mine = myMark(e.version, e.page, e.part);
+    const draft = ui.draft && ui.draft.key === `${e.version}|${e.page}|${e.part}` ? ui.draft : (ui.draft = { key: `${e.version}|${e.page}|${e.part}`, verdict: mine?.verdict ?? null, aspect: mine?.aspect ?? null, way: mine?.way ?? null, comment: mine?.comment ?? '' });
+    const save = () => {
+      if (!draft.verdict) return say('Choose keep, change or drop first.');
+      if (draft.verdict === 'change' && !draft.aspect) return say('Say what the change is about.');
+      call('PUT', 'mark', { version: e.version, page: e.page, part: e.part, verdict: draft.verdict, ...(draft.verdict === 'change' ? { aspect: draft.aspect, way: draft.way ?? 'other' } : {}), comment: draft.comment })
+        .then(() => { say(`Marked: ${partLabel(e.part)}, ${draft.verdict}.`); ui.editing = null; ui.draft = null; render(); }).catch(() => {});
+    };
+    const choice = (label, pressed, onclick, cls = '') => h('button', { type: 'button', class: `choice ${cls}`, 'aria-pressed': pressed ? 'true' : 'false', onclick: () => { onclick(); render(); } }, label);
+    return h('div', { class: 'editor', role: 'group', 'aria-label': `Mark ${partLabel(e.part)} of ${v(e.version).name}` },
+      ui.mode === 'compare' ? h('p', { class: 'editor__what' }, h('strong', {}, partLabel(e.part)), ` · ${v(e.version).name}`) : null,
+      h('div', { class: 'choices' }, Object.entries(VERDICT).map(([k, label]) => choice(label, draft.verdict === k, () => { draft.verdict = k; if (k !== 'change') { draft.aspect = null; draft.way = null; } }, `choice--${k}`))),
+      draft.verdict === 'change' ? h('div', { class: 'choices', 'aria-label': 'What about it' }, Object.entries(ASPECTS).map(([k, [label]]) => choice(label, draft.aspect === k, () => { draft.aspect = k; draft.way = null; }))) : null,
+      draft.verdict === 'change' && draft.aspect && Object.keys(ASPECTS[draft.aspect][1]).length > 1 ? h('div', { class: 'choices', 'aria-label': 'Which way' }, Object.entries(ASPECTS[draft.aspect][1]).map(([k, label]) => choice(label, (draft.way ?? 'other') === k && (draft.way != null || k === 'other'), () => { draft.way = k; }))) : null,
+      h('label', { class: 'comment' }, h('span', {}, 'Why (optional)'), h('textarea', { rows: 2, maxlength: 600, oninput: (ev) => { draft.comment = ev.target.value; } }, draft.comment)),
+      h('div', { class: 'editor__actions' },
+        h('button', { type: 'button', class: 'btn btn--primary', onclick: save }, 'Save mark'),
+        mine ? h('button', { type: 'button', class: 'btn', onclick: () => call('DELETE', 'mark', { version: e.version, page: e.page, part: e.part }).then(() => { ui.editing = null; ui.draft = null; render(); }).catch(() => {}) }, 'Remove my mark') : null,
+        h('button', { type: 'button', class: 'btn btn--quiet', onclick: () => { ui.editing = null; ui.draft = null; render(); } }, 'Close')));
+  }
+
+  function borrowBox(x) {
+    const mine = state.mine.borrows.filter((b) => b.into === x.id);
+    return h('section', { class: 'borrow' },
+      h('h3', {}, 'Take a whole set from another version'),
+      h('p', { class: 'hint' }, `${x.name} keeps its own layout. It can take all the colours, all the type, the shapes or the voice of another.`),
+      state.versions.filter((y) => y.id !== x.id).map((y) => h('div', { class: 'choices' },
+        h('span', { class: 'choices__label' }, `From ${y.name}:`),
+        Object.entries(SETS).map(([set, label]) => {
+          const on = mine.some((b) => b.from === y.id && b.set === set);
+          return h('button', { type: 'button', class: 'choice', 'aria-pressed': on ? 'true' : 'false', onclick: () => call(on ? 'DELETE' : 'PUT', 'borrow', { into: x.id, from: y.id, set }).catch(() => {}) }, label);
+        }))));
+  }
+
+  // --- deciding -----------------------------------------------------------------------------
+  function decide() {
+    const d = state.decide;
+    if (!state.me.handed_in) return h('section', { class: 'decide' }, h('h2', {}, 'Decide'), h('p', {}, 'Give your own scores and marks first, and hand them in. Then you see everyone else\'s, and decide.'));
+    const people = state.people.filter((p) => !p.decider);
+    const choosable = state.versions.filter((x) => x.choosable);
+    const scoreOf = (by, version) => (by === state.me.id ? myScore(version) : state.others.scores.find((s) => s.by === by && s.version === version));
+    return h('section', { class: 'decide' },
+      h('h2', {}, 'Decide'),
+      h('ul', { class: 'people' }, people.map((p) => h('li', {}, `${p.role}: `, h('strong', {}, { working: 'still looking', handed_in: 'handed in', handed_in_late: 'handed in late', passed_over: 'passed over (silent five working days)' }[p.state])))),
+      h('table', { class: 'scores' },
+        h('caption', {}, 'Scores, from 1 to 5: "if this were our site"'),
+        h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Version'), [{ id: state.me.id, role: `${state.me.role} (you)` }, ...people].map((p) => h('th', { scope: 'col' }, p.role)))),
+        h('tbody', {}, choosable.map((x) => h('tr', {}, h('th', { scope: 'row' }, x.name), [state.me, ...people].map((p) => h('td', {}, String(scoreOf(p.id, x.id)?.score ?? '–'))))))),
+      h('fieldset', { class: 'base' }, h('legend', {}, 'The version to work from'),
+        choosable.map((x) => h('label', { class: 'radio' }, h('input', { type: 'radio', name: 'base', value: x.id, checked: state.round.base === x.id, onchange: () => call('PUT', 'base', { version: x.id }).catch(() => {}) }), ` ${x.name}`))),
+      state.round.base ? lines(d) : null,
+      state.round.base ? h('div', { class: 'gate' },
+        h('button', { type: 'button', class: 'btn btn--primary', disabled: d.send.length > 0, onclick: () => call('POST', 'send', {}).then(() => say('Sent: the next drafts will be built from your choice and the changes you accepted.')).catch(() => {}) }, `Send the accepted changes for the next drafts`),
+        d.send.length ? h('ul', { class: 'why' }, d.send.map((w) => h('li', {}, w))) : null) : null,
+      approveBox(d),
+      state.outcome ? h('p', { class: 'done' }, state.outcome.decision.kind === 'approved' ? `Approved: version ${state.outcome.decision.version}.` : `Decided: the next drafts are built from ${v(state.outcome.decision.version)?.name ?? state.outcome.decision.version}, with ${state.outcome.changes.length} change${state.outcome.changes.length === 1 ? '' : 's'}.`) : null);
+  }
+
+  function lines(d) {
+    if (!d.lines.length) return h('p', { class: 'hint' }, 'Nobody asked for a change to this version.');
+    return h('section', { class: 'lines' }, h('h3', {}, `What was asked of ${v(state.round.base).name}`),
+      h('ol', {}, d.lines.map((l) => {
+        const a = d.answers[l.key]?.answer;
+        const reopen = l.reopens.length || l.breaks.length;
+        const answer = (ans, label) => h('button', { type: 'button', class: `choice choice--${ans}`, 'aria-pressed': a === ans ? 'true' : 'false', onclick: () => call('PUT', 'answer', { line: l.key, answer: ans, ...(ans === 'accept' && reopen ? { reopen: true } : {}) }).catch(() => {}) }, label);
+        return h('li', { class: 'line-item' },
+          h('p', { class: 'line-item__what' }, l.what),
+          h('p', { class: 'line-item__who' }, `Asked by ${l.askers.join(', ')}${l.late ? ' (late)' : ''}${l.kind === 'record' ? ' · made by a person, not by the build' : ''}`),
+          l.comments.length ? h('ul', { class: 'line-item__comments' }, l.comments.map((c) => h('li', {}, `${roleOf(c.by)}: `, h('q', {}, c.text)))) : null,
+          l.kept_by.length ? h('p', { class: 'warn' }, `${l.kept_by.map(roleOf).join(', ')} marked this part "keep".`) : null,
+          reopen ? h('p', { class: 'warn' }, `This reopens a settled point: ${[...l.reopens, ...l.breaks.map((b) => `the ${b.list === 'must_have' ? 'must-have' : 'must-not'} "${b.text}"`)].join('; ')}. Only you can agree to reopen it; the team then changes the brief.`) : null,
+          h('div', { class: 'choices' }, answer('accept', reopen ? 'Agree to reopen' : 'Accept'), answer('decline', 'Decline'), answer('later', 'After launch')));
+      })));
+  }
+
+  function approveBox(d) {
+    return h('section', { class: 'approve' }, h('h3', {}, 'Approve a version as it is'),
+      h('p', { class: 'hint' }, 'Approving does not freeze the site: after it is built you can still change it by asking. Approving is not accepting terms or signing anything.'),
+      Object.entries(d.approve).map(([id, a]) => h('div', { class: 'approve__one' },
+        h('h4', {}, v(id).name, ` (version ${id})`),
+        a.human.length ? h('fieldset', {}, h('legend', {}, 'Only a person can check these'),
+          a.human.map((r) => {
+            const on = d.ticks.some((t) => t.version === id && t.rule === r.id);
+            return h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: on, onchange: (e) => call('PUT', 'tick', { version: id, rule: r.id, ticked: e.target.checked }).catch(() => {}) }), ` ${r.text}`);
+          })) : null,
+        a.why.length ? h('ul', { class: 'why' }, a.why.map((w) => h('li', {}, w))) : null,
+        h('p', { class: 'statement' }, a.statement),
+        h('button', { type: 'button', class: 'btn btn--primary', disabled: a.why.length > 0, onclick: () => call('POST', 'approve', { version: id, statement: a.statement }).then(() => say(`Approved: version ${id}.`)).catch(() => {}) }, `Approve version ${id}`))));
+  }
+
+  // --- the frames speak ---------------------------------------------------------------------
+  window.addEventListener('message', (e) => {
+    if (e.origin !== location.origin || !e.data || e.data.source !== 'review-frame') return;
+    const f = [...document.querySelectorAll('iframe')].find((x) => x.contentWindow === e.source);
+    if (!f) return;
+    const version = f.dataset.version;
+    if (e.data.type === 'ready') {
+      f.dataset.page = e.data.page;
+      // A view counts at the width the page was drawn at, in the one-at-a-time view.
+      if (ui.mode === 'one' && state.round.state === 'open' && !state.mine.views.some((x) => x.version === version && x.width === ui.width)) call('POST', 'view', { version, width: ui.width }).catch(() => {});
+      paintMarks(f);
+      // A link followed inside the frame shows another page: the panel follows it.
+      if (ui.mode === 'one' && v(version).pages.some((p) => p.path === e.data.page) && e.data.page !== ui.page) { ui.page = e.data.page; ui.editing = null; render(); }
+    }
+    if (e.data.type === 'part') {
+      if (!v(version).pages.some((p) => p.path === e.data.page)) return say('That page is not one of the pages of this round.');
+      ui.editing = { version, page: e.data.page, part: e.data.part };
+      ui.page = e.data.page;
+      if (ui.mode === 'one') ui.version = version;
+      render();
+      document.querySelector('.editor button')?.focus();
+    }
+  });
+  function paintMarks(f) {
+    const version = f.dataset.version;
+    const shown = f.dataset.page ?? ui.page;
+    const marks = Object.fromEntries(state.mine.marks.filter((m) => m.version === version && m.page === shown).map((m) => [m.part, VERDICT[m.verdict]]));
+    // Once a person has handed in, each part also says how the others who handed in marked it.
+    const others = {};
+    for (const m of state.others?.marks ?? []) if (m.version === version && m.page === shown) (others[m.part] ??= { keep: 0, change: 0, drop: 0 })[m.verdict] += 1;
+    const said = Object.fromEntries(Object.entries(others).map(([part, n]) => [part, `others: ${Object.entries(n).filter(([, c]) => c).map(([k, c]) => `${c} ${k}`).join(', ')}`]));
+    f.contentWindow?.postMessage({ source: 'review-screen', type: 'marks', marks, others: said, picked: ui.editing?.version === version ? ui.editing.part : null }, location.origin);
+  }
+
+  // --- drawing ------------------------------------------------------------------------------
+  let drawnFrames = '';
+  function render() {
+    if (!state) return;
+    if (ui.mode == null) {
+      ui.mode = phoneScreen() ? 'one' : 'compare';
+      // On a phone, a page is first shown at a phone's width.
+      if (phoneScreen()) ui.width = 'phone';
+    }
+    if (ui.mode === 'compare' && phoneScreen()) ui.mode = 'one';
+    const focusKey = document.activeElement?.getAttribute?.('data-key');
+    // A frame is never moved or drawn again while it shows the same page: moving it out of the
+    // document would load its page again, and lose where the person had scrolled or gone. When
+    // only the marks or scores changed, only the parts around the frames are drawn again.
+    const frameKey = JSON.stringify([ui.mode, ui.version, ui.page, ui.width, state.versions.map((x) => x.id), window.innerWidth > 760]);
+    const view = ui.mode === 'decide' && state.me.decider ? decide() : ui.mode === 'one' ? one() : compare();
+    const current = app.querySelector('[data-view]');
+    if (frameKey === drawnFrames && current && current.dataset.view === view.dataset.view) {
+      for (const slot of view.querySelectorAll('[data-slot]')) current.querySelector(`[data-slot="${CSS.escape(slot.dataset.slot)}"]`)?.replaceWith(slot);
+      app.querySelector('.bar')?.replaceWith(bar());
+      app.querySelector('.modes')?.replaceWith(tabs());
+    } else {
+      app.replaceChildren(bar(), tabs(), view);
+    }
+    drawnFrames = view.dataset.view ? frameKey : '';
+    for (const f of app.querySelectorAll('iframe')) { try { paintMarks(f); } catch { /* not loaded yet */ } }
+    if (focusKey) app.querySelector(`[data-key="${CSS.escape(focusKey)}"]`)?.focus();
+  }
+  let resizing;
+  window.addEventListener('resize', () => { clearTimeout(resizing); resizing = setTimeout(() => { drawnFrames = ''; render(); }, 200); });
+
+  if (!token) {
+    app.replaceChildren(h('main', { class: 'empty' }, h('h1', {}, 'Open the review from your own link'), h('p', {}, 'Each person has a link of their own. Ask the person who sent it to you for yours.')));
+    return;
+  }
+  call('GET', 'state').catch((e) => {
+    app.replaceChildren(h('main', { class: 'empty' }, h('h1', {}, 'This link does not open a review'), h('p', {}, e.data?.message || 'It may have been replaced by a new one. Ask the person who sent it to you.')));
+  });
+})();

@@ -1,0 +1,77 @@
+// What a round hands to the next build, once the decision-maker has decided.
+//
+//   next_round   the version to work from, and each accepted change, in the brief's own form
+//                for a round's changes: { setting, from, to, what, asked_by, problem }. A
+//                change the build makes names its setting; one a person makes (new words, a
+//                picture, a point the brief must reopen) names none, and is a record.
+//   approved     the version approved as it is, with what the brief's approval keeps: who,
+//                from which link, when, the two widths it was seen at, the checks, the ticks
+//                a person gave, and the sentence they approved with.
+//
+// Beside it: the changes kept for after approval, the declined ones, and every score, so that
+// the product can learn which settings people change most between the first look and the end.
+import { SECTION_ORDER, moved } from './lines.js';
+
+export const OUTCOME_FORMAT = 'review-outcome/1';
+const day = (iso) => iso.slice(0, 10);
+
+function said(line, roleOf) {
+  const who = line.asked_by.map(roleOf).join(', ');
+  return `${line.what} (asked by ${who}${line.late ? ', late' : ''})`;
+}
+const problemOf = (line, roleOf) => line.comments.map((c) => `${roleOf(c.by)}: ${c.text}`).join(' · ').slice(0, 1200) || undefined;
+
+export function outcomeOf(round, lines, decision) {
+  const roleOf = (id) => round.people.find((p) => p.id === id)?.role ?? id;
+  const answered = (a) => lines.filter((l) => round.answers[l.key]?.answer === a);
+  const item = (l, extra = {}) => ({ ...extra, what: said(l, roleOf), asked_by: l.asked_by[0], ...(problemOf(l, roleOf) ? { problem: problemOf(l, roleOf) } : {}) });
+  const changes = [];
+  if (decision.kind === 'next_round') {
+    const base = round.def.versions.find((v) => v.id === round.base);
+    let order = base.section_order || [];
+    const accepted = answered('accept');
+    // The order lines each work on what the one before left: leaving out first, then moving.
+    const orderLines = accepted.filter((l) => l.kind === 'order' && !l.reopens.length && !l.breaks.length)
+      .sort((a, b) => Number(Boolean(a.op.move)) - Number(Boolean(b.op.move)));
+    for (const l of accepted) {
+      if (l.reopens.length || l.breaks.length) {
+        changes.push(item(l, {}));
+        changes.at(-1).what = `Reopen, with the decision-maker's agreement: ${[...l.reopens, ...l.breaks.map((b) => `the ${b.list === 'must_have' ? 'must-have' : 'must-not'} "${b.text}"`)].join('; ')}. Asked: ${changes.at(-1).what}`;
+        continue;
+      }
+      if (l.kind === 'order') continue;
+      if (!l.changes.length) { changes.push(item(l)); continue; }
+      for (const c of l.changes) changes.push(item(l, { setting: c.setting, from: c.from, to: c.to }));
+    }
+    for (const l of orderLines) {
+      const to = l.op.drop ? order.filter((s) => s !== l.op.drop) : moved(order, l.op.move, l.op.by);
+      if (to.join() === order.join()) continue;
+      changes.push(item(l, { setting: SECTION_ORDER, from: order, to }));
+      order = to;
+    }
+  }
+  const brief = (l) => ({ key: l.key, what: said(l, roleOf), asked_by: l.asked_by, ...(l.comments.length ? { comments: l.comments } : {}) });
+  return {
+    format: OUTCOME_FORMAT,
+    site: round.def.site,
+    brief_id: round.def.brief_id,
+    round: round.n,
+    decision: {
+      kind: decision.kind,
+      by: decision.by,
+      account: decision.account,
+      at: decision.at,
+      version: decision.version,
+      ...(decision.kind === 'approved' ? {
+        viewed: { desktop: true, phone: true },
+        checks: { must_haves_met: true, must_nots_clear: true, proof_confirmed: true },
+        human_checks: round.ticks.filter((t) => t.version === decision.version).map((t) => ({ rule: t.rule, by: t.by, at: day(new Date(t.at * 1000).toISOString()) })),
+        statement: decision.statement,
+      } : {}),
+    },
+    changes,
+    later: answered('later').map(brief),
+    declined: answered('decline').map(brief),
+    scores: round.scores.map((s) => ({ by: s.by, version: s.version, score: s.score, ...(s.works ? { works: s.works } : {}), ...(s.turn_down ? { turn_down: s.turn_down } : {}) })),
+  };
+}

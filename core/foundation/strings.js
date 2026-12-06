@@ -41,6 +41,7 @@ export const S = {
   draftMark: 'Draft',
   direction: 'Direction',
   of: 'of',
+  version: 'Version',
   // A draft handed over as files (core/handover.js): the cover page, and the line where a form stands.
   handoverTitle: 'directions to choose from',
   handoverTitleOne: 'one direction, as a draft',
