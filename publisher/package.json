@@ -1,0 +1,15 @@
+{
+  "name": "@ai-website/publisher",
+  "version": "0.1.0",
+  "description": "Puts a built static site on Cloudflare as a Worker with static files: publish, preview, make live, take back. No dependencies.",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "exports": { ".": "./src/index.js" },
+  "bin": { "publisher": "./bin/publisher.js" },
+  "scripts": {
+    "test": "node --test --test-reporter=spec \"test/*.test.js\"",
+    "dry-run": "node bin/publisher.js dry-run sample/site --settings sample/site.settings.json"
+  },
+  "license": "UNLICENSED"
+}
