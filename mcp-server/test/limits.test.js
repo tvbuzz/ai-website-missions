@@ -36,9 +36,9 @@ const logLines = (w) => fs.readFileSync(path.join(w.dataDir, 'server.log'), 'utf
 // A request written by hand: its head, part of a body, then nothing for as
 // long as the test lets it. Comes back with what the server said, or how the
 // connection ended, within `ms`.
-function rawRequest(w, head, body = '', ms = 5000) {
+function rawRequest(w, head, body = '', ms = 5000, from = undefined) {
   return new Promise((resolve) => {
-    const socket = net.connect(w.server.port, '127.0.0.1');
+    const socket = net.connect({ port: w.server.port, host: '127.0.0.1', ...(from ? { localAddress: from } : {}) });
     let got = '';
     const started = Date.now();
     const done = (how) => { clearTimeout(timer); socket.destroy(); resolve({ how, got, status: Number(/^HTTP\/1\.1 (\d{3})/.exec(got)?.[1]) || null, seconds: seconds(started) }); };
@@ -187,6 +187,28 @@ test('a body sent with no sign-in that holds is let go as it arrives: the server
     // Finished, it is told to sign in again.
     const whole = await rawRequest(w, head(ranOut, 300 * 1024), 'x'.repeat(300 * 1024));
     assert.equal(whole.status, 401, whole.how);
+  } finally { await w.close(); }
+});
+
+test('callers with no sign-in, from many addresses and at any address, hold no more than their own share of the bodies', async () => {
+  // bodies-held 1 MB, of which callers with no sign-in may hold 256 KB together.
+  // Eighty bodies of 15 KB, each held open short of its end, from forty
+  // addresses, to the sign-in token address: 1.2 MB, were they all let in.
+  const w = await world({ limits: { bodiesHeld: 1024 * 1024, bodiesUnsigned: 256 * 1024 } });
+  try {
+    const head = `POST /token HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: ${15 * 1024}`;
+    const open = [];
+    for (let a = 2; a < 42; a++) for (let k = 0; k < 2; k++) open.push(rawRequest(w, head, 'x'.repeat(15 * 1024 - 1), 2500, `127.0.0.${a}`));
+    await new Promise((r) => setTimeout(r, 600));
+    // A signed-in call of 500 KB is still taken in whole while they are held.
+    const big = await mcp(w.server, w.north, 'tools/list', { cursor: 'x'.repeat(500 * 1024) });
+    assert.notEqual(big.status, 503, big.text);
+    assert.doesNotMatch(String(big.text), /as many requests as it holds/);
+    const all = await Promise.all(open);
+    const refused = all.filter((r) => r.status === 503).length;
+    const held = all.filter((r) => r.how === 'no answer').length;
+    assert.ok(held * 15 <= 256, `${held} bodies of 15 KB were held`);
+    assert.ok(refused >= 80 - Math.floor(256 / 15), `${refused} were told to try again`);
   } finally { await w.close(); }
 });
 

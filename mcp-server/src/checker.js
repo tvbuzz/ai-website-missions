@@ -33,7 +33,18 @@ const notRun = (why, extra = {}) => ({ ran: false, passed: false, kind: 'full', 
 export function remoteCheck({ url, secret, fetch = globalThis.fetch, timeoutMs = 240000, scratchDir = os.tmpdir() }) {
   if (!/^https?:\/\//.test(url || '') || !secret || secret.length < 32) throw new Error('remoteCheck needs the service\'s address and a secret of 32 characters or more');
   const base = url.replace(/\/$/, '');
-  return async (store, n) => {
+  // The service checks one site at a time, so this server sends it one at a
+  // time too: a second preview waits here for its turn, as it does on one
+  // machine (build.js), and is not bounced as busy. How many may wait is the
+  // tools' own limit (previews-waiting). The service's "busy" is then left
+  // for a second server, or for a check of an earlier run still finishing.
+  let line = Promise.resolve();
+  return (store, n) => {
+    const turn = line.then(() => checkOnce(store, n));
+    line = turn.catch(() => {});
+    return turn;
+  };
+  async function checkOnce(store, n) {
     const dir = fs.mkdtempSync(path.join(scratchDir, 'site-check-'));
     try {
       const site = path.join(dir, 'site');
@@ -59,7 +70,7 @@ export function remoteCheck({ url, secret, fetch = globalThis.fetch, timeoutMs =
       if (out.passed === true && !outDir) return { ...notRun('the check service sent no build back'), dir };
       return out;
     } catch (e) { rm(dir); throw e; }
-  };
+  }
 }
 
 // The service's side. dir: its own folder for scratch; emptied at start, and

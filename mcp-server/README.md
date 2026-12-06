@@ -5,26 +5,28 @@ server and says what they want: "swap that photo", "write up this blog idea and
 post it today". The assistant calls the server's tools; the server changes the
 site's content, builds it with the generator, checks it, and makes it public.
 
-This is a prototype that runs on one machine. **Nothing here is deployed, no
-real assistant account has been connected, and it calls nothing on Cloudflare
-or Stripe.** The sample site is invented.
+It runs on one machine, and it has a hosted form (see "The hosted form"),
+built and proven on one machine with stand-ins for Cloudflare. **Nothing here
+is deployed, no real assistant account has been connected, and it calls
+nothing on Cloudflare or Stripe.** The sample site is invented.
 
 It is a module of its own. It uses the generator in this repository exactly as
-it is (`core/` to build, `bin/check.js` to check) and changes no file outside
-`mcp-server/`.
+it is (`core/` to build, `bin/check.js` to check). Its hosted form adds the
+front (`front/`) and publishes through the go-live module (`publisher/`), which
+it uses as it is.
 
 ## What is built, what is a stand-in, what is missing
 
 | Part | Where | State |
 | --- | --- | --- |
-| Versioned content store for one site | `src/store.js` | Built. Files on disk stand in for a database and file storage. |
+| Versioned content store | `src/store.js`, `src/db.js`, `src/bucket.js` | Built on a database and file storage: SQLite and a folder on one machine, D1 and R2 through the front where hosted. |
 | The thirteen tools | `src/tools.js`, `src/edits.js` | Built. |
 | The door for text (no markup, no script) | `src/text.js` | Built, with the generator's own escaping as a second lock. |
 | A photo by web address | `src/images.js` | Built. An upload link is missing (see below). |
 | MCP over HTTP, specification 2026-07-28, and the older handshake | `src/mcp.js` | Built; proven with both reference clients. |
-| Sign-in for a remote server | `src/auth.js` | The flow is built. The client's own login is a stand-in (a one-time code). |
-| Preview, publish, take back | `src/publisher.js` | The interface is built. The publisher behind it is a stand-in that copies folders. |
-| One server process | `src/server.js`, `bin/` | Built for one machine. A hosted form is missing. |
+| Sign-in for a remote server | `src/auth.js`, `src/mail.js` | Built. The client logs in with a code mailed to their address; the mail service is the owner's to choose. |
+| Preview, publish, take back | `src/publisher.js`, `src/golive.js` | Built. On one machine it copies folders; hosted, the go-live module publishes each site as a Worker of its own. |
+| One server process | `src/server.js`, `bin/` | Built, for one machine and in a hosted form: a front, the server's container and a check service (`front/`, `src/hosted.js`, `src/checker.js`). Not deployed. |
 | A process of its own for every reading of a text and every build, with a memory, a stack and a time limit | `src/work.js`, `src/work-process.js`, `src/jobs.js`, `src/limits.js` | Built (see "After the third review"). |
 | A real connection from Claude, ChatGPT or Gemini | | Not tried: it needs a public address, which means a deploy. |
 
@@ -69,9 +71,14 @@ node bin/serve.js --data ./data --limit work-memory=96 --limit work-at-once=1
 | `built-size` | 16 MB | the pages and feeds one site may be built into; a site already over it may still be made smaller |
 | `request-seconds` | 30 | how long one request may take to arrive, its body included |
 | `bodies-held` | 64 MB | the request bodies held at once while they arrive; one caller may hold an eighth |
+| `bodies-unsigned` | 8 MB | of those, the most that callers with no sign-in may hold together; the rest is kept for signed-in callers |
+| `connections` | 1,024 | connections open at once |
 | `signin-per-minute` | 30 | requests from one address a minute that begin or go on with a sign-in, or register an assistant |
+| `machine-per-minute` | 600 | requests from one address a minute that register an assistant or ask for a token (an assistant's servers speak for many people) |
 | `signins-per-address` | 20 | sign-ins under way at once from one address |
-| `signins-pending` | 1,000 | sign-ins under way at once from all addresses |
+| `mail-per-address` | 5 | sign-in codes mailed to one address an hour |
+| `mail-per-minute` | 60 | sign-in codes the server mails a minute, to all addresses |
+| `signins-pending` | 20,000 | sign-ins under way at once from all addresses |
 | `clients-unused` | 1,000 | assistants on record that hold no grant; the oldest go first |
 | `log-unsigned` | 60 | log lines a minute for requests with no sign-in, from one address |
 | `log-unsigned-all` | 600 | the same, from all addresses together |
@@ -225,14 +232,11 @@ Built, to the authorization part of the MCP specification:
   life is extended instead;
 - `bin/token.js list` and `cut-off`: what the client's account page will show.
 
-Stand-ins:
-
-- **The client's own login.** On the sign-in page the client types a one-time
-  code that the studio issues on the command line (`bin/token.js signin-code`).
-  The product's real login (an emailed link, or a password) takes its place.
-- **Storage.** One JSON file for sign-in records; folders for sites.
-- **One site per account.** The consent page lists the account's sites; the
-  sample data has one each.
+The client's own login: on the sign-in page the client types their email
+address, and then the eight-digit code mailed to it (see "The hosted form").
+On one machine the mail is written into `./data/mail` instead of sent.
+Sign-in records are rows in the same database as the sites. The consent page
+lists the account's sites; the sample data has one each.
 
 Missing, and not provable on one machine:
 
@@ -282,6 +286,9 @@ A preview's address needs no sign-in: whoever has it can look, which is what
 lets a client open it from a chat. It holds 128 random bits and is told only
 to the site's own assistant. A helper that attacked the wall between sites
 could neither work one out nor find one on a public page.
+
+Hosted, the same three acts go to the go-live module instead (`src/golive.js`),
+and a preview's address is weaker: see "The boundary between clients".
 
 ## The measure
 
@@ -1066,20 +1073,231 @@ Found while building this, and worked round here:
 - The Markdown gap described under "The rules it keeps". Pull request 3 mends
   that too.
 
+## The hosted form
+
+Built and proven on one machine; **not deployed**. Nothing was created on
+Cloudflare, no mail was sent, and no real assistant was connected. Cloudflare's
+own pages and the MCP specification's site were out of reach from where this
+was built, so every statement below about how Cloudflare behaves, and what it
+costs, rests on memory. Each such point is in the list "What a first real run
+must show".
+
+### The shape
+
+```
+assistant ──https──▶ front (a Worker; the one public address)
+                       │  holds the database (D1) and the file storage (R2)
+                       ├──▶ server (one container: Node, with its work processes)
+                       │       its database and storage calls come back to the front's inner doors
+                       └──▶ check service (one container: the generator's check, Chromium)
+server ──▶ Cloudflare's interface, through the go-live module: one Worker for each client's site
+```
+
+- **The front** (`front/front.js`) is the only door from outside. It sends
+  every request on to the server with the caller's address, as Cloudflare gives
+  it, and a secret (`FRONT_SECRET`) by which the server knows the request came
+  through the front; whatever a caller sent in those two headers is dropped
+  first. The server answers 403 to anything without the secret. The front also
+  answers the server's own calls on the database and the file storage
+  (`/_internal/db`, `/_internal/bucket/<key>`) and passes its checks on to the
+  check service (`/_internal/check`), each signed with `INTERNAL_SECRET`;
+  without it those addresses answer 404, as if they were not there.
+- **The server** keeps nothing of its own: its disk holds copies of sites,
+  rebuilt from the database and storage whenever it starts (a test starts it
+  again on an empty disk, and the same token, draft and live site carry on).
+  `bin/supervise.js` starts it again when it exits.
+- **The check service** (`src/checker.js`, `bin/check-service.js`) gets a
+  site's folder packed as one body, runs the generator's full check on it, and
+  answers with the verdict and the build. It holds no key but its own, keeps
+  nothing between checks, runs one at a time and ends each check's whole
+  process group. The server sends it one check at a time too; a second preview
+  waits its turn in the server, as on one machine. What was checked is what is
+  published: the server does not build it again.
+- **Publishing** (`src/golive.js`) puts the three acts on the go-live module
+  (`publisher/`): keep a build under a preview address, make it live, take the
+  site back. Each client's site is a Worker of its own, named `aiws-` and 16
+  random hexadecimal characters; its live copy is at
+  `https://<that name>.<the account's subdomain>.workers.dev/`. The module's
+  own record of each site is kept in the file storage too, and a lease in the
+  database keeps two acts on one site from crossing. The site's form handler is
+  joined from the build into the Worker's script.
+- **The store** (`src/store.js`, `src/db.js`, `src/bucket.js`): the sites,
+  versions, previews, the live log and the events are rows in the database; a
+  version's files are kept once each in the storage under their hash. The
+  same code runs on SQLite on one machine (`localDatabase`), on D1 through the
+  front (`remoteDatabase`), and inside the front on the D1 binding itself; it
+  calls only what a D1 binding offers.
+
+Why this shape, and not another:
+
+| Rejected | Why |
+| --- | --- |
+| Everything in one Worker | A reading of a text and a build run in a process of their own, with a memory, a stack and a time limit ("After the third review"); the check runs a browser. A Worker can start neither. |
+| The browser in the server's container | One check needs about 490 MB. A browser that runs wild would take every client's requests down with it. In a container of its own it ends one check. |
+| One rented machine with a disk | The simplest, and the code runs there as it is (the form on one machine). But its disk is then the only copy of every site, and TLS, backups and restarts are the studio's to run. Kept as the fallback. |
+| Cloudflare's own browser service for the check | The generator's check is a command that drives Playwright; it would have to be rewritten. Not tried. |
+
+### The boundary between clients
+
+The hard part. What keeps one client from another's site, layer by layer:
+
+- **Sign-in.** A token belongs to one account and one site. The consent page
+  lists only the sites of the account whose mailed code was typed, and the
+  server checks again that the site is the account's when the client allows
+  it. Every tool reads the site from the token, never from the request.
+- **The store.** Every row and every stored file is under its site's id. The
+  server's container holds no database or storage binding: it reaches both only
+  through the front's inner doors, with a secret that only the front and the
+  server hold.
+- **The check service.** It is sent one site's files and nothing else, no key
+  and no other site's; its folders are emptied after each check, and a check
+  that would leave a process behind has its whole group ended.
+- **The sites' Workers.** One Worker for each site, with its own script and
+  files, under a name of its own with 64 random bits.
+- **Preview addresses.** A preview is at
+  `https://<8 hexadecimal characters of the version>-<the site's Worker>.<subdomain>.workers.dev/`
+  and needs no sign-in, as on one machine. **This is weaker than on one
+  machine**: there a preview address held 128 random bits; here, whoever knows
+  a site's live copy address knows its Worker's name, and then 32 bits stand
+  between them and a draft's preview. Four billion guesses is a lot, but not
+  out of reach. Before real clients: keep the live copy addresses to the
+  client's own assistant (the public address is the client's domain), or make
+  the previews a second Worker per site under a second random name, or put
+  Cloudflare's access control in front of previews. (The form of a preview
+  address rests on memory.)
+- **The key for publishing.** The server holds the Cloudflare key that the
+  go-live module uses, and as memory has it such a key cannot be held to some
+  Workers of an account and not others. Whoever took over the server could
+  then change every client's site, and the front too if it lives in the same
+  account. Keep the clients' sites in an account of their own, apart from the
+  front.
+
+The tests that show each: `test/front.test.js` (the front, its inner doors, the
+check service, a restart on an empty disk, the whole shape through the front),
+`test/golive.test.js` (publishing on the stand-in of Cloudflare's interface),
+`test/tenancy.test.js` and `test/hostile.test.js` (as before, now on the
+database store).
+
+### The client's login
+
+The one-time code from the studio is gone. The client types their email
+address on the sign-in page; an eight-digit code goes to that address if an
+account has it, and the page looks the same whether or not one does. The code
+is held only as a hash, bound to that sign-in and that address, and lasts ten
+minutes; five wrong tries end the sign-in, a sign-in may ask for three codes,
+one address gets at most five an hour (`mail-per-address`) and the server
+sends at most sixty a minute (`mail-per-minute`). The rest of the sign-in (the
+consent page, PKCE, tokens, refresh, revocation) is as before.
+
+Which mail service sends the codes, and from which address, is the owner's
+choice: sending mail costs money and reaches people. `src/mail.js` sends each
+mail as one JSON request (`from`, `to`, `subject`, `text`) with the service's
+key as a bearer token, a shape several services take; another needs a few
+lines there. No service was tried.
+
+### Run it on one machine, in the hosted form
+
+The tests do (`test/front.test.js`), and so does the measure's stage:
+
+```sh
+node eval/harness.js --run /tmp/hosted-run --form hosted
+```
+
+which starts the front, the server behind it, the check service, stand-ins of
+D1, R2 and Cloudflare's interface, and mail that lands in the stage; every
+helper's token comes from a sign-in through the front by mailed code.
+
+Where it is hosted, three commands:
+
+```sh
+node bin/supervise.js -- node bin/serve.js --hosted --data /data      # the server's container
+CHECK_SECRET=… node bin/check-service.js --dir /scratch --port 8788    # the check service's container
+# the front, and the two images: front/index.example.js, front/wrangler.example.jsonc,
+# front/server.Dockerfile and front/check.Dockerfile, sketches that were never built or run
+```
+
+`--hosted` reads these settings from the environment and refuses to start,
+naming what is missing, without them: `PUBLIC_URL` (the https address
+assistants know), `FRONT_SECRET` and `INTERNAL_SECRET` (32 characters or more,
+shared with the front), `INTERNAL_URL` (the front, as the container reaches
+it), `CLOUDFLARE_ACCOUNT_ID`, `WORKERS_SUBDOMAIN` and `CLOUDFLARE_API_TOKEN`
+(the account the sites' Workers go on), and `MAIL_URL`, `MAIL_KEY`,
+`MAIL_FROM` (the mail service).
+
+### What it would cost
+
+From memory of Cloudflare's prices, **not checked**: the plan for Workers
+with containers is $5 a month, and includes D1 (25 billion rows read and 50
+million written a month, 5 GB), R2 (10 GB stored; $0.015 a GB-month past
+that, and nothing for traffic out), and a share of container time (25 GiB-hours
+of memory, 375 vCPU-minutes and 200 GB-hours of disk a month). Past that,
+containers cost about $0.0000025 a GiB-second of memory and $0.00002 a
+vCPU-second.
+
+| For the first ten clients | A month, roughly |
+| --- | --- |
+| The plan | $5 |
+| The server's container, kept awake (1 GiB, a little CPU) | $7 to $10 |
+| The check service (2 GiB for about 20 seconds a preview; a few hundred previews) | under $1 |
+| D1, R2, the front and the sites' Workers | within the plan |
+| The mail service | the owner's choice; low volumes are often free |
+| **In all** | **about $15** |
+
+The server's container is the cost that matters. Let it sleep when nobody
+writes (`sleepAfter` in the sketch) and the cost falls, at the price of a few
+seconds at the first call after a quiet spell.
+
+### Risks
+
+- **What rests on memory.** How Cloudflare's containers start, sleep, reach
+  the front and are priced; what a D1 binding and an R2 binding offer and
+  refuse (D1 refuses undefined; at most 100 values bound to a statement and
+  100 KB a statement, as memory has it; a version's record holds the list of
+  its files, about 100 bytes a file); the form of a preview address; that a
+  Cloudflare key cannot be narrowed to some Workers.
+- **A crash at the wrong moment.** If the server dies after the go-live module
+  has made a version live and before its record has gone up to storage, the
+  stored record lacks that step. The site is live; the server, started again,
+  reads the older record, and the next act on that site may disagree with
+  Cloudflare until a person looks.
+- **Previews** are easier to find than on one machine (above).
+- **One server.** Its limits on callers are counted in its own memory, so
+  there must be one. A restart takes a few seconds; the requests under way are
+  lost and the assistant tries again.
+- **Speed.** Every database or storage call is a request from the container to
+  the front. A tool call makes several. Tried here only on one machine, where
+  each takes a millisecond.
+- **The site's form.** The joined Worker answers the lead form, but the place
+  leads are stored is not linked to it yet; until it is, the form says it is
+  not set up.
+- **The generator.** The sample site of the joined generator has case-study
+  pages in folders of their own; this module was built on the generator as it
+  stood, and joining the two is a separate piece of work.
+
+### What a first real run must show
+
+Each of these was impossible to try here: the front and the two containers
+started on Cloudflare and reaching each other as the sketch has it; the D1 and
+R2 bindings answering as `src/answers.js` expects; a site's Worker made,
+previewed, made live and taken back on a real account; the preview address in
+the form above; the mail service taking the request and the code arriving;
+Claude adding the server by its `/mcp` address and walking the sign-in; and the
+cost, read off the first month's bill.
+
 ## A first real connection from Claude
 
-None of this is done, and none of it is this module's to do:
+None of this is done, and none of it is this module's to take: each is a
+deploy, spends money, or reaches people.
 
-1. **Host it** on a public https address on port 443. As built, the server is
-   one Node process with files on disk; on Cloudflare the store becomes a
-   database and file storage, the check becomes a build service, and
-   `LocalPublisher` gives way to the real publisher behind the same three acts.
-   The work process needs a home there too: a place that can start a process
-   with a memory limit, a stack limit and a deadline, or another boundary that
-   keeps the same three. Whether the hosted form can start one is not decided.
-2. **Give clients a real login** in place of the one-time code.
+1. **Host it** in the hosted form above: make the database, the file storage
+   and the containers on Cloudflare, set the secrets, and deploy the front.
+   The clients' sites go in an account of their own (see "The boundary between
+   clients").
+2. **Choose the mail service** that sends sign-in codes, and the address they
+   come from.
 3. **Add it in Claude** as a custom connector by its address ending in `/mcp`.
    Claude then finds the sign-in endpoints by itself, sends the client to the
    sign-in page, and returns to `https://claude.ai/api/mcp/auth_callback`.
+   (From Claude's connector pages as they were read on 4 December.)
 4. **Try the ten requests** in a real chat, and look at what Claude asks before
    it publishes.

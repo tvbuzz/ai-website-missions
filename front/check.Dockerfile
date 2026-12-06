@@ -1,0 +1,18 @@
+# A sketch of the check service's container image. NOT BUILT, NOT RUN: how
+# Cloudflare's containers take an image rests on memory, and nothing was
+# created there. Built from the repository's top folder.
+#
+# The generator's check opens every page in Chromium (about 490 MB while it
+# runs), so the image is Playwright's own, with its browser; its version must
+# be the one the check was tried with (1.63.0 here).
+FROM mcr.microsoft.com/playwright:v1.63.0-noble
+WORKDIR /app
+COPY package.json package-lock.json ./
+COPY core ./core
+COPY bin ./bin
+COPY mcp-server ./mcp-server
+RUN npm ci --omit=dev && cd mcp-server && npm ci --omit=dev
+USER pwuser
+EXPOSE 8788
+# CHECK_SECRET comes from the environment; the folder is emptied at start.
+CMD ["node", "mcp-server/bin/check-service.js", "--dir", "/tmp/check-service", "--port", "8788"]

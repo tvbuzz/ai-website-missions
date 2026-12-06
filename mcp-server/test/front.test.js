@@ -84,7 +84,6 @@ async function hostedWorld() {
     CLOUDFLARE_ACCOUNT_ID: account, WORKERS_SUBDOMAIN: fake.subdomain, CLOUDFLARE_API_TOKEN: key,
   }, { mailer, apiBase: fake.apiBase, publisherFetch: localOnlyFetch, sleep: noWait });
   const server = await startServer({ dataDir: path.join(dir, 'container'), ...options, host: '127.0.0.1' });
-  serverUrl = server.url.replace(front.url, `http://127.0.0.1:${server.port}`);
   serverUrl = `http://127.0.0.1:${server.port}`;
   // Two clients, set up the way the studio would: through the same database and storage.
   for (const id of ['north', 'south']) {
@@ -226,13 +225,22 @@ test('the check service: one check at a time, its secret only, its folders gone 
     const check = remoteCheck({ url: svc.url, secret: key, scratchDir: dir });
     const first = check(store, 1);
     while (!started) await new Promise((r) => setTimeout(r, 10));
-    const second = await check(store, 1);
+    // From this server, a second check waits for its turn and is not sent yet.
+    const queued = check(store, 1);
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(started, 1, 'the second check of the same server waits for the first');
+    // A second server's check, sent while the service is at work, is told it is busy.
+    const second = await remoteCheck({ url: svc.url, secret: key, scratchDir: dir })(store, 1);
     assert.equal(second.ran, false);
     assert.match(second.summary, /busy/);
     rm(second.dir);
     release();
     const r = await first;
     assert.equal(r.passed, true, r.summary);
+    const after = await queued;
+    assert.equal(after.passed, true, after.summary);
+    assert.equal(started, 2);
+    rm(after.dir);
     assert.ok(fs.existsSync(path.join(r.outDir, 'public', 'index.html')));
     assert.equal(r.manifest.pages.length > 3, true);
     rm(r.dir);

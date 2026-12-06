@@ -176,11 +176,15 @@ export class GoLivePublisher {
   async hostingOf(siteId) { return this.#hosting(siteId); }
   // Writes the files of the version that is live into an empty folder, from
   // the go-live module's own record: what visitors get, byte for byte.
-  async exportLive(siteId, dir) {
+  async exportLive(siteId, dir) { return this.exportVersion(siteId, null, dir); }
+  // The same for the kept build of any version (what its preview address
+  // serves); null for the live one. Null back if there is no such build.
+  async exportVersion(siteId, version, dir) {
     return this.#act(siteId, async (hosting) => {
-      if (!hosting.live) return null;
+      const kept = hosting.versions[version ?? hosting.live];
+      if (!kept) return null;
       const publisher = await this.#publisher(siteId, hosting, null);
-      await publisher.exportBuild(hosting.versions[hosting.live].n, dir);
+      await publisher.exportBuild(kept.n, dir);
       return dir;
     }, { readOnly: true });
   }

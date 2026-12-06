@@ -48,10 +48,33 @@ async function loggingFetch(input, init = {}) {
   return res;
 }
 
-async function connect() {
+async function connectOnce() {
   const client = new Client(session.client || { name: 'eval-helper', version: '1.0.0' }, { versionNegotiation: { mode: 'auto' } });
   await client.connect(new StreamableHTTPClientTransport(new URL(session.url), { requestInit: { headers: { authorization: `Bearer ${session.token}` } }, fetch: loggingFetch }));
   return client;
+}
+
+// A token lasts an hour. When the server answers that it no longer holds (401,
+// with its challenge), the command trades the refresh token for a new pair, as
+// an assistant does, keeps them in the session file, and tries once more. The
+// helper sees none of this. Only a session made by a sign-in has "renew".
+const unauthorized = (e) => /\b401\b|unauthori[sz]ed/i.test(String(e?.message || e)) || e?.code === 401;
+async function renew() {
+  const r = session.renew;
+  const res = await fetch(r.token_url, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: r.refresh_token, client_id: r.client_id, resource: r.resource }) });
+  const body = await res.json().catch(() => ({}));
+  log({ dir: 'renewed', status: res.status, ok: Boolean(body.access_token) });
+  if (!body.access_token) return false;
+  session.token = body.access_token;
+  if (body.refresh_token) session.renew = { ...r, refresh_token: body.refresh_token };
+  fs.writeFileSync(sessionFile, `${JSON.stringify(session, null, 1)}\n`, { mode: 0o600 });
+  return true;
+}
+async function connect() {
+  try { return await connectOnce(); } catch (e) {
+    if (!session.renew || !unauthorized(e) || !(await renew())) throw e;
+    return connectOnce();
+  }
 }
 
 function usage() {
