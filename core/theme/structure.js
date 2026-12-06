@@ -29,8 +29,8 @@ export const FIRST_SCREENS = {
   statement: ['statement-drawing', 'statement'],
   split_media: ['split', 'stacked'],
   data_led: ['panel', 'band'],
-  editorial_lead: ['front', 'side'],
-  proof_led: ['result', 'quote', 'names'],
+  editorial_lead: ['front', 'side', 'row'],
+  proof_led: ['result', 'quote', 'names', 'quote-wide', 'names-wide'],
 };
 export const ARRANGEMENTS = {
   header: ['full', 'minimal', 'masthead'],
@@ -70,26 +70,32 @@ export function structureOf(settings = {}, limits = {}) {
   // set to the left, a statement's offers are numbered rows and a journal's case studies a table
   // and its articles a list, whatever the grid. A centred sentence stands alone, with no drawing
   // beside it, and centred words have their figures in a band under them, as a centred picture
-  // stands under the words.
+  // stands under the words. Centred proof opens with a customer's words, wide under the words
+  // (else the names behind the company, in a row), where set to the left it puts one result
+  // beside them; and its case studies follow the grid, the figure no longer first. A centred
+  // journal opens with its newest articles side by side under the words, where set to the left
+  // it opens with one lead article (unless airy, when one column is all a screen holds).
   const byGrid = centred && (hero === 'statement' || hero === 'editorial_lead');
   const firstScreen = {
     statement: pictures > 0 && !centred ? ['statement-drawing', 'statement'] : ['statement'], // a drawing beside the sentence, when the copy has one
     split_media: [centred ? 'stacked' : 'split'], // the picture beside the words, or under them
     data_led: [shape === 'ruled' || shape === 'rows' || centred ? 'band' : 'panel'], // figures in a band under the words (by a grid of columns or rows, or under centred words), or in a panel beside them
-    editorial_lead: airy ? ['side'] : ['front', 'side'], // a front page of articles, or the lead article in a side panel
-    proof_led: ['result', 'quote', 'names'], // one case's figures; else a customer's words; else names
+    editorial_lead: airy ? ['side'] : centred ? ['row'] : ['front', 'side'], // a front page of articles, or the lead article in a side panel; centred, the newest side by side
+    proof_led: centred ? ['quote-wide', 'names-wide'] : ['result', 'quote', 'names'], // one case's figures; else a customer's words; else names. Centred: the words wide under them, else names
   }[hero] || ['statement'];
   const upper = settings['/taste/type/heading_case'] === 'upper';
   return {
     family,
     firstScreen,
-    // A journal carries its name large, with its standing line, above the menu.
-    header: settings['/taste/layout/nav'] === 'minimal' ? 'minimal' : family === 'journal' ? 'masthead' : 'full',
+    // A journal carries its name large, with its standing line, above the menu; so does a site
+    // whose words are centred, its name and line centred over the menu.
+    header: settings['/taste/layout/nav'] === 'minimal' ? 'minimal' : family === 'journal' || centred ? 'masthead' : 'full',
+    centred,
     // A statement site sets its offers out as numbered rows, whatever the grid, unless centred.
     offers: family === 'statement' && !byGrid ? 'rows' : shape,
     // Case studies: a table in a journal (unless centred), the first one large where pictures
-    // lead, the figure first where figures or proof lead; else the grid's shape.
-    cases: (family === 'journal' && !byGrid) || shape === 'rows' ? 'table' : family === 'showcase' ? 'feature' : shape === 'cards' && (family === 'figures' || family === 'evidence') ? 'results' : shape,
+    // lead, the figure first where figures or proof (set to the left) lead; else the grid's shape.
+    cases: (family === 'journal' && !byGrid) || shape === 'rows' ? 'table' : family === 'showcase' ? 'feature' : shape === 'cards' && (family === 'figures' || (family === 'evidence' && !centred)) ? 'results' : shape,
     method: airy ? 'timeline' : family === 'journal' ? 'split' : 'steps',
     insights: (family === 'journal' && !byGrid) || shape === 'rows' ? 'list' : shape === 'ruled' ? 'ruled' : 'cards',
     proofBar: family === 'figures' || family === 'evidence' ? 'band' : 'ruled',

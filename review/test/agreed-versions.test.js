@@ -57,11 +57,12 @@ test('a brief its people agreed on shows two versions on one first screen, and t
   assert.equal(agreedTooMuch(brief, table), true);
   assert.equal(brief.directions[0].settings['/taste/layout/hero'], brief.directions[1].settings['/taste/layout/hero']);
   // The core's check takes them, as put together differently: the first screen wholly, the
-  // offers, the case studies, the articles and the order of the home page.
+  // header (centred words carry the name over the menu), the offers, the case studies, the
+  // articles and the order of the home page.
   assert.deepEqual(directionsDistinct(brief, table), []);
   const apart = structureApart(brief, table, ...brief.directions);
-  assert.deepEqual(apart.on, ['first_screen', 'offers', 'case_studies', 'insights', 'section_order']);
-  assert.equal(apart.distance, 6);
+  assert.deepEqual(apart.on, ['first_screen', 'header', 'offers', 'case_studies', 'insights', 'section_order']);
+  assert.equal(apart.distance, 7);
 
   const out = tmp('agreed');
   const r1 = await buildReview({ siteDir: site, outDir: out, browser: false, quiet: true });

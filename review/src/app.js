@@ -52,6 +52,7 @@ function checkDefinition(d) {
     need(Array.isArray(v.pages) && v.pages.length >= 1 && v.pages.length <= 24, `version ${v.id} must list one to 24 pages`);
     for (const p of v.pages || []) need(PAGE.test(p.path ?? '') && str(p.title, 200) && NAME.test(p.kind ?? '') && Array.isArray(p.parts) && p.parts.length <= 40 && p.parts.every((x) => NAME.test(x)), `version ${v.id} has a page that is not a path with a title, a kind and its parts`);
     need(v.checks && typeof v.checks === 'object', `version ${v.id} needs its checks`);
+    need(v.only_one === undefined || (str(v.only_one, 600) && d.versions.length === 1), `version ${v.id} may say why it is the only one, in up to 600 characters, only where it is the round's one version`);
   }
   need(new Set((d.versions || []).map((v) => v.id)).size === (d.versions || []).length, 'two versions share an id');
   need((d.versions || []).some((v) => v.choosable), 'at least one version must be one that can be chosen');
@@ -221,7 +222,7 @@ export function createReviewStore({ clock = Date.now, log = (line) => console.er
       me: { id: me, role: self.role, decider: self.decider, state: personState(round, self, at), handed_in: handedIn, to_score: toScore(round, me).map((v) => v.id) },
       round: { n: round.n, company: round.def.company, state: round.state, base: round.base, opened_at: iso(round.opened_at), passed_over_at: iso(passedOverAt(round)) },
       people: round.people.map((p) => ({ id: p.id, role: p.role, decider: p.decider, state: personState(round, p, at) })),
-      versions: round.def.versions.map((v) => ({ id: v.id, direction: v.direction, name: v.name, idea: v.idea, first_five_seconds: v.first_five_seconds, choosable: v.choosable, compare_to: v.compare_to, pages: v.pages, section_order: v.section_order })),
+      versions: round.def.versions.map((v) => ({ id: v.id, direction: v.direction, name: v.name, idea: v.idea, first_five_seconds: v.first_five_seconds, choosable: v.choosable, compare_to: v.compare_to, only_one: v.only_one, pages: v.pages, section_order: v.section_order })),
       mine: {
         marks: round.marks.filter((m) => m.by === me),
         scores: round.scores.filter((s) => s.by === me),

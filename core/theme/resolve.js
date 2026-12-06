@@ -96,10 +96,16 @@ export function structureApart(brief, table, a, b) {
 // sample first screens set aside is not shown (samples.js). Where the brief's people agreed on
 // too much for the dials rule, two directions may share what they agreed, the first screen
 // among it, and must be put together differently instead.
+//
+// A brief's only direction may say it is the only one (only_one), and be shown and approved
+// alone: only where the brief's people did agree on too much for the dials rule.
 export function directionsDistinct(brief, table) {
   const problems = [];
   const dials = table.primary_dials;
   const agreed = agreedTooMuch(brief, table);
+  for (const d of brief.directions || []) {
+    if (d.only_one && !agreed) problems.push(`Direction "${d.id}" says it is the only one, and the brief's people left free enough of the main settings for directions that differ on ${dials.min_different} of them: a brief that is not agreed on its look shows two or more`);
+  }
   const built = directionsBuilt(brief);
   const ds = built.map((d) => [d.id, effectiveSettings(brief, d).settings]);
   for (let i = 0; i < ds.length; i++) for (let j = i + 1; j < ds.length; j++) {

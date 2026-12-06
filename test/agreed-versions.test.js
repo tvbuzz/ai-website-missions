@@ -52,8 +52,9 @@ test('two directions of an agreed brief share its first screen and are taken whe
   // A panel of figures beside the words, and a band of them under centred words: wholly different.
   assert.deepEqual([arrangementsOf(b, table, d1).first_screen, arrangementsOf(b, table, d2).first_screen], [['panel'], ['band']]);
   const apart = structureApart(b, table, d1, d2);
-  assert.deepEqual(apart.on, ['first_screen', 'offers', 'case_studies', 'insights']);
-  assert.equal(apart.distance, 5);
+  // Centred words also carry the name large over the menu (a masthead).
+  assert.deepEqual(apart.on, ['first_screen', 'header', 'offers', 'case_studies', 'insights']);
+  assert.equal(apart.distance, 6);
   assert.deepEqual(directionsDistinct(b, table), []);
 });
 
@@ -65,8 +66,10 @@ test('two directions of an agreed brief put together alike are refused, in words
   assert.deepEqual(structureApart(b, table, ...b.directions), { on: [], distance: 0 });
   assert.match(directionsDistinct(b, table).join('\n'), /Directions "d1" and "d2" are too alike: the brief's people agreed on too much for them to differ on 4 of the 7 main settings, and they are put together alike \(0 of the 3 needed/);
   // A first screen one may fall back to the other's counts once: a sentence set to the left
-  // shows a drawing only where its words name one.
+  // shows a drawing only where its words name one. With the smallest header (a logo and one
+  // button, for both), centring changes no header either.
   const s = agreed('statement', { '/taste/layout/align': 'centre' });
+  leafAt(s.taste, '/taste/layout/nav').value = 'minimal';
   const apart = structureApart(s, table, ...s.directions);
   assert.deepEqual(apart.on, ['first_screen', 'offers']);
   assert.equal(apart.distance, 2);
@@ -76,6 +79,10 @@ test('two directions of an agreed brief put together alike are refused, in words
   [order[1], order[3]] = [order[3], order[1]];
   s.directions[1].section_order = order;
   assert.deepEqual(directionsDistinct(s, table), []);
+  // With the full menu, the centred one carries its name over the menu: enough without the order.
+  const full = agreed('statement', { '/taste/layout/align': 'centre' });
+  assert.deepEqual(structureApart(full, table, ...full.directions).on, ['first_screen', 'header', 'offers']);
+  assert.deepEqual(directionsDistinct(full, table), []);
 });
 
 test('where the brief leaves its first screen free, two directions that share it are still refused', () => {
@@ -97,4 +104,39 @@ test('centred words set a statement\'s and a journal\'s lists by the grid, a sen
   assert.deepEqual([at('data_led').firstScreen, at('data_led', centre).firstScreen], [['panel'], ['band']]);
   // A single column is rows for every family, centred or not.
   assert.equal(at('statement', { ...centre, '/taste/layout/grid': 'single_column' }).offers, 'rows');
+});
+
+test('centred proof opens with a customer\'s words wide under the words, and a centred journal with its newest side by side', () => {
+  const at = (hero, more = {}) => structureOf({ '/taste/layout/hero': hero, '/taste/layout/grid': 'cards', ...more });
+  const centre = { '/taste/layout/align': 'centre' };
+  // Proof: one result beside the words (else a quote, else names); centred, the words under them.
+  assert.deepEqual(at('proof_led').firstScreen, ['result', 'quote', 'names']);
+  assert.deepEqual(at('proof_led', centre).firstScreen, ['quote-wide', 'names-wide']);
+  // Its case studies follow the grid, the result no longer first; its name stands over the menu.
+  assert.deepEqual([at('proof_led').cases, at('proof_led', centre).cases], ['results', 'cards']);
+  assert.deepEqual([at('proof_led').header, at('proof_led', centre).header], ['full', 'masthead']);
+  // A journal: a front page or the lead article beside the words; centred, the newest in a row.
+  assert.deepEqual([at('editorial_lead').firstScreen, at('editorial_lead', centre).firstScreen], [['front', 'side'], ['row']]);
+  // Airy, a journal's first screen is the lead article beside the words, centred or not.
+  assert.deepEqual(at('editorial_lead', { ...centre, '/taste/density': 'airy' }).firstScreen, ['side']);
+  // The smallest header stays the smallest, centred or not.
+  assert.equal(at('statement', { ...centre, '/taste/layout/nav': 'minimal' }).header, 'minimal');
+  // Two agreed proof-led directions, one set left and one centred, the grid agreed too: the
+  // first screens never meet, and the masthead and the case studies make it enough.
+  const b = agreed('proof_led', { '/taste/layout/grid': 'cards', '/taste/layout/align': 'centre' });
+  leafAt(b.taste, '/taste/layout/grid').locked = true;
+  const apart = structureApart(b, table, ...b.directions);
+  assert.deepEqual(apart.on, ['first_screen', 'header', 'case_studies']);
+  assert.equal(apart.distance, 4);
+  assert.deepEqual(directionsDistinct(b, table), []);
+});
+
+test('a direction says it is the only one only where the brief\'s people agreed on too much for two', () => {
+  const b = agreed('proof_led', {});
+  b.directions = [{ ...b.directions[0], only_one: { why: 'Everyone agreed on the look.' } }];
+  assert.deepEqual(directionsDistinct(b, table), []);
+  // The sample's people disagree on the look: its directions cannot say so.
+  const s = brief();
+  s.directions = [{ ...s.directions[0], only_one: { why: 'Everyone agreed on the look.' } }];
+  assert.match(directionsDistinct(s, table).join('\n'), /Direction "d1" says it is the only one, and the brief's people left free enough/);
 });

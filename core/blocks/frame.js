@@ -15,8 +15,9 @@ export const a = (link, page, cls) => html`<a${attrs({
 })}>${link.label}</a>`;
 
 // The header. Three templates, picked by the theme: a full menu (header-full); a logo and one
-// button (header-minimal); or, for a direction that reads like a journal, a masthead: the name
-// large, the company's standing line and where it is, and the menu on a line of its own.
+// button (header-minimal); or, for a direction that reads like a journal or sets its words in
+// the middle, a masthead: the name large, the company's standing line and where it is, and the
+// menu on a line of its own (centred, all three, where the words are).
 export function header(ctx, { minimal = ctx.theme.structure.header === 'minimal' } = {}) {
   const { site, page, img, actions } = ctx;
   const masthead = !minimal && ctx.theme.structure.header === 'masthead';
@@ -31,7 +32,7 @@ export function header(ctx, { minimal = ctx.theme.structure.header === 'minimal'
   const cta = btn(actions.primary, 'btn--sm site-header__cta');
   if (masthead) {
     const where = [site.address?.locality, site.address?.region].filter(Boolean).join(', ');
-    return html`<header class="site-header site-header--masthead">
+    return html`<header class="site-header site-header--masthead${ctx.theme.structure.centred ? ' site-header--centred' : ''}">
 <div class="wrap masthead">
 ${brand}
 <p class="masthead__line">${site.oneLiner}${where ? html` <span class="masthead__place">${where}</span>` : ''}</p>

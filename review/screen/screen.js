@@ -133,6 +133,10 @@
     return h('div', { class: 'scorebox' }, group, line('works', 'One thing that works'), line('turn_down', 'One thing that would make you turn it down'));
   }
 
+  // Why a round shows one version, where the merge made one alone: said plainly, in the brief's
+  // own words for it, so that nobody waits for a second that will not come.
+  const onlyOne = (x) => (x.only_one ? h('p', { class: 'only-one', role: 'note' }, h('strong', {}, 'The one version. '), x.only_one) : null);
+
   // --- side by side -------------------------------------------------------------------------
   function compare() {
     const shown = state.versions;
@@ -147,6 +151,7 @@
         shown.map((x) => h('article', { class: 'column' },
           h('h2', {}, x.name, x.choosable ? null : h('span', { class: 'pill' }, 'Before')),
           x.idea ? h('p', { class: 'idea' }, x.idea) : null,
+          onlyOne(x),
           frame(x.id, pageOf(x.id, ui.page)?.path ?? '/', 1280, room, 'scaled down'),
           h('div', { 'data-slot': `score:${x.id}` },
             x.choosable ? scoreRow(x.id) : h('p', { class: 'hint' }, 'Shown to compare: the changes since are in the version beside it.'),
@@ -176,6 +181,7 @@
     const others = state.others?.marks.filter((m) => m.version === x.id && m.page === page.path) ?? [];
     return [
       h('h2', {}, x.name, ': ', KINDS[page.kind] ?? page.title),
+      onlyOne(x),
       x.choosable ? scoreRow(x.id) : h('p', { class: 'hint' }, 'Shown to compare only.'),
       h('h3', {}, 'Parts of this page'),
       h('p', { class: 'hint' }, 'Mark what to keep, change or drop. Click a part in the page, or choose it here.'),
@@ -249,6 +255,7 @@
         h('caption', {}, 'Scores, from 1 to 5: "if this were our site"'),
         h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Version'), [{ id: state.me.id, role: `${state.me.role} (you)` }, ...people].map((p) => h('th', { scope: 'col' }, p.role)))),
         h('tbody', {}, choosable.map((x) => h('tr', {}, h('th', { scope: 'row' }, x.name), [state.me, ...people].map((p) => h('td', {}, String(scoreOf(p.id, x.id)?.score ?? '–'))))))),
+      choosable.length === 1 ? onlyOne(choosable[0]) : null,
       h('fieldset', { class: 'base' }, h('legend', {}, 'The version to work from'),
         choosable.map((x) => h('label', { class: 'radio' }, h('input', { type: 'radio', name: 'base', value: x.id, checked: state.round.base === x.id, onchange: () => call('PUT', 'base', { version: x.id }).catch(() => {}) }), ` ${x.name}`))),
       state.round.base ? lines(d) : null,
