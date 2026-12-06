@@ -325,6 +325,12 @@ export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check
     return json({ error: 'not_found' }, 404);
   }
 
+  // Before the first request: a server that stopped at the wrong moment may
+  // have made a site live and not written so, in the publisher's record or in
+  // the site's live log. The publisher settles its record from what the host
+  // serves (golive.js, recover), and the live log follows it here.
+  if (publisher.recover) await bringLiveInStep({ sites, publisher, log: safeLog });
+
   app = {
     handle, env,
     // A line for the log: one for a request with no sign-in passes the gate.
@@ -345,4 +351,29 @@ export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check
       server.close(() => { clearInterval(idle); clearTimeout(late); resolve(); });
     }),
   };
+}
+
+// Each site's live log against what its publisher says is live, after the
+// publisher has settled its own record. A log that names another build gets
+// one more entry, marked "recovered": the log only ever grows. A site whose
+// publisher cannot answer just now is written in the log and left: its next
+// publish settles the publisher's record, and the next start the log.
+export async function bringLiveInStep({ sites, publisher, log = () => {} }) {
+  const done = [];
+  for (const id of await sites.ids()) {
+    try {
+      const live = await publisher.recover(id);
+      if (live == null) continue;
+      const store = await sites.open(id);
+      const entry = store.live();
+      const serves = entry ? entry.serves_build_of ?? entry.version : null;
+      if (serves === live) continue;
+      await store.setLive(live, { by: { account: 'server', assistant: { name: 'start-up check' } }, how: 'recovered' });
+      log({ level: 'error', site: id, publisher: `the live site serves version ${live}, and the site's live log had ${serves ?? 'none'}: the log now says ${live}` });
+      done.push(id);
+    } catch (e) {
+      log({ level: 'error', site: id, publisher: `at start, what is live could not be settled: ${String(e?.message || e).slice(0, 500)}` });
+    }
+  }
+  return done;
 }

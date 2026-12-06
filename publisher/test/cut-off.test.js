@@ -201,6 +201,38 @@ test('"live 2" made and its answer lost, then "back": it goes back from 2 to 1, 
   assert.equal((await publisher.status()).inStep, true);
 });
 
+// A caller that keeps the record somewhere else as well (the hosted server
+// keeps it in file storage) is told of every write, and waited for. The note
+// of a switch is written before Cloudflare is asked, so a caller that cannot
+// keep the note stops the switch before it is asked for.
+test('every write of the record is handed to the caller first; the note of a switch, before Cloudflare is asked', async (t) => {
+  const made = await oneLiveTwoUp(t);
+  const { fake, settings } = made;
+  const seen = [];
+  const mark = fake.calls.length;
+  const told = made.connect({
+    onRecordWrite: async (record) => {
+      seen.push({ pending: record.pending?.to ?? null, live: record.live?.number ?? null, deployments: fake.calls.slice(mark).filter((c) => c.method === 'POST' && /\/deployments$/.test(c.path)).length });
+    },
+  });
+  await told.makeLive(2);
+  // The note goes out before the switch is asked for, and the switch made
+  // goes out after Cloudflare answered.
+  assert.deepEqual(seen, [
+    { pending: 2, live: 1, deployments: 0 },
+    { pending: null, live: 2, deployments: 1 },
+  ]);
+
+  // A caller that throws on the note: Cloudflare is not asked, and nothing changes.
+  const before = fake.inspect(settings.workerName).liveVersionId;
+  const refusing = made.connect({ onRecordWrite: async (record) => { if (record.pending) throw new Error('the copy could not be kept'); } });
+  const mark2 = fake.calls.length;
+  await assert.rejects(refusing.takeBack({ to: 1 }), /the copy could not be kept/);
+  assert.equal(fake.calls.slice(mark2).filter((c) => c.method === 'POST' && /\/deployments$/.test(c.path)).length, 0, 'no switch was asked for');
+  assert.equal(fake.inspect(settings.workerName).liveVersionId, before);
+  assert.equal(await served(made), 'second\n');
+});
+
 test('a switch that Cloudflare plainly refuses leaves no note and changes nothing', async (t) => {
   const made = await oneLiveTwoUp(t);
   const { publisher, fake, settings, one } = made;

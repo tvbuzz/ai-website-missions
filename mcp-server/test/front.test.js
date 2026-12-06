@@ -182,6 +182,32 @@ test('a server restarted with an empty disk carries on from the database and sto
   } finally { await h.close(); }
 });
 
+// The other half of the crash window: the publisher made version 2 live and
+// the server stopped before the site's live log said so. The next start reads
+// what is live, and the log follows; the client then sees version 2 as live.
+test('a server that stopped between going live and writing it down: the next start puts the live log in step', async () => {
+  const h = await hostedWorld();
+  try {
+    const { tokens } = await signIn(h, 'north@example.test', 'north');
+    assert.equal((await tool(h.viaFront, tokens.access_token, 'edit_page', { path: '/about/', eyebrow: 'Live before the stop' })).isError, false);
+    assert.equal((await tool(h.viaFront, tokens.access_token, 'preview')).isError, false);
+    // What publish does up to the stop: the host makes version 2 live; the log is not written.
+    await h.server.publisher.makeLive('north', 2);
+    await h.server.close();
+    rm(path.join(h.dir, 'container'));
+    h.server = await startServer({ dataDir: path.join(h.dir, 'container'), ...h.options, host: '127.0.0.1', port: h.server.port });
+    const history = await tool(h.viaFront, tokens.access_token, 'get_history');
+    assert.equal(history.data.live_version, 2);
+    const store = await h.server.sites.open('north');
+    assert.deepEqual([store.live().version, store.live().how], [2, 'recovered']);
+    // The rest goes on from there: version 1 is the one to go back to.
+    const back = await tool(h.viaFront, tokens.access_token, 'undo', { to_version: 1, make_live: true });
+    assert.equal(back.isError, false, back.said);
+    const page = await h.fake.siteFetch(`${await h.server.publisher.liveUrl('north')}about/`);
+    assert.doesNotMatch(await page.text(), /Live before the stop/);
+  } finally { await h.close(); }
+});
+
 test('the front: only it sets who the caller is, and its inner doors open for its secret only', async () => {
   const h = await hostedWorld();
   try {

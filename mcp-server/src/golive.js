@@ -1,31 +1,60 @@
 // Publishing through the go-live module (../../publisher), behind the same
 // three acts as the stand-in in publisher.js:
 //
-//   preview(siteId, version, buildDir)  the build goes up as a new version of
-//                                       the site's own Worker; nothing a
-//                                       visitor sees changes. The answer is the
-//                                       version's own address.
+//   preview(siteId, version, buildDir)  the build goes up as a new version;
+//                                       nothing a visitor sees changes. The
+//                                       answer is the preview's own address.
 //   makeLive(siteId, version)           that version goes live.
 //   takeBack(siteId, toVersion)         a version that was live before goes
 //                                       live again, byte for byte.
 //
-// One Worker a site. Its name is "aiws-" and sixteen random hex digits, made
-// once and kept with the site in the database (sites.hosting). A version's own
-// address puts a prefix before that name, so the address of a preview can only
-// be had from whoever was told it: it is not made from the site's id.
+// Two Workers a site, each with its own random name, made once and kept with
+// the site in the database (sites.hosting):
 //
-// The go-live module keeps its own record of a site in a folder (record.json,
-// builds/<n>/, blobs/<sha256>), and the way back rests on it. Here that folder
-// is a copy only: the record lives in the file storage under
-// publisher/<site>/, and is brought down before each act and sent up after
-// it. One act a site at a time, over all servers: a lease in the database
+//   the live Worker     "aiws-" and 16 random hex digits. Its own workers.dev
+//                       address is the live copy; that address is public, so
+//                       its name is too. Version addresses are switched off
+//                       on it: none of its versions can be opened before it
+//                       is live.
+//   the preview Worker  "aiwp-" and 32 random hex digits (128 bits). Each
+//                       preview goes up as a version of it, and Cloudflare
+//                       gives that version an address of its own: 8 hex
+//                       digits of the version, then this name. Nothing is ever
+//                       made live on it, and its workers.dev address is off.
+//
+// So whoever knows a site's live copy, or its public domain, learns nothing of
+// where its drafts are: 128 random bits stand between them, which nobody
+// guesses. (On one Worker a preview was 8 hex digits, 32 bits, beyond the
+// live copy's name: about four billion tries.) A build that is no draft goes
+// up to both Workers at preview time, the same folder, so what goes live is
+// what was checked; a draft goes to the preview Worker only, as it is never
+// made live. How Cloudflare forms a version's address, and that switching
+// version addresses off on a Worker closes them, rest on memory: the
+// read-me's "What a first real run must show" lists them.
+//
+// The go-live module keeps its own record of each Worker in a folder
+// (record.json, builds/<n>/, blobs/<sha256>), and the way back rests on it.
+// Here that folder is a copy only: the records live in the file storage, the
+// live Worker's under publisher/<site>/ and the preview Worker's under
+// publisher/<site>/preview/. They are brought down before each act, and every
+// write of a record is sent up as it is made, its new files first and
+// record.json last. The module notes a switch in its record before it asks
+// Cloudflare for it; that write must reach the storage, or the switch is not
+// asked for. So a server that dies between the switch and its record leaves a
+// stored record that says a switch was under way, and the next act on that
+// site, or recover() at the next start, asks Cloudflare what is live and
+// settles it. The site's entry in the database (which version is live, and
+// which were) is read from the live Worker's record after each act, never
+// kept apart from it.
+//
+// One act a site at a time, over all servers: a lease in the database
 // (publish_locks) is held for the act, and within this process acts on one
 // site wait for each other.
 //
 // What a version's address is, and what the account's workers.dev subdomain
 // is, the go-live module learns from Cloudflare's answers. The live address
-// before a domain is attached is the Worker's own on workers.dev, which the
-// settings here switch on; attaching a domain is a later module's work.
+// before a domain is attached is the live Worker's own on workers.dev;
+// attaching a domain is a later module's work.
 //
 // Errors: what the site's state or the host refuses comes back as a
 // PublishError, in words for the client. Anything else is a fault of the
@@ -41,6 +70,7 @@ import { KEY } from './bucket.js';
 const SITE = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const LEASE_SECONDS = 600;
 const RECORD = 'record.json';
+const PREVIEWS = 'preview';
 const HANDLER = 'worker.js';
 
 // ---- the form's script, as one module -----------------------------------------
@@ -99,22 +129,29 @@ export default {
 
 // ---- the adapter ----------------------------------------------------------------
 
+// What a record write throws when the note of a switch could not be stored:
+// the switch is then not asked for.
+class NoteNotKept extends Error {}
+
 export class GoLivePublisher {
-  // sites: the Sites of store.js (its hosting column holds each site's Worker
+  // sites: the Sites of store.js (its hosting column holds each site's Workers
   //   and how our versions map onto the go-live module's);
   // db, bucket: the database and the file storage;
   // dataDir: where this server may keep copies; the folder golive/ there is
   //   emptied at start;
   // accountId, apiBase, env, fetch: as the go-live module takes them. The key
   //   is read from env (CLOUDFLARE_API_TOKEN) at each call, by the module;
-  // subdomain: the account's workers.dev subdomain, for the live address.
-  constructor({ sites, db, bucket, dataDir, accountId, subdomain, apiBase, env = process.env, fetch = globalThis.fetch, compatibilityDate = '2026-12-01', plan = 'paid', log = () => {}, clock, sleep, leaseSeconds = LEASE_SECONDS }) {
+  // subdomain: the account's workers.dev subdomain, for the live address;
+  // name: this server's, the same at each start: a lease held under it when
+  //   recover() runs was left by an earlier run of this server, which is gone.
+  constructor({ sites, db, bucket, dataDir, accountId, subdomain, apiBase, env = process.env, fetch = globalThis.fetch, compatibilityDate = '2026-12-01', plan = 'paid', log = () => {}, clock, sleep, leaseSeconds = LEASE_SECONDS, name = 'site-control' }) {
+    if (!/^[a-z0-9-]{1,40}$/.test(name)) throw new Error('GoLivePublisher\'s name is lower-case letters, digits and "-"');
     if (!sites || !db || !bucket || !dataDir) throw new Error('GoLivePublisher needs the sites, the database, the file storage and a folder');
     if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(subdomain || '')) throw new Error('GoLivePublisher needs the account\'s workers.dev subdomain');
-    Object.assign(this, { sites, db, bucket, accountId, subdomain, apiBase, env, fetch, compatibilityDate, plan, log, clock, sleep, leaseSeconds });
+    Object.assign(this, { sites, db, bucket, accountId, subdomain, apiBase, env, fetch, compatibilityDate, plan, log, clock, sleep, leaseSeconds, name });
     this.root = path.join(path.resolve(dataDir), 'golive');
     fs.rmSync(this.root, { recursive: true, force: true });
-    fs.mkdirSync(path.join(this.root, 'state'), { recursive: true });
+    for (const kind of ['live', PREVIEWS]) fs.mkdirSync(path.join(this.root, kind), { recursive: true });
     this.turns = new Map();
     this.remote = new Map();
     this.unsent = new Set();
@@ -134,11 +171,21 @@ export class GoLivePublisher {
       let handler;
       try { handler = bundleHandler(buildDir); } catch (e) { this.log({ level: 'error', site: siteId, publisher: `the form's script could not be joined into one: ${e.message}` }); throw new PublishError('The site\'s form script could not be prepared for the host'); }
       const manifest = readJson(path.join(buildDir, 'build.json'));
-      const publisher = await this.#publisher(siteId, hosting, handler);
-      const out = await this.#call(siteId, 'preview', () => publisher.publish(pub, { message: `Version ${version}`, draftForPreview: manifest?.draft === true }));
-      if (!out.previewUrl) throw new PublishError('The host gave no address for the preview');
-      const url = new URL(out.previewUrl).href;
-      hosting.versions[version] = { n: out.version, url, draft: out.draft === true };
+      const draft = manifest?.draft === true;
+      const message = `Version ${version}`;
+      // The preview Worker first: its version's own address is the preview.
+      const previews = await this.#publisher(siteId, hosting, PREVIEWS, handler);
+      const shown = await this.#call(siteId, 'preview', () => previews.publish(pub, { message, draftForPreview: draft }));
+      if (!shown.previewUrl) throw new PublishError('The host gave no address for the preview');
+      // Then the same folder to the live Worker, where it waits, with no
+      // address, until it is made live. A draft is never made live.
+      let n = null;
+      if (shown.draft !== true) {
+        const live = await this.#publisher(siteId, hosting, 'live', handler);
+        n = (await this.#call(siteId, 'preview', () => live.publish(pub, { message }))).version;
+      }
+      const url = new URL(shown.previewUrl).href;
+      hosting.versions[version] = { n, p: shown.version, url, draft: shown.draft === true };
       return { url };
     });
   }
@@ -147,11 +194,10 @@ export class GoLivePublisher {
     this.#site(siteId);
     return this.#act(siteId, async (hosting) => {
       const kept = hosting.versions[version];
-      if (!kept) throw new PublishError(`There is no kept build of version ${version}`);
-      const publisher = await this.#publisher(siteId, hosting, null);
+      if (kept?.draft === true) throw new PublishError('This build is marked as a draft, and a draft is never made live');
+      if (!kept || kept.n == null) throw new PublishError(`There is no kept build of version ${version}`);
+      const publisher = await this.#publisher(siteId, hosting, 'live', null);
       await this.#call(siteId, 'make live', () => publisher.makeLive(kept.n, { message: `Version ${version} made live` }));
-      hosting.live = version;
-      if (!hosting.history.includes(version)) hosting.history.push(version);
       return { url: this.liveAddress(hosting), version };
     });
   }
@@ -160,15 +206,35 @@ export class GoLivePublisher {
     this.#site(siteId);
     return this.#act(siteId, async (hosting) => {
       const kept = hosting.versions[toVersion];
-      if (!kept || !hosting.history.includes(toVersion)) throw new PublishError(`Version ${toVersion} was never live, so there is nothing to take the site back to`);
-      const publisher = await this.#publisher(siteId, hosting, null);
+      if (!kept || kept.n == null || !hosting.history.includes(toVersion)) throw new PublishError(`Version ${toVersion} was never live, so there is nothing to take the site back to`);
+      const publisher = await this.#publisher(siteId, hosting, 'live', null);
       await this.#call(siteId, 'take back', () => publisher.takeBack({ to: kept.n, message: `Back to version ${toVersion}` }));
-      hosting.live = toVersion;
       return { url: this.liveAddress(hosting), version: toVersion };
     });
   }
 
   // ---- for the server and for tests; not part of the three acts ----
+
+  // At a start, before this server acts on the site: if the site's stored
+  // record says a switch was under way when a server stopped, Cloudflare is
+  // asked what is live, and the record and the site's entry follow it. A
+  // lease that an earlier run of this server left (same name) is taken over:
+  // that run is gone, and acts within this process wait for each other, so no
+  // act of this run holds it. Answers the version that is live by the record
+  // after that; null if none. A site that never went up is not asked about.
+  async recover(siteId) {
+    this.#site(siteId);
+    return this.#act(siteId, async (hosting) => {
+      const local = this.#local(siteId, 'live');
+      const data = readJson(path.join(local, RECORD));
+      if (data?.pending && hosting.worker) {
+        const publisher = await this.#publisher(siteId, hosting, 'live', null);
+        await this.#call(siteId, 'recover', () => publisher.status());
+        this.#follow(siteId, hosting);
+      }
+      return hosting.live ?? null;
+    }, { takeOver: true });
+  }
 
   async liveVersion(siteId) { return (await this.#hosting(siteId)).live ?? null; }
   async liveUrl(siteId) { return this.liveAddress(await this.#hosting(siteId)); }
@@ -177,14 +243,17 @@ export class GoLivePublisher {
   // Writes the files of the version that is live into an empty folder, from
   // the go-live module's own record: what visitors get, byte for byte.
   async exportLive(siteId, dir) { return this.exportVersion(siteId, null, dir); }
-  // The same for the kept build of any version (what its preview address
-  // serves); null for the live one. Null back if there is no such build.
+  // The kept build of any version, as its preview address serves it; null for
+  // the live one, as the live Worker serves it. Null back if there is no such
+  // build.
   async exportVersion(siteId, version, dir) {
     return this.#act(siteId, async (hosting) => {
       const kept = hosting.versions[version ?? hosting.live];
       if (!kept) return null;
-      const publisher = await this.#publisher(siteId, hosting, null);
-      await publisher.exportBuild(kept.n, dir);
+      const fromPreview = version != null && kept.p != null;
+      if (!fromPreview && kept.n == null) return null;
+      const publisher = await this.#publisher(siteId, hosting, fromPreview ? PREVIEWS : 'live', null);
+      await publisher.exportBuild(fromPreview ? kept.p : kept.n, dir);
       return dir;
     }, { readOnly: true });
   }
@@ -197,27 +266,57 @@ export class GoLivePublisher {
   async #hosting(siteId) {
     const raw = await this.sites.hosting(siteId);
     const h = raw ? (typeof raw === 'string' ? JSON.parse(raw) : raw) : {};
-    return { worker: h.worker ?? null, versions: h.versions ?? {}, live: h.live ?? null, history: h.history ?? [] };
+    return { worker: h.worker ?? null, previewWorker: h.previewWorker ?? null, versions: h.versions ?? {}, live: h.live ?? null, history: h.history ?? [] };
   }
 
-  async #publisher(siteId, hosting, handler) {
+  // Which of our versions is live, and which were, read from the live
+  // Worker's record as it now stands in the copy: the record is what the
+  // module keeps true, and the site's entry only follows it.
+  #follow(siteId, hosting) {
+    const data = readJson(path.join(this.#local(siteId, 'live'), RECORD));
+    if (!data) return;
+    const ours = (n) => { for (const [v, kept] of Object.entries(hosting.versions)) if (kept.n === n) return Number(v); return null; };
+    const live = data.live ? ours(data.live.number) : null;
+    if (data.live && live == null) { this.log({ level: 'error', site: siteId, publisher: `the live Worker's record has version ${data.live.number} live, which no version of the site maps to` }); return; }
+    hosting.live = live;
+    const history = [];
+    for (const entry of data.history || []) { const v = ours(entry.to); if (v != null && !history.includes(v)) history.push(v); }
+    hosting.history = history;
+  }
+
+  async #publisher(siteId, hosting, kind, handler) {
+    const previews = kind === PREVIEWS;
     if (!hosting.worker) hosting.worker = `aiws-${crypto.randomBytes(8).toString('hex')}`;
+    if (!hosting.previewWorker) hosting.previewWorker = `aiwp-${crypto.randomBytes(16).toString('hex')}`;
     const base = path.join(this.root, 'handlers', `${siteId}-${crypto.randomBytes(4).toString('hex')}`);
     fs.mkdirSync(base, { recursive: true });
     const raw = {
-      site: siteId, workerName: hosting.worker, accountId: this.accountId, previews: true, workersDev: true,
+      site: siteId, workerName: previews ? hosting.previewWorker : hosting.worker, accountId: this.accountId,
+      // The live Worker answers at its own address and has no version
+      // addresses; the preview Worker has version addresses and nothing else.
+      previews, workersDev: !previews,
       compatibilityDate: this.compatibilityDate, htmlHandling: 'force-trailing-slash', notFoundHandling: '404-page', plan: this.plan,
     };
     if (handler) { fs.writeFileSync(path.join(base, HANDLER), handler.source); raw.handler = `./${HANDLER}`; raw.handlerPaths = handler.paths; }
     let settings;
     try { settings = await checkSettings(raw, { baseDir: base, env: this.env }); } finally { fs.rmSync(base, { recursive: true, force: true }); }
-    return connectPublisher({ settings, stateDir: path.join(this.root, 'state'), apiBase: this.apiBase, env: this.env, fetch: this.fetch, clock: this.clock, sleep: this.sleep, log: (line) => this.log({ level: 'info', site: siteId, publisher: String(line).slice(0, 2000) }) });
+    // Every write of the record goes up as it is made. One that holds the
+    // note of a switch must: if it cannot, the switch is not asked for.
+    const onRecordWrite = async (record) => {
+      try { await this.#sendUp(siteId, kind); } catch (e) {
+        this.unsent.add(`${kind}:${siteId}`);
+        this.log({ level: 'error', site: siteId, publisher: `the go-live record could not be stored: ${e.message}` });
+        if (record.pending) throw new NoteNotKept('the note of a switch could not be stored');
+      }
+    };
+    return connectPublisher({ settings, stateDir: path.join(this.root, kind), apiBase: this.apiBase, env: this.env, fetch: this.fetch, clock: this.clock, sleep: this.sleep, onRecordWrite, log: (line) => this.log({ level: 'info', site: siteId, publisher: String(line).slice(0, 2000) }) });
   }
 
   // One call into the go-live module, with its refusals put in words for the client.
   async #call(siteId, act, fn) {
     try { return await fn(); } catch (e) {
       if (e instanceof DraftRefused) throw new PublishError('This build is marked as a draft, and a draft is never made live');
+      if (e instanceof NoteNotKept) throw new PublishError('The record of what the host holds could not be stored, so nothing was changed. Try again in a few minutes');
       if (e instanceof CloudflareError) {
         this.log({ level: 'error', site: siteId, publisher: `${act}: the host answered ${e.status ?? 'nothing'}: ${String(e.message).slice(0, 500)}` });
         throw new PublishError('The host did not take the request just now. Try again in a few minutes');
@@ -228,33 +327,39 @@ export class GoLivePublisher {
   }
 
   // One act on one site: in turn within this process, under the site's lease
-  // over all servers, with the go-live record brought down first and sent up
-  // after. The site's hosting entry is written when the act went through.
-  async #act(siteId, fn, { readOnly = false } = {}) {
+  // over all servers, with the go-live records brought down first. The site's
+  // entry follows the live Worker's record, before the act and after it, and
+  // is written when it changed.
+  async #act(siteId, fn, { readOnly = false, takeOver = false } = {}) {
     const before = this.turns.get(siteId) || Promise.resolve();
     let release;
     const mine = new Promise((r) => { release = r; });
     const chained = before.then(() => mine);
     this.turns.set(siteId, chained);
     await before.catch(() => {});
-    const holder = crypto.randomBytes(12).toString('hex');
+    const holder = `${this.name}:${crypto.randomBytes(12).toString('hex')}`;
     try {
       const now = Math.floor((this.clock ? this.clock().getTime() : Date.now()) / 1000);
-      const got = await this.db.prepare('INSERT INTO publish_locks (site, holder, until) VALUES (?1, ?2, ?3) ON CONFLICT(site) DO UPDATE SET holder = ?2, until = ?3 WHERE publish_locks.until < ?4')
-        .bind(siteId, holder, now + this.leaseSeconds, now).run();
+      const got = await this.db.prepare('INSERT INTO publish_locks (site, holder, until) VALUES (?1, ?2, ?3) ON CONFLICT(site) DO UPDATE SET holder = ?2, until = ?3 WHERE publish_locks.until < ?4 OR (?5 = 1 AND substr(publish_locks.holder, 1, length(?6)) = ?6)')
+        .bind(siteId, holder, now + this.leaseSeconds, now, takeOver ? 1 : 0, `${this.name}:`).run();
       if (got.meta.changes !== 1) throw new PublishError('Another change to the live site of this website is under way. Try again in a minute');
       try {
-        await this.#bringDown(siteId);
+        for (const kind of ['live', PREVIEWS]) await this.#bringDown(siteId, kind);
         const hosting = await this.#hosting(siteId);
-        const was = JSON.stringify(hosting);
+        const stored = JSON.stringify(hosting);
+        this.#follow(siteId, hosting);
         try {
           const out = await fn(hosting);
-          if (!readOnly && JSON.stringify(hosting) !== was) await this.sites.setHosting(siteId, hosting);
           return out;
         } finally {
-          // What the module wrote is sent up whether the act went through or
-          // not: its record says what happened at the host, either way.
-          if (!readOnly) await this.#sendUp(siteId).catch((e) => { this.unsent.add(siteId); this.log({ level: 'error', site: siteId, publisher: `the go-live record could not be stored: ${e.message}` }); });
+          this.#follow(siteId, hosting);
+          // What the module wrote went up with each write; anything a failed
+          // write left behind goes now. Then the site's entry, which must not
+          // name a version whose record is not stored.
+          if (!readOnly) {
+            for (const kind of ['live', PREVIEWS]) await this.#sendUp(siteId, kind).then(() => this.unsent.delete(`${kind}:${siteId}`)).catch((e) => { this.unsent.add(`${kind}:${siteId}`); this.log({ level: 'error', site: siteId, publisher: `the go-live record could not be stored: ${e.message}` }); });
+          }
+          if (JSON.stringify(hosting) !== stored) await this.sites.setHosting(siteId, hosting);
         }
       } finally {
         await this.db.prepare('DELETE FROM publish_locks WHERE site = ? AND holder = ?').bind(siteId, holder).run();
@@ -262,14 +367,17 @@ export class GoLivePublisher {
     } finally { release(); if (this.turns.get(siteId) === chained) this.turns.delete(siteId); }
   }
 
-  #local(siteId) { return path.join(this.root, 'state', siteId); }
+  #local(siteId, kind) { return path.join(this.root, kind, siteId); }
+  #prefix(siteId, kind) { return kind === PREVIEWS ? `publisher/${siteId}/${PREVIEWS}/` : `publisher/${siteId}/`; }
 
-  async #remoteKeys(siteId) {
+  async #remoteKeys(siteId, kind) {
     const keys = new Set();
+    const prefix = this.#prefix(siteId, kind);
     let cursor;
     do {
-      const page = await this.bucket.list({ prefix: `publisher/${siteId}/`, limit: 1000, cursor });
-      for (const o of page.objects) keys.add(o.key);
+      const page = await this.bucket.list({ prefix, limit: 1000, cursor });
+      // The live Worker's prefix holds the preview Worker's record below it.
+      for (const o of page.objects) if (kind === PREVIEWS || !o.key.startsWith(this.#prefix(siteId, PREVIEWS))) keys.add(o.key);
       cursor = page.truncated ? page.cursor : undefined;
     } while (cursor);
     return keys;
@@ -277,16 +385,18 @@ export class GoLivePublisher {
 
   // The record as the file storage has it, into the copy. Files other than
   // record.json are written once, so only those the copy lacks are fetched.
-  async #bringDown(siteId) {
-    if (this.unsent.has(siteId)) {
-      try { await this.#sendUp(siteId); this.unsent.delete(siteId); } catch (e) { throw new PublishError('The record of what the host holds could not be stored. Try again in a few minutes'); }
+  async #bringDown(siteId, kind) {
+    const tag = `${kind}:${siteId}`;
+    if (this.unsent.has(tag)) {
+      try { await this.#sendUp(siteId, kind); this.unsent.delete(tag); } catch (e) { throw new PublishError('The record of what the host holds could not be stored. Try again in a few minutes'); }
     }
-    const keys = await this.#remoteKeys(siteId);
-    this.remote.set(siteId, keys);
-    const local = this.#local(siteId);
+    const keys = await this.#remoteKeys(siteId, kind);
+    this.remote.set(tag, keys);
+    const local = this.#local(siteId, kind);
+    const prefix = this.#prefix(siteId, kind);
     fs.rmSync(path.join(local, 'lock'), { recursive: true, force: true });
     for (const key of keys) {
-      const rel = key.slice(`publisher/${siteId}/`.length);
+      const rel = key.slice(prefix.length);
       const file = path.join(local, ...rel.split('/'));
       if (rel !== RECORD && fs.existsSync(file)) continue;
       const obj = await this.bucket.get(key);
@@ -296,25 +406,32 @@ export class GoLivePublisher {
       fs.writeFileSync(tmp, Buffer.from(await obj.arrayBuffer()));
       fs.renameSync(tmp, file);
     }
-    if (!keys.has(`publisher/${siteId}/${RECORD}`)) fs.rmSync(path.join(local, RECORD), { force: true });
+    if (!keys.has(`${prefix}${RECORD}`)) fs.rmSync(path.join(local, RECORD), { force: true });
   }
 
-  async #sendUp(siteId) {
-    const local = this.#local(siteId);
+  // The copy's files that the storage lacks, then record.json, last: a stored
+  // record never names a build whose files are not stored.
+  async #sendUp(siteId, kind) {
+    const local = this.#local(siteId, kind);
     if (!fs.existsSync(local)) return;
-    const known = this.remote.get(siteId) || await this.#remoteKeys(siteId);
+    const tag = `${kind}:${siteId}`;
+    const prefix = this.#prefix(siteId, kind);
+    const known = this.remote.get(tag) || await this.#remoteKeys(siteId, kind);
+    let record = null;
     for (const entry of fs.readdirSync(local, { recursive: true, withFileTypes: true })) {
       if (!entry.isFile()) continue;
       const file = path.join(entry.parentPath ?? entry.path, entry.name);
       const rel = path.relative(local, file).split(path.sep).join('/');
       if (rel.startsWith('lock/') || /\.(tmp|part)$/.test(rel) || /\.tmp-/.test(rel)) continue;
-      const key = `publisher/${siteId}/${rel}`;
+      const key = `${prefix}${rel}`;
       if (!KEY.test(key)) { this.log({ level: 'error', site: siteId, publisher: `a file of the go-live record has a name the storage does not keep: ${rel.slice(0, 120)}` }); continue; }
-      if (rel !== RECORD && known.has(key)) continue;
+      if (rel === RECORD) { record = { key, file }; continue; }
+      if (known.has(key)) continue;
       await this.bucket.put(key, fs.readFileSync(file));
       known.add(key);
     }
-    this.remote.set(siteId, known);
+    if (record) { await this.bucket.put(record.key, fs.readFileSync(record.file)); known.add(record.key); }
+    this.remote.set(tag, known);
   }
 }
 

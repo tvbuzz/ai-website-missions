@@ -16,6 +16,8 @@ import { world, tool, tmp, rm, SAMPLE } from './helpers.js';
 import { seedSite } from '../src/admin.js';
 import { Auth } from '../src/auth.js';
 import { memoryMailer } from '../src/mail.js';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 const ACCOUNT = crypto.randomBytes(16).toString('hex');
 
@@ -50,7 +52,7 @@ test('the three acts go through the go-live module: a preview on its own address
     const preview = await tool(w.server, w.north, 'preview');
     assert.equal(preview.isError, false, preview.said);
     const address = preview.data.preview_address;
-    assert.match(address, /^https:\/\/[0-9a-f]{8}-aiws-[0-9a-f]{16}\.fake-team\.workers\.dev\/$/);
+    assert.match(address, /^https:\/\/[0-9a-f]{8}-aiwp-[0-9a-f]{32}\.fake-team\.workers\.dev\/$/);
     assert.match((await page(fake, `${address}about/`)).text, /Seen first in a preview/);
     assert.doesNotMatch((await page(fake, `${liveNorth}about/`)).text, /Seen first in a preview/);
     assert.doesNotMatch((await page(fake, `${liveSouth}about/`)).text, /Seen first in a preview/);
@@ -74,6 +76,61 @@ test('the three acts go through the go-live module: a preview on its own address
     // The other site was never touched.
     assert.match((await page(fake, liveSouth)).text, /Larkfield/);
     assert.equal((await w.server.publisher.hostingOf('south')).history.length, 1);
+  } finally { await w.close(); await fake.close(); }
+});
+
+// What a person who knows a site's live copy can reach. The live copy's
+// address names the live Worker; a preview's address names the preview
+// Worker, whose name has 128 random bits of its own. The live Worker's own
+// versions have no address, and the preview Worker serves nothing at its own.
+test('a preview is not within reach of whoever knows the live copy: 128 random bits stand between them', async () => {
+  const { fake, make } = await cloud();
+  const w = await world({ publisher: make() });
+  try {
+    const live = await w.server.publisher.liveUrl('north');
+    assert.equal((await tool(w.server, w.north, 'edit_page', { path: '/about/', eyebrow: 'Not public yet' })).isError, false);
+    const preview = await tool(w.server, w.north, 'preview');
+    assert.equal(preview.isError, false, preview.said);
+    const hosting = await w.server.publisher.hostingOf('north');
+    const liveName = new URL(live).hostname.split('.')[0];
+    const shown = new URL(preview.data.preview_address).hostname.split('.')[0];
+    assert.equal(liveName, hosting.worker);
+    // The preview's address: 8 hex digits of Cloudflare's version id, then the
+    // preview Worker's name, which holds 32 random hex digits and nothing of
+    // the live Worker's.
+    const m = /^([0-9a-f]{8})-aiwp-([0-9a-f]{32})$/.exec(shown);
+    assert.ok(m, shown);
+    assert.equal(`aiwp-${m[2]}`, hosting.previewWorker);
+    assert.equal(hosting.previewWorker.includes(liveName.slice(5)), false);
+    assert.match((await page(fake, `${preview.data.preview_address}about/`)).text, /Not public yet/);
+
+    // Every version the live Worker holds, the unpublished one among them:
+    // the address it would have on one Worker answers nothing.
+    const held = fake.inspect(hosting.worker);
+    assert.equal(held.previewsEnabled, false, 'version addresses are off on the live Worker');
+    assert.ok(held.versions.length >= 2);
+    for (const v of held.versions) {
+      assert.equal((await fake.siteFetch(`https://${v.id.slice(0, 8)}-${liveName}.fake-team.workers.dev/about/`)).status, 404);
+    }
+    // The preview Worker: version addresses on, its own address off, and
+    // nothing ever made live on it.
+    const p = fake.inspect(hosting.previewWorker);
+    assert.deepEqual([p.previewsEnabled, p.subdomainEnabled, p.deployments.length], [true, false, 0]);
+    assert.equal((await fake.siteFetch(`https://${hosting.previewWorker}.fake-team.workers.dev/`)).status, 404);
+    // The live site is unchanged, and other sites' Workers are other names.
+    assert.doesNotMatch((await page(fake, `${live}about/`)).text, /Not public yet/);
+    const south = await w.server.publisher.hostingOf('south');
+    assert.notEqual(south.previewWorker, hosting.previewWorker);
+
+    // What goes live is the build that was previewed: the same files.
+    const published = await tool(w.server, w.north, 'publish', { version: 2 });
+    assert.equal(published.isError, false, published.said);
+    const dirs = tmp('golive-same-');
+    try {
+      await w.server.publisher.exportVersion('north', 2, path.join(dirs, 'previewed'));
+      await w.server.publisher.exportLive('north', path.join(dirs, 'live'));
+      assert.deepEqual(listing(path.join(dirs, 'live')), listing(path.join(dirs, 'previewed')));
+    } finally { rm(dirs); }
   } finally { await w.close(); await fake.close(); }
 });
 
@@ -164,6 +221,99 @@ test('the go-live record lives in the file storage: a new server, with nothing o
     assert.equal(await second.liveVersion('north'), 1);
     await second.close();
   } finally { db.close(); rm(dataDir); await fake.close(); }
+});
+
+// The crash window: the server asked Cloudflare to make version 2 live,
+// Cloudflare did, and the process was killed before anything else ran. The
+// note of the switch had reached the storage before the switch was asked for,
+// so a server started after it finds the switch under way, asks Cloudflare
+// what is live, and its record and the site's entry follow Cloudflare. The
+// next act then goes from what is live, not from a record one step behind.
+test('a server killed between the switch and its record: the next start finds the switch and follows what is live', async () => {
+  const { fake, key, make } = await cloud();
+  const dataDir = tmp('golive-crash-');
+  const { db, bucket, sites } = await localSites(dataDir);
+  const auth = new Auth({ db, issuer: 'http://localhost', resource: 'http://localhost/mcp', sites, mailer: memoryMailer() });
+  try {
+    const store = await seedSite({ sites, auth }, { id: 'north', account: 'acct-north', email: 'north@example.test', from: SAMPLE, name: 'Larkfield north' });
+    const first = make()({ sites, db, bucket, dataDir: path.join(dataDir, 'first'), log: () => {} });
+    for (const eyebrow of [null, 'Second']) {
+      if (eyebrow) await store.commit({ base: store.head(), changes: [{ path: 'content/pages/about.md', data: store.readText(1, 'content/pages/about.md').replace(/^eyebrow:.*$/m, `eyebrow: ${eyebrow}`) }], by: { account: 'acct-north' }, summary: eyebrow });
+      const built = await buildVersion(store, store.head());
+      try { await first.preview('north', store.head(), built.outDir); } finally { rm(built.dir); }
+    }
+    await first.makeLive('north', 1);
+    await first.close();
+    const live = await first.liveUrl('north');
+    assert.doesNotMatch((await page(fake, `${live}about/`)).text, /Second/);
+
+    // Another process makes version 2 live and is killed as the answer comes in.
+    // (Run apart and waited for without blocking: the stand-in of Cloudflare answers from this process.)
+    const dies = (own) => new Promise((resolve) => {
+      const p = spawn(process.execPath, [fileURLToPath(new URL('./fixtures/dies-after-switch.mjs', import.meta.url)), dataDir, path.join(dataDir, own), 'north', '2'], {
+        env: { ...process.env, FAKE_API: fake.apiBase, FAKE_ACCOUNT: ACCOUNT, FAKE_SUBDOMAIN: fake.subdomain, CLOUDFLARE_API_TOKEN: key },
+      });
+      let out = '';
+      p.stdout.on('data', (d) => { out += d; }); p.stderr.on('data', (d) => { out += d; });
+      const timer = setTimeout(() => p.kill('SIGTERM'), 120000);
+      p.on('exit', (code, signal) => { clearTimeout(timer); resolve({ code, signal, out }); });
+    });
+    const child = await dies('killed');
+    assert.equal(child.signal, 'SIGKILL', `the process was to be killed at the switch: ${child.out}`);
+    // Cloudflare made the switch: visitors get version 2.
+    assert.match((await page(fake, `${live}about/`)).text, /Second/);
+    // What is stored is one step behind, as the risk said: the site's entry
+    // has version 1 live, and the stored record holds the note of the switch.
+    const stored = JSON.parse(Buffer.from(await (await bucket.get('publisher/north/record.json')).arrayBuffer()).toString('utf8'));
+    assert.equal(stored.pending?.to, 2, 'the note of the switch was stored before the switch was asked for');
+    assert.equal((await sites.hosting('north')).live, 1);
+
+    // The killed process still holds the site's lease; an act now waits for it.
+    const second = make()({ sites, db, bucket, dataDir: path.join(dataDir, 'second'), log: () => {} });
+    await assert.rejects(() => second.makeLive('north', 2), /under way/);
+    // A server started after it: recover() takes over a lease left by an
+    // earlier run of this server, settles the switch from what Cloudflare
+    // serves, and the stored record and the site's entry follow.
+    assert.equal(await second.recover('north'), 2);
+    assert.equal(await second.liveVersion('north'), 2);
+    assert.deepEqual((await second.hostingOf('north')).history, [1, 2]);
+    const after = JSON.parse(Buffer.from(await (await bucket.get('publisher/north/record.json')).arrayBuffer()).toString('utf8'));
+    assert.equal(after.pending, undefined);
+    assert.equal(after.history.at(-1).recovered, true);
+    // And the next act goes from there: back to version 1, which was live before.
+    await second.takeBack('north', 1);
+    assert.doesNotMatch((await page(fake, `${live}about/`)).text, /Second/);
+    assert.equal(await second.liveVersion('north'), 1);
+    await second.close();
+
+  } finally { db.close(); rm(dataDir); await fake.close(); }
+});
+
+// The note of a switch must be in the storage before the switch is asked
+// for: if the storage takes nothing just then, nothing is switched.
+test('a switch whose note cannot be stored is not asked for', async () => {
+  const { fake, make } = await cloud();
+  const w = await world({ publisher: make() });
+  try {
+    assert.equal((await tool(w.server, w.north, 'edit_page', { path: '/about/', eyebrow: 'Kept back' })).isError, false);
+    assert.equal((await tool(w.server, w.north, 'preview')).isError, false);
+    const live = await w.server.publisher.liveUrl('north');
+    const { bucket } = w.server.publisher;
+    const put = bucket.put.bind(bucket);
+    bucket.put = async (key, value) => { if (key === 'publisher/north/record.json') throw new Error('the storage takes nothing just now'); return put(key, value); };
+    const deploymentsBefore = fake.calls.filter((c) => c.method === 'POST' && /\/deployments$/.test(c.path)).length;
+    const r = await tool(w.server, w.north, 'publish', { version: 2 });
+    bucket.put = put;
+    assert.equal(r.isError, true);
+    assert.match(r.said, /could not be stored, so nothing was changed/);
+    assert.equal(fake.calls.filter((c) => c.method === 'POST' && /\/deployments$/.test(c.path)).length, deploymentsBefore, 'no switch was asked for');
+    assert.doesNotMatch((await page(fake, `${live}about/`)).text, /Kept back/);
+    assert.equal(await w.server.publisher.liveVersion('north'), 1);
+    // With the storage back, the same publish goes through.
+    const again = await tool(w.server, w.north, 'publish', { version: 2 });
+    assert.equal(again.isError, false, again.said);
+    assert.match((await page(fake, `${live}about/`)).text, /Kept back/);
+  } finally { await w.close(); await fake.close(); }
 });
 
 test('one act a site at a time over all servers: a held lease refuses the next, and lapses', async () => {

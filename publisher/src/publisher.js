@@ -70,8 +70,9 @@ import { carriesDraftStrip, draftGate, draftWordOf, isPage, refuseDraftSwitch } 
 
 const VERIFY_AGENT = 'ai-website-publisher/0.1 (checks that a site serves the files of its build)';
 
-export function createPublisher({ settings, stateDir, client, clock = () => new Date(), log = () => {}, secrets = () => [] }) {
-  const record = openRecord({ stateDir, site: settings.site, clock });
+// onRecordWrite: see afterWrite in record.js.
+export function createPublisher({ settings, stateDir, client, clock = () => new Date(), log = () => {}, secrets = () => [], onRecordWrite = null }) {
+  const record = openRecord({ stateDir, site: settings.site, clock, afterWrite: onRecordWrite });
   const workerName = settings.workerName;
   // The record, as every command reads it: a copy that an earlier publisher
   // noted as "carried" on Cloudflare's bare yes counts as "not confirmed".

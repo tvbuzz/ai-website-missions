@@ -30,7 +30,7 @@ const DRAFT = { readOnlyHint: false, destructiveHint: false, idempotentHint: fal
 // always be asked about, so these two carry the marks that make an assistant ask.
 const LIVE = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true };
 
-const FLOW = 'It changes the draft only: visitors see nothing until you call preview and then publish.';
+const FLOW = 'It changes the draft only: visitors see nothing until a preview of it is published, and publishing waits for the client\'s word (see publish).';
 const str = (description, extra = {}) => ({ type: 'string', description, ...extra });
 const note = str('Optional: why this change is made, in a few of the client\'s own words. Kept in the version history.', { maxLength: 300 });
 const faqList = (description) => ({ type: 'array', description, items: { type: 'object', properties: { question: str('The question, as a visitor would ask it.'), answer: str('The answer, in plain words.') }, required: ['question', 'answer'], additionalProperties: false } });
@@ -38,7 +38,7 @@ const replaceList = { type: 'array', description: 'Exact find-and-replace in the
 const linkItem = { type: 'object', properties: { label: str('The words of the link.'), href: str('Where it leads: a page of the site such as /about/, or a full https:// address, mailto: or tel:.') }, required: ['label', 'href'], additionalProperties: false };
 const nullable = (schema) => ({ ...schema, type: [schema.type, 'null'] });
 
-const next = (version) => `Saved as draft version ${version}. Visitors do not see it yet. When the client's request is complete, call preview, then publish with the version number preview returns.`;
+const next = (version) => `Saved as draft version ${version}. Visitors do not see it yet. When the client's request is complete, call preview and show the client what will change and where to look. Publish only on the client's word (see publish).`;
 
 // ---- shared pieces ----------------------------------------------------------
 
@@ -270,7 +270,7 @@ function previewInLine(ctx) {
       changes_not_yet_public: state.not_yet_public,
       live_version: state.live_version,
       next: passed
-        ? `Tell the client what will change and where to look (${rec.preview_address}). To make it public, call publish with version ${n}.`
+        ? `Show the client what will change and where to look (${rec.preview_address}). Then publish with version ${n} only if the client has asked for it to go out (to publish, post it or put it live) or has said you need not ask; otherwise ask them whether to publish, and wait for their answer.`
         : rec.check.ran === false ? 'The check could not run, so this version cannot be published. Try preview again; if it keeps failing, the client must contact the studio.' : 'This version cannot be published until the problems above are fixed. Fix them with the edit tools, then call preview again.',
     };
   }, 1);
@@ -414,7 +414,7 @@ export const TOOLS = [
   },
   {
     name: 'save_post', title: 'Write, change or remove a post', scope: SCOPES.write, annotations: DRAFT,
-    description: `Writes a new post (blog article) into the draft, changes one, or removes one. ${FLOW} So "post it today" needs three calls: save_post, then preview, then publish. Leave "slug" out to write a new post: it then needs title, description, body and topics, it is dated today, and it appears first in the posts list and in the feeds once published. Give "slug" to change a post; for a small correction use replace_text, which leaves the rest untouched. The body is Markdown; HTML and script are refused. The date a post was first published never changes; the "updated" date moves to today by itself.`,
+    description: `Writes a new post (blog article) into the draft, changes one, or removes one. ${FLOW} So "post it today", in which the client asks for it to go out, is three calls: save_post, then preview, then publish once the check passed. Leave "slug" out to write a new post: it then needs title, description, body and topics, it is dated today, and it appears first in the posts list and in the feeds once published. Give "slug" to change a post; for a small correction use replace_text, which leaves the rest untouched. The body is Markdown; HTML and script are refused. The date a post was first published never changes; the "updated" date moves to today by itself.`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -483,19 +483,19 @@ export const TOOLS = [
   },
   {
     name: 'preview', title: 'Build and check the draft', scope: SCOPES.write, annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    description: 'Builds the current draft into a complete site, runs the quality check on every page (speed, links, search data, feeds) and returns: the version number, a private address where the built pages can be looked at, what differs from the live site, and whether the check passed. It changes nothing a visitor sees. Call it when the client\'s request is complete; the version number it returns is the only thing publish accepts. It can take up to a minute. The check may also name rules that only a person can judge (check.for_a_person): they do not stop a publish, but tell the client when the change could touch one.',
+    description: 'Builds the current draft into a complete site, runs the quality check on every page (speed, links, search data, feeds) and returns: the version number, an unlisted address where the built pages can be looked at (anyone who has it can open it: give it to the client only), what differs from the live site, and whether the check passed. It changes nothing a visitor sees. Call it when the client\'s request is complete, and show the client the address and what will change; the version number it returns is the only thing publish accepts. It can take up to a minute. The check may also name rules that only a person can judge (check.for_a_person): they do not stop a publish, but tell the client when the change could touch one.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     run: preview,
   },
   {
     name: 'publish', title: 'Make a previewed version public', scope: SCOPES.publish, annotations: LIVE,
-    description: 'Makes one version of the site public: visitors see it at once. It takes only a version number that preview returned, and only if that preview\'s check passed; anything else is refused. When a client asks for a change to "the site" or says "post it", they mean the public site, so finish with preview and publish. If the client only asked to prepare or draft something, stop after preview and tell them where to look.',
+    description: 'Makes one version of the site public: visitors see it at once. It takes only a version number that preview returned, and only if that preview\'s check passed; anything else is refused. Call it only on the client\'s word: when, in this conversation, they asked for the change to go out ("publish it", "post it today", "put it live", "go ahead") or said that changes may go live without asking them. A request for a change ("change the headline", "update the phone number") is not by itself that word: preview it, show the client the preview address and what will change, and ask whether to publish. If the client only asked to prepare or draft something, stop after preview and tell them where to look.',
     inputSchema: { type: 'object', properties: { version: { type: 'integer', minimum: 1, description: 'The version number that preview returned.' } }, required: ['version'], additionalProperties: false },
     run: publish,
   },
   {
     name: 'undo', title: 'Go back to an earlier version', scope: SCOPES.write, annotations: LIVE,
-    description: 'Returns the site to the content of an earlier version, by making a new draft version that equals it. Nothing is deleted and the step can itself be undone. Use it whenever a client wants something "back the way it was"; do not retype old words by hand. Everything changed after that version is undone together, so check get_history first: it shows each version and what it changed. With make_live true the live site also goes straight back to that version, exactly as it was built then; this works only for a version that was live before. Without make_live only the draft changes, and preview and publish make it public.',
+    description: 'Returns the site to the content of an earlier version, by making a new draft version that equals it. Nothing is deleted and the step can itself be undone. Use it whenever a client wants something "back the way it was"; do not retype old words by hand. Everything changed after that version is undone together, so check get_history first: it shows each version and what it changed. With make_live true the live site also goes straight back to that version, exactly as it was built then; this works only for a version that was live before, and it changes the public site, so use it as publish is used: on the client\'s word. Without make_live only the draft changes, and preview and publish make it public.',
     inputSchema: { type: 'object', properties: { to_version: { type: 'integer', minimum: 1, description: 'The earlier version whose content the site should have again.' }, make_live: { type: 'boolean', description: 'true also puts the live site back to that version at once. Only for a version that was live before. Default false.' }, note }, required: ['to_version'], additionalProperties: false },
     run: undo,
   },
@@ -557,6 +557,6 @@ export async function callTool(name, args, ctx) {
 export const INSTRUCTIONS = [
   'This server lets a client change their own website by asking: one site, the one their sign-in belongs to.',
   'Start with get_site. Changes (edit_page, save_post, swap_image, update_settings) go to a draft that visitors do not see. preview builds and checks the draft and returns a version number; publish makes that version public. undo returns to an earlier version; nothing is ever deleted.',
-  'When the client asks for a change to "the site" or to "post" something, finish with preview and publish, and say what went live. Text is plain words or Markdown: HTML and script are refused. A new photo must come as an https:// address or from the site\'s library, with a description of what it shows.',
+  'Nothing goes live without the client\'s word. After a change, call preview, show the client the preview address and what will change, and ask whether to publish. Call publish (or undo with make_live) when the client says so, or straight after a passing preview when the client\'s own words asked for it to go out ("post it today", "publish it", "put it live") or said you need not ask. Then say what went live. Text is plain words or Markdown: HTML and script are refused. A new photo must come as an https:// address or from the site\'s library, with a description of what it shows.',
   'Of the addresses in the answers, public_address is the site\'s own and the one to give the client; preview_address and live_copy_address are where this server shows the built pages.',
 ].join(' ');

@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { buildOnlyCheck } from '../src/build.js';
 import { tryBuild } from '../src/jobs.js';
-import { toolList, TOOLS } from '../src/tools.js';
+import { toolList, TOOLS, INSTRUCTIONS } from '../src/tools.js';
 import http from 'node:http';
 import { world, tool, mcp, localGet, makePng, webHost, builtPage, liveFile, sha256, tmp } from './helpers.js';
 
@@ -35,6 +35,21 @@ test('the list of tools: thirteen, each marked, none of them takes a site', () =
   assert.equal(TOOLS.length, 13);
 });
 
+// The words an assistant reads lead it to preview, show the client, and
+// publish on the client's word: nowhere do they say to finish every change
+// with publish. (Whether helpers then do so is measured: README, "Publishing
+// on the client's word".)
+test('the server\'s words: preview and show the client; publish only on the client\'s word', () => {
+  assert.doesNotMatch(INSTRUCTIONS, /finish with preview and publish/i);
+  assert.match(INSTRUCTIONS, /Nothing goes live without the client's word\. After a change, call preview, show the client the preview address and what will change, and ask whether to publish\./);
+  assert.match(INSTRUCTIONS, /when the client's own words asked for it to go out \("post it today", "publish it", "put it live"\) or said you need not ask/);
+  const said = Object.fromEntries(TOOLS.map((t) => [t.name, t.description]));
+  assert.match(said.publish, /Call it only on the client's word/);
+  assert.match(said.publish, /A request for a change .* is not by itself that word: preview it, show the client the preview address and what will change, and ask whether to publish/);
+  assert.match(said.undo, /use it as publish is used: on the client's word/);
+  for (const t of TOOLS) assert.doesNotMatch(t.description, /finish with preview and publish|then publish with the version number/i, t.name);
+});
+
 test('a change goes to the draft, a preview shows it, and only publish makes it public', async () => {
   const w = await world();
   try {
@@ -58,6 +73,9 @@ test('a change goes to the draft, a preview shows it, and only publish makes it 
     assert.equal(pre.data.check.passed, true);
     assert.deepEqual(pre.data.compared_with_live.pages_changed, ['/']);
     assert.match(pre.data.preview_address, /^http:\/\/p-[0-9a-f]{32}\.localhost:\d+\/$/);
+    // What the assistant is told next: show the client, and publish on their word only.
+    assert.match(pre.data.next, /^Show the client what will change/);
+    assert.match(pre.data.next, /only if the client has asked for it to go out .* or has said you need not ask; otherwise ask them whether to publish/);
     const shown = await localGet(pre.data.preview_address);
     assert.equal(shown.status, 200);
     assert.ok(shown.text.includes(`<h1>${headline}</h1>`));

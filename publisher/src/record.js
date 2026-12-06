@@ -49,7 +49,13 @@ function processIsAlive(pid) {
   }
 }
 
-export function openRecord({ stateDir, site, clock = () => new Date() }) {
+// afterWrite: called with the record each time it has been written, and
+// waited for. A caller that keeps a copy of the record elsewhere sends it
+// there; if that fails it may throw, and the write fails with it. The switch
+// is noted (pending) before Cloudflare is asked for it, so a caller that
+// throws for a write that holds a note keeps the switch from being asked for
+// until the note is kept where the caller keeps it.
+export function openRecord({ stateDir, site, clock = () => new Date(), afterWrite = null }) {
   if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(site)) {
     throw new Error(`Site id "${site}" must be lower-case letters, digits and "-"`);
   }
@@ -78,6 +84,7 @@ export function openRecord({ stateDir, site, clock = () => new Date() }) {
   async function write(record) {
     await mkdir(root, { recursive: true });
     await writeAtomic(recordPath, `${JSON.stringify(record, null, 2)}\n`);
+    if (afterWrite) await afterWrite(record);
   }
 
   // One writer at a time: two publishes of one site must not interleave. The
