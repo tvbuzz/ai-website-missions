@@ -39,7 +39,7 @@ Chromium (the generator's check needs the same).
 ```sh
 npm ci                      # at the repository root: the generator
 cd mcp-server && npm ci
-npm test                    # 222 tests, about twenty minutes
+npm test                    # 226 tests, about twenty minutes
 
 node bin/seed.js  --data ./data --site larkfield --account acct-1 --timezone Europe/London --live
 node bin/serve.js --data ./data                    # http://localhost:8787/mcp
@@ -1834,6 +1834,18 @@ its switch) is sent.
 signed hand-over through the front, the version and the live page; a draft
 the inbox leaves alone; a held article released through the database route;
 the door that only the front reaches; and the inbox's own time limit.
+
+Over more than one server, a client's publish on another server stands. The
+inbox's line for going live holds in one process only, and the site's log may
+not yet name a switch that another server has just made. So the inbox's switch
+is made only while the build that the log named at its check is still the one
+live, as the go-live module reads it under the site's lease over all servers,
+and the inbox's log entry is written under that same lease, as the core
+roll-out's switch is. If the client published meanwhile, the inbox makes
+nothing live, ends its send, and its receipt carries the reason.
+`test/inbox-two-servers.test.js` plays it: the client edits, previews and
+publishes on server B while the inbox's build goes up, with B's log entry
+written, and not yet written, when the inbox comes to switch.
 
 Left for the owner: hosting site control, setting `INBOX_MASTER_SECRET` on the
 front, and giving Yomli its key id and secret for each site.
