@@ -7,7 +7,7 @@ import { S } from '../foundation/strings.js';
 import { renderMarkdown } from '../foundation/markdown.js';
 import { leadForm } from '../foundation/forms/lead-form.js';
 import { BuildError } from '../foundation/util.js';
-import { numbersOf } from '../foundation/unconfirmed.js';
+import { numbersOf, folded } from '../foundation/unconfirmed.js';
 import { btn, section, sectionHead, grid, line, number, toConfirm, picture, withPicture } from './parts.js';
 import { hero } from './hero.js';
 import { figures, statedFigure, quotation, quoteFor, proofFor, sourceOf, sourceMark, shownIds, caseFigure, caseResults } from './figures.js';
@@ -96,7 +96,9 @@ ${names.length ? html`<ul class="proof-bar" role="list">${names.map((p) => html`
       const to = ctx.servicePages.get(o.id);
       const words = own.find((it) => it.offer === o.id) || {};
       const title = words.title || o.name;
-      return html`${as === 'rows' || as === 'ruled' ? number(i) : ''}<h3>${to ? html`<a href="${to}">${title}</a>` : title}</h3><p>${words.text ? line(ctx, words.text) : o.one_liner}</p>`;
+      // An offer whose one line is only its name again ("Weekend brunch", "Weekend brunch") says it once.
+      const text = words.text ? line(ctx, words.text) : (folded(o.one_liner) === folded(title) ? '' : o.one_liner);
+      return html`${as === 'rows' || as === 'ruled' ? number(i) : ''}<h3>${to ? html`<a href="${to}">${title}</a>` : title}</h3>${text ? html`<p>${text}</p>` : ''}`;
     }, { as, cls: 'offers' })}`, { cls: 'tint' });
   },
 

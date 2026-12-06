@@ -17,11 +17,26 @@
 // for five working days. The outcome lists each move; each is checked here, from the brief's
 // decision-maker to the one who decided, and the brief then names that person to decide.
 import { BuildError } from '../core/foundation/util.js';
+import { validate } from '../core/foundation/load.js';
 import { parseVersion, roundsOf, versionOf } from '../core/theme/versions.js';
 import { OUTCOME_FORMAT } from './src/outcome.js';
 import { workingDaysAfter } from './src/days.js';
 
 const seconds = (iso) => Math.floor(Date.parse(iso) / 1000);
+
+// The brief written back must hold to the brief's format, or no build reads it again: a brief
+// that cannot be read stops every build of the site, the one live included. One case the format
+// itself rules out is said in words: a brief with a single direction (the merge makes one when
+// everyone who spoke agreed on the first screen) may not be "directions_shown" or "approved",
+// since the format asks two directions of those. Nothing is written; the format has to change.
+function held(next, version, bad) {
+  if ((next.directions || []).length < 2 && ['directions_shown', 'approved'].includes(next.status)) {
+    bad(`the brief has a single direction, and the brief's format asks for two or more once a version has been chosen or approved (brief.schema.json: directions, minItems 2, when the status is "${next.status}"). The merge gives a brief one direction when everyone who spoke agreed on the first screen; until the format allows that, such a brief cannot take a round's outcome. Nothing is written`);
+  }
+  const faults = validate('brief.schema.json', next, 'brief.json');
+  if (faults.length) bad(`the brief it would write does not hold to the brief's format: ${faults.join('; ')}. Nothing is written`);
+  return { brief: next, version };
+}
 
 export function applyOutcome(brief, outcome) {
   const bad = (why) => { throw new BuildError(`This outcome cannot be applied to the brief: ${why}`); };
@@ -74,7 +89,7 @@ export function applyOutcome(brief, outcome) {
     // setting, stops here and not at the next build.
     versionOf(next, `${version.direction}-r${outcome.round}`);
     if (next.status === 'ready') next.status = 'directions_shown';
-    return { brief: next, version: `${version.direction}-r${outcome.round}` };
+    return held(next, `${version.direction}-r${outcome.round}`, bad);
   }
   if (d.kind === 'approved') {
     if (!d.viewed?.desktop || !d.viewed?.phone) bad('the version was not seen at both widths');
@@ -97,7 +112,7 @@ export function applyOutcome(brief, outcome) {
       ...(d.human_checks?.length ? { human_checks: d.human_checks.map((h) => ({ rule: h.rule, by: h.by, at: h.at })) } : {}),
     });
     next.status = 'approved';
-    return { brief: next, version: d.version };
+    return held(next, d.version, bad);
   }
   return bad(`it decides nothing this knows: ${d.kind}`);
 }

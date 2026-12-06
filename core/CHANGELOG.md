@@ -28,6 +28,18 @@ Joined in the sixth join, where it rides on 0.12.0: built beside the taste line,
 
 A minor version with the taste line's. No site's folder has to change to build again; a site that keeps campaign tags ships a little more script (the sample's pages: 15 to 19 KB, from 14 to 18).
 
+### The kind of business (the business line)
+
+Built beside the other lines, from three invented businesses built end to end (a restaurant and bakery, a firm of solicitors, a software product). It rides on 0.12.0 without a number of its own, as the funnel line did; a join gives it one.
+
+- A site's settings may name the kind of business (`organization.type`), in schema.org's words: a restaurant is a `Restaurant`, a firm of solicitors a `LegalService`, a dental practice a `Dentist`. The list is `core/foundation/jsonld/business-types.js`; the settings' format takes nothing else. Without one the business is an `Organization`, as before. The schema check takes a business of any kind on the list as the site's organisation, and holds it to what an organisation must have.
+- A business that people come to (schema.org's `LocalBusiness` and its kinds) may give its opening hours (`organization.opening_hours`: a label, the days, a time to open and one to close). They go into the schema data as `openingHoursSpecification`, and into every page's footer in words, with days that follow one another said as a run ("Monday to Friday, 09:00 to 17:30"). Hours for a business that is no such place stop the build; such a business with no address is told, since Google reads a local business only with its address.
+- A regulated business (a firm of solicitors, a financial adviser, a clinic) may name its complaints procedure (`legal.complaints`), which its regulator wants found from every page: every footer links it, beside the privacy page; a path that is none of the site's pages stops the build. Before, such a page could be built, and no page linked to it.
+- An offer known only by its name (its line says the name again) is said once on the home page, not as its own line under itself.
+- A page that no link reaches from the home page is named in the build's notes, with what to do: put it in the menu, or link it from a page's words. The build follows the links as a crawler does, from the home page through every link to a page of the site (the 404 page, the thanks page and any page kept from search engines are not counted). All three businesses had built with their articles, listing and all, reached by nothing, so a visitor never came to them and the scorecard counted the feed's newest articles as missing. The site folder the brief interview writes (which the journey's conductor calls) now puts the articles' listing in the menu.
+
+A minor version with the taste line's. A site whose settings name no kind and no hours builds as before, bar the core's version and digest.
+
 ## 0.11.0
 
 The fourth round of work, built apart, is one core here: articles from Yomli (the Yomli line), the form's options read from the build (the go-live line), and the review of versions (the design line). Each line's entry stands below, under a heading that says which line wrote it. Outside the core, site control's inbox for Yomli's articles, the version review screen, the brief by chat and the scorecard's count of a closed draft's links came with them.

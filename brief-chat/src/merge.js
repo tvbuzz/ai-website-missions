@@ -144,9 +144,17 @@ export function merge({ people, decisions = {}, opened = {}, today, since = toda
       if (a.primary && !audienceOf.has(p.id)) audienceOf.set(p.id, hit.id);
     }
   }
+  // Two people name one offer in more or fewer words: "Private dining" and "Private dining for up
+  // to 14 people", "Team" and "Rotaquill Team". An offer whose every word is in another's name is
+  // that offer: the first wording stands (the decision-maker's, then by priority), and a fuller
+  // line about it is kept where the first had only its name.
   const offers = [];
+  const named = (o) => new Set(fold(o.name).split(' ').filter(Boolean).map(stem));
+  const within = (x, y) => x.size > 0 && [...x].every((w) => y.has(w));
   for (const p of ordered) for (const o of [...B(p).offers].sort((a, b) => (a.priority ?? 9) - (b.priority ?? 9))) {
-    if (!offers.some((x) => fold(x.name) === fold(o.name))) offers.push({ id: `o${offers.length + 1}`, name: o.name, one_liner: o.one_liner, priority: offers.length + 1 });
+    const hit = offers.find((x) => within(named(x), named(o)) || within(named(o), named(x)));
+    if (!hit) { offers.push({ id: `o${offers.length + 1}`, name: o.name, one_liner: o.one_liner, priority: offers.length + 1 }); continue; }
+    if (o.one_liner && fold(hit.one_liner) === fold(hit.name) && fold(o.one_liner) !== fold(o.name)) hit.one_liner = o.one_liner;
   }
   // Two pieces of proof are one claim when they are of one type and say the same thing: the
   // same words, or a figure in common ("Over 300 classrooms" and "More than 300 classrooms").
@@ -345,7 +353,7 @@ export function merge({ people, decisions = {}, opened = {}, today, since = toda
   // other (its words, joining and generic words aside; the rule's first clause, not its reason), it is the same subject, and the
   // decision-maker settles it as above. A wider overlap ("photos of our team" and "no stock
   // photos") is left to the decision-maker's reading of the rules in words.
-  const subject = (text) => new Set(fold(text).split(' ').filter((w) => w.length >= 3 && !RULE_GENERIC.has(w)).map((w) => (w.length > 3 && w.endsWith('s') && !w.endsWith('ss') ? w.slice(0, -1) : w)));
+  const subject = (text) => new Set(fold(text).split(' ').filter((w) => w.length >= 3 && !RULE_GENERIC.has(w)).map(stem));
   // A rule's own subject is its first clause: "No online shop: we sell through cafés" is about an
   // online shop; what follows the colon is the reason.
   const head = (text) => text.split(/[:;,.(]| - | – | — /)[0];
@@ -507,6 +515,19 @@ export function merge({ people, decisions = {}, opened = {}, today, since = toda
     };
   });
   return { brief: merged, board, opened, notes, packages: pk, rulesInWords };
+}
+
+// A word's stem, for telling that two people speak of one thing: "order", "orders", "ordering"
+// and "ordered" are one word; so are "price", "prices" and "pricing". Light by design: plural s,
+// -ing, -ed and a final e come off, and a doubled last letter is made single ("shopping", "shop").
+export function stem(w) {
+  let s = w;
+  if (s.length > 3 && s.endsWith('s') && !s.endsWith('ss')) s = s.slice(0, -1);
+  if (s.length > 5 && s.endsWith('ing')) s = s.slice(0, -3);
+  else if (s.length > 5 && s.endsWith('ed')) s = s.slice(0, -2);
+  if (s.length > 4 && /([b-df-hj-np-tv-z])\1$/.test(s) && !/(ll|ss|ff|zz)$/.test(s)) s = s.slice(0, -1);
+  if (s.length > 3 && s.endsWith('e')) s = s.slice(0, -1);
+  return s;
 }
 
 // Words that say nothing of what a rule is about.

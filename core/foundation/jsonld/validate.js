@@ -3,10 +3,11 @@
 // It checks shape and wiring. It does not know schema.org's whole vocabulary.
 import { unmarked } from '../unconfirmed.js';
 import { dayProblem } from '../util.js';
+import { BUSINESS_TYPES, isBusinessNode } from './business-types.js';
 
 const PAGE = ['url', 'name', 'isPartOf'];
 const REQUIRED = {
-  Organization: ['name', 'url'],
+  ...Object.fromEntries(BUSINESS_TYPES.map((t) => [t, ['name', 'url']])),
   WebSite: ['name', 'url', 'publisher'],
   WebPage: PAGE, AboutPage: PAGE, ContactPage: PAGE, CollectionPage: PAGE,
   BreadcrumbList: ['itemListElement'],
@@ -69,9 +70,9 @@ export function validateGraph(doc, { requireSiteNodes = true } = {}) {
     }
     if (types.includes('BlogPosting') && unmarked(String(n.headline || '')).length > 110) problems.push(`${where}: the headline is longer than 110 characters`);
   }
-  if (requireSiteNodes) for (const t of ['Organization', 'WebSite']) {
-    if (![...byId.values()].some((n) => [].concat(n['@type']).includes(t))) problems.push(`The graph has no ${t} node`);
-  }
+  // The business may be an Organization or a more specific kind of one (a Restaurant).
+  if (requireSiteNodes && ![...byId.values()].some(isBusinessNode)) problems.push('The graph has no Organization node (nor one of a more specific kind of business)');
+  if (requireSiteNodes && ![...byId.values()].some((n) => [].concat(n['@type']).includes('WebSite'))) problems.push('The graph has no WebSite node');
   return problems;
 }
 

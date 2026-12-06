@@ -1,8 +1,10 @@
-// The organisation behind the site. On every page.
+// The organisation behind the site. On every page. Its type is the kind of business the
+// settings name (a Restaurant, a LegalService), or Organization; a business that people come
+// to carries its opening hours.
 export default {
   name: 'organization',
   build: ({ site, id }) => ({
-    '@type': 'Organization',
+    '@type': site.kind || 'Organization',
     '@id': id.org,
     name: site.name,
     legalName: site.legalName,
@@ -20,6 +22,7 @@ export default {
       postalCode: site.address.postal_code,
       addressCountry: site.address.country,
     },
+    openingHoursSpecification: site.openingHours?.length ? site.openingHours.map((h) => ({ '@type': 'OpeningHoursSpecification', dayOfWeek: h.days, opens: h.opens, closes: h.closes })) : undefined,
     areaServed: site.areaServed,
     sameAs: site.sameAs,
     contactPoint: site.urls.contact && { '@type': 'ContactPoint', contactType: site.contactType, url: site.urls.contact, email: site.email, telephone: site.telephone },

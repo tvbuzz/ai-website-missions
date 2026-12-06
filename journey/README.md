@@ -49,7 +49,8 @@ npm test        # three tests, about fifteen seconds: the whole journey, the sam
 2. **The brief to the versions.** A brief that is `ready` waits for the studio's words: the
    pages' text is still a writer's work, given to the conductor as a function (`words`)
    that answers null until they are written. With both, the site folder is written by the
-   brief interview's own `writeSite`, moved from its tests to `brief-chat/src/site-folder.js`,
+   brief interview's own `writeSite`, moved from its tests to `brief-chat/src/site-folder.js`
+   (its menu leads to each page the words mark for it, the articles' listing, About and Contact),
    and round 1 of the review is built with the review's own `buildReview` and opened in the
    review store with the admin token. The round's key is written in the record before the
    store is asked, and sent as `Idempotency-Key`: a tick that stopped after the store opened a

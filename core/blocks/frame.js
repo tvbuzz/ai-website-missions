@@ -61,11 +61,25 @@ export function breadcrumb(ctx) {
     : html`<li><a href="${c.path}">${c.name}</a></li>`))}</ol></nav>`;
 }
 
+// One stretch of opening hours in words: "Dinner: Wednesday to Saturday, 18:00 to 22:00". Days
+// that follow one another in the week are said as a run.
+export function hoursLine(h) {
+  const order = S.days;
+  const at = [...new Set(h.days)].map((d) => order.indexOf(d)).sort((a, b) => a - b);
+  const runs = [];
+  for (const i of at) { const last = runs.at(-1); if (last && i === last.at(-1) + 1) last.push(i); else runs.push([i]); }
+  const said = runs.flatMap((r) => (r.length >= 3 ? [`${order[r[0]]} ${S.to} ${order[r.at(-1)]}`] : r.map((i) => order[i])));
+  const days = said.length > 1 ? `${said.slice(0, -1).join(', ')} ${S.and} ${said.at(-1)}` : said[0];
+  return `${h.label ? `${h.label}: ` : ''}${days}, ${h.opens} ${S.to} ${h.closes}`;
+}
+
 export function footer(ctx) {
   const { site, page, theme } = ctx;
   const columns = site.footerColumns;
   const legal = [
     { label: 'Privacy', href: site.urls.privacyPath },
+    // A regulated business's complaints procedure, which its regulator wants found from every page.
+    ...(site.urls.complaintsPath ? [{ label: S.complaints, href: site.urls.complaintsPath }] : []),
     { label: 'Content licence', href: site.urls.licencePath },
     { label: 'Editorial standards', href: site.urls.standardsPath },
     { label: S.rss, href: site.urls.rssPath },
@@ -80,6 +94,7 @@ export function footer(ctx) {
 <p class="site-footer__name">${site.name}</p>
 <p>${site.oneLiner}</p>
 <address>${site.email ? html`<a href="mailto:${site.email}">${site.email}</a><br>` : ''}${site.telephone ? html`<a href="tel:${site.telephone.replace(/[^+\d]/g, '')}">${site.telephone}</a><br>` : ''}${where}</address>
+${site.openingHours?.length ? html`<p class="site-footer__hours"><strong>${S.openingHours}</strong>${site.openingHours.map((h) => html`<br>${hoursLine(h)}`)}</p>` : ''}
 </div>
 <nav class="site-footer__nav" aria-label="${S.footerNav}">${columns.map((c) => html`<div><p class="site-footer__title">${c.title}</p><ul role="list">${c.links.map((l) => html`<li>${a(l, page)}</li>`)}</ul></div>`)}</nav>
 </div>
