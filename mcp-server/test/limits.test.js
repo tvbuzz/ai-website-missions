@@ -27,7 +27,10 @@ const authorizeUrl = (w, clientId) => {
   for (const [k, v] of Object.entries({ response_type: 'code', client_id: clientId, redirect_uri: CLAUDE, state: 's', code_challenge: challenge, code_challenge_method: 'S256', resource: w.server.mcpUrl })) u.searchParams.set(k, v);
   return u;
 };
-const authJson = (w) => JSON.parse(fs.readFileSync(path.join(w.dataDir, 'auth', 'auth.json'), 'utf8'));
+// What the sign-in service holds, read from its database.
+const rows = (w, sql) => w.server.db.prepare(sql).allNow().results;
+const pendingCount = (w) => rows(w, 'SELECT key FROM pending').length;
+const clientIds = (w) => rows(w, 'SELECT client_id FROM clients').map((r) => r.client_id);
 const logLines = (w) => fs.readFileSync(path.join(w.dataDir, 'server.log'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
 
 // A request written by hand: its head, part of a body, then nothing for as
@@ -84,7 +87,7 @@ test('a text stored before the limit, slow to read, is refused within the limit 
   const { startServer } = await import('../src/server.js');
   const server = await startServer({ dataDir, check: buildOnlyCheck, limits: { readSeconds: 0.05 } });
   try {
-    const token = server.auth.issueDirect({ account: 'acct-north', site: 'north' }).access_token;
+    const token = (await server.auth.issueDirect({ account: 'acct-north', site: 'north' })).access_token;
     const started = Date.now();
     const r = await tool(server, token, 'get_post', { slug });
     assert.equal(r.isError, true);
@@ -125,12 +128,27 @@ test('the time refusal says "1 second" at a limit of one', async () => {
 test('a request with no sign-in may send 16 KB; more is refused on arrival and not read', async () => {
   const w = await world();
   try {
-    const big = await fetch(w.server.mcpUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', pad: 'x'.repeat(100 * 1024) }) });
+    const big = await fetch(`${w.server.url}/register`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ redirect_uris: [CLAUDE], pad: 'x'.repeat(100 * 1024) }) });
     assert.equal(big.status, 413);
     // Said to be large, and never sent: refused at once, not waited for.
     const r = await rawRequest(w, `POST /register HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 1900000`, '{"redirect');
     assert.equal(r.status, 413, r.how);
     assert.ok(r.seconds < 2);
+    // A call to the site without a token that holds, of any size, is told to
+    // sign in, and its body is not read: an assistant renews its sign-in on
+    // that answer, and on no other.
+    const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', pad: 'x'.repeat(30 * 1024) });
+    for (const authorization of [null, 'Bearer at_not-a-token', `Bearer ${w.north}x`]) {
+      const refused = await fetch(w.server.mcpUrl, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...(authorization ? { authorization } : {}) }, body });
+      assert.equal(refused.status, 401, String(authorization));
+      assert.match(refused.headers.get('www-authenticate'), /resource_metadata=/);
+    }
+    // A token that was cut off, or ran out, is told the same.
+    const { access_token: cut, grant } = await w.server.auth.issueDirect({ account: 'acct-north', site: 'north' });
+    assert.equal(await w.server.auth.revokeGrant(grant.id), true);
+    const late = await fetch(w.server.mcpUrl, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${cut}` }, body });
+    assert.equal(late.status, 401);
+    assert.match(late.headers.get('www-authenticate'), /invalid_token/);
     // A signed-in call of ordinary size is not touched.
     assert.equal((await mcp(w.server, w.north, 'tools/list')).status, 200);
   } finally { await w.close(); }
@@ -206,23 +224,30 @@ test('one address may have so many sign-ins under way, and all addresses so many
     const statuses = [];
     for (let i = 0; i < 8; i++) statuses.push((await fetch(authorizeUrl(w, client.client_id))).status);
     assert.deepEqual(statuses, [200, 200, 200, 200, 200, 429, 429, 429]);
-    assert.equal(Object.keys(authJson(w).pending).length, 5);
+    assert.equal(pendingCount(w), 5);
     // All addresses together: three more from elsewhere (a caller the server
     // is told of directly, as the network would say it) fill the rest.
     const elsewhere = [];
     for (let i = 0; i < 4; i++) elsewhere.push((await w.server.handle(new Request(authorizeUrl(w, client.client_id)), { caller: `203.0.113.${i}` })).status);
     assert.deepEqual(elsewhere, [200, 200, 200, 503]);
-    assert.equal(Object.keys(authJson(w).pending).length, 8);
+    assert.equal(pendingCount(w), 8);
   } finally { await w.close(); }
 });
 
-test('requests that begin a sign-in or register an assistant are counted for each address', async () => {
-  const w = await world({ limits: { signinPerMinute: 5 } });
+test('requests that begin a sign-in, and those that register an assistant, are counted for each address apart', async () => {
+  // An assistant registers from its own servers, for every person who
+  // connects it, so registration has a count of its own, far higher than a
+  // person's browser needs; a browser's steps are counted at signin-per-minute.
+  const w = await world({ limits: { machinePerMinute: 5, signinPerMinute: 3 } });
   try {
     const statuses = [];
     for (let i = 0; i < 7; i++) statuses.push((await register(w, { client_name: `Claude ${i}`, redirect_uris: [CLAUDE] })).status);
     assert.deepEqual(statuses, [201, 201, 201, 201, 201, 429, 429]);
-    assert.equal(Object.keys(authJson(w).clients).length, 5);
+    assert.equal(clientIds(w).length, 5);
+    const client = clientIds(w)[0];
+    const pages = [];
+    for (let i = 0; i < 4; i++) pages.push((await fetch(authorizeUrl(w, client))).status);
+    assert.deepEqual(pages, [200, 200, 200, 429]);
   } finally { await w.close(); }
 });
 
@@ -231,7 +256,7 @@ test('assistants that registered and hold no grant are kept up to a number; the 
   try {
     const ids = [];
     for (let i = 0; i < 30; i++) ids.push((await (await register(w, { client_name: `Claude ${i}`, redirect_uris: [CLAUDE] })).json()).client_id);
-    const kept = Object.keys(authJson(w).clients);
+    const kept = clientIds(w);
     assert.ok(kept.length <= 10, `${kept.length} registrations are kept`);
     assert.ok(kept.includes(ids.at(-1)) && !kept.includes(ids[0]));
     assert.equal((await fetch(authorizeUrl(w, ids.at(-1)))).status, 200);
@@ -251,8 +276,8 @@ test('previews wait in a line of set length, for one site and for all; one more 
   const w = await world({ check: slowCheck, limits: { previewsWaiting: 2 } });
   gate = new Promise((r) => { open = r; });
   try {
-    seedSite(w.server, { id: 'west', account: 'acct-west', from: SAMPLE, name: 'Larkfield west' });
-    const west = w.server.auth.issueDirect({ account: 'acct-west', site: 'west' }).access_token;
+    await seedSite(w.server, { id: 'west', account: 'acct-west', from: SAMPLE, name: 'Larkfield west' });
+    const west = (await w.server.auth.issueDirect({ account: 'acct-west', site: 'west' })).access_token;
     for (const t of [w.north, w.south, west]) assert.equal((await tool(w.server, t, 'edit_page', { path: '/about/', eyebrow: 'Changed' })).isError, false);
     const waiting = [tool(w.server, w.north, 'preview', {}), tool(w.server, w.north, 'preview', {})];
     // A third preview of the same site: refused at once.
@@ -323,7 +348,7 @@ test('a site that cannot be opened just now is said as that, not as a sign-in th
   const w = await world();
   try {
     const open = w.server.sites.open.bind(w.server.sites);
-    w.server.sites.open = () => { throw Object.assign(new Error('EMFILE: too many open files'), { code: 'EMFILE' }); };
+    w.server.sites.open = async () => { throw Object.assign(new Error('EMFILE: too many open files'), { code: 'EMFILE' }); };
     const r = await mcp(w.server, w.north, 'tools/list');
     assert.equal(r.status, 503);
     assert.doesNotMatch(r.text, /no longer has a website/);
@@ -340,10 +365,12 @@ test('a write that fails half way, as on a full disk, leaves no temporary file b
       if (String(file).endsWith('.tmp')) { write(file, String(data).slice(0, 10), ...rest); throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' }); }
       return write(file, data, ...rest);
     };
-    const r = await register(w, { client_name: 'Claude', redirect_uris: [CLAUDE] });
-    assert.equal(r.status, 500);
+    // The sign-in service keeps its records in the database, not in files.
+    assert.equal((await register(w, { client_name: 'Claude', redirect_uris: [CLAUDE] })).status, 201);
+    // A change whose new file cannot be stored is refused, and is not on record.
     const r2 = await tool(w.server, w.north, 'edit_page', { path: '/about/', eyebrow: 'On a full disk' });
     assert.equal(r2.isError || r2.status >= 400, true);
+    assert.equal(w.stores.north.head(), 1);
   } finally { fs.writeFileSync = write; }
   try {
     const tmpFiles = fs.readdirSync(w.dataDir, { recursive: true }).filter((f) => String(f).endsWith('.tmp'));

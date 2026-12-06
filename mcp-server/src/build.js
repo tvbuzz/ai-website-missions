@@ -24,7 +24,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 export const REPO = path.resolve(here, '..', '..');
 const CHECK = path.join(REPO, 'bin', 'check.js');
 
-const scratch = (prefix) => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+const scratch = (prefix, under = os.tmpdir()) => fs.mkdtempSync(path.join(under, prefix));
 const rm = (dir) => fs.rmSync(dir, { recursive: true, force: true });
 // How long the output of a check that has ended may stay open before the check counts as over.
 const STILL_OPEN = 3000;
@@ -40,9 +40,13 @@ export function plainProblems(list, siteDir) {
     .slice(0, 400));
 }
 
-function run(cmd, args, { timeoutMs, cwd }) {
+// group: the check and all it starts get a process group of their own, and
+// the whole group is ended when the check is over or out of time, so that no
+// browser it started stays behind. The check service runs it so.
+function run(cmd, args, { timeoutMs, cwd, group = false }) {
   return new Promise((resolve) => {
-    const child = spawn(cmd, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, FORCE_COLOR: '0' } });
+    const child = spawn(cmd, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, FORCE_COLOR: '0' }, detached: group });
+    const endGroup = () => { if (group && child.pid) { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* the group is gone */ } } };
     // The check starts a browser, and nothing here limits its memory. Should
     // the machine or its memory group run short while it runs, the kernel is
     // to end the check and not the server: the child is marked as the first
@@ -51,7 +55,7 @@ function run(cmd, args, { timeoutMs, cwd }) {
     if (child.pid) { try { fs.writeFileSync(`/proc/${child.pid}/oom_score_adj`, '1000'); } catch { /* no such mark on this system */ } }
     let out = '', err = '', timer = null, gone = null, late = false, done = false;
     const cap = (s, chunk) => (s.length < 400000 ? s + chunk : s);
-    const finish = (r) => { if (done) return; done = true; clearTimeout(timer); clearTimeout(gone); resolve(r); };
+    const finish = (r) => { if (done) return; done = true; clearTimeout(timer); clearTimeout(gone); endGroup(); resolve(r); };
     // The listener for a failed start comes first, and the pipes are not taken
     // for granted: when the machine can start no process (no descriptor left),
     // the child has no pipes and reports its error a moment later, and an
@@ -71,7 +75,7 @@ function run(cmd, args, { timeoutMs, cwd }) {
     child.stderr?.on('data', (c) => { err = cap(err, c); });
     child.stdout?.on('error', () => {});
     child.stderr?.on('error', () => {});
-    timer = setTimeout(() => { late = true; child.kill('SIGKILL'); }, timeoutMs);
+    timer = setTimeout(() => { late = true; child.kill('SIGKILL'); endGroup(); }, timeoutMs);
   });
 }
 
@@ -82,14 +86,15 @@ const inTurn = (fn) => { const next = queue.then(fn, fn); queue = next.catch(() 
 // The generator's full check on version n. Returns
 // { passed, ran, summary, problems, outDir, dir, manifest } and leaves the build
 // in outDir for the publisher; the caller removes `dir`.
-export function runCheck(store, n, { timeoutMs = 180000, script = CHECK } = {}) {
+// group: see run(); scratchDir: where its folder goes (the system's by default).
+export function runCheck(store, n, { timeoutMs = 180000, script = CHECK, group = false, scratchDir } = {}) {
   return inTurn(async () => {
-    const dir = scratch('site-check-');
+    const dir = scratch('site-check-', scratchDir);
     const siteDir = path.join(dir, 'site');
     const outDir = path.join(dir, 'out');
     store.materialize(n, siteDir);
     const started = Date.now();
-    const r = await run(process.execPath, [script, siteDir, '--out', outDir], { timeoutMs, cwd: REPO });
+    const r = await run(process.execPath, [script, siteDir, '--out', outDir], { timeoutMs, cwd: REPO, group });
     const seconds = Math.round((Date.now() - started) / 100) / 10;
     const text = `${r.out}\n${r.err}`;
     const result = /^## Result: (.*)$/m.exec(r.out)?.[1] || '';

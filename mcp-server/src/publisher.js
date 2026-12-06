@@ -20,6 +20,39 @@ import crypto from 'node:crypto';
 
 export class PublishError extends Error {}
 
+const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8', '.xml': 'application/xml; charset=utf-8', '.txt': 'text/plain; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.ico': 'image/x-icon' };
+const toRegex = (pattern) => new RegExp(`^${pattern.split('*').map((s) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('(.*)')}$`);
+
+// Serves a built site's public folder the way its host will: /about/ is
+// about/index.html, an unknown address gets the 404 page, and the header rules
+// the build wrote (the content-security policy among them) are applied.
+export function serveStatic(folder, pathname) {
+  const pub = path.resolve(folder);
+  let p;
+  try { p = decodeURIComponent(pathname); } catch { p = '/\u0000'; }
+  const rules = [];
+  const headersFile = path.join(pub, '_headers');
+  if (fs.existsSync(headersFile)) {
+    for (const line of fs.readFileSync(headersFile, 'utf8').split('\n')) {
+      if (!line.trim() || line.trim().startsWith('#')) continue;
+      if (!/^\s/.test(line)) rules.push({ match: toRegex(line.trim()), headers: [] });
+      else if (rules.length) { const i = line.indexOf(':'); rules.at(-1).headers.push([line.slice(0, i).trim(), line.slice(i + 1).trim()]); }
+    }
+  }
+  const send = (file, status = 200) => {
+    const headers = new Headers({ 'content-type': TYPES[path.extname(file)] || 'application/octet-stream', 'cache-control': 'no-store' });
+    for (const rule of rules) if (rule.match.test(p)) for (const [k, v] of rule.headers) if (k.toLowerCase() !== 'cache-control') headers.set(k, v);
+    return new Response(fs.readFileSync(file), { status, headers });
+  };
+  const notFound = () => (fs.existsSync(path.join(pub, '404.html')) ? send(path.join(pub, '404.html'), 404) : new Response('Not found', { status: 404 }));
+  const target = path.join(pub, path.normalize(p));
+  if (!(target === pub || target.startsWith(pub + path.sep)) || p.includes('\u0000') || path.basename(p).startsWith('_')) return notFound();
+  if (p.endsWith('/')) { const f = path.join(target, 'index.html'); return fs.existsSync(f) ? send(f) : notFound(); }
+  if (fs.existsSync(target) && fs.statSync(target).isFile()) return send(target);
+  if (fs.existsSync(path.join(target, 'index.html'))) return new Response(null, { status: 308, headers: { location: `${p}/` } });
+  return notFound();
+}
+
 const SITE = /^[a-z0-9][a-z0-9-]*$/;
 
 export class LocalPublisher {
@@ -116,6 +149,22 @@ export class LocalPublisher {
       }
     }
     return null;
+  }
+  // A built site as the local server shows it: a preview at
+  // http://p-<key>.localhost:<port>/ and the live copy of a site at
+  // http://live-<site id>.localhost:<port>/ (browsers send every name under
+  // .localhost to this machine). Null for any other host.
+  view(request) {
+    const u = new URL(request.url);
+    const preview = /^p-([0-9a-f]{32})\.localhost$/.exec(u.hostname);
+    const live = /^live-([a-z0-9][a-z0-9-]*)\.localhost$/.exec(u.hostname);
+    if (!preview && !live) return null;
+    if (!['GET', 'HEAD'].includes(request.method)) return new Response('This copy is for looking at; its forms are not connected.', { status: 405 });
+    const folder = preview ? this.folderForPreview(preview[1]) : this.folderForLive(live[1]);
+    const response = folder ? serveStatic(folder, u.pathname) : new Response('Not found', { status: 404 });
+    // A preview is nobody's public page: keep it out of search engines.
+    if (preview) response.headers.set('x-robots-tag', 'noindex');
+    return response;
   }
   manifest(siteId, version) {
     try { return JSON.parse(fs.readFileSync(path.join(this.#buildDir(siteId, version), 'build.json'), 'utf8')); } catch { return null; }

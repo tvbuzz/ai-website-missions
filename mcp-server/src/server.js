@@ -1,25 +1,31 @@
-// One process that holds it together, on this machine:
+// One process that holds it together:
 //   - the MCP endpoint at /mcp,
 //   - the sign-in endpoints and their metadata,
-//   - and, as part of the stand-in publisher, the built sites themselves:
-//     a preview at http://p-<key>.localhost:<port>/ and the live copy of a site
-//     at http://live-<site id>.localhost:<port>/ (browsers send every name under
-//     .localhost to this machine).
-// It is a local server for development, tests and the measured runs. It is not
-// a deploy, and it calls nothing outside this machine except a photo address a
-// client gives, and an assistant's published identity document during sign-in.
+//   - and, for a run on one machine, a view of the built sites as the
+//     publisher keeps them (publisher.js, golive.js).
+//
+// It runs two ways. On one machine (the tests, the measured runs, a trial) it
+// keeps its database in SQLite and its files in a folder under dataDir, and
+// mails sign-in codes into a folder. Where it is hosted (README, "The hosted
+// form"), it sits in a container behind a front Worker: the database and the
+// file storage are D1 and R2, reached through the front; every request comes
+// through the front, which says who the caller is; and the issuer is the
+// public https address.
 //
 // This process holds every client's site, so it does not read a client's text
 // with the Markdown library, and it does not build: both are handed to a work
 // process with limits of its own (work.js), which this file starts the runner
-// of. Its folder is <dataDir>/work, cleared at every start; so one server
+// of. Its folder is <dataDir>/work, cleared at every start, and so is the
+// folder of its copies of the sites (<dataDir>/cache/server); so one server
 // runs on a data folder, not two.
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import { Sites } from './store.js';
+import crypto from 'node:crypto';
+import { Sites, localSites } from './store.js';
 import { Auth } from './auth.js';
 import { LocalPublisher } from './publisher.js';
+import { folderMailer } from './mail.js';
 import { createMcp } from './mcp.js';
 import { runCheck } from './build.js';
 import { createWork } from './work.js';
@@ -30,45 +36,15 @@ export const SERVER_INFO = { name: 'ai-website-site-control', title: 'Website co
 // The pages of these assistants may call from a browser. Their servers send no Origin at all.
 export const ASSISTANT_ORIGINS = ['https://claude.ai', 'https://claude.com', 'https://chatgpt.com', 'https://chat.openai.com', 'https://gemini.google.com'];
 
-const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8', '.xml': 'application/xml; charset=utf-8', '.txt': 'text/plain; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.ico': 'image/x-icon' };
-const toRegex = (pattern) => new RegExp(`^${pattern.split('*').map((s) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('(.*)')}$`);
-
-// Serves a built site's public folder the way its host will: /about/ is
-// about/index.html, an unknown address gets the 404 page, and the header rules
-// the build wrote (the content-security policy among them) are applied.
-function serveStatic(folder, pathname) {
-  const pub = path.resolve(folder);
-  let p;
-  try { p = decodeURIComponent(pathname); } catch { p = '/\u0000'; }
-  const rules = [];
-  const headersFile = path.join(pub, '_headers');
-  if (fs.existsSync(headersFile)) {
-    for (const line of fs.readFileSync(headersFile, 'utf8').split('\n')) {
-      if (!line.trim() || line.trim().startsWith('#')) continue;
-      if (!/^\s/.test(line)) rules.push({ match: toRegex(line.trim()), headers: [] });
-      else if (rules.length) { const i = line.indexOf(':'); rules.at(-1).headers.push([line.slice(0, i).trim(), line.slice(i + 1).trim()]); }
-    }
-  }
-  const send = (file, status = 200) => {
-    const headers = new Headers({ 'content-type': TYPES[path.extname(file)] || 'application/octet-stream', 'cache-control': 'no-store' });
-    for (const rule of rules) if (rule.match.test(p)) for (const [k, v] of rule.headers) if (k.toLowerCase() !== 'cache-control') headers.set(k, v);
-    return new Response(fs.readFileSync(file), { status, headers });
-  };
-  const notFound = () => (fs.existsSync(path.join(pub, '404.html')) ? send(path.join(pub, '404.html'), 404) : new Response('Not found', { status: 404 }));
-  const target = path.join(pub, path.normalize(p));
-  if (!(target === pub || target.startsWith(pub + path.sep)) || p.includes('\u0000') || path.basename(p).startsWith('_')) return notFound();
-  if (p.endsWith('/')) { const f = path.join(target, 'index.html'); return fs.existsSync(f) ? send(f) : notFound(); }
-  if (fs.existsSync(target) && fs.statSync(target).isFile()) return send(target);
-  if (fs.existsSync(path.join(target, 'index.html'))) return new Response(null, { status: 308, headers: { location: `${p}/` } });
-  return notFound();
-}
-
 // What a request body may be, before it is read: the MCP endpoint takes 1 MB
 // (mcp.js), and only from a caller whose sign-in holds; everything else, the
 // sign-in forms and the registration of an assistant among it, 16 KB
 // (auth.js). Larger bodies are refused on the first byte past the limit, and
 // what follows is let go unread, so that a caller with no sign-in can make
-// the server hold no more than 16 KB.
+// the server hold no more than 16 KB. A request to /mcp whose token does not
+// hold has its body let go unread, and is answered 401 with the sign-in
+// challenge, whatever its size: that answer is what an assistant renews its
+// sign-in on.
 const SIGNED_BODY = 1024 * 1024;
 const UNSIGNED_BODY = 16 * 1024;
 // Methods passed on to the routes, which answer each as before (/mcp: 405 with
@@ -76,9 +52,16 @@ const UNSIGNED_BODY = 16 * 1024;
 // request object, and that was a fault of the server (500).
 const METHODS = ['GET', 'HEAD', 'POST', 'OPTIONS', 'PUT', 'DELETE', 'PATCH'];
 const ANSWERED = ['GET', 'HEAD', 'POST', 'OPTIONS'];
-// The addresses that begin or go on with a sign-in, or register an assistant:
-// each of them may add a record to the sign-in store.
-const SIGN_IN = new Set(['/authorize', '/authorize/signin', '/authorize/decision', '/register']);
+// The addresses of a sign-in. A person's browser opens the first four, so they
+// are counted by its address, at signin-per-minute. An assistant's servers
+// call the other three, for every person who connects that assistant, so one
+// address there stands for many people: they are counted apart, at the
+// higher machine-per-minute.
+const BROWSER_STEPS = new Set(['/authorize', '/authorize/email', '/authorize/code', '/authorize/decision']);
+const MACHINE_STEPS = new Set(['/register', '/token', '/revoke']);
+// The headers the front adds, and which nothing else may set.
+const FRONT_SECRET = 'x-front-secret';
+const FRONT_CALLER = 'x-caller-address';
 const HOST = /^(?:[a-z0-9-]+(?:\.[a-z0-9-]+)*|\[[0-9a-f:.]+\])(?::\d{1,5})?$/i;
 // The longest line the log takes; a longer one is cut.
 const LINE_MOST = 16 * 1024;
@@ -136,17 +119,36 @@ function logGate({ perCaller, overall, write }) {
   };
 }
 
-export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check = runCheck, fetchAllowOrigins = [], clientDocumentOrigins = [], allowedOrigins = ASSISTANT_ORIGINS, limits = {}, log, fetchDocument } = {}) {
+// Where it is hosted:
+//   db, bucket     the database and the file storage (db.js, bucket.js); by
+//                  default SQLite and a folder under dataDir
+//   mailer         how sign-in codes are mailed (mail.js); by default into
+//                  <dataDir>/mail, for a run on one machine
+//   publisher      (context) => the publisher: by default the stand-in that
+//                  copies builds into folders (publisher.js); golive.js
+//                  makes one over the go-live module
+//   publicUrl      the https address assistants know the server by; by default
+//                  http://localhost:<port>
+//   front          { secret }: every request comes through the front Worker,
+//                  which sends the secret, and the caller's address, in
+//                  headers of its own. A request without the secret is refused.
+export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check = runCheck, fetchAllowOrigins = [], clientDocumentOrigins = [], allowedOrigins = ASSISTANT_ORIGINS, limits = {}, log, fetchDocument, db, bucket, mailer, publisher: makePublisher, publicUrl, front } = {}) {
   if (!dataDir) throw new Error('startServer needs dataDir');
+  if (front && (typeof front.secret !== 'string' || front.secret.length < 32)) throw new Error('The front\'s secret must be at least 32 characters');
   // Stops the start if a limit was given a figure it cannot have.
   const L = allLimits(limits);
   fs.mkdirSync(dataDir, { recursive: true });
   let app = null;
   // The request bodies held at once, in all and by caller. One caller may
-  // hold an eighth of the whole, so that one cannot keep the rest out.
-  let held = 0;
+  // hold an eighth of its pool, so that one cannot keep the rest out. Callers
+  // with no sign-in draw on a smaller pool of their own (bodies-unsigned),
+  // so that however many of them there are, signed-in callers keep the rest.
+  let held = 0, heldUnsigned = 0;
   const heldBy = new Map();
   const perCallerHeld = Math.max(SIGNED_BODY, L.bodiesHeld / 8);
+  const perUnsignedHeld = Math.max(UNSIGNED_BODY, Math.min(L.bodiesUnsigned, L.bodiesHeld) / 8);
+  const frontSecret = front ? Buffer.from(front.secret) : null;
+  const fromFront = (given) => { const b = Buffer.from(String(given || '')); return b.length === frontSecret.length && crypto.timingSafeEqual(b, frontSecret); };
   // Nothing a request does may leave an error with no listener or a promise
   // with no handler behind: either one ends the whole process, and with it
   // every client's site. So the answer listens for its own errors, the log
@@ -158,8 +160,10 @@ export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check
   const server = http.createServer({ requestTimeout: L.requestSeconds * 1000, headersTimeout: Math.min(L.requestSeconds, 20) * 1000, connectionsCheckingInterval: 1000 }, async (req, res) => {
     res.on('error', () => {});
     if (!app) { res.writeHead(503).end(); return; }
-    const caller = callerOf(req.socket?.remoteAddress);
-    let mine = 0, holder = caller, unsigned = caller;
+    if (front && !fromFront(req.headers[FRONT_SECRET])) { req.resume(); res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8', connection: 'close' }).end('This server takes requests through its front only.\n'); return; }
+    // Behind the front, the caller is who the front says; else the socket's other end.
+    const caller = callerOf(front ? req.headers[FRONT_CALLER] : req.socket?.remoteAddress);
+    let mine = 0, mineUnsigned = 0, holder = caller, unsigned = caller;
     const plain = (status, text, headers = {}) => { if (!res.headersSent) res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', connection: 'close', ...headers }); res.end(`${text}\n`); };
     try {
       // What no route answers is refused before anything else is done with it.
@@ -168,32 +172,37 @@ export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check
       if (!HOST.test(hostHeader) || !String(req.url).startsWith('/')) { plain(400, 'The request names no usable host or address.'); note({ level: 'access', status: 400 }, unsigned); return; }
       let u;
       try { u = new URL(`http://${hostHeader}${req.url}`); } catch { plain(400, 'The request names no usable host or address.'); note({ level: 'access', status: 400 }, unsigned); return; }
-      const grant = u.pathname === '/mcp' ? app.signedIn(req.headers.authorization) : null;
+      const toMcp = u.pathname === '/mcp';
+      const grant = toMcp ? await app.signedIn(req.headers.authorization) : null;
       if (grant) { unsigned = null; holder = `grant:${grant.id}`; }
-      if (!grant && SIGN_IN.has(u.pathname) && app.signInRate.over(caller)) {
-        plain(429, 'Too many sign-in requests from this address. Wait a minute and start again from your assistant.', { 'retry-after': String(app.signInRate.wait()) });
+      const rate = BROWSER_STEPS.has(u.pathname) ? app.signInRate : MACHINE_STEPS.has(u.pathname) ? app.machineRate : null;
+      if (rate && rate.over(caller)) {
+        plain(429, 'Too many sign-in requests from this address. Wait a minute and start again from your assistant.', { 'retry-after': String(rate.wait()) });
         note({ level: 'access', host: hostHeader, method: req.method, path: u.pathname, status: 429 }, unsigned);
         return;
       }
       const most = grant ? SIGNED_BODY : UNSIGNED_BODY;
       const take = (n) => {
         const by = heldBy.get(holder) || 0;
-        if (held + n > L.bodiesHeld || by + n > perCallerHeld) return false;
+        if (held + n > L.bodiesHeld || by + n > (unsigned ? perUnsignedHeld : perCallerHeld)) return false;
+        if (unsigned && heldUnsigned + n > L.bodiesUnsigned) return false;
         held += n; mine += n; heldBy.set(holder, by + n);
+        if (unsigned) { heldUnsigned += n; mineUnsigned += n; }
         return true;
       };
       const declared = Number(req.headers['content-length']);
-      const got = declared > most ? (req.resume(), { refuse: 413 }) : await readBody(req, most, take);
+      // /mcp without a sign-in that holds: answered from the headers alone.
+      const got = toMcp && !grant ? (req.resume(), { body: null }) : declared > most ? (req.resume(), { refuse: 413 }) : await readBody(req, most, take);
       if (got.refuse) {
         if (!got.gone) plain(got.refuse, got.refuse === 413 ? `The request is larger than this address takes (${most / 1024} KB).` : 'The server is taking in as many requests as it holds just now. Try again in a moment.', got.refuse === 503 ? { 'retry-after': '5' } : {});
         note({ level: 'access', host: hostHeader, method: req.method, path: u.pathname, status: got.gone ? 'gone' : got.refuse }, unsigned);
         return;
       }
       const headers = new Headers();
-      for (const [k, v] of Object.entries(req.headers)) if (v != null) headers.set(k, Array.isArray(v) ? v.join(', ') : v);
-      const hasBody = !['GET', 'HEAD'].includes(req.method);
+      for (const [k, v] of Object.entries(req.headers)) if (v != null && k !== FRONT_SECRET && k !== FRONT_CALLER) headers.set(k, Array.isArray(v) ? v.join(', ') : v);
+      const hasBody = !['GET', 'HEAD'].includes(req.method) && got.body;
       const request = new Request(u.href, { method: req.method, headers, body: hasBody ? got.body : undefined });
-      const response = await app.handle(request, { caller });
+      const response = await app.handle(request, { caller, ...(toMcp ? { grant } : {}) });
       const out = {};
       response.headers.forEach((v, k) => { out[k] = v; });
       const body = Buffer.from(await response.arrayBuffer());
@@ -207,21 +216,28 @@ export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check
         if (!res.writableEnded) res.end(JSON.stringify({ error: 'server_error' }));
       } catch { res.destroy(); }
     } finally {
-      held -= mine;
+      held -= mine; heldUnsigned -= mineUnsigned;
       const left = (heldBy.get(holder) || 0) - mine;
       if (left > 0) heldBy.set(holder, left); else heldBy.delete(holder);
     }
   });
+  // Past this many open connections, a new one is closed as it comes.
+  server.maxConnections = L.connections;
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, host, () => { server.off('error', reject); resolve(); }); });
   // After start-up, a fault of the listening socket itself (no descriptor left
   // for a new connection, say) is written down, and the server goes on.
   server.on('error', (e) => note({ level: 'error', error: `listening socket: ${e?.stack || e}` }));
   const actual = server.address().port;
-  const url = `http://localhost:${actual}`;
+  const url = (publicUrl || `http://localhost:${actual}`).replace(/\/$/, '');
 
-  const sites = new Sites(dataDir);
-  const publisher = new LocalPublisher(path.join(dataDir, 'published'), { baseUrl: (kind, key) => (kind === 'preview' ? `http://p-${key}.localhost:${actual}/` : `http://live-${key}.localhost:${actual}/`) });
-  const auth = new Auth({ dir: path.join(dataDir, 'auth'), issuer: url, resource: `${url}/mcp`, sites, allowOrigins: clientDocumentOrigins, fetchDocument, limits: L });
+  // The copies of the sites are this process's own, and start afresh.
+  const cache = path.join(dataDir, 'cache', 'server');
+  fs.rmSync(cache, { recursive: true, force: true });
+  const local = db && bucket ? null : await localSites(dataDir, { cache });
+  const sites = local ? local.sites : new Sites({ db, bucket, cache });
+  const database = local ? local.db : db;
+  const storage = local ? local.bucket : bucket;
+  const mail = mailer || folderMailer(path.join(dataDir, 'mail'));
   // The log. It is set aside as server.log.1, in place of the one set aside
   // before, when it would grow past log-size, so it takes twice that at most.
   const logFile = path.join(dataDir, 'server.log');
@@ -239,6 +255,11 @@ export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check
   // line, never the answer and never the server.
   const safeLog = (entry) => { try { writeLog(entry); } catch { /* go on without the line */ } };
   const gate = logGate({ perCaller: L.logUnsigned, overall: L.logUnsignedAll, write: safeLog });
+  // makePublisher builds the real one (golive.js); without it, the stand-in.
+  const publisher = makePublisher
+    ? await makePublisher({ sites, db: database, bucket: storage, dataDir, url, port: actual, log: safeLog })
+    : new LocalPublisher(path.join(dataDir, 'published'), { baseUrl: (kind, key) => (kind === 'preview' ? `http://p-${key}.localhost:${actual}/` : `http://live-${key}.localhost:${actual}/`) });
+  const auth = new Auth({ db: database, issuer: url, resource: `${url}/mcp`, sites, mailer: mail, allowOrigins: clientDocumentOrigins, fetchDocument, limits: L, log: safeLog });
   const work = createWork({ root: path.join(dataDir, 'work'), limits, log: safeLog });
   const previews = { held: 0 };
   const env = { publisher, check, fetchAllowOrigins, limits, log: safeLog, work, previews };
@@ -247,21 +268,11 @@ export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check
   const json = (body, status = 200, extra = {}) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...extra } });
   const open = { 'access-control-allow-origin': '*' };
 
-  async function handle(request, { caller = 'unknown' } = {}) {
+  async function handle(request, { caller = 'unknown', grant } = {}) {
     const u = new URL(request.url);
-    const name = u.hostname;
-    // The built sites, each on a host name of its own.
-    const preview = /^p-([0-9a-f]{32})\.localhost$/.exec(name);
-    const live = /^live-([a-z0-9][a-z0-9-]*)\.localhost$/.exec(name);
-    if (preview || live) {
-      if (!['GET', 'HEAD'].includes(request.method)) return new Response('This copy is for looking at; its forms are not connected.', { status: 405 });
-      const folder = preview ? publisher.folderForPreview(preview[1]) : publisher.folderForLive(live[1]);
-      const response = folder ? serveStatic(folder, u.pathname) : new Response('Not found', { status: 404 });
-      // A preview is nobody's public page: keep it out of search engines.
-      if (preview) response.headers.set('x-robots-tag', 'noindex');
-      return response;
-    }
-    auth.reload();
+    // The built sites, each on a host name of its own, where the publisher shows them here.
+    const viewed = await publisher.view?.(request);
+    if (viewed) return viewed;
     const p = u.pathname;
     if (request.method === 'OPTIONS') {
       const origin = request.headers.get('origin');
@@ -269,7 +280,7 @@ export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check
       return new Response(null, { status: allowed ? 204 : 403, headers: allowed ? { 'access-control-allow-origin': p === '/mcp' ? origin : '*', 'access-control-allow-methods': 'GET, POST, OPTIONS', 'access-control-allow-headers': 'authorization, content-type, mcp-protocol-version, mcp-method, mcp-name', 'access-control-max-age': '600' } : {} });
     }
     if (p === '/mcp') {
-      const response = await mcp(request);
+      const response = await mcp(request, grant !== undefined ? { grant } : {});
       const origin = request.headers.get('origin');
       if (origin && allowedOrigins.includes(origin)) { response.headers.set('access-control-allow-origin', origin); response.headers.set('access-control-expose-headers', 'www-authenticate'); response.headers.set('vary', 'origin'); }
       return response;
@@ -281,7 +292,8 @@ export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check
       if (p === '/') return new Response('Website control server. Assistants connect at /mcp.\n', { headers: { 'content-type': 'text/plain; charset=utf-8' } });
     }
     if (request.method === 'POST') {
-      if (p === '/authorize/signin') return auth.signIn(request);
+      if (p === '/authorize/email') return auth.email(request);
+      if (p === '/authorize/code') return auth.code(request);
       if (p === '/authorize/decision') return auth.decide(request);
       if (p === '/token') { const r = await auth.token(request); r.headers.set('access-control-allow-origin', '*'); return r; }
       if (p === '/register') { const r = await auth.registration(request); r.headers.set('access-control-allow-origin', '*'); return r; }
@@ -295,12 +307,13 @@ export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check
     // A line for the log: one for a request with no sign-in passes the gate.
     note: (entry, caller) => (caller ? gate.line(entry, caller) : safeLog(entry)),
     // The grant of a bearer token, if it holds; read before a body is.
-    signedIn: (header) => { auth.reload(); const t = /^Bearer\s+(\S+)$/i.exec(String(header || ''))?.[1]; return t ? auth.verifyAccess(t) : null; },
+    signedIn: async (header) => { const t = /^Bearer\s+(\S+)$/i.exec(String(header || ''))?.[1]; return t ? auth.verifyAccess(t) : null; },
     signInRate: perMinute(L.signinPerMinute),
+    machineRate: perMinute(L.machinePerMinute),
   };
   return {
-    url, port: actual, mcpUrl: `${url}/mcp`, sites, auth, publisher, env, handle,
-    close: async () => { await new Promise((resolve) => { server.closeAllConnections?.(); server.close(() => resolve()); }); gate.close(); await work.close(); },
+    url, port: actual, mcpUrl: `${url}/mcp`, sites, auth, publisher, env, handle, db: database, bucket: storage, mailer: mail,
+    close: async () => { await new Promise((resolve) => { server.closeAllConnections?.(); server.close(() => resolve()); }); gate.close(); await work.close(); await publisher.close?.(); if (local) local.db.close(); },
     // Takes no new request, lets the answers under way go out, and comes back
     // when the last one has gone, or after graceMs with the rest cut off.
     finish: (graceMs) => new Promise((resolve) => {

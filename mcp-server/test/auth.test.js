@@ -22,21 +22,31 @@ function authorizeUrl(w, { client_id, redirect_uri = CLAUDE, challenge, state = 
   return u;
 }
 
-// What the client does in their browser: open the page, type the code the
-// studio gave them, pick the site, allow. Returns where the browser is sent.
-async function inBrowser(w, url, { account = 'acct-north', site = 'north', scopes = ['site:write', 'site:publish'], decision = 'allow', code } = {}) {
+// What the client does in their browser: open the page, give the address of
+// their account, type the code that was mailed to it, pick the site, allow.
+// Returns where the browser is sent. `code` types that instead of the mailed one.
+const mailOf = (account) => `${account.replace(/^acct-/, '')}@example.test`;
+async function typeCode(w, request, { account = 'acct-north', email = mailOf(account), code } = {}) {
+  const asked = await form(`${w.server.url}/authorize/email`, { request, email });
+  const codePage = await asked.text();
+  if (asked.status !== 200 || !/name="code"/.test(codePage)) return { response: asked, html: codePage, codePage };
+  const typed = code ?? w.mailer.lastCode(email);
+  const r = await form(`${w.server.url}/authorize/code`, { request, code: typed ?? '00000000' });
+  return { response: r, html: await r.text(), codePage, typed };
+}
+async function inBrowser(w, url, { account = 'acct-north', email, site = 'north', scopes = ['site:write', 'site:publish'], decision = 'allow', code } = {}) {
   const first = await fetch(url, { redirect: 'manual' });
   if (first.status !== 200) return { status: first.status, location: first.headers.get('location') ? new URL(first.headers.get('location')) : null, html: await first.text() };
   const signInPage = await first.text();
   const request = field(signInPage, 'request');
-  const second = await form(`${w.server.url}/authorize/signin`, { request, code: code ?? w.server.auth.issueSignInCode(account) });
-  const consent = await second.text();
+  const second = await typeCode(w, request, { account, email, code });
+  const consent = second.html;
   const ticket = field(consent, 'ticket');
-  if (!ticket) return { status: second.status, html: consent, signInPage, request };
+  if (!ticket) return { status: second.response.status, html: consent, signInPage, codePage: second.codePage, request };
   const body = new URLSearchParams({ request, ticket, site, decision });
   for (const s of scopes) body.append('scope', s);
   const third = await form(`${w.server.url}/authorize/decision`, body);
-  return { status: third.status, location: third.headers.get('location') ? new URL(third.headers.get('location')) : null, html: third.status === 303 ? '' : await third.text(), signInPage, consent, request, ticket, headers: first.headers };
+  return { status: third.status, location: third.headers.get('location') ? new URL(third.headers.get('location')) : null, html: third.status === 303 ? '' : await third.text(), signInPage, codePage: second.codePage, consent, request, ticket, headers: first.headers };
 }
 
 const exchange = async (w, fields) => { const r = await form(`${w.server.url}/token`, fields); return { status: r.status, json: await r.json(), headers: r.headers }; };
@@ -176,25 +186,35 @@ test('the authorization request is refused when it is not what the standard asks
 test('the sign-in code and the consent page hold up against guessing and forging', async () => {
   const w = await world();
   try {
-    seedSite(w.server, { id: 'north-shop', account: 'acct-north', from: SAMPLE, name: 'Larkfield shop' });
+    await seedSite(w.server, { id: 'north-shop', account: 'acct-north', from: SAMPLE, name: 'Larkfield shop' });
     const client = (await register(w, { client_name: 'Claude', redirect_uris: [CLAUDE] })).json.client_id;
     const start = async () => { const { verifier, challenge } = pkce(); const page = await (await fetch(authorizeUrl(w, { client_id: client, challenge }))).text(); return { verifier, request: field(page, 'request') }; };
+    const typeOn = async (request, code) => (await form(`${w.server.url}/authorize/code`, { request, code })).text();
 
     // Five wrong codes end the attempt, even if the sixth would be right.
     let a = await start();
-    for (let i = 0; i < 4; i++) assert.match(await (await form(`${w.server.url}/authorize/signin`, { request: a.request, code: 'AAAA1111-BBBB2222' })).text(), /That code is not right/);
-    assert.match(await (await form(`${w.server.url}/authorize/signin`, { request: a.request, code: 'AAAA1111-BBBB2222' })).text(), /Too many wrong codes/);
-    assert.match(await (await form(`${w.server.url}/authorize/signin`, { request: a.request, code: w.server.auth.issueSignInCode('acct-north') })).text(), /expired/);
+    await form(`${w.server.url}/authorize/email`, { request: a.request, email: 'north@example.test' });
+    const mailed = w.mailer.lastCode('north@example.test');
+    assert.match(mailed, /^\d{8}$/);
+    const wrong = mailed === '11112222' ? '22221111' : '11112222';
+    for (let i = 0; i < 4; i++) assert.match(await typeOn(a.request, wrong), /That code is not right/);
+    assert.match(await typeOn(a.request, wrong), /Too many wrong codes/);
+    assert.match(await typeOn(a.request, mailed), /expired/);
 
-    // A code works once.
-    const code = w.server.auth.issueSignInCode('acct-north');
+    // A code belongs to the sign-in it was mailed for: on another, it is nothing.
     a = await start();
-    const consent = await (await form(`${w.server.url}/authorize/signin`, { request: a.request, code })).text();
+    const b = await start();
+    await form(`${w.server.url}/authorize/email`, { request: a.request, email: 'north@example.test' });
+    const code = w.mailer.lastCode('north@example.test');
+    await form(`${w.server.url}/authorize/email`, { request: b.request, email: 'north@example.test' });
+    assert.notEqual(w.mailer.lastCode('north@example.test'), code, 'each sign-in has its own code');
+    assert.match(await typeOn(b.request, code), /That code is not right/);
+    // Typed with spaces, as the mail shows it, it works; and it works once.
+    const consent = await typeOn(a.request, `${code.slice(0, 4)} ${code.slice(4)}`);
     assert.match(consent, /Larkfield north/);
     assert.match(consent, /Larkfield shop/, 'an account with two sites chooses one');
     assert.equal(consent.includes('Larkfield south'), false);
-    const b = await start();
-    assert.match(await (await form(`${w.server.url}/authorize/signin`, { request: b.request, code })).text(), /That code is not right/);
+    assert.match(await typeOn(a.request, code), /expired/);
 
     // The decision needs the ticket that only the consent page showed.
     const ticket = field(consent, 'ticket');
@@ -222,7 +242,7 @@ test('the sign-in code and the consent page hold up against guessing and forging
     assert.equal(tokens.json.scope, 'site:read');
     // The second site was chosen, so that is the one the token is for.
     assert.equal((await tool(w.server, tokens.json.access_token, 'get_history')).data.live_version, null, 'the shop was never published; north was');
-    assert.equal(w.server.auth.listGrants('acct-north').at(-1).site, 'north-shop');
+    assert.equal((await w.server.auth.listGrants('acct-north')).at(-1).site, 'north-shop');
   } finally { await w.close(); }
 });
 
@@ -247,7 +267,7 @@ test('refresh: a new pair each time, and a replayed one cuts the connection', as
     assert.deepEqual([replay.status, replay.json.error], [400, 'invalid_grant']);
     assert.equal((await tool(w.server, third.json.access_token, 'get_site')).status, 401, 'the whole connection is cut');
     assert.equal((await refresh(third.json.refresh_token)).status, 400);
-    assert.ok(w.server.auth.listGrants('acct-north').at(-1).cut_off);
+    assert.ok((await w.server.auth.listGrants('acct-north')).at(-1).cut_off);
   } finally { await w.close(); }
 });
 
@@ -407,16 +427,61 @@ test('the reference client, given only the address, signs in when refused and th
   } finally { await w.close(); }
 });
 
-test('a sign-in code is long enough that guessing it is hopeless, and is stored only as a hash', async () => {
+test('a sign-in code goes only to the account\'s own address, and is stored only as a hash', async () => {
   const w = await world();
   try {
-    const code = w.server.auth.issueSignInCode('acct-north');
-    assert.match(code, /^[0-9A-F]{8}-[0-9A-F]{8}$/);
-    const { access_token: token } = w.server.auth.issueDirect({ account: 'acct-north', site: 'north' });
-    const stored = JSON.stringify(w.server.auth.db);
+    const client = (await register(w, { client_name: 'Claude', redirect_uris: [CLAUDE] })).json.client_id;
+    const start = async () => field(await (await fetch(authorizeUrl(w, { client_id: client, challenge: pkce().challenge }))).text(), 'request');
+    // An address no account has gets the same page as one that has, and no mail.
+    const known = await typeCode(w, await start(), { email: 'north@example.test', code: '00000000' });
+    const unknown = await typeCode(w, await start(), { email: 'nobody@example.test', code: '00000000' });
+    const strip = (html) => html.replace(/name="request" value="[^"]*"/, '');
+    assert.equal(strip(unknown.codePage), strip(known.codePage));
+    assert.equal(w.mailer.sent.some((m) => m.to === 'nobody@example.test'), false);
+    // Capitals and spaces around an address do not make it another one.
+    const mixed = await start();
+    await form(`${w.server.url}/authorize/email`, { request: mixed, email: '  North@Example.TEST ' });
+    assert.equal(w.mailer.sent.at(-1).to, 'north@example.test');
+    // Not an address at all: the page asks again.
+    assert.match(await (await form(`${w.server.url}/authorize/email`, { request: await start(), email: 'north' })).text(), /not an email address/);
+    // An account that has ended gets no code.
+    await w.server.auth.endAccount('acct-south');
+    const before = w.mailer.sent.length;
+    await typeCode(w, await start(), { email: 'south@example.test', code: '00000000' });
+    assert.equal(w.mailer.sent.length, before);
+
+    // Eight digits, mailed with the name of the assistant and the site's owner.
+    const request = await start();
+    await form(`${w.server.url}/authorize/email`, { request, email: 'north@example.test' });
+    const mail = w.mailer.sent.at(-1);
+    assert.match(mail.subject, /connect Claude to your website/);
+    assert.match(mail.text, /Larkfield north/);
+    const code = w.mailer.lastCode('north@example.test');
+    assert.match(code, /^\d{8}$/);
+    const { access_token: token } = await w.server.auth.issueDirect({ account: 'acct-north', site: 'north' });
+    const stored = JSON.stringify([...w.server.db.prepare('SELECT * FROM pending').allNow().results, ...w.server.db.prepare('SELECT * FROM access').allNow().results]);
     assert.equal(stored.includes(code), false);
     assert.equal(stored.includes(token), false);
     assert.ok(stored.includes(crypto.createHash('sha256').update(token).digest('hex')));
-    assert.throws(() => w.server.auth.issueSignInCode('acct-nobody'), /No such account/);
+    await assert.rejects(() => w.server.auth.issueDirect({ account: 'acct-nobody', site: 'north' }), /no such site/i);
+  } finally { await w.close(); }
+});
+
+test('codes by mail are held to a few an hour for one address, and a few a minute for all', async () => {
+  const w = await world({ limits: { mailPerAddress: 2, mailPerMinute: 3, signinPerMinute: 1000 } });
+  try {
+    const client = (await register(w, { client_name: 'Claude', redirect_uris: [CLAUDE] })).json.client_id;
+    const start = async () => field(await (await fetch(authorizeUrl(w, { client_id: client, challenge: pkce().challenge }))).text(), 'request');
+    // One sign-in asks for at most three codes, whatever the address.
+    const one = await start();
+    for (let i = 0; i < 3; i++) await form(`${w.server.url}/authorize/email`, { request: one, email: 'nobody@example.test' });
+    assert.match(await (await form(`${w.server.url}/authorize/email`, { request: one, email: 'nobody@example.test' })).text(), /Too many codes/);
+    for (let i = 0; i < 3; i++) await form(`${w.server.url}/authorize/email`, { request: await start(), email: 'north@example.test' });
+    assert.equal(w.mailer.sent.filter((m) => m.to === 'north@example.test').length, 2, 'the third in the hour is not sent, and the page does not say so');
+    await form(`${w.server.url}/authorize/email`, { request: await start(), email: 'south@example.test' });
+    // The server's mail in one minute: past the limit, the page says to wait.
+    const past = await form(`${w.server.url}/authorize/email`, { request: await start(), email: 'south@example.test' });
+    assert.equal(past.status, 503);
+    assert.ok(Number(past.headers.get('retry-after')) > 0);
   } finally { await w.close(); }
 });

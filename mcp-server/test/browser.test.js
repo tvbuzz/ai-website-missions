@@ -115,11 +115,15 @@ test('the sign-in pages, clicked through in a browser, end with a working connec
     const page = await context.newPage();
     await page.goto(url.href);
     assert.match(await page.locator('h1').innerText(), /Connect Claude to your website/);
+    await page.fill('input[name=email]', 'north@example.test');
+    await page.click('button[type=submit]');
+    assert.match(await page.locator('h1').innerText(), /Type the code we mailed you/);
+    const mailed = w.mailer.lastCode('north@example.test');
     // A wrong code first.
-    await page.fill('input[name=code]', 'AAAA0000-BBBB1111');
+    await page.fill('input[name=code]', mailed === '11110000' ? '00001111' : '11110000');
     await page.click('button[type=submit]');
     assert.match(await page.locator('.err').innerText(), /not right/);
-    await page.fill('input[name=code]', w.server.auth.issueSignInCode('acct-north'));
+    await page.fill('input[name=code]', `${mailed.slice(0, 4)} ${mailed.slice(4)}`);
     await page.click('button[type=submit]');
     assert.match(await page.locator('h1').innerText(), /Allow Claude to work on your website\?/);
     assert.equal(await page.locator('input[name=site]').count(), 1, 'one site to choose from: their own');
@@ -175,9 +179,9 @@ test('content that never passed the door (written straight into the store) still
       const before = store.readText(1, file);
       const changed = edit(before);
       assert.notEqual(changed, before, `${label}: the hostile text was put in`);
-      const rec = store.commit({ base: store.head(), changes: [{ path: file, data: changed }], by: who, summary: label });
+      const rec = await store.commit({ base: store.head(), changes: [{ path: file, data: changed }], by: who, summary: label });
       const built = await buildVersion(store, rec.version);
-      if (!built.ok) { outcome[label] = 'the generator refused to build it'; store.restore({ to: 1, by: who }); continue; }
+      if (!built.ok) { outcome[label] = 'the generator refused to build it'; await store.restore({ to: 1, by: who }); continue; }
       try {
         const { url } = await w.server.publisher.preview('north', rec.version, built.outDir);
         for (const p of ['', 'about/', 'contact/', 'energy-audit/']) {
@@ -196,7 +200,7 @@ test('content that never passed the door (written straight into the store) still
         }
         outcome[label] = 'built; shown as text, nothing ran';
       } finally { cleanup(built.dir); }
-      store.restore({ to: 1, by: who });
+      await store.restore({ to: 1, by: who });
     }
     assert.equal(Object.keys(outcome).length, cases.length);
   } finally { await browser.close(); await w.close(); }

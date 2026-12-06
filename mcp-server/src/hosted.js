@@ -1,0 +1,46 @@
+// The server's settings where it is hosted, from its environment: the shape
+// that the read-me's "The hosted form" describes. bin/serve.js --hosted uses
+// it; the tests pass their own stand-ins for the parts that would reach
+// outside this machine.
+//
+//   PUBLIC_URL         the https address assistants know the server by
+//   FRONT_SECRET       what the front sends with every request (32+ characters)
+//   INTERNAL_URL       the front's address as the container reaches it
+//   INTERNAL_SECRET    what the server signs its calls to the front with
+//   CLOUDFLARE_ACCOUNT_ID, WORKERS_SUBDOMAIN
+//                      the account the sites' Workers go on, and its
+//                      workers.dev subdomain; the go-live module reads the key,
+//                      CLOUDFLARE_API_TOKEN, from the environment at each call
+//   MAIL_URL, MAIL_KEY, MAIL_FROM
+//                      the mail service that sends sign-in codes (mail.js)
+//
+// Nothing is guessed: a missing or malformed value stops the start, and the
+// message names it without its value.
+import { remoteDatabase, migrate } from './db.js';
+import { remoteBucket } from './bucket.js';
+import { remoteCheck } from './checker.js';
+import { httpMailer } from './mail.js';
+import { GoLivePublisher } from './golive.js';
+
+const NEEDED = ['PUBLIC_URL', 'FRONT_SECRET', 'INTERNAL_URL', 'INTERNAL_SECRET', 'CLOUDFLARE_ACCOUNT_ID', 'WORKERS_SUBDOMAIN', 'MAIL_URL', 'MAIL_KEY', 'MAIL_FROM'];
+
+export async function hostedOptions(env = process.env, { fetch = globalThis.fetch, mailer, apiBase, publisherFetch, sleep } = {}) {
+  const missing = NEEDED.filter((k) => !env[k] && !(k.startsWith('MAIL_') && mailer));
+  if (missing.length) throw new Error(`The hosted server needs these settings, which are not set: ${missing.join(', ')}`);
+  for (const k of ['FRONT_SECRET', 'INTERNAL_SECRET']) if (env[k].length < 32) throw new Error(`${k} must be at least 32 characters`);
+  if (!/^https:\/\//.test(env.PUBLIC_URL) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(env.PUBLIC_URL)) throw new Error('PUBLIC_URL must be an https address');
+  if (!/^[0-9a-f]{32}$/.test(env.CLOUDFLARE_ACCOUNT_ID)) throw new Error('CLOUDFLARE_ACCOUNT_ID must be 32 hexadecimal characters');
+  const internal = env.INTERNAL_URL.replace(/\/$/, '');
+  const db = remoteDatabase({ url: internal, secret: env.INTERNAL_SECRET, fetch });
+  await migrate(db);
+  return {
+    host: '0.0.0.0',
+    publicUrl: env.PUBLIC_URL.replace(/\/$/, ''),
+    front: { secret: env.FRONT_SECRET },
+    db,
+    bucket: remoteBucket({ url: internal, secret: env.INTERNAL_SECRET, fetch }),
+    check: remoteCheck({ url: `${internal}/_internal`, secret: env.INTERNAL_SECRET, fetch }),
+    mailer: mailer || httpMailer({ url: env.MAIL_URL, key: env.MAIL_KEY, from: env.MAIL_FROM, fetch }),
+    publisher: (ctx) => new GoLivePublisher({ ...ctx, accountId: env.CLOUDFLARE_ACCOUNT_ID, subdomain: env.WORKERS_SUBDOMAIN, env, ...(apiBase ? { apiBase } : {}), ...(publisherFetch ? { fetch: publisherFetch } : {}), ...(sleep ? { sleep } : {}) }),
+  };
+}

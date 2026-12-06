@@ -17,7 +17,7 @@ async function withMarker(options) {
   const w = await world(options);
   const south = w.stores.south;
   const about = south.readText(1, 'content/pages/about.md');
-  south.commit({ base: 1, changes: [{ path: 'content/pages/about.md', data: about.replace('Larkfield began in 2012', `${MARKER}. Larkfield began in 2012`) }], by: who, tool: 'edit_page', summary: `Changed the page /about/: ${MARKER}` });
+  await south.commit({ base: 1, changes: [{ path: 'content/pages/about.md', data: about.replace('Larkfield began in 2012', `${MARKER}. Larkfield began in 2012`) }], by: who, tool: 'edit_page', summary: `Changed the page /about/: ${MARKER}` });
   const state = () => ({ head: south.head(), tree: south.version(south.head()).tree_hash, live: JSON.stringify(south.liveLog()), events: south.events().length, previews: fs.readdirSync(path.join(south.dir, 'previews')).sort().join(','), built: sha256(fs.readFileSync(path.join(w.dataDir, 'published', 'south', 'live', 'public', 'about', 'index.html'))), published: fs.readFileSync(path.join(w.dataDir, 'published', 'south', 'state.json'), 'utf8') });
   return { w, south, state };
 }
@@ -122,9 +122,9 @@ test('the rights of a token: read, write and publish are three separate things',
   const w = await world();
   const S = w.server;
   try {
-    const reader = w.token('north', ['site:read'], 'Reader');
-    const writer = w.token('north', ['site:read', 'site:write'], 'Writer');
-    const publisher = w.token('north', ['site:read', 'site:publish'], 'Publisher');
+    const reader = await w.token('north', ['site:read'], 'Reader');
+    const writer = await w.token('north', ['site:read', 'site:write'], 'Writer');
+    const publisher = await w.token('north', ['site:read', 'site:publish'], 'Publisher');
     // Read only.
     assert.equal((await tool(S, reader, 'get_site')).status, 200);
     for (const [name, args] of [['edit_page', { path: '/about/', eyebrow: 'X' }], ['save_post', { slug: 'what-an-energy-audit-covers', title: 'New' }], ['update_settings', { notice: 'Hello there' }], ['swap_image', { description: 'A picture', from_library: 'img/heat-loss.svg' }], ['preview', {}], ['publish', { version: 1 }], ['undo', { to_version: 1 }]]) {
@@ -156,20 +156,19 @@ test('a sign-in that was cut off, ran out, or lost its site stops at once', asyn
   const S = w.server;
   try {
     // Cut off by the studio.
-    const { access_token: token, grant } = S.auth.issueDirect({ account: 'acct-north', site: 'north', clientName: 'To be cut off' });
+    const { access_token: token, grant } = await S.auth.issueDirect({ account: 'acct-north', site: 'north', clientName: 'To be cut off' });
     assert.equal((await tool(S, token, 'get_site')).status, 200);
-    assert.equal(S.auth.listGrants('acct-north').some((g) => g.id === grant.id && g.assistant === 'To be cut off'), true);
-    assert.equal(S.auth.revokeGrant(grant.id), true);
+    assert.equal((await S.auth.listGrants('acct-north')).some((g) => g.id === grant.id && g.assistant === 'To be cut off'), true);
+    assert.equal(await S.auth.revokeGrant(grant.id), true);
     assert.equal((await tool(S, token, 'get_site')).status, 401);
     // Run out.
-    const old = S.auth.issueDirect({ account: 'acct-north', site: 'north', seconds: -5 }).access_token;
+    const old = (await S.auth.issueDirect({ account: 'acct-north', site: 'north', seconds: -5 })).access_token;
     assert.equal((await tool(S, old, 'get_site')).status, 401);
     // The account must own the site when the token is made...
-    assert.throws(() => S.auth.issueDirect({ account: 'acct-north', site: 'south' }), /no such site/);
-    assert.throws(() => S.auth.issueDirect({ account: 'acct-nobody', site: 'north' }), /no such site/);
+    await assert.rejects(() => S.auth.issueDirect({ account: 'acct-north', site: 'south' }), /no such site/);
+    await assert.rejects(() => S.auth.issueDirect({ account: 'acct-nobody', site: 'north' }), /no such site/);
     // ...and still own it at every call: here the site passes to another account.
-    const file = path.join(w.stores.north.dir, 'site.json');
-    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), account: 'acct-south' }));
+    await S.db.prepare('UPDATE sites SET account = ? WHERE id = ?').bind('acct-south', 'north').run();
     const r = await tool(S, w.north, 'get_site');
     assert.equal(r.status, 403);
     assert.equal(r.raw.includes('Larkfield'), false);
@@ -182,9 +181,8 @@ test('a token made for another server is not accepted here', async () => {
   const w = await world();
   try {
     // The same accounts and sites, but a sign-in service that issues for a different address.
-    const other = new Auth({ dir: path.join(w.dataDir, 'auth'), issuer: 'https://other.example', resource: 'https://other.example/mcp', sites: w.server.sites });
-    const { access_token: foreign } = other.issueDirect({ account: 'acct-north', site: 'north' });
-    w.server.auth.reload();
+    const other = new Auth({ db: w.server.db, issuer: 'https://other.example', resource: 'https://other.example/mcp', sites: w.server.sites });
+    const { access_token: foreign } = await other.issueDirect({ account: 'acct-north', site: 'north' });
     const r = await tool(w.server, foreign, 'get_site');
     assert.equal(r.status, 401);
     // And a token of a second installation is simply unknown to the first.

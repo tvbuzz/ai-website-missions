@@ -48,7 +48,9 @@ export function createMcp({ sites, auth, env, serverInfo, allowedOrigins = [], l
   const send = (status, body, headers = {}) => new Response(body == null ? null : JSON.stringify(body), { status, headers: { ...(body == null ? {} : { 'content-type': 'application/json' }), 'cache-control': 'no-store', ...headers } });
   const rpcError = (id, code, message, data) => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message, ...(data ? { data } : {}) } });
 
-  return async function handle(request) {
+  // `grant`: the grant the server's door found for the request's token, so
+  // that it is not looked up twice; without it the token is checked here.
+  return async function handle(request, { grant: found } = {}) {
     const url = new URL(request.url);
     // A browser page on another site must not be able to drive this endpoint.
     // Assistants call from their servers and send no Origin, or their own.
@@ -59,7 +61,7 @@ export function createMcp({ sites, auth, env, serverInfo, allowedOrigins = [], l
     const authz = request.headers.get('authorization') || '';
     const token = /^Bearer\s+(\S+)$/i.exec(authz)?.[1];
     if (!token) return send(401, rpcError(null, E.request, 'Sign in to use this server'), { 'www-authenticate': auth.challenge() });
-    const grant = auth.verifyAccess(token);
+    const grant = found !== undefined ? found : await auth.verifyAccess(token);
     if (!grant) return send(401, rpcError(null, E.request, 'The token is not valid, or has expired'), { 'www-authenticate': auth.challenge({ error: 'invalid_token' }) });
     if (overLimit(grant.id)) return send(429, rpcError(null, E.request, 'Too many requests; slow down'), { 'retry-after': '20' });
 
@@ -67,7 +69,7 @@ export function createMcp({ sites, auth, env, serverInfo, allowedOrigins = [], l
     // A site that is gone is not the same as a site that cannot be opened just
     // now (no file handle left, say): only the first is said as gone.
     let store;
-    try { store = sites.open(grant.site); } catch (e) {
+    try { store = await sites.open(grant.site); } catch (e) {
       if (e?.code !== 'no_site') { env.log?.({ level: 'error', site: grant.site, error: `the site could not be opened: ${e?.message || e}` }); return send(503, rpcError(null, E.internal, 'The server could not open this website just now. Nothing was changed. Try again in a moment.'), { 'retry-after': '5' }); }
       store = null;
     }

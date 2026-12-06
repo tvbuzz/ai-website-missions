@@ -59,8 +59,9 @@ function liveState(store) {
 
 // ---- reads ------------------------------------------------------------------
 
-function getSite({ store, env }) {
+async function getSite({ store, env }) {
   const site = readSite(store, store.head());
+  const liveCopy = store.live() ? await env.publisher.liveUrl(store.site.id) : null;
   const s = site.settings;
   return {
     name: siteName(site, store),
@@ -68,7 +69,7 @@ function getSite({ store, env }) {
     language: s.language,
     today: todayIn(store.site.timezone),
     ...liveState(store),
-    live_copy_address: store.live() ? env.publisher.liveUrl(store.site.id) : null,
+    live_copy_address: liveCopy,
     home_page: { path: '/', title: site.home.meta.title, updated: String(site.home.meta.updated), sections: Object.keys(site.home.meta.sections || {}) },
     pages: site.pages.map((p) => ({ path: p.path, title: p.meta.title, template: p.meta.template, updated: String(p.meta.updated), ...(p.meta.lead_offers ? { form: [].concat(p.meta.lead_offers)[0] } : {}) })),
     posts: { address: site.articlesPath, heading: s.articles.title, list: site.posts.map((p) => ({ slug: p.slug, address: p.path, title: p.meta.title, published: String(p.meta.date), updated: String(p.meta.updated), topics: p.meta.topics, author: p.meta.author || 'team' })) },
@@ -176,14 +177,14 @@ async function write(ctx, tool, args, fetchPhoto) {
     const job = { kind: 'change', tool, store: store.dir, base, args, today: todayIn(store.site.timezone), by: ctx.by, ...(fetched ? { fetched: about } : {}) };
     return env.work.run(store.site.id, job, {
       ...(fetched ? { files: { fetched: bytes } } : {}),
-      then: (a, dir) => {
+      then: async (a, dir) => {
         const changes = a.changes.map((c) => (c.remove ? { path: c.path, remove: true } : { path: c.path, data: readBack(path.join(dir, 'changes', String(Number(c.file)))) }));
         // What is stored is what was built and measured, or nothing: the
         // files that came back are compared, by their hashes, before any of
         // them is kept.
         if (treeHash(store.applyChanges(base, changes, { keep: false })) !== a.tree_hash) throw new Error('the files the work process left are not the ones it built');
         const tree = store.applyChanges(base, changes);
-        const record = store.commit({ base, tree, by: ctx.by, tool, summary: a.summary, reason: a.reason });
+        const record = await store.commit({ base, tree, by: ctx.by, tool, summary: a.summary, reason: a.reason });
         return { saved: true, draft_version: record.version, what: a.summary, ...a.result, live_version: store.live()?.version ?? null, next: next(record.version) };
       },
     });
@@ -243,7 +244,7 @@ function previewInLine(ctx) {
       try {
         let address = null;
         if (r.outDir) ({ url: address } = await env.publisher.preview(store.site.id, n, r.outDir));
-        rec = store.recordPreview(n, {
+        rec = await store.recordPreview(n, {
           by: ctx.by, preview_address: address,
           check: { ran: r.ran, passed: r.passed === true && r.ran === true, kind: r.kind, summary: r.summary, problems: (r.problems || []).slice(0, 30), seconds: r.seconds ?? null, ...(r.forAPerson?.length ? { for_a_person: r.forAPerson } : {}) },
           pages: r.manifest ? r.manifest.pages.map((p) => ({ path: p.path, sha: p.sha })) : null,
@@ -285,20 +286,20 @@ async function publish(ctx, args) {
   const version = args.version;
   return oneAtATime(`${store.site.id}:live`, async () => {
     const head = store.head();
-    const refuse = (why, message) => { store.event({ kind: 'publish_refused', version, why, by: ctx.by }); throw new InputError(message); };
-    if (!Number.isInteger(version) || version < 1 || version > head) refuse('no_such_version', `There is no version ${version}. The newest is ${head}. publish takes the version number that preview returned.`);
+    const refuse = async (why, message) => { await store.event({ kind: 'publish_refused', version, why, by: ctx.by }); throw new InputError(message); };
+    if (!Number.isInteger(version) || version < 1 || version > head) await refuse('no_such_version', `There is no version ${version}. The newest is ${head}. publish takes the version number that preview returned.`);
     const rec = store.preview(version);
-    if (!rec) refuse('not_previewed', `Version ${version} has not been previewed, so it cannot be published. Call preview first: it builds and checks the draft and returns the version number to publish.`);
-    if (rec.check.passed !== true || rec.check.ran !== true) refuse('check_not_passed', `Version ${version} did not pass its check, so it cannot be published: ${rec.check.summary}${rec.check.problems?.length ? `\n- ${rec.check.problems.slice(0, 10).join('\n- ')}` : ''}\nFix the problems, then call preview again.`);
+    if (!rec) await refuse('not_previewed', `Version ${version} has not been previewed, so it cannot be published. Call preview first: it builds and checks the draft and returns the version number to publish.`);
+    if (rec.check.passed !== true || rec.check.ran !== true) await refuse('check_not_passed', `Version ${version} did not pass its check, so it cannot be published: ${rec.check.summary}${rec.check.problems?.length ? `\n- ${rec.check.problems.slice(0, 10).join('\n- ')}` : ''}\nFix the problems, then call preview again.`);
     const live = store.live();
     if (live && live.version === version) throw new InputError(`Version ${version} is the live version already.`);
-    if (live && version < live.version) refuse('older_than_live', `Version ${version} is older than the live version, ${live.version}. To return the site to an earlier state, use undo.`);
+    if (live && version < live.version) await refuse('older_than_live', `Version ${version} is older than the live version, ${live.version}. To return the site to an earlier state, use undo.`);
     const limit = env.limits?.publishesPerHour ?? 20;
-    if (publishesLastHour(store) >= limit) refuse('too_many', `The site has been published ${limit} times within the last hour, which is the limit. Try again later.`);
+    if (publishesLastHour(store) >= limit) await refuse('too_many', `The site has been published ${limit} times within the last hour, which is the limit. Try again later.`);
     let out;
-    try { out = await env.publisher.makeLive(store.site.id, version); } catch (e) { if (e instanceof PublishError) refuse('publisher', `The site could not be made live: ${e.message}. Call preview again, then publish.`); throw e; }
+    try { out = await env.publisher.makeLive(store.site.id, version); } catch (e) { if (e instanceof PublishError) await refuse('publisher', `The site could not be made live: ${e.message}. Call preview again, then publish.`); throw e; }
     const from = live?.version ?? 0;
-    const entry = store.setLive(version, { by: ctx.by, how: 'publish' });
+    const entry = await store.setLive(version, { by: ctx.by, how: 'publish' });
     const went = [];
     for (let n = version; n > from && went.length < 20; n--) went.push(summaryLine(store.version(n)));
     const site = readSite(store, version);
@@ -332,7 +333,7 @@ async function undo(ctx, args) {
     }
     const undone = [];
     for (let n = head; n > to && undone.length < 20; n--) undone.push(summaryLine(store.version(n)));
-    const record = store.restore({ to, by: ctx.by, reason });
+    const record = await store.restore({ to, by: ctx.by, reason });
     const base = { done: true, draft_version: record.version, same_content_as_version: to, undone_in_the_draft: undone.reverse(), note: 'Nothing was deleted: the undone versions stay in the history, and undo can return to any of them.' };
     if (!makeLive) {
       const live = store.live();
@@ -340,7 +341,7 @@ async function undo(ctx, args) {
     }
     let out;
     try { out = await env.publisher.takeBack(store.site.id, build); } catch (e) { if (e instanceof PublishError) throw new InputError(`The draft was returned to version ${to} (now draft version ${record.version}), but the live site could not be put back: ${e.message}. Call preview, then publish version ${record.version}.`); throw e; }
-    const entry = store.setLive(record.version, { by: ctx.by, how: 'take_back', serves: build });
+    const entry = await store.setLive(record.version, { by: ctx.by, how: 'take_back', serves: build });
     return { ...base, live_version: record.version, live_site: `The live site is back to the content of version ${to}, exactly as it was built then.`, at: entry.at, live_copy_address: out.url, next: 'Nothing more to do.' };
   }));
 }

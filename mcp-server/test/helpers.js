@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { startServer } from '../src/server.js';
 import { seedSite, goLive } from '../src/admin.js';
 import { buildOnlyCheck } from '../src/build.js';
+import { memoryMailer } from '../src/mail.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const SAMPLE = path.resolve(here, '..', '..', 'sites', 'sample');
@@ -22,18 +23,20 @@ export const rm = (dir) => fs.rmSync(dir, { recursive: true, force: true });
 
 // A server with two tenants, each a copy of the sample site that is live as
 // version 1: site "north" of account "acct-north" and "south" of "acct-south".
-export async function world({ check = buildOnlyCheck, live = true, ...options } = {}) {
+// Each account's sign-in codes go to <site>@example.test, and the mail stays
+// in `mailer` (mail.js), where a test reads the code.
+export async function world({ check = buildOnlyCheck, live = true, mailer = memoryMailer(), ...options } = {}) {
   const dataDir = tmp();
-  const server = await startServer({ dataDir, check, ...options });
+  const server = await startServer({ dataDir, check, mailer, ...options });
   const stores = {};
   for (const [id, account] of [['north', 'acct-north'], ['south', 'acct-south']]) {
-    stores[id] = seedSite(server, { id, account, from: SAMPLE, name: `Larkfield ${id}`, timezone: 'Europe/London' });
+    stores[id] = await seedSite(server, { id, account, accountName: `Larkfield ${id}`, email: `${id}@example.test`, from: SAMPLE, name: `Larkfield ${id}`, timezone: 'Europe/London' });
     if (live) await goLive({ store: stores[id], publisher: server.publisher, check });
   }
-  const token = (site, scopes, name = 'Test assistant') => server.auth.issueDirect({ account: `acct-${site}`, site, ...(scopes ? { scopes } : {}), clientName: name }).access_token;
+  const token = async (site, scopes, name = 'Test assistant') => (await server.auth.issueDirect({ account: `acct-${site}`, site, ...(scopes ? { scopes } : {}), clientName: name })).access_token;
   return {
-    server, stores, dataDir, token,
-    north: token('north'), south: token('south'),
+    server, stores, dataDir, token, mailer,
+    north: await token('north'), south: await token('south'),
     close: async () => { await server.close(); rm(dataDir); },
   };
 }

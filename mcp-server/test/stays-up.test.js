@@ -57,14 +57,14 @@ async function serverProcess({ fixture: file = null, env = {}, check = 'build-on
     await new Promise((r) => setTimeout(r, 25));
   }
   const url = /Website control server: (\S+)\/mcp/.exec(out)[1];
-  const data = openData(dataDir, url);
-  if (!kept) seedSite(data, { id: 'north', account: 'acct-north', from: SAMPLE, name: 'Larkfield north' });
-  const token = data.auth.issueDirect({ account: 'acct-north', site: 'north', clientName: 'Test assistant' }).access_token;
+  const data = await openData(dataDir, url);
+  if (!kept) await seedSite(data, { id: 'north', account: 'acct-north', from: SAMPLE, name: 'Larkfield north' });
+  const token = (await data.auth.issueDirect({ account: 'acct-north', site: 'north', clientName: 'Test assistant' })).access_token;
   return {
-    url, mcpUrl: `${url}/mcp`, token, child, dataDir, ended,
+    url, mcpUrl: `${url}/mcp`, token, child, dataDir, ended, data,
     errors: () => err,
     running: () => child.exitCode === null && child.signalCode === null,
-    stop: async () => { child.kill('SIGKILL'); await ended; rm(dataDir); },
+    stop: async () => { child.kill('SIGKILL'); await ended; data.close(); rm(dataDir); },
   };
 }
 
@@ -78,15 +78,21 @@ async function stillServing(s) {
 }
 
 // A second client's site on the same server, with a sign-in of its own.
-function secondSite(s) {
-  const data = openData(s.dataDir, s.url);
-  seedSite(data, { id: 'south', account: 'acct-south', from: SAMPLE, name: 'Larkfield south' });
-  return data.auth.issueDirect({ account: 'acct-south', site: 'south', clientName: 'Another assistant' }).access_token;
+async function secondSite(s) {
+  await seedSite(s.data, { id: 'south', account: 'acct-south', from: SAMPLE, name: 'Larkfield south' });
+  return (await s.data.auth.issueDirect({ account: 'acct-south', site: 'south', clientName: 'Another assistant' })).access_token;
 }
 
-// After a request that was refused: no file of any site was added or changed,
-// and its reading left no folder and no process behind.
-const stored = (s) => filesUnder(path.join(s.dataDir, 'sites'));
+// After a request that was refused: nothing of any site was added or changed,
+// in the file storage or in the database, and its reading left no folder and
+// no process behind. Each line starts with the site's id.
+function stored(s) {
+  const files = fs.existsSync(path.join(s.dataDir, 'files', 'sites')) ? filesUnder(path.join(s.dataDir, 'files', 'sites')) : [];
+  const rows = s.data.db.prepare(`SELECT id, seq, hosting,
+    (SELECT COUNT(*) FROM versions WHERE site = sites.id) AS versions, (SELECT COUNT(*) FROM previews WHERE site = sites.id) AS previews,
+    (SELECT COUNT(*) FROM live_log WHERE site = sites.id) AS live, (SELECT COUNT(*) FROM events WHERE site = sites.id) AS events FROM sites ORDER BY id`).allNow().results;
+  return [...files, ...rows.map((r) => `${r.id} in the database: ${JSON.stringify(r)}`)].sort();
+}
 function nothingStoredOrLeft(s, before) {
   assert.deepEqual(stored(s), before, 'something was stored');
   assert.deepEqual(fs.readdirSync(path.join(s.dataDir, 'work')), [], 'the reading left a folder behind');
@@ -254,7 +260,7 @@ test('a wide table of short rows and a quote nested a thousand deep are refused 
 test('a text that runs its reading out of memory is one refusal: the server and the other site go on, and nothing is stored or left behind', async () => {
   const s = await serverProcess({ node: ['--max-old-space-size=256'], args: ['--limit', 'table-cells=1000000000', '--limit', 'nesting=1000000', '--limit', 'read-seconds=600'] });
   try {
-    const south = secondSite(s);
+    const south = await secondSite(s);
     const before = stored(s);
     for (const [title, body] of Object.entries(COSTLY)) {
       let over = false;
@@ -300,7 +306,7 @@ test('a text nested too deep for the stack of its reading is one plain refusal',
 test('a text that runs its reading out of time is one refusal: the other site\'s changes go through meanwhile, and nothing is stored or left behind', async () => {
   const s = await serverProcess({ fixture: 'work-faults.mjs', node: ['--max-old-space-size=256'], args: ['--limit', 'table-cells=1000000000', '--limit', 'work-memory=2048', '--limit', 'work-seconds=2', '--limit', 'read-seconds=600'] });
   try {
-    const south = secondSite(s);
+    const south = await secondSite(s);
     const before = stored(s).filter((f) => f.startsWith('north'));
     for (const [title, body] of Object.entries({ 'A wide table': COSTLY['A wide table'], 'A reading that never ends': `${WORDS}\n\n[test: spin]` })) {
       const started = Date.now();

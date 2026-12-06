@@ -2,9 +2,14 @@
 // Starts the server on this machine.
 //
 //   node bin/serve.js --data <folder> [--port 8787] [--check full|build-only]
+//                     [--hosted]
 //                     [--allow-photo-origin <origin>]... [--allow-client-origin <origin>]...
 //                     [--grace <seconds>] [--limit <name>=<number>]...
 //
+// --hosted takes its database, file storage, check service, publisher and
+//   mail service from the environment (src/hosted.js lists the settings), and
+//   takes requests through the front only. Without it, all of them are the
+//   stand-ins on this machine.
 // --check build-only skips the browser check (for trying things out; a version
 //   "passes" as soon as it builds). The default is the generator's full check.
 // --allow-photo-origin lets swap_image fetch from one more origin without the
@@ -29,21 +34,25 @@ import { parseArgs } from 'node:util';
 import { startServer } from '../src/server.js';
 import { runCheck, buildOnlyCheck } from '../src/build.js';
 import { limitsFromFlags, limitLines } from '../src/limits.js';
+import { hostedOptions } from '../src/hosted.js';
 
 const { values } = parseArgs({ options: {
   data: { type: 'string' }, port: { type: 'string', default: '8787' }, check: { type: 'string', default: 'full' },
   'allow-photo-origin': { type: 'string', multiple: true, default: [] }, 'allow-client-origin': { type: 'string', multiple: true, default: [] },
-  grace: { type: 'string', default: '5' }, limit: { type: 'string', multiple: true, default: [] },
+  grace: { type: 'string', default: '5' }, limit: { type: 'string', multiple: true, default: [] }, hosted: { type: 'boolean', default: false },
 } });
 const graceMs = Number(values.grace) * 1000;
 if (!values.data || !(graceMs >= 0)) { console.error('Usage: node bin/serve.js --data <folder> [--port 8787] [--check full|build-only] [--grace <seconds>] [--limit <name>=<number>]...'); process.exit(2); }
 let limits;
 try { limits = limitsFromFlags(values.limit); } catch (e) { console.error(e.message); process.exit(2); }
-const server = await startServer({ dataDir: values.data, port: Number(values.port), check: values.check === 'build-only' ? buildOnlyCheck : runCheck, fetchAllowOrigins: values['allow-photo-origin'], clientDocumentOrigins: values['allow-client-origin'], limits });
+let hosted = {};
+if (values.hosted) { try { hosted = await hostedOptions(process.env); } catch (e) { console.error(e.message); process.exit(2); } }
+const server = await startServer({ dataDir: values.data, port: Number(values.port), check: values.check === 'build-only' ? buildOnlyCheck : runCheck, fetchAllowOrigins: values['allow-photo-origin'], clientDocumentOrigins: values['allow-client-origin'], limits, ...hosted });
 console.log(`Website control server: ${server.mcpUrl}`);
 console.log(`Limits: ${limitLines(limits).map((l) => l.replace(/ \(.*\)$/, '')).join(', ')}`);
-console.log(`Sites in ${values.data}: ${server.sites.ids().join(', ') || '(none; add one with bin/seed.js)'}`);
-for (const id of server.sites.ids()) if (server.publisher.liveVersion(id)) console.log(`  live copy of ${id}: ${server.publisher.liveUrl(id)}`);
+const ids = await server.sites.ids();
+console.log(`Sites in ${values.data}: ${ids.join(', ') || '(none; add one with bin/seed.js)'}`);
+for (const id of ids) if (await server.publisher.liveVersion?.(id)) console.log(`  live copy of ${id}: ${await server.publisher.liveUrl(id)}`);
 
 // The last guard. Every path a request takes has its own handling; this is for
 // the path nobody thought of. An error that nothing listens for, or a promise
