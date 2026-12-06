@@ -13,7 +13,7 @@ npm install          # four small libraries, see "Dependencies"
 npm run build        # sites/sample  ->  dist/sample
 npm run serve        # http://127.0.0.1:8080, with the lead form working against a store kept in memory
 npm run check        # build, serve, score in Chromium, print tables, exit 1 on any miss. Asks no host but this machine
-npm test             # 911 tests: the core, the lead form's function, the lead store, a published site's form, a draft held to the go-live module, the places where these parts meet, Yomli's articles and the inbox, the check and the scorecard.
+npm test             # 921 tests: the core, the lead form's function, the lead store, a published site's form, a draft held to the go-live module, the places where these parts meet, Yomli's articles and the inbox, the check, the scorecard and the assistant test's parts.
                      # Counted with the two end-to-end ones left out, each as one test skipped; run, the first of them adds its own steps. They need Cloudflare's local runtime first: see "The lead form"
 ```
 
@@ -352,6 +352,16 @@ A target is a site folder (built first, into a temporary folder), a build of thi
 - **Links**: a crawl through every internal link, addresses compared without fragment or tracking tags (`utm_` and the like; any other query, such as `?page=2`, is kept): broken links, sitemap, robots (for Googlebot, Bingbot and four AI crawlers), canonical addresses, orphan pages, depth, links in a page's own text, pages open to indexing. A draft that closes itself loses the parts marked as its gate, and the report says how many points.
 
 The scoring functions are pure and tested on made-up inputs (`test/scorecard.test.js`); the end-to-end tests score a site built here twice and check that schema, feeds and links give the same parts each time. How each part is measured, and where its weight is a judgement, is written beside it in `check/scorecard.js` and at the foot of every report.
+
+## The assistant test
+
+The scorecard measures what a machine can read. The assistant test measures what an assistant then answers: a real assistant, allowed to read one site and no other host, is asked a fixed set of buyer questions, and each answer is graded right, partly, wrong or made up, three runs to a site. A copy of the site with its facts stripped out shows that the score comes from the site.
+
+```
+node bin/assistant-test.js sites/sample --questions check/assistant/questions/sample.json
+```
+
+It calls a real assistant, so it costs money and is in no `npm` script; its parts are tested without one (`test/assistant-test.test.js`). How it works, what it can reach and its limits: `check/assistant/README.md`.
 
 ## Dependencies
 
