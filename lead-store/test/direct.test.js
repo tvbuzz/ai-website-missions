@@ -136,4 +136,6 @@ test('the statements answer as the admin interface does: the same list, the same
   assert.deepEqual(await runOn(s, withdrawToken('harbour-lane', direct.id, seconds(s))), []);
   assert.deepEqual(await runOn(s, withdrawToken('harbour-lane', viaAdmin.id, seconds(s))), [{ id: viaAdmin.id }]);
   assert.equal((await s.admin('DELETE', `/sites/harbour-lane/tokens/${viaAdmin.id}`)).status, 404);
+  // Withdrawn, the two rows are alike too, every column but the hash.
+  assert.deepEqual(tokenRow(s, direct.id), tokenRow(s, viaAdmin.id));
 });

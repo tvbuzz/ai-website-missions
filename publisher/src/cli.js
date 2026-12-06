@@ -189,7 +189,8 @@ export async function run(argv, { env = process.env, out = (text) => process.std
       // key is: as it stands in the variable, and as it is used.
       secrets.push(...adminSecretsOf(env));
       // With no --store-url the store is reached through its own database,
-      // with Cloudflare's key alone: no admin token is read.
+      // with Cloudflare's key alone: the admin token is never sent, and its
+      // variable is read only to blank it, above.
       const storeUrl = options['store-url'] ?? null;
       if (storeUrl !== null) {
         if (!adminMayGoTo(storeUrl, { not: [apiBase] })) {
@@ -199,7 +200,7 @@ export async function run(argv, { env = process.env, out = (text) => process.std
           );
         }
         if (readAdminToken(env) === null) {
-          throw new Error(`The environment variable ${ADMIN_TOKEN_VARIABLE} is not set, so nothing was sent and nothing was saved. It is read only with --store-url, for a store on this machine.`);
+          throw new Error(`The environment variable ${ADMIN_TOKEN_VARIABLE} is not set, so nothing was sent and nothing was saved. It is used only with --store-url, for a store on this machine.`);
         }
       }
       let siteSettings = null;

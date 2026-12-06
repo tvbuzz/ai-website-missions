@@ -311,7 +311,9 @@ test('which database: the one the store\'s live version reads as "DB", and where
   // Two versions live, each for part of the traffic: with one database the
   // step goes on; with two it cannot tell which holds the sites.
   const split = await published(t);
-  const same = split.fake.deployVersion(STORE, { bindings: [{ type: 'd1', name: 'DB', database_id: split.databaseId }], live: false });
+  // The same database, written with capitals and the dashes of a UUID.
+  const spelledOtherwise = split.databaseId.toUpperCase().replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-');
+  const same = split.fake.deployVersion(STORE, { bindings: [{ type: 'd1', name: 'DB', database_id: spelledOtherwise }], live: false });
   split.fake.splitLive(STORE, split.storeVersion, same);
   const fine = await split.run();
   assert.equal(fine.token, 'set');
@@ -334,7 +336,7 @@ test('a store whose live version holds ADMIN_TOKEN_SHA256: the step says so in i
   const set = await ctx.run();
   assert.equal(set.token, 'set');
   assert.deepEqual(ctx.said.logs.filter((line) => line.includes(ADMIN_SECRET)), [
-    "The lead store's live version holds ADMIN_TOKEN_SHA256 among its bindings, so its admin interface answers whoever can reach it with the admin token. This step does not use it; on Cloudflare the store's read-me leaves it unset.",
+    "The lead store's live version holds ADMIN_TOKEN_SHA256 among its bindings, so its admin interface may answer whoever can reach it with the admin token. This step does not use it; on Cloudflare the store's read-me leaves it unset.",
   ]);
   // Said once a run, before anything is written.
   assert.ok(ctx.said.logs.indexOf(ctx.said.logs.find((line) => line.includes(ADMIN_SECRET))) < ctx.said.logs.findIndex((line) => line.startsWith('Added site')));
@@ -359,6 +361,8 @@ test('the mark of a database: one for an account and a database, another for any
   assert.equal(await markOf(account, database), mark);
   assert.notEqual(await markOf('b'.repeat(32), database), mark);
   assert.notEqual(await markOf(account, 'fedcba9876543210fedcba9876543210'), mark);
+  // One database written two ways has one mark.
+  assert.equal(await markOf(account, '01234567-89AB-CDEF-0123-456789ABCDEF'), mark);
   assert.equal(account.includes(mark) || database.includes(mark), false);
 });
 

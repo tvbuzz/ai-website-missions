@@ -114,6 +114,7 @@ export function createLeadStoreDatabase({ client, accountId, storeWorker, clock 
       throw new LeadStoreError(`The lead store's Worker "${storeWorker}" has nothing live, as Cloudflare answers, so the database it reads cannot be told. Nothing was written.`, { step });
     }
     const found = new Set();
+    const spelled = new Map();
     let armed = false;
     for (const id of new Set(ids)) {
       let bindings;
@@ -139,17 +140,21 @@ export function createLeadStoreDatabase({ client, accountId, storeWorker, clock 
       if (!DATABASE_ID.test(named[0].database)) {
         throw new LeadStoreError(`The live version of the Worker "${storeWorker}" names its database "${DATABASE_BINDING}" by an id that is not a D1 database's id, as Cloudflare's answer lists it, so nothing was written.`, { step });
       }
-      found.add(named[0].database);
+      // One database written two ways (capitals, dashes) is one database.
+      const key = named[0].database.toLowerCase().replace(/-/g, '');
+      if (!spelled.has(key)) spelled.set(key, named[0].database);
+      found.add(key);
       if (bindings.some((binding) => binding.name === ADMIN_SECRET)) armed = true;
     }
     if (found.size !== 1) {
       throw new LeadStoreError(`The lead store's Worker "${storeWorker}" has ${new Set(ids).size} versions live, and they read ${found.size} different databases, so which one holds the sites cannot be told. Nothing was written.`, { step });
     }
-    database = [...found][0];
-    mark = sha256Hex(`d1\0${accountId}\0${database}`).slice(0, 12);
+    const [key] = found;
+    database = spelled.get(key);
+    mark = sha256Hex(`d1\0${accountId}\0${key}`).slice(0, 12);
     notes = armed
       ? [
-          `The lead store's live version holds ${ADMIN_SECRET} among its bindings, so its admin interface answers whoever can reach it with the admin token. This step does not use it; on Cloudflare the store's read-me leaves it unset.`,
+          `The lead store's live version holds ${ADMIN_SECRET} among its bindings, so its admin interface may answer whoever can reach it with the admin token. This step does not use it; on Cloudflare the store's read-me leaves it unset.`,
         ]
       : [];
   }
@@ -219,7 +224,7 @@ export function createLeadStoreDatabase({ client, accountId, storeWorker, clock 
       const notThere = async (answer) => {
         let listed;
         try {
-          listed = await run(direct.listTokens(site), step);
+          listed = await run(direct.listTokens(site), "list the site's tokens at the lead store");
         } catch (error) {
           if (error instanceof LeadStoreError) throw new LeadStoreError(`${answer}, and the store's list of tokens could not be read to see that the token is not there, so what was done is not known: ${error.message}`, { step });
           throw error;
