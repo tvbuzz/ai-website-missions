@@ -134,23 +134,59 @@ test('a request with no sign-in may send 16 KB; more is refused on arrival and n
     const r = await rawRequest(w, `POST /register HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 1900000`, '{"redirect');
     assert.equal(r.status, 413, r.how);
     assert.ok(r.seconds < 2);
-    // A call to the site without a token that holds, of any size, is told to
-    // sign in, and its body is not read: an assistant renews its sign-in on
-    // that answer, and on no other.
-    const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', pad: 'x'.repeat(30 * 1024) });
-    for (const authorization of [null, 'Bearer at_not-a-token', `Bearer ${w.north}x`]) {
-      const refused = await fetch(w.server.mcpUrl, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...(authorization ? { authorization } : {}) }, body });
-      assert.equal(refused.status, 401, String(authorization));
-      assert.match(refused.headers.get('www-authenticate'), /resource_metadata=/);
-    }
-    // A token that was cut off, or ran out, is told the same.
-    const { access_token: cut, grant } = await w.server.auth.issueDirect({ account: 'acct-north', site: 'north' });
-    assert.equal(await w.server.auth.revokeGrant(grant.id), true);
-    const late = await fetch(w.server.mcpUrl, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${cut}` }, body });
-    assert.equal(late.status, 401);
-    assert.match(late.headers.get('www-authenticate'), /invalid_token/);
     // A signed-in call of ordinary size is not touched.
     assert.equal((await mcp(w.server, w.north, 'tools/list')).status, 200);
+  } finally { await w.close(); }
+});
+
+test('a call whose sign-in ran out, was withdrawn or is missing is told to sign in again, whatever its size', async () => {
+  // An assistant renews its sign-in only when told "sign in again" (401 with
+  // its challenge); told "too large", a long post sent an hour after the last
+  // call would fail for a false reason.
+  const w = await world();
+  try {
+    const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'save_post', arguments: article('Long', `${WORDS}\n\n${'More plain words. '.repeat(1700)}`) } });
+    assert.ok(body.length > 30 * 1024);
+    const call = (token) => fetch(w.server.mcpUrl, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...(token ? { authorization: `Bearer ${token}` } : {}) }, body });
+    const ranOut = (await w.server.auth.issueDirect({ account: 'acct-north', site: 'north', seconds: -1 })).access_token;
+    const withdrawn = await w.server.auth.issueDirect({ account: 'acct-north', site: 'north' });
+    await w.server.auth.revokeGrant(withdrawn.grant.id);
+    for (const [label, token, error] of [['ran out', ranOut, 'invalid_token'], ['withdrawn', withdrawn.access_token, 'invalid_token'], ['made up', `at_${'x'.repeat(40)}`, 'invalid_token'], ['none sent', null, null]]) {
+      const r = await call(token);
+      assert.equal(r.status, 401, label);
+      const challenge = r.headers.get('www-authenticate') || '';
+      assert.match(challenge, /^Bearer /, label);
+      assert.match(challenge, /resource_metadata="/, label);
+      if (error) assert.match(challenge, new RegExp(`error="${error}"`), label);
+      else assert.doesNotMatch(challenge, /error=/, label);
+      assert.equal((await r.json()).error.code, -32600, label);
+    }
+    // The same call with a sign-in that holds goes through.
+    assert.equal((await call(w.north)).status, 200);
+    // Said to be past 1 MB with no sign-in: told at once, and the connection closed, not waited for.
+    const r = await rawRequest(w, `POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer ${ranOut}\r\nContent-Type: application/json\r\nContent-Length: 1900000`, '{"json');
+    assert.equal(r.status, 401, r.how);
+    assert.match(r.got, /www-authenticate: Bearer /i);
+    assert.equal(r.how, 'ended');
+    assert.ok(r.seconds < 2);
+  } finally { await w.close(); }
+});
+
+test('a body sent with no sign-in that holds is let go as it arrives: the server holds none of it', async () => {
+  // bodies-held 1 MB: were these four bodies held, the last would be refused,
+  // and the signed-in call after them too.
+  const w = await world({ limits: { bodiesHeld: 1024 * 1024 } });
+  try {
+    const head = (token, n) => `POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer ${token}\r\nContent-Type: application/json\r\nContent-Length: ${n}`;
+    const ranOut = (await w.server.auth.issueDirect({ account: 'acct-north', site: 'north', seconds: -1 })).access_token;
+    // Four bodies of 300 KB, each sent all but its last byte, then held open.
+    const open = [1, 2, 3, 4].map(() => rawRequest(w, head(ranOut, 300 * 1024), 'x'.repeat(300 * 1024 - 1), 1500));
+    await new Promise((r) => setTimeout(r, 400));
+    assert.equal((await mcp(w.server, w.north, 'tools/list')).status, 200, 'a signed-in call was kept out');
+    for (const r of await Promise.all(open)) assert.equal(r.how, 'no answer', 'an unfinished body was answered before its end');
+    // Finished, it is told to sign in again.
+    const whole = await rawRequest(w, head(ranOut, 300 * 1024), 'x'.repeat(300 * 1024));
+    assert.equal(whole.status, 401, whole.how);
   } finally { await w.close(); }
 });
 
