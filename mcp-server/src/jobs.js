@@ -186,8 +186,16 @@ async function change(store, job, dir) {
   const built = await tryBuild(store, tree, { fresh, under: dir });
   if (!built.ok) throw new InputError(`Nothing was saved, because the site would not build with this change:\n- ${built.problems.join('\n- ')}`);
   const most = job.limits?.builtBytes ?? LIMITS['built-size'].is;
-  if (built.bytes > most) throw new InputError(`Nothing was saved, because the site's pages and feeds would then take ${megabytes(built.bytes)} MB, and a site may take ${megabytes(most)} MB at most. Shorten the text, or take a page or a post away first. If the site has simply grown, the studio can raise this limit.`);
+  // A site already over the limit (the limit was lowered, or the site was
+  // stored before it) may still be made smaller, or kept the same size: the
+  // version it changes is built as well, only then, to know its size.
+  if (built.bytes > most && !(await noLarger(store, base, built.bytes, dir))) throw new InputError(`Nothing was saved, because the site's pages and feeds would then take ${megabytes(built.bytes)} MB, and a site may take ${megabytes(most)} MB at most. Shorten the text, or take a page or a post away first. If the site has simply grown, the studio can raise this limit.`);
   return { ok: true, summary, result, ...(reason ? { reason } : {}), changes: files, tree_hash: treeHash(tree) };
+}
+
+async function noLarger(store, base, bytes, dir) {
+  const before = await tryBuild(store, { ...store.tree(base) }, { fresh: new Map(), under: dir });
+  return before.ok && bytes <= before.bytes;
 }
 
 // ---- one job ------------------------------------------------------------------

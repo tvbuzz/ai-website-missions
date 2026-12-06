@@ -36,7 +36,7 @@ Chromium (the generator's check needs the same).
 ```sh
 npm ci                      # at the repository root: the generator
 cd mcp-server && npm ci
-npm test                    # 116 tests, about ten minutes
+npm test                    # 137 tests, about eleven minutes
 
 node bin/seed.js  --data ./data --site larkfield --account acct-1 --timezone Europe/London --live
 node bin/serve.js --data ./data                    # http://localhost:8787/mcp
@@ -47,8 +47,10 @@ The server ends by itself in one case only: with exit code 70, after a fault
 that nothing in it handled (see "The rules it keeps"). Run it under something
 that starts it again.
 
-At its start the server prints the limits it holds a text and a site to. Each
-has a figure of its own unless the start command gives another:
+At its start the server prints the limits it holds a text, a site, a request
+and a caller to. Each has a figure of its own unless the start command gives
+another (why each figure is what it is: "Limits on what one request and one
+caller cost"):
 
 ```sh
 node bin/serve.js --data ./data --limit work-memory=96 --limit work-at-once=1
@@ -60,10 +62,21 @@ node bin/serve.js --data ./data --limit work-memory=96 --limit work-at-once=1
 | `work-stack` | 984 KB | the call stack of one work process |
 | `work-seconds` | 15 | how long one work process may run, its start included |
 | `work-at-once` | 2 | how many work processes run at the same time, over all sites |
-| `work-waiting` | 8 | how many requests of one site may wait for their turn; one more is refused at once |
+| `work-waiting` | 8 | how many requests of one site may wait for a work process; one more is refused at once. A site's changes first wait one at a time in a line of their own of the same length, so up to about twice as many changes of one site can be waiting |
+| `read-seconds` | 2 | how long the Markdown library may take to read one text |
 | `table-cells` | 10,000 | the cells of all tables in one text, columns times rows |
 | `nesting` | 32 | how deep one line of a text may be nested |
-| `built-size` | 16 MB | the pages and feeds one site may be built into |
+| `built-size` | 16 MB | the pages and feeds one site may be built into; a site already over it may still be made smaller |
+| `request-seconds` | 30 | how long one request may take to arrive, its body included |
+| `bodies-held` | 64 MB | the request bodies held at once while they arrive; one caller may hold an eighth |
+| `signin-per-minute` | 30 | requests from one address a minute that begin or go on with a sign-in, or register an assistant |
+| `signins-per-address` | 20 | sign-ins under way at once from one address |
+| `signins-pending` | 1,000 | sign-ins under way at once from all addresses |
+| `clients-unused` | 1,000 | assistants on record that hold no grant; the oldest go first |
+| `log-unsigned` | 60 | log lines a minute for requests with no sign-in, from one address |
+| `log-unsigned-all` | 600 | the same, from all addresses together |
+| `log-size` | 16 MB | the log, before it is set aside as `server.log.1` and begun anew |
+| `previews-waiting` | 8 | previews of all sites that may wait for the check; one more is refused at once |
 
 A figure that is no number, or out of its range, stops the start with exit
 code 2. One server runs on one data folder: at its start it clears
@@ -155,12 +168,16 @@ gone everywhere?" needs it.
   `test/stays-up.test.js` starts the server as it is started for real and
   tries each way that was found (see "After the first review", "After the
   second review" and "After the third review").
-- **No text is read and no site is built in the server's own process.** The
-  Markdown library and the generator can need far more memory and time than a
-  text is long, in forms that three reviews found one after the other. So
-  every request that reads a text or builds a site hands that work to a
+- **The Markdown library and the generator are never loaded in the server's
+  own process.** Both can need far more memory and time than a text is long,
+  in forms that three reviews found one after the other. So every request
+  that reads a text with the library or builds a site hands that work to a
   process of its own, one a request, which is started with a memory limit, a
-  stack limit and a time limit. A text that runs one of them out fails its own
+  stack limit and a time limit; one reading in it is held to `read-seconds`
+  as well. (The server still reads each file's front matter, and searches the
+  texts for `find_text`: both take time in step with what is stored. The full
+  check behind a preview builds the site again in a process of its own
+  without these limits: see "The full check".) A text that runs one of them out fails its own
   request with a plain refusal. Nothing of it is stored, because a work
   process stores nothing: the server makes a version only from an answer that
   says the change is good. The server and every other site go on
@@ -477,7 +494,10 @@ find-and-replace only.
 image at every place it is used, and the sum may be no more than the text
 itself may be long (`src/text.js`). `test/stays-up.test.js` saves such an
 article three ways (a long address, a long title, a picture) to a server
-whose heap Node holds to 256 MB (`--max-old-space-size=256`). On the old code
+whose heap Node holds to 256 MB (`--max-old-space-size=256`). (Since the
+third review the reading runs in a work process with its own limit, so that
+flag now bounds the server alone; the test still shows the server up, and no
+longer shows what 256 MB does to the reading.) On the old code
 the process ends on the first; now each is one refusal in under a tenth of a
 second, nothing is stored, and a link named once and used forty times is taken
 as the ordinary writing it is. That flag bounds Node's heap and not the whole
@@ -707,7 +727,7 @@ Each of these has a test that fails when its mend is taken away
 | A work process ends without an answer | The request is answered as a fault of the server, not of the text, it is written to the log, and the next request is served |
 | The machine can start no process | One plain refusal. The listener for a failed start comes first, so the late error ends nothing (also `test/stays-up.test.js`) |
 | A process cannot be ended and never says that it ended | Its job is given up five seconds after its time, and the line behind it moves |
-| Requests for one site pile up | One job of a site at a time; `work-waiting` more wait, and one more is refused at once and changes nothing (also `test/tools.test.js`, through the tools) |
+| Requests for one site pile up | One job of a site at a time; `work-waiting` more wait, and one more is refused at once and changes nothing (also `test/tools.test.js`, through the tools). A site's changes wait one at a time in a line of their own before this one, so about twice as many of its changes can wait |
 | One site sends a long line of work | Sites are served in turn, `work-at-once` processes over all of them |
 | The server ends in order, by the last guard or by closing | Its work processes are ended with it and their folders removed (`test/stays-up.test.js`) |
 | The server is killed | Every work process has a second thread, which a stuck reading cannot block. It ends the process as soon as the server is gone, and at the deadline in any case. The next start clears `data/work` (also `test/stays-up.test.js`) |
@@ -851,7 +871,9 @@ that a preview of 18 seconds follows, I left it out.
 
 **How large a host.** The memory that reading and building need is now set
 by figures that are chosen at the start, and no longer by what a client
-sends: the server itself (about 80 MB at its peak with a full site), and for
+sends: the server itself (about 80 MB at its peak with a full site; a
+reviewer saw 104 MB after a run of heavy texts with an 8 GB heap setting in
+the environment, 83 MB without one), and for
 each work process its `work-memory` and 15 to 30 MB beside the heap. A site
 filled to its limit needed between 48 and 64 MB of heap to be changed, so the
 shipped 128 MB is twice what the largest site takes. From the trials, without
@@ -890,6 +912,127 @@ connection from Claude"); on one machine, give it more than 512 MB.
   server's clock still hold.
 
 The module has 116 tests now, 28 of them new with this change.
+
+## Limits on what one request and one caller cost
+
+The third review bounded what one text may cost in memory. What one request
+may cost in time, and what callers with no sign-in may make the server hold or
+write, had no bound of their own. One process serves every site, so a request
+that takes a minute is every client's minute, and a log that grows without
+end is every client's disk. Each limit below is one such cost that was
+measured, then bounded; `test/limits.test.js` holds a test for each, and each
+test fails with its mend taken out. The figures are chosen to refuse abuse
+and never a real client's longest honest text.
+
+**Reading time: `read-seconds`, 2.** The Markdown library reads some texts in
+a time that grows with the square of their length: emphasis marks that are
+opened and never closed (`*`, `_`, `~`, each followed by a letter and a
+bracket, for instance) are looked for their end again from every mark. 24,000
+such characters took 5 to 6 seconds to read once, 60,000 took 35 seconds, and
+a change reads its text twice (at the door and in the build). Before the
+third review's work process, a post of 19,000 such marks took 90 seconds to
+save; since, `work-seconds` ends it at 15, but each such request still holds
+one of the two work processes, and a stored one costs 15 seconds at every
+read. Honest texts read in 10 to 50 ms at
+the most a text may be long; the slowest odd form I found that is still taken
+(emphasis inside emphasis, 2,000 deep) reads in 0.67 s. Two seconds is three
+times that, and forty times the slowest honest text. The clock is in the work
+process: a second thread there reads the time each reading started from
+memory the two threads share, and when one reading runs past the limit it
+writes the answer "out of reading time" and ends its own process. The server
+answers "Nothing was changed: reading one of the texts sent took longer than
+the 2 seconds the server allows for reading one text", and goes on. Every
+reading goes through it, the reads of stored texts too, so a slow text stored
+before this limit costs two seconds and no more. `work-seconds` (15) stays as
+the bound of a whole job, the build included.
+
+**Two slow patterns of the server's own.** Two patterns in the server took
+time by the square of a run of one character. Taking spaces off the ends of a
+text's lines took 5 seconds for 59,000 spaces; it is now one pass, 13 ms.
+Taking slashes off a post's address took 3 to 4 seconds for 100,000 slashes,
+in the server's own process; it is now one pass, 1 ms. No other pattern of
+the server runs over a client's text in a way that can backtrack; I read
+each one.
+
+**Requests: `request-seconds`, 30, and bodies.** A request must have arrived
+whole, its body included, within 30 seconds (the headers within 20); the
+server looks once a second. The largest honest body is a change of 1 MB,
+which takes 8 seconds on a line of one megabit. The time to answer is not
+counted (a preview takes as long as its check). A caller that is not signed in
+may send 16 KB, which is what the sign-in pages and the registration of an
+assistant ever read; anything larger is refused on its first byte past that,
+or at once when its stated length is larger, and the rest is let go unread.
+Before this, every body was read up to 2 MB before the sign-in was looked at:
+a reviewer held 640 MB with 300 unfinished uploads. A signed-in caller may
+send 1 MB, as before. While bodies arrive, the server holds at most
+`bodies-held` (64 MB, sixty-four changes of the largest size) and one caller
+an eighth of that; past either, "503, try again in a moment".
+
+**Sign-ins: `signin-per-minute` 30, `signins-per-address` 20,
+`signins-pending` 1,000, `clients-unused` 1,000.** Every request that begins
+or goes on with a sign-in, or registers an assistant, may add a record to the
+sign-in store, which is one file written whole, with no sign-in needed. One
+sign-in through Claude is four such requests: one registration, the sign-in
+page, the code, the consent. Thirty a minute from one address is seven
+sign-ins a minute; past it, "429, wait a minute". A sign-in under way is kept
+ten minutes; one address may have twenty under way, all addresses a thousand,
+and past either a new one is refused while none under way is pushed out. An
+assistant that registered and holds no grant needs its record only for the
+seconds between registering and the start of its sign-in. A thousand such
+records are kept, and records a day old, and the oldest go first. An
+assistant's callback addresses may come to 2,000 characters in all. An IPv6
+caller is counted by its first 64 bits, which is what one line is handed;
+an IPv4 caller by its address. Behind a proxy every caller has the proxy's
+address, and Claude registers from its own servers: both are for the hosted
+form (see "For the hosted form" below).
+
+**The log: `log-unsigned` 60, `log-unsigned-all` 600, `log-size` 16 MB.** A
+request with no sign-in writes one line. From one address, 60 lines a minute
+are written and from all such addresses 600; past that the lines are counted,
+and one line says that lines are being left out and another, at the end of the
+minute, how many from how many addresses. Lines of signed-in calls, and every
+fault of the server, are always written. When the log would pass 16 MB it is set aside as `server.log.1`, in
+place of the one set aside before, so the log takes 32 MB at most. A line
+longer than 16 KB is cut.
+
+**Previews: `previews-waiting` 8.** The full check runs one at a time over
+all sites, because each starts a browser, and takes about 18 seconds for the
+sample site. One site may have one preview checking and one waiting; a third
+is refused at once. All sites together may have eight waiting, about two and
+a half minutes of checks; one more is refused at once with "the server is
+checking other previews just now".
+
+**Answers that were faults of the server.** These were answered "500" and
+are now answered as what they are: an assistant named `__proto__`,
+`constructor` or `toString` on the sign-in page (400; a record is now looked
+up only among the store's own keys); a registration whose `grant_types` is
+not a list of words (400); an assistant's name that is a list nested thousands
+deep (now no name: registered as "An assistant"); a tool's arguments nested
+thousands deep (refused: "what was sent is nested too deeply"); a sign-in form longer than the page takes (413); a
+method no route answers, such as `PROPFIND` (405), or one that cannot be made
+into a request at all; a `Host` header that names no host, such as `[::1`
+(400). A site that cannot be opened just now (no file handle left) is
+answered "503, try again", where it was "this sign-in no longer has a
+website". A write that fails half way, on a full disk, no longer leaves its
+temporary file behind. A full check that ends on an error of its own did not
+run, and is said so; its last words go to the log, not to the client as the
+site's problems. A site that is already over `built-size` may still be made
+smaller, or kept the same size; before, only undo could help. The time
+refusal says "1 second" at a limit of one. Left as 500 on purpose: a work
+process that ends by a crash signal, and an answer of more than 8 MB from
+one; no text was found that brings either about, and both would be faults of
+the server.
+
+**For the hosted form.** Not done here, and named for the task that readies
+the hosted form: the caller's own address behind a proxy (the limits above
+count the address of the socket); Claude's registrations all come from
+Claude's own servers, so the hosted form should count those by something
+other than the address, or allow them more; the sign-in store is one file
+written whole on every change, which wants a database; used refresh tokens
+are kept 31 days, so signed-in callers grow it as well; a cap on open
+connections; the full check outside the work process's limits, its scratch
+folders, and starting the server again after exit code 70; and whether the
+host can start a process at all, on which the reading limits rest.
 
 ## What the generator would need (noted, not changed)
 

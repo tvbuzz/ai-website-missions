@@ -64,8 +64,13 @@ export function createMcp({ sites, auth, env, serverInfo, allowedOrigins = [], l
     if (overLimit(grant.id)) return send(429, rpcError(null, E.request, 'Too many requests; slow down'), { 'retry-after': '20' });
 
     // The grant's site, and only if the account still owns it.
+    // A site that is gone is not the same as a site that cannot be opened just
+    // now (no file handle left, say): only the first is said as gone.
     let store;
-    try { store = sites.open(grant.site); } catch { store = null; }
+    try { store = sites.open(grant.site); } catch (e) {
+      if (e?.code !== 'no_site') { env.log?.({ level: 'error', site: grant.site, error: `the site could not be opened: ${e?.message || e}` }); return send(503, rpcError(null, E.internal, 'The server could not open this website just now. Nothing was changed. Try again in a moment.'), { 'retry-after': '5' }); }
+      store = null;
+    }
     if (!store || store.site.account !== grant.account) return send(403, rpcError(null, E.request, 'This sign-in no longer has a website'));
 
     let text;

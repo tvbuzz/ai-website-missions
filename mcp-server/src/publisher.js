@@ -47,8 +47,7 @@ export class LocalPublisher {
   #save(siteId, state) {
     const f = path.join(this.#site(siteId), 'state.json');
     const tmp = `${f}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-    fs.writeFileSync(tmp, `${JSON.stringify(state, null, 1)}\n`);
-    fs.renameSync(tmp, f);
+    try { fs.writeFileSync(tmp, `${JSON.stringify(state, null, 1)}\n`); fs.renameSync(tmp, f); } catch (e) { try { fs.rmSync(tmp, { force: true }); } catch { /* nothing more to do */ } throw e; }
   }
 
   async preview(siteId, version, buildDir) {

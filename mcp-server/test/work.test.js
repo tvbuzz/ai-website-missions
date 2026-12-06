@@ -70,7 +70,7 @@ test('a reading that never comes back is ended when its time is up; another site
     assert.equal(over, false, 'the other site was answered only after the doomed reading was over');
     const e = await doomed;
     assert.ok(e instanceof InputError, String(e));
-    assert.match(e.message, /Nothing was changed: reading and building this took longer than the 1 seconds the server allows/);
+    assert.match(e.message, /Nothing was changed: reading and building this took longer than the 1 second the server allows/);
     assert.ok(Date.now() - started >= 1000 && Date.now() - started < 4000, `it took ${Date.now() - started} ms`);
     r.nothingLeft();
     assert.equal((await r.work.run('north', note('And again'))).reason, 'And again');
@@ -149,7 +149,7 @@ test('one site\'s requests wait in a line of set length; one more is refused at 
     const refused = await Promise.all(next.slice(2));
     assert.equal(r.work.state().waiting, 2, 'they were told only after the line had moved');
     for (const e of refused) { assert.ok(e instanceof InputError, String(e)); assert.equal(e.message, BUSY); }
-    assert.match((await first).message, /took longer than the 1 seconds/);
+    assert.match((await first).message, /took longer than the 1 second/);
     assert.deepEqual(await Promise.all(next.slice(0, 2)), ['second', 'third']);
     assert.deepEqual(order, ['second', 'third'], 'the line was not served in its order');
     r.nothingLeft();

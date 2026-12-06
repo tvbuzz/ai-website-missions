@@ -51,8 +51,11 @@ const FILE_MOST = 12 * 1024 * 1024;
 const KILLED_WITHIN = 5000;
 
 export const BUSY = 'The server is still working through earlier requests for this site, and has taken as many in line as it holds. This one was not started and changed nothing. Try again in a moment.';
-const TOO_LONG = (seconds) => `Nothing was changed: reading and building this took longer than the ${seconds} seconds the server allows for one request. That happens with text that is nested or repeated in a way that is very slow to read. Write it more simply, or make the change in smaller parts.`;
+const seconds = (n) => `${n} second${n === 1 ? '' : 's'}`;
+const TOO_LONG = (n) => `Nothing was changed: reading and building this took longer than the ${seconds(n)} the server allows for one request. That happens with text that is nested or repeated in a way that is very slow to read. Write it more simply, or make the change in smaller parts.`;
+const TOO_SLOW_TO_READ = (n) => `Nothing was changed: reading one of the texts sent took longer than the ${seconds(n)} the server allows for reading one text. That happens with marks that are opened and never closed, such as many *, _ or ~ signs in a row of words. Write the text more simply: close each emphasis you open, or leave the marks out.`;
 const TOO_MUCH = 'Nothing was changed: reading and building this took more memory than the server allows for one request. That happens with text that grows far beyond its length when it is built, such as a very large table or very deep nesting. Write it more simply, or make the change in smaller parts.';
+const TOO_DEEP = 'Nothing was changed: what was sent is nested too deeply (values within values, thousands of levels down). Send plain text and lists.';
 const NOT_STARTED = 'Nothing was changed: the server could not start the work for this request just now. Try again in a moment; if it keeps happening, the client should contact the studio.';
 
 // When this process ends, however it ends, its work processes end with it and
@@ -135,6 +138,13 @@ export function createWork({ root, limits = {}, log = () => {} } = {}) {
     if (end.timedOut) { log({ level: 'limit', ...about, limit: 'work-seconds', is: L.workSeconds }); throw new InputError(TOO_LONG(L.workSeconds)); }
     let a = null;
     if (end.code === 0) { try { a = JSON.parse(readBack(path.join(dir, 'answer.json'), ANSWER_MOST).toString('utf8')); } catch { a = null; } }
+    // One reading of a text ran past read-seconds: the work process's clock
+    // wrote this one answer and ended the process, so it ended by a kill.
+    if (end.signal === 'SIGKILL' && !closed) {
+      let slow = null;
+      try { slow = JSON.parse(readBack(path.join(dir, 'answer.json'), 4096).toString('utf8')); } catch { /* no such answer */ }
+      if (slow?.out_of === 'read-time') { log({ level: 'limit', ...about, limit: 'read-seconds', is: L.readSeconds }); throw new InputError(TOO_SLOW_TO_READ(L.readSeconds)); }
+    }
     if (a?.ok === true) return a;
     if (typeof a?.refuse === 'string') throw new InputError(a.refuse);
     if (a?.store) throw new StoreError(a.store.code, a.store.message);
@@ -155,7 +165,11 @@ export function createWork({ root, limits = {}, log = () => {} } = {}) {
     const dir = fs.mkdtempSync(path.join(base, 'job-'));
     let kept = false;
     try {
-      fs.writeFileSync(path.join(dir, 'job.json'), JSON.stringify({ ...job, limits: { tableCells: L.tableCells, nesting: L.nesting, builtBytes: L.builtBytes } }));
+      // Arguments nested thousands deep pass JSON.parse but not JSON.stringify,
+      // which needs the stack: that is the request's fault, and said so.
+      let text;
+      try { text = JSON.stringify({ ...job, limits: { tableCells: L.tableCells, nesting: L.nesting, builtBytes: L.builtBytes, readSeconds: L.readSeconds } }); } catch (e) { if (e instanceof RangeError) throw new InputError(TOO_DEEP); throw e; }
+      fs.writeFileSync(path.join(dir, 'job.json'), text);
       for (const [name, data] of Object.entries(files || {})) fs.writeFileSync(path.join(dir, path.basename(name)), data);
       const a = outcome(await child(dir), dir, { site: siteId, job: job.kind, ...(job.tool ? { tool: job.tool } : {}) });
       const out = then ? await then(a, dir) : a;

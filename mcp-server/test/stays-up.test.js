@@ -252,7 +252,7 @@ test('a wide table of short rows and a quote nested a thousand deep are refused 
 // process out of memory, and that is all that happens: one refusal, nothing
 // stored, the server up, the other client's site served throughout.
 test('a text that runs its reading out of memory is one refusal: the server and the other site go on, and nothing is stored or left behind', async () => {
-  const s = await serverProcess({ node: ['--max-old-space-size=256'], args: ['--limit', 'table-cells=1000000000', '--limit', 'nesting=1000000'] });
+  const s = await serverProcess({ node: ['--max-old-space-size=256'], args: ['--limit', 'table-cells=1000000000', '--limit', 'nesting=1000000', '--limit', 'read-seconds=600'] });
   try {
     const south = secondSite(s);
     const before = stored(s);
@@ -298,7 +298,7 @@ test('a text nested too deep for the stack of its reading is one plain refusal',
 // all (test/fixtures/work-faults.mjs). Each is ended when its two seconds are
 // up, while the other client's changes go through.
 test('a text that runs its reading out of time is one refusal: the other site\'s changes go through meanwhile, and nothing is stored or left behind', async () => {
-  const s = await serverProcess({ fixture: 'work-faults.mjs', node: ['--max-old-space-size=256'], args: ['--limit', 'table-cells=1000000000', '--limit', 'work-memory=2048', '--limit', 'work-seconds=2'] });
+  const s = await serverProcess({ fixture: 'work-faults.mjs', node: ['--max-old-space-size=256'], args: ['--limit', 'table-cells=1000000000', '--limit', 'work-memory=2048', '--limit', 'work-seconds=2', '--limit', 'read-seconds=600'] });
   try {
     const south = secondSite(s);
     const before = stored(s).filter((f) => f.startsWith('north'));

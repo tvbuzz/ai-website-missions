@@ -82,14 +82,14 @@ const inTurn = (fn) => { const next = queue.then(fn, fn); queue = next.catch(() 
 // The generator's full check on version n. Returns
 // { passed, ran, summary, problems, outDir, dir, manifest } and leaves the build
 // in outDir for the publisher; the caller removes `dir`.
-export function runCheck(store, n, { timeoutMs = 180000 } = {}) {
+export function runCheck(store, n, { timeoutMs = 180000, script = CHECK } = {}) {
   return inTurn(async () => {
     const dir = scratch('site-check-');
     const siteDir = path.join(dir, 'site');
     const outDir = path.join(dir, 'out');
     store.materialize(n, siteDir);
     const started = Date.now();
-    const r = await run(process.execPath, [CHECK, siteDir, '--out', outDir], { timeoutMs, cwd: REPO });
+    const r = await run(process.execPath, [script, siteDir, '--out', outDir], { timeoutMs, cwd: REPO });
     const seconds = Math.round((Date.now() - started) / 100) / 10;
     const text = `${r.out}\n${r.err}`;
     const result = /^## Result: (.*)$/m.exec(r.out)?.[1] || '';
@@ -100,7 +100,12 @@ export function runCheck(store, n, { timeoutMs = 180000 } = {}) {
     const forAPerson = [...r.out.matchAll(/^\|\s*Brief rule [^:|]+:\s*(.*?)\s*\|\s*person\s*\|/gm)].map((m) => m[1]).slice(0, 20);
     const base = { dir, outDir: built ? outDir : null, manifest, seconds, kind: 'full', forAPerson };
     if (r.code === 0 && /^pass\b/.test(result)) return { ...base, ran: true, passed: true, summary: result.replace(/^pass\.\s*/, ''), problems: [] };
-    if (r.code === 1) {
+    // Code 1 is the check's own "did not pass", and it then writes its result
+    // line or "The build stopped:". Node gives code 1 as well to a check that
+    // ended on an error of its own; that check did not run, and its last
+    // words are its fault, not the site's: they go to the log, not to the client.
+    const verdict = result || /The build stopped:/.test(text);
+    if (r.code === 1 && verdict) {
       const misses = r.out.split(/^## Result: .*$/m)[1]?.split('\n').filter((l) => l.startsWith('- ')).map((l) => l.slice(2)) || [];
       const stopped = /The build stopped:/.test(text) ? text.split('The build stopped:')[1].split('\n').map((l) => l.trim()).filter((l) => l.startsWith('- ')).map((l) => l.slice(2)) : [];
       const problems = plainProblems(misses.length ? misses : stopped.length ? stopped : [text.trim().split('\n').slice(-3).join(' ')], siteDir);
@@ -108,8 +113,9 @@ export function runCheck(store, n, { timeoutMs = 180000 } = {}) {
     }
     // The check itself did not finish: no browser, a crash, or it ran out of time.
     // A kill that was not this server's own, at the time limit, is the system's: it was short of memory.
-    const why = r.late ? `it did not finish within ${Math.round(timeoutMs / 1000)} seconds` : r.signal === 'SIGKILL' ? 'it was ended before it finished, which happens when the server is short of memory; try again in a moment' : r.code === 2 ? 'the browser it needs is not installed on this server' : `it stopped unexpectedly (${String(r.err || r.out).trim().split('\n').slice(-1)[0].slice(0, 200)})`;
-    return { ...base, ran: false, passed: false, summary: `The check could not run: ${why}. Nothing can be published until it runs.`, problems: [] };
+    const why = r.late ? `it did not finish within ${Math.round(timeoutMs / 1000)} seconds` : r.signal === 'SIGKILL' ? 'it was ended before it finished, which happens when the server is short of memory; try again in a moment' : r.code === 2 ? 'the browser it needs is not installed on this server' : 'it stopped on a fault of its own, which the studio can see in the server\'s log';
+    const fault = r.late || r.signal === 'SIGKILL' || r.code === 2 ? null : { code: r.code, signal: r.signal, last: String(r.err || r.out).trim().split('\n').slice(-5).join('\n').slice(-1000) };
+    return { ...base, ran: false, passed: false, summary: `The check could not run: ${why}. Nothing can be published until it runs.`, problems: [], ...(fault ? { fault } : {}) };
   });
 }
 

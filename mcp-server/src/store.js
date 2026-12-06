@@ -43,8 +43,8 @@ export class StoreError extends Error {
 // A file that exists only if nobody else made it first.
 function createExclusive(file, text) {
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-  fs.writeFileSync(tmp, text);
-  try { fs.linkSync(tmp, file); return true; } catch (e) { if (e.code === 'EEXIST') return false; throw e; } finally { fs.rmSync(tmp, { force: true }); }
+  // The temporary file goes however the write ends, a full disk included.
+  try { fs.writeFileSync(tmp, text); fs.linkSync(tmp, file); return true; } catch (e) { if (e.code === 'EEXIST') return false; throw e; } finally { try { fs.rmSync(tmp, { force: true }); } catch { /* nothing more to do */ } }
 }
 
 export const treeHash = (tree) => sha256(JSON.stringify(Object.keys(tree).sort().map((k) => [k, tree[k]])));
@@ -222,8 +222,7 @@ export class SiteStore {
     const rec = { version: n, tree_hash: this.version(n).tree_hash, at: new Date().toISOString(), ...data };
     const f = path.join(this.dir, 'previews', `${n}.json`);
     const tmp = `${f}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-    fs.writeFileSync(tmp, `${JSON.stringify(rec, null, 1)}\n`);
-    fs.renameSync(tmp, f);
+    try { fs.writeFileSync(tmp, `${JSON.stringify(rec, null, 1)}\n`); fs.renameSync(tmp, f); } catch (e) { try { fs.rmSync(tmp, { force: true }); } catch { /* nothing more to do */ } throw e; }
     return rec;
   }
 
@@ -266,7 +265,13 @@ export class Sites {
     return path.join(this.dir, id);
   }
   exists(id) { try { return fs.existsSync(path.join(this.#path(id), 'site.json')); } catch { return false; } }
-  open(id) { if (!this.exists(id)) throw new StoreError('no_site', 'No such site'); return new SiteStore(this.#path(id)); }
+  // A site that is not there is "no_site"; a site that cannot be looked at
+  // just now (no file handle left, say) is the system's error, not that.
+  open(id) {
+    const dir = this.#path(id);
+    try { fs.statSync(path.join(dir, 'site.json')); } catch (e) { if (e.code === 'ENOENT' || e.code === 'ENOTDIR') throw new StoreError('no_site', 'No such site'); throw e; }
+    return new SiteStore(dir);
+  }
   create(info) { return SiteStore.create(this.#path(info.id), info); }
   ids() { return fs.readdirSync(this.dir).filter((n) => this.exists(n)).sort(); }
 }

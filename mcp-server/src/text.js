@@ -29,6 +29,45 @@ export const LIBRARY_PATH = /^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9
 
 const lexer = new Marked({ gfm: true });
 
+// ---- how long one reading may take --------------------------------------------
+//
+// The Markdown library reads some texts in a time that grows with the square
+// of their length: a run of emphasis marks that are never closed (*, _, ~,
+// each followed by a letter and a bracket, say) is looked for its end again
+// from every mark. A text of 60,000 such characters took 35 seconds to read
+// once, and a change reads a text twice (here, and again in the build).
+// Honest writing reads in a few hundredths of a second, also at the most a
+// text may be long. So every reading of a client's text here is held to
+// `read-seconds`: a clock in the work process (work-process.js) ends the
+// process when one reading runs past it, and the request is refused in plain
+// words. Outside a work process (tests, the studio's tools) there is no clock.
+let readMs = LIMITS['read-seconds'].is * 1000;
+let clock = null;
+// The work process hands in its clock: start(ms) before a reading, stop() after.
+export function setReadClock(c) { clock = c; }
+function read(fn) {
+  if (!clock) return fn();
+  clock.start(readMs);
+  try { return fn(); } finally { clock.stop(); }
+}
+const lexBlocks = (s) => read(() => lexer.lexer(s));
+const lexInline = (s) => read(() => lexer.Lexer.lexInline(s));
+
+// Spaces and tabs at the end of every line taken off, in one pass. (The
+// pattern /[ \t]+$/gm did the same in a time that grows with the square of a
+// run of spaces: 59,000 of them took five seconds.)
+export function stripLineEnds(s) {
+  let out = '', from = 0;
+  for (let i = 0; i <= s.length; i++) {
+    if (i < s.length && s[i] !== '\n') continue;
+    let end = i;
+    while (end > from && (s[end - 1] === ' ' || s[end - 1] === '\t')) end -= 1;
+    out += s.slice(from, end) + (i < s.length ? '\n' : '');
+    from = i + 1;
+  }
+  return out;
+}
+
 function clean(value, name, max) {
   if (typeof value !== 'string') throw new InputError(`"${name}" must be text.`);
   const s = value.replace(/\r\n?/g, '\n').normalize('NFC');
@@ -77,7 +116,7 @@ export function plainText(value, name, { max = 300, min = 0, multiline = false }
   s = s.trim();
   if (s.length < min) throw new InputError(min === 1 ? `"${name}" cannot be empty.` : `"${name}" is ${s.length} characters long; it needs at least ${min}.`);
   if (TAG.test(s)) throw new InputError(`"${name}" holds what looks like an HTML tag (${JSON.stringify(s.slice(Math.max(0, s.search(TAG) - 10), s.search(TAG) + 30))}). HTML and script are never accepted: write plain words, without angle brackets around a word.`);
-  refuseMarkup(lexer.Lexer.lexInline(s), name, { images: false });
+  refuseMarkup(lexInline(s), name, { images: false });
   return s;
 }
 
@@ -103,9 +142,10 @@ function refuseWhatGrows(tokens, subject, max) {
 
 const bounds = { tableCells: LIMITS['table-cells'].is, nesting: LIMITS.nesting.is };
 // The work process sets the figures the server was started with.
-export function setTextLimits({ tableCells, nesting } = {}) {
+export function setTextLimits({ tableCells, nesting, readSeconds } = {}) {
   if (Number.isFinite(tableCells)) bounds.tableCells = tableCells;
   if (Number.isFinite(nesting)) bounds.nesting = nesting;
+  if (Number.isFinite(readSeconds)) readMs = readSeconds * 1000;
 }
 
 // A line with its quote marks and indentation taken off, as the library sees
@@ -215,9 +255,9 @@ export function shapeOf(s) {
 // A longer text in Markdown: headings, lists, links, emphasis, images from the
 // library. Raw HTML in any form is refused.
 export function markdownText(value, name, { max = 60000, images = true } = {}) {
-  const s = clean(value, name, max).replace(/[ \t]+$/gm, '').trim();
+  const s = stripLineEnds(clean(value, name, max)).trim();
   refuseShape(s, `"${name}" has`);
-  const tokens = lexer.lexer(s);
+  const tokens = lexBlocks(s);
   refuseWhatGrows(tokens, `"${name}" has`, max);
   refuseMarkup(tokens, name, { images });
   return s;
@@ -229,20 +269,20 @@ export function markdownText(value, name, { max = 60000, images = true } = {}) {
 export function markdownFits(md, what, { max = 60000 } = {}) {
   if (md.length > max) throw new InputError(`${what} would be ${md.length} characters long; the most it can be is ${max}.`);
   refuseShape(md, `${what} would have`);
-  refuseWhatGrows(lexer.lexer(md), `${what} would have`, max);
+  refuseWhatGrows(lexBlocks(md), `${what} would have`, max);
 }
 
 // Every image a Markdown text shows, as { raw, href, rel, alt }.
 export function markdownImages(md) {
   const out = [];
-  walk(lexer.lexer(md || ''), (t) => { if (t.type === 'image') out.push({ raw: t.raw, href: t.href, rel: String(t.href || '').replace(/^\/?(assets\/)?/, ''), alt: t.text || '' }); });
+  walk(lexBlocks(md || ''), (t) => { if (t.type === 'image') out.push({ raw: t.raw, href: t.href, rel: String(t.href || '').replace(/^\/?(assets\/)?/, ''), alt: t.text || '' }); });
   return out;
 }
 
 // Every address a Markdown text links to.
 export function markdownLinks(md) {
   const out = [];
-  walk(lexer.lexer(md || ''), (t) => { if (t.type === 'link') out.push({ raw: t.raw, href: t.href, text: t.text || '' }); });
+  walk(lexBlocks(md || ''), (t) => { if (t.type === 'link') out.push({ raw: t.raw, href: t.href, text: t.text || '' }); });
   return out;
 }
 

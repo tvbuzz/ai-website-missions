@@ -11,12 +11,18 @@
 //   public-address rules, for a test host on this machine.
 // --grace is how long the answers under way get to go out once the last guard
 //   (below) has fired, before the process ends. The default is 5 seconds.
-// --limit sets one of the limits a text and a site are held to; the names, and
-//   the figures they have when nothing is said, are in src/limits.js and are
-//   printed at start. The first three are the limits of the work process, in
-//   which every text is read and every site built (src/work.js):
-//     work-memory (MB of heap), work-seconds, work-stack (KB),
-//     work-at-once, work-waiting, table-cells, nesting, built-size (MB).
+// --limit sets one of the limits a text, a site, a request and a caller are
+//   held to; the names, and the figures they have when nothing is said, are in
+//   src/limits.js and are printed at start (README, "Limits on what one request
+//   and one caller cost", says why each figure is what it is):
+//     the work process, in which every text is read and every site built
+//     (src/work.js): work-memory (MB of heap), work-seconds, work-stack (KB),
+//     work-at-once, work-waiting, read-seconds;
+//     a text and a site: table-cells, nesting, built-size (MB);
+//     a request: request-seconds, bodies-held (MB);
+//     callers with no sign-in: signin-per-minute, signins-pending,
+//     signins-per-address, clients-unused, log-unsigned, log-unsigned-all;
+//     the log: log-size (MB); the previews: previews-waiting.
 //
 // Exit codes: 2 for a wrong command line, 70 after the last guard fired.
 import { parseArgs } from 'node:util';

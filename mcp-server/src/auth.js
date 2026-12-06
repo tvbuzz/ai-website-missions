@@ -24,6 +24,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { guardedFetch } from './images.js';
+import { allLimits } from './limits.js';
 
 export const ALL_SCOPES = ['site:read', 'site:write', 'site:publish'];
 const SCOPE_WORDS = {
@@ -32,11 +33,20 @@ const SCOPE_WORDS = {
   'site:publish': 'Publish: make a checked draft public, and take a publish back',
 };
 const TTL = { access: 3600, refresh: 30 * 24 * 3600, code: 300, pending: 600, signin: 600, clientDoc: 3600 };
+// An assistant that registered, or whose identity document was read, and that
+// holds no grant a day later never finished connecting: its record goes.
+const UNUSED_FOR = 86400;
+// The callback addresses of one assistant, all together, in characters.
+const REDIRECTS_MOST = 2000;
+// A record by its key, and never one that every object has (__proto__, constructor, toString).
+const own = (table, key) => (Object.hasOwn(table, key) ? table[key] : undefined);
 
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const random = (prefix) => `${prefix}_${crypto.randomBytes(32).toString('base64url')}`;
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const label = (s, max = 100) => String(s ?? '').replace(/[\u0000-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]/g, '').trim().slice(0, max);
+// A name to show, from text only: anything else (a list a thousand deep, say,
+// whose String() needs the stack) is no name.
+const label = (s, max = 100) => (typeof s === 'string' ? s : '').replace(/[\u0000-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]/g, '').trim().slice(0, max);
 const canonical = (u) => { try { const x = new URL(u); x.hash = ''; return x.href.replace(/\/$/, ''); } catch { return null; } };
 const LOOPBACK = /^(localhost|127\.0\.0\.1|\[::1\])$/;
 
@@ -69,7 +79,11 @@ class OAuthError extends Error {
 }
 
 export class Auth {
-  constructor({ dir, issuer, resource, sites, now = () => Date.now(), allowOrigins = [], fetchDocument } = {}) {
+  constructor({ dir, issuer, resource, sites, now = () => Date.now(), allowOrigins = [], fetchDocument, limits = {} } = {}) {
+    this.limits = allLimits(limits);
+    // The sign-ins under way, by the caller that began them: in memory only,
+    // since each lasts ten minutes and a new start begins with none.
+    this.pendingBy = new Map();
     this.file = path.join(path.resolve(dir), 'auth.json');
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     this.issuer = issuer.replace(/\/$/, '');
@@ -84,8 +98,8 @@ export class Auth {
 
   #save() {
     const tmp = `${this.file}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(this.db), { mode: 0o600 });
-    fs.renameSync(tmp, this.file);
+    // A write that fails half way (a full disk) leaves no file behind.
+    try { fs.writeFileSync(tmp, JSON.stringify(this.db), { mode: 0o600 }); fs.renameSync(tmp, this.file); } catch (e) { try { fs.rmSync(tmp, { force: true }); } catch { /* nothing more to do */ } throw e; }
     this.seen = fs.statSync(this.file).mtimeMs;
   }
   // Picks up what the command-line tools wrote while the server was running.
@@ -112,7 +126,7 @@ export class Auth {
     this.#save();
     return this.db.accounts[id];
   }
-  account(id) { return this.db.accounts[id] || null; }
+  account(id) { return own(this.db.accounts, id) || null; }
   sitesOf(accountId) { return this.sites.ids().map((id) => this.sites.open(id).site).filter((s) => s.account === accountId); }
 
   // The stand-in for account sign-in: a code the operator hands to the client.
@@ -158,9 +172,9 @@ export class Auth {
   // for which account, site and rights? Returns the grant, or null.
   verifyAccess(token) {
     if (typeof token !== 'string' || token.length < 20 || token.length > 200) return null;
-    const rec = this.db.access[sha(token)];
+    const rec = own(this.db.access, sha(token));
     if (!rec || rec.expires < this.#seconds()) return null;
-    const grant = this.db.grants[rec.grant];
+    const grant = own(this.db.grants, rec.grant);
     if (!grant || grant.revoked) return null;
     if (grant.resource !== this.resource) return null; // issued for another server
     return grant;
@@ -168,7 +182,7 @@ export class Auth {
 
   listGrants(accountId) { return Object.values(this.db.grants).filter((g) => g.account === accountId).map((g) => ({ id: g.id, site: g.site, assistant: g.client_name, rights: g.scopes, since: g.created, cut_off: g.revoked })); }
   revokeGrant(id) {
-    const g = this.db.grants[id];
+    const g = own(this.db.grants, id);
     if (!g || g.revoked) return false;
     g.revoked = new Date(this.now()).toISOString();
     for (const k of ['access', 'refresh']) for (const [h, v] of Object.entries(this.db[k])) if (v.grant === id) delete this.db[k][h];
@@ -178,9 +192,23 @@ export class Auth {
 
   // ---- clients ------------------------------------------------------------------
 
+  // Records of assistants that hold no grant are kept for a day, and no more
+  // than clients-unused of them: the oldest go first. Such an assistant only
+  // needs its record between registering and the start of its sign-in, a
+  // matter of seconds, so a caller that registers without end pushes out only
+  // its own. Called before a record is added.
+  #trimClients() {
+    const t = this.#seconds();
+    const inUse = new Set(Object.values(this.db.grants).map((g) => g.client_id));
+    const unused = Object.entries(this.db.clients).filter(([id]) => !inUse.has(id)).map(([id, c]) => [id, c.created ?? c.fetched ?? 0]);
+    for (const [id, at] of unused) if (at < t - UNUSED_FOR) delete this.db.clients[id];
+    const left = unused.filter(([id]) => Object.hasOwn(this.db.clients, id)).sort((a, b) => a[1] - b[1]);
+    while (left.length >= this.limits.clientsUnused) delete this.db.clients[left.shift()[0]];
+  }
+
   async client(clientId) {
     if (typeof clientId !== 'string' || !clientId || clientId.length > 2000) return null;
-    const known = this.db.clients[clientId];
+    const known = own(this.db.clients, clientId);
     if (known && known.kind !== 'document') return known;
     if (!/^https:\/\/[^/]+\/.+/.test(clientId) && !this.allowOrigins.some((o) => clientId.startsWith(`${o}/`))) return null;
     if (known && known.fetched > this.#seconds() - TTL.clientDoc) return known;
@@ -188,9 +216,10 @@ export class Auth {
     let doc;
     try { doc = await this.fetchDocument(clientId); } catch { return null; }
     if (!doc || typeof doc !== 'object' || doc.client_id !== clientId) return null;
-    if (!Array.isArray(doc.redirect_uris) || !doc.redirect_uris.length || doc.redirect_uris.length > 20 || !doc.redirect_uris.every((r) => typeof r === 'string' && validRedirect(r))) return null;
+    if (!Array.isArray(doc.redirect_uris) || !doc.redirect_uris.length || doc.redirect_uris.length > 20 || !doc.redirect_uris.every((r) => typeof r === 'string' && r.length < 500 && validRedirect(r)) || doc.redirect_uris.join('').length > REDIRECTS_MOST) return null;
     if (doc.token_endpoint_auth_method && doc.token_endpoint_auth_method !== 'none') return null; // only public clients with PKCE
     const client = { client_id: clientId, kind: 'document', client_name: label(doc.client_name) || new URL(clientId).hostname, redirect_uris: doc.redirect_uris, fetched: this.#seconds() };
+    if (!known) this.#trimClients();
     this.db.clients[clientId] = client;
     this.#save();
     return client;
@@ -200,13 +229,13 @@ export class Auth {
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw new OAuthError('invalid_client_metadata', 'The registration must be a JSON object');
     const uris = body.redirect_uris;
     if (!Array.isArray(uris) || !uris.length || uris.length > 10 || !uris.every((r) => typeof r === 'string' && r.length < 500)) throw new OAuthError('invalid_redirect_uri', 'redirect_uris must be a list of 1 to 10 addresses');
+    if (uris.join('').length > REDIRECTS_MOST) throw new OAuthError('invalid_redirect_uri', `The redirect addresses come to more than ${REDIRECTS_MOST} characters together`);
     if (!uris.every(validRedirect)) throw new OAuthError('invalid_redirect_uri', 'Each redirect address must be https, or http on localhost, without a fragment');
-    if (body.grant_types && !body.grant_types.includes('authorization_code')) throw new OAuthError('invalid_client_metadata', 'Only the authorization_code grant (with refresh_token) is offered');
+    if (body.grant_types !== undefined && (!Array.isArray(body.grant_types) || !body.grant_types.every((g) => typeof g === 'string') || !body.grant_types.includes('authorization_code'))) throw new OAuthError('invalid_client_metadata', 'Only the authorization_code grant (with refresh_token) is offered');
     const t = this.#seconds();
-    // Assistants register afresh on each new connection; registrations that never led to a grant are dropped after a month.
-    const inUse = new Set(Object.values(this.db.grants).map((g) => g.client_id));
-    for (const [id, c] of Object.entries(this.db.clients)) if (c.kind === 'registered' && !inUse.has(id) && c.created < t - 30 * 86400) delete this.db.clients[id];
-    if (Object.values(this.db.clients).filter((c) => c.kind === 'registered').length >= 5000) throw new OAuthError('temporarily_unavailable', 'Too many clients are registered; try again later', 503);
+    // Assistants register afresh on each new connection. Registrations that
+    // never led to a grant are bounded by #trimClients.
+    this.#trimClients();
     const client = { client_id: `client_${crypto.randomBytes(12).toString('base64url')}`, kind: 'registered', client_name: label(body.client_name) || 'An assistant', redirect_uris: uris, created: t };
     this.db.clients[client.client_id] = client;
     this.#save();
@@ -253,10 +282,19 @@ export class Auth {
     return new Response(null, { status: 303, headers: { location: u.href, 'cache-control': 'no-store' } });
   }
 
-  async authorize(request) {
+  async authorize(request, { caller = 'unknown' } = {}) {
     const url = new URL(request.url);
     const q = Object.fromEntries(url.searchParams);
     this.#sweep();
+    // Each start of a sign-in is kept for ten minutes. A caller may have
+    // signins-per-address of them under way, and all callers together
+    // signins-pending; past either, a new one is refused, and none under way
+    // is pushed out. Looked at before anything is fetched or written.
+    const t = this.#seconds();
+    for (const [who, list] of this.pendingBy) { const live = list.filter((x) => x.expires >= t && Object.hasOwn(this.db.pending, x.key)); if (live.length) this.pendingBy.set(who, live); else this.pendingBy.delete(who); }
+    const mine = this.pendingBy.get(caller) || [];
+    if (mine.length >= this.limits.signinsPerAddress) return this.#fail('Too many sign-ins from this address are under way. Finish one, or wait ten minutes, and start again from your assistant.', 429);
+    if (Object.keys(this.db.pending).length >= this.limits.signinsPending) return this.#fail('Too many sign-ins are under way on this server just now. Wait a few minutes and start again from your assistant.', 503);
     const client = await this.client(q.client_id);
     if (!client) return this.#fail('The assistant that sent you here is not known to this server.');
     if (!q.redirect_uri || !client.redirect_uris.some((r) => redirectMatches(r, q.redirect_uri))) return this.#fail('The assistant asked to be sent back to an address it has not registered.');
@@ -271,6 +309,7 @@ export class Auth {
     const id = crypto.randomBytes(24).toString('base64url');
     this.db.pending[sha(id)] = { ...pending, code_challenge: q.code_challenge, scopes, client_name: client.client_name, expires: this.#seconds() + TTL.pending, account: null, tries: 0, ticket: null };
     this.#save();
+    if (this.pendingBy.size < 100000 || this.pendingBy.has(caller)) this.pendingBy.set(caller, [...mine, { key: sha(id), expires: this.#seconds() + TTL.pending }]);
     return this.#signInPage(id, client, q.redirect_uri);
   }
 
@@ -285,7 +324,8 @@ ${error ? `<p class="err">${esc(error)}</p>` : ''}
   }
 
   async signIn(request) {
-    const form = await readForm(request);
+    let form;
+    try { form = await readForm(request); } catch (e) { if (e instanceof OAuthError) return this.#fail('The form that was sent is not one this page makes.', e.status); throw e; }
     this.#sweep();
     const p = this.db.pending[sha(form.request || '')];
     if (!p || p.expires < this.#seconds()) return this.#fail('This sign-in page has expired.');
@@ -315,7 +355,8 @@ ${rights.map((s) => `<label><input type="checkbox" name="scope" value="${esc(s)}
   }
 
   async decide(request) {
-    const form = await readForm(request, { multi: ['scope'] });
+    let form;
+    try { form = await readForm(request, { multi: ['scope'] }); } catch (e) { if (e instanceof OAuthError) return this.#fail('The form that was sent is not one this page makes.', e.status); throw e; }
     this.#sweep();
     const key = sha(form.request || '');
     const p = this.db.pending[key];
@@ -400,7 +441,8 @@ ${rights.map((s) => `<label><input type="checkbox" name="scope" value="${esc(s)}
   }
 
   async revocation(request) {
-    const f = await readForm(request);
+    let f;
+    try { f = await readForm(request); } catch (e) { if (e instanceof OAuthError) return new Response(JSON.stringify({ error: e.code, error_description: e.message }), { status: e.status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } }); throw e; }
     const h = sha(f.token || '');
     if (this.db.refresh[h]) this.revokeGrant(this.db.refresh[h].grant);
     else if (this.db.access[h]) { delete this.db.access[h]; this.#save(); }

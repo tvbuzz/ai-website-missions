@@ -216,7 +216,21 @@ function liveBuildVersion(store) {
   return live ? live.serves_build_of ?? live.version : null;
 }
 
+// The check behind a preview runs one at a time for all sites and takes a
+// quarter of a minute or more (build.js). So a site has one preview under
+// way and one more waiting at most, and all sites together previews-waiting
+// besides the one being checked; one more is refused at once and changes
+// nothing. A second preview of a version that passed is answered from the first.
+const PREVIEWS_FULL = 'The server is checking other previews just now, and as many wait as it holds. This preview was not started and changed nothing. Try again in a minute.';
 async function preview(ctx) {
+  const { store, env } = ctx;
+  const line = env.previews || { held: 0 };
+  const most = (env.work?.limits?.previewsWaiting ?? 8) + 1;
+  if (line.held >= most) throw new InputError(PREVIEWS_FULL);
+  line.held += 1;
+  try { return await previewInLine(ctx); } finally { line.held -= 1; }
+}
+function previewInLine(ctx) {
   const { store, env } = ctx;
   return oneAtATime(`${store.site.id}:preview`, async () => {
     const n = store.head();
@@ -225,6 +239,7 @@ async function preview(ctx) {
     let fresh = false;
     if (!rec || !rec.check?.passed) {
       const r = await env.check(store, n, { work: env.work });
+      if (r.fault) env.log?.({ level: 'error', site: store.site.id, job: 'check', version: n, error: 'the check stopped on a fault of its own', ...r.fault });
       try {
         let address = null;
         if (r.outDir) ({ url: address } = await env.publisher.preview(store.site.id, n, r.outDir));
@@ -257,7 +272,7 @@ async function preview(ctx) {
         ? `Tell the client what will change and where to look (${rec.preview_address}). To make it public, call publish with version ${n}.`
         : rec.check.ran === false ? 'The check could not run, so this version cannot be published. Try preview again; if it keeps failing, the client must contact the studio.' : 'This version cannot be published until the problems above are fixed. Fix them with the edit tools, then call preview again.',
     };
-  });
+  }, 1);
 }
 
 function publishesLastHour(store) {
