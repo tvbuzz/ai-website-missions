@@ -18,7 +18,7 @@ Node 22 or later. The module has no dependencies, so there is nothing to install
 
 ```
 cd publisher
-npm test          # 309 tests against the local fake; no network beyond this machine, no key
+npm test          # 310 tests against the local fake; no network beyond this machine, no key
 npm run dry-run   # prints every call a publish of sample/site would make; no network, no key
 ```
 
@@ -848,7 +848,7 @@ The review found further places, not marked, where the fake and the client simpl
 
 ## The tests
 
-`npm test` runs 309 tests in twenty-three files:
+`npm test` runs 310 tests in twenty-three files:
 
 | File | What it holds |
 |---|---|
