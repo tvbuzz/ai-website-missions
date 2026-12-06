@@ -4,7 +4,14 @@ description: Roof first, then draughts, then walls and glazing. A plain guide to
 date: 2026-09-22
 updated: 2026-10-02
 topics: [retrofit, energy-audits]
-author: team
+# An invented guest expert, written out as an article from outside the site arrives
+# (an expert's article): name, job title, their own page and a profile elsewhere.
+author:
+  name: Ruth Calder
+  job_title: Building physicist
+  url: https://ruthcalder.example/
+  same_as:
+    - https://profiles.example/ruth-calder
 reviewer: tom-akerele
 in_short:
   text: In most older commercial buildings the roof and uncontrolled draughts lose more heat than the walls and windows that owners worry about.

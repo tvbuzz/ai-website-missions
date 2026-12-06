@@ -47,3 +47,13 @@ export function withPicture(ctx, image, inner) {
   const shown = picture(ctx, image);
   return shown ? html`<div class="with-media"><div>${inner}</div>${shown}</div>` : inner;
 }
+
+// Who wrote a page, for its byline: the person's name, linked to their page where there is one
+// (their own for a person written out in the page's lines, the about page for one of site.json),
+// and their job title. Without a person, the name given (the team's or the business's).
+export function author(ctx, person, fallback) {
+  if (!person) return html`<strong>${fallback}</strong>`;
+  const href = person.written ? person.url : ctx.site.urls.aboutPath;
+  const name = href ? html`<a href="${href}" rel="author">${person.name}</a>` : person.name;
+  return html`<strong>${name}</strong>${person.jobTitle ? html`, ${person.jobTitle}` : ''}`;
+}

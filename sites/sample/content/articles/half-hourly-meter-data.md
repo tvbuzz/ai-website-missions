@@ -4,7 +4,7 @@ description: A week of half-hourly electricity readings shows what a building us
 date: 2026-11-03
 updated: 2026-11-03
 topics: [energy-audits]
-author: team
+author: priya-raman
 reviewer: tom-akerele
 lead_offer: briefing
 in_short:

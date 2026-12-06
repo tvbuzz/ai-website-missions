@@ -434,6 +434,10 @@
           "$ref": "#/$defs/day",
           "description": "Case study: the day it was first published, as the company's own records give it. Its article data takes it as datePublished. Without it the data states no publication date, and the build says so: a date nobody gave is never written."
         },
+        "author": {
+          "$ref": "#/$defs/author",
+          "description": "Case study: who wrote it, in the forms an article takes. Without it the business is the author, as before."
+        },
         "order": {
           "$ref": "#/$defs/text",
           "description": "Case study: its place in every list of case studies (1, 2, ...). Without it, the order of the file names."
@@ -530,7 +534,7 @@
           "$ref": "#/$defs/texts"
         },
         "author": {
-          "$ref": "#/$defs/text"
+          "$ref": "#/$defs/author"
         },
         "reviewer": {
           "$ref": "#/$defs/text"
@@ -595,6 +599,37 @@
         },
         "alt": {
           "type": "string"
+        }
+      }
+    },
+    "author": {
+      "type": [
+        "string",
+        "object"
+      ],
+      "minLength": 1,
+      "description": "Who wrote it. Text: the id of a person in site.json (people), or \"team\" for the editorial team. Or the person written out here, as an article from outside the site arrives (an expert article, for one): name, and optionally job_title, url (their own page) and same_as (their profiles elsewhere). The same name on several articles is one person in the data. A person who is in site.json is taken from there. Leave it out, or write team, and the article is the business's, as before: a name is never invented.",
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/text"
+        },
+        "job_title": {
+          "$ref": "#/$defs/text"
+        },
+        "url": {
+          "type": "string",
+          "pattern": "^https://[^\\s/?#]+\\.[^\\s/?#]+(/\\S*)?$"
+        },
+        "same_as": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^https://[^\\s/?#]+\\.[^\\s/?#]+(/\\S*)?$"
+          }
         }
       }
     }

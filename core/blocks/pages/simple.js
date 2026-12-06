@@ -12,7 +12,7 @@ import { leadForm } from '../../foundation/forms/lead-form.js';
 import { pageHero } from '../hero.js';
 import { breadcrumb, a } from '../frame.js';
 import { sections, ctaBand, faq, people, offerBox, caseList } from '../sections.js';
-import { section, sectionHead, grid, toConfirm, picture, btn } from '../parts.js';
+import { section, sectionHead, grid, toConfirm, picture, btn, author } from '../parts.js';
 import { quotation, quoteFor, pageFigures, caseResults, unnamed } from '../figures.js';
 import { articleCard } from '../cards.js';
 
@@ -151,7 +151,7 @@ export function case_study(ctx) {
   const item = ctx.page.caseStudy.item;
   const results = caseResults(ctx, ctx.page);
   return layout(ctx, {
-    open: { eyebrow: s.eyebrow || S.caseStudy },
+    open: { eyebrow: s.eyebrow || S.caseStudy, byline: ctx.page.caseStudy.author ? html`<p class="byline">${S.writtenBy} ${author(ctx, ctx.page.caseStudy.author)}</p>` : '' },
     strips: [s.facts?.length || results ? section('results', html`${item?.may_show === 'confirm_first' ? html`<p class="case__state">${toConfirm(item, S)}</p>` : ''}
 ${s.facts?.length ? html`<dl class="facts">${s.facts.map((f) => html`<div><dt>${f.label}</dt><dd>${f.value}</dd></div>`)}</dl>` : ''}
 ${results}`, { cls: 'section--tight' }) : ''],

@@ -120,6 +120,7 @@ ${d.crumbs || ''}
 ${eyebrow(d.eyebrow)}
 <h1>${line(ctx, d.headline)}</h1>
 ${d.lead ? html`<p class="lead">${line(ctx, d.lead)}</p>` : ''}
+${d.byline || ''}
 ${d.dateline || ''}
 ${actions && d.action ? html`<p class="actions">${btn(d.action)}</p>` : ''}
 </div>

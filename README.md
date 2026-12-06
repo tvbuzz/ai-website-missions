@@ -57,6 +57,18 @@ One folder for each site. The sample is `sites/sample`; a second, smaller one is
 | `content/articles/*.md` | Articles. Front matter: title, description, date, updated, topics, author. The type of every field a template reads is in `core/schema/content.schema.json`. |
 | `assets/` | Logo, icons, social images, pictures. `npm run assets` draws the icons and social images. |
 
+**Who wrote it.** An article's `author` line, and a case study's, names who wrote it, in one of three forms. A person of `site.json` by id (`author: tom-akerele`): that person is the author, their page the about page. The person written out, as an expert's article from outside the site arrives:
+
+```yaml
+author:
+  name: Dana Whitfield            # the one line it needs
+  job_title: Head of research     # optional
+  url: https://...                # optional: their own page
+  same_as: [https://..., https://...]  # optional: their profiles elsewhere
+```
+
+Either way the schema data names that Person as the author, under one id for the same name on every page (`#person-dana-whitfield`, the same however it is capitalised or accented), with the job title, page and profiles the lines give; a written-out person is stated with nothing more (no employer, no page of ours). Where several articles name one person, every page states one node: the profiles of all of them, and the title and page the newest gives, with a note where two disagree. A written-out name that is a person of `site.json` is that person, as `site.json` gives them. The page shows "Written by" the name, linked to their page, and the job title; the JSON Feed gives the author's page. With no author line, or `author: team`, nothing changes: the editorial team or the business is the author, as before. The build never adds a name: a page that has none stays the business's. An address must start with `https://`; a case study is the only page beside an article that takes the line.
+
 The generator refuses to build from one person's brief, from a brief with an open conflict, or from one that is not ready (unless `--draft`). It stops, with the file and the reason, on a missing description, an unknown topic, a missing or outside-hosted image, two pages at one address, text too faint to read, a colour or weight that is not one, a link that is a script, or a page that breaks one of the brief's own rules.
 
 It also stops on a field that should be text and is not. YAML reads `- Controls first: they cost least` as a name with a value, not as a sentence; printed, that is "[object Object]". The build names the file and the field and says to put the line in quotes. As a second net, every finished page, both feeds, the sitemap and `llms.txt` are searched for words only a program writes ("[object Object]", "undefined", "null", "NaN", "Invalid Date", "${"); one that no text of the site itself holds stops the build.

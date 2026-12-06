@@ -24,7 +24,7 @@ export function jsonFeed(site, articles, { draft = false } = {}) {
       image: (a.image || site.socialImage).url,
       date_published: a.article.published,
       date_modified: a.modified,
-      authors: [{ name: a.article.byline }],
+      authors: [{ name: a.article.byline, url: a.article.author ? (a.article.author.written ? a.article.author.url : site.urls.about) : undefined }],
       tags: a.article.topics.map((t) => t.name),
     })),
   }, null, 1)}\n`;
