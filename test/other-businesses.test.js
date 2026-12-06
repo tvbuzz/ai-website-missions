@@ -113,7 +113,12 @@ test('a page that no link reaches from the home page is named, and a site whose 
   const unreached = (b) => b.warnings.filter((n) => /^no link leads to/.test(n));
   assert.deepEqual(unreached(await build(minimal)), []);
   // The three invented businesses' menus left out their articles' listing: nothing led to it, nor to the articles under it.
-  const b = await build(copyOf(minimal, (edit) => edit('site.json', (s) => { s.navigation = s.navigation.filter((n) => n.href !== s.articles.path); })));
+  // Since the next steps (core 0.13.0), the step a sent enquiry offers is a way in too, on the contact
+  // and thank-you pages: here it leads to the about page instead, so that nothing leads to the notes.
+  const noWayIn = (s) => { s.navigation = s.navigation.filter((n) => n.href !== s.articles.path); s.next_steps = { ...s.next_steps, after_enquiry: ['/about/'] }; };
+  const menuOnly = await build(copyOf(minimal, (edit) => edit('site.json', (s) => { s.navigation = s.navigation.filter((n) => n.href !== s.articles.path); })));
+  assert.deepEqual(unreached(menuOnly), [], 'the enquiry\'s next step leads to the notes');
+  const b = await build(copyOf(minimal, (edit) => edit('site.json', noWayIn)));
   const [note] = unreached(b);
   assert.ok(note, b.warnings.join(' | '));
   assert.match(note, /^no link leads to \d+ pages from the home page: \/notes\//);
@@ -121,7 +126,7 @@ test('a page that no link reaches from the home page is named, and a site whose 
   assert.match(note, /Put the first in site\.json's navigation, or link them from a page's words$/);
   // A link in a page's words is a way in too, written as the site's own full address or not.
   const words = await build(copyOf(minimal, (edit, at) => {
-    edit('site.json', (s) => { s.navigation = s.navigation.filter((n) => n.href !== s.articles.path); });
+    edit('site.json', noWayIn);
     const f = path.join(at, 'content/pages/about.md');
     fs.writeFileSync(f, `${fs.readFileSync(f, 'utf8').trimEnd()}\n\nRead [our notes](https://tidewater.example/notes/).\n`);
   }));

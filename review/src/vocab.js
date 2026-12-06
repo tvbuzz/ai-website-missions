@@ -45,6 +45,7 @@ export const PART_LABELS = {
   hero: 'First screen', proof_bar: 'Proof bar', problem: 'The problem', offers: 'What we offer', method: 'How it works',
   results: 'Results', case_studies: 'Case studies', insights: 'Articles', about: 'About us', team: 'The team', faq: 'Questions',
   pricing: 'Prices', lead_magnet: 'Free download', cta_band: 'Closing call', contact_form: 'Contact form', newsletter: 'Newsletter',
+  buying: 'Working with us',
   body: 'Main text', posts: 'List of articles', figures: 'Figures', cases: 'Case studies', more: 'More to read',
 };
 export const partLabel = (part) => PART_LABELS[part] ?? String(part).replace(/[_-]+/g, ' ').replace(/^./, (c) => c.toUpperCase());

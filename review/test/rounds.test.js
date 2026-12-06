@@ -28,7 +28,9 @@ test('round 1 of the sample: its three directions, each page a person is shown w
     ['home', '/'], ['service', '/certificates/'], ['page', '/how-we-survey/'], ['case_study', '/case-studies/business-park-heating/'],
     ['article', '/insights/planning-a-retrofit-in-phases/'], ['about', '/about/'], ['contact', '/contact/'], ['landing', '/audit-checklist/'],
   ]);
-  assert.deepEqual(d1.pages[0].parts, ['header', ...d1.section_order, 'footer'], 'the home page: its sections in their order, between the header and the footer');
+  // The buying block ("Working with", core 0.13.0) stands before the closing call to action; it is a part a person can mark, not a section of the order.
+  const homeParts = d1.section_order.flatMap((s) => (s === 'cta_band' ? ['buying', s] : [s]));
+  assert.deepEqual(d1.pages[0].parts, ['header', ...homeParts, 'footer'], 'the home page: its sections in their order, between the header and the footer');
   assert.deepEqual(d1.pages[4].parts, ['header', 'body', 'related', 'offer', 'footer'], 'an article\'s own text is a part');
   assert.equal(d1.settings['/taste/colour/saturation'], 'moderate');
   // What a round may not change without the decision-maker reopening it: the brief's locks, and what its people settled.
