@@ -226,3 +226,33 @@ test('a token that cannot be set keeps the site from going live, and the next pu
     assert.deepEqual((await leads()).map((l) => [l.site_id, l.name]), [['north', 'Mira Okafor']]);
   } finally { await w?.close(); await fake.close(); }
 });
+
+test('a store whose list of offers no longer agrees with the site stops a publish, in words the client can pass on, until it is put right', { timeout: 300000 }, async () => {
+  const { fake, kept, said, make } = await cloud();
+  let w = null;
+  try {
+    w = await world({ publisher: make(), live: false });
+    const first = await tool(w.server, w.north, 'preview');
+    assert.equal((await tool(w.server, w.north, 'publish', { version: first.data.version })).isError, false);
+    // Someone takes an offer out of the store's list by hand.
+    const offersAt = async () => JSON.parse((await kept.db.prepare('SELECT offers FROM sites WHERE id = ?').bind('north').first()).offers);
+    const all = await offersAt();
+    const { briefing: _gone, ...fewer } = all;
+    await kept.db.prepare('UPDATE sites SET offers = ? WHERE id = ?').bind(JSON.stringify(fewer), 'north').run();
+    // The next change cannot go live: a form's "briefing" would bring nothing.
+    assert.equal((await tool(w.server, w.north, 'edit_page', { path: '/about/', eyebrow: 'Since 2009' })).isError, false);
+    const next = await tool(w.server, w.north, 'preview');
+    assert.equal(next.isError, false, next.said);
+    const refused = await tool(w.server, w.north, 'publish', { version: next.data.version });
+    assert.equal(refused.isError, true);
+    assert.match(refused.said, /do not agree, so the site was not changed/);
+    assert.doesNotMatch(refused.said, /store-admin|offers-differ|Cloudflare/);
+    assert.equal((await w.server.publisher.hostingOf('north')).live, first.data.version);
+    assert.ok(said.some((e) => e.level === 'error' && /briefing/.test(e.publisher)), 'the studio sees which offer');
+    // The studio puts the store's list back; the same version then goes live.
+    await kept.db.prepare('UPDATE sites SET offers = ? WHERE id = ?').bind(JSON.stringify(all), 'north').run();
+    const published = await tool(w.server, w.north, 'publish', { version: next.data.version });
+    assert.equal(published.isError, false, published.said);
+    assert.equal((await w.server.publisher.hostingOf('north')).live, next.data.version);
+  } finally { await w?.close(); await fake.close(); }
+});

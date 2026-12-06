@@ -71,7 +71,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { connectPublisher, connectStoreToken, connectStoreJobs, checkSettings, createCloudflareClient, createFetchTransport, REAL_API_BASE, CloudflareError, DraftRefused, FormRefused } from '../../publisher/src/index.js';
+import { connectPublisher, connectStoreToken, connectStoreJobs, checkSettings, createCloudflareClient, createFetchTransport, REAL_API_BASE, CloudflareError, DraftRefused, FormRefused, OffersRefused } from '../../publisher/src/index.js';
 import { PublishError } from './publisher.js';
 import { KEY } from './bucket.js';
 
@@ -467,6 +467,10 @@ export class GoLivePublisher {
       if (e instanceof FormRefused) { this.log({ level: 'error', site: siteId, publisher: `${act}: ${String(e.message).slice(0, 500)}` }); throw new PublishError('The site\'s form posts to an address its host would not answer, so the build was not put up. The studio can see why in the server\'s log'); }
       if (/has no Worker of that name/.test(String(e?.message)) && /lead store/.test(String(e?.message))) { this.log({ level: 'error', site: siteId, publisher: `${act}: ${String(e.message).slice(0, 500)}` }); throw new PublishError('The place where the site\'s enquiries are kept is not set up on the host, so nothing was put up. The studio can see why in the server\'s log'); }
       if (/its form could keep no enquiry|whether its form could keep an enquiry is not known/.test(String(e?.message))) { this.log({ level: 'error', site: siteId, publisher: `${act}: ${String(e.message).slice(0, 500)}` }); throw new PublishError('The site\'s form is not linked to the place its enquiries are kept yet, so the site was not made live: it would take enquiries and keep none. The studio can see why in the server\'s log'); }
+      // The site's offers and the lead store's list of them differ, or the
+      // store's list could not be read: the client cannot mend either; the
+      // studio puts the store's list right (the module's set-offers job).
+      if (e instanceof OffersRefused) { this.log({ level: 'error', site: siteId, publisher: `${act}: ${String(e.message).slice(0, 800)}` }); throw new PublishError('The offers on the site\'s forms and the list kept where its enquiries are stored do not agree, so the site was not changed: an enquiry for an offer might bring nothing. The studio can see why in the server\'s log and put it right'); }
       if (e instanceof NoteNotKept) throw new PublishError('The record of what the host holds could not be stored, so nothing was changed. Try again in a few minutes');
       if (e instanceof CloudflareError) {
         this.log({ level: 'error', site: siteId, publisher: `${act}: the host answered ${e.status ?? 'nothing'}: ${String(e.message).slice(0, 500)}` });

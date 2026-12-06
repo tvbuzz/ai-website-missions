@@ -1592,7 +1592,10 @@ before it:
   list in the store through the module's own job, which writes only when the
   words differ (`src/golive.js`, `#storeWords`; `test/lead-store.test.js`).
   Going live reads the store's database once more before the switch, so the
-  Cloudflare key needs leave to query that database.
+  Cloudflare key needs leave to query that database. A store whose list was
+  changed by hand, so that the two no longer agree, stops the publish: the
+  client is told in plain words, the studio sees which offers in the log, and
+  the site stays as it was until the store's list is put right.
 - **The check service's answer.** A build of the joined generator leaves a
   note at the top of its folder (`.ai-website-build`) so that the next build
   may empty it. The check service sent it back with the build, and this
