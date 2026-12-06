@@ -34,9 +34,14 @@ test('the two servers answer by the same rules: metadata, the challenge, a regis
   const a = auth.authorizationServerMetadata();
   const b = brief.authorizationServerMetadata();
   const without = (m, ...keys) => Object.fromEntries(Object.entries(m).filter(([k]) => !keys.includes(k)));
-  // The same server, bar its address, its scopes, and the client documents only site control reads.
-  assert.deepEqual(without(a, 'issuer', 'authorization_endpoint', 'token_endpoint', 'registration_endpoint', 'revocation_endpoint', 'scopes_supported', 'client_id_metadata_document_supported'),
-    without(b, 'issuer', 'authorization_endpoint', 'token_endpoint', 'registration_endpoint', 'revocation_endpoint', 'scopes_supported'));
+  // The same server, bar its address, its scopes, and what only site control takes from
+  // ChatGPT and Gemini: client documents, and clients that prove themselves.
+  const own = ['issuer', 'authorization_endpoint', 'token_endpoint', 'registration_endpoint', 'revocation_endpoint', 'scopes_supported'];
+  const controlOnly = ['client_id_metadata_document_supported', 'token_endpoint_auth_methods_supported', 'token_endpoint_auth_signing_alg_values_supported'];
+  assert.deepEqual(without(a, ...own, ...controlOnly), without(b, ...own, ...controlOnly));
+  assert.deepEqual(a.token_endpoint_auth_methods_supported, ['none', 'client_secret_basic', 'client_secret_post', 'private_key_jwt']);
+  assert.deepEqual(b.token_endpoint_auth_methods_supported, ['none']);
+  assert.equal(b.token_endpoint_auth_signing_alg_values_supported, undefined);
   assert.deepEqual(a.code_challenge_methods_supported, ['S256']);
   assert.equal(a.client_id_metadata_document_supported, true);
   assert.equal(b.client_id_metadata_document_supported, undefined);
