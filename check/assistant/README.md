@@ -34,7 +34,7 @@ A plain fact check stands beside the reader: it looks for each question's facts 
 
 ## The stripped copy
 
-`--strip` serves a copy of the site with the facts taken out (`strip.js`): every word becomes a filler word, every digit 0, every page and file a neutral path (`/page-3/`), pictures one pixel, and the schema data and feeds go the same way. The layout, links and scripts stay. The score on the stripped copy must fall to the questions the site does not answer; if it does not, the test is not measuring what the site says.
+`--strip` serves a copy of the site with the facts taken out (`strip.js`): every word becomes a filler word, every digit 0, every page and file a neutral path (`/page-3/`), a link to another site keeps that site's host and takes a neutral path (`https://profiles.example/link-1`), so a profile address carries none of the business's words, pictures one pixel, and the schema data and feeds go the same way. The layout, links and scripts stay. The score on the stripped copy must fall to the questions the site does not answer; if it does not, the test is not measuring what the site says.
 
 ## What it writes
 
