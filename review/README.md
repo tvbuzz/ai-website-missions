@@ -29,7 +29,7 @@ Our tooling opens a round with the admin token, and may send an `Idempotency-Key
 
 1. Opens their own link. The screen shows the versions side by side at a desktop's width (scaled), one at a time on a phone.
 2. Scores each version, 1 to 5, "if this were our site", with one line on what works and one on what would make them turn it down. They hand in only with every version scored.
-3. Clicks any part of a page (the header, a section, an article's text, the footer) to mark it: **keep**, **change** or **drop**. A change says what it is about (words, layout, pictures, colour, type, space, something else) and, where the build can make it, which way (calmer colours, higher on the page, more room). A comment is allowed, never needed.
+3. Clicks any part of a page (the header, a section, an article's text, the footer) to mark it: **keep**, **change** or **drop**. A change says what it is about (words, layout, pictures, colour, type, space, shape, something else) and, where the build can make it, which way (calmer colours, a darker page, higher on the page, more room, squarer corners). A comment is allowed, never needed.
 4. Can take a whole set (all the colours, all the type, the shapes or the voice) from another version into one. Never a piece of a page: a page is built again from settings, never pasted together.
 5. Hands in. Only then do they see what the others marked, so nobody anchors on the first loud voice. From then on their scores, marks and sets taken are kept as they gave them: the others and the decision-maker's answers rest on them, and a view they come to later counts in the next round. Until then they are theirs alone; the account holder does not see them either.
 
