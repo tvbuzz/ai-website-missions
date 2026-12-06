@@ -6,7 +6,7 @@
 // The server's container listens on 8787, the check service's on 8788. Each
 // gets its secrets as environment variables from the Worker's own secrets.
 import { Container, getContainer } from '@cloudflare/containers';
-import { handleFront } from './front.js';
+import { handleFront, scheduledFront } from './front.js';
 
 export class SiteControlServer extends Container {
   defaultPort = 8787;
@@ -23,10 +23,15 @@ export class SiteCheckService extends Container {
 }
 
 export default {
-  fetch(request, env) {
+  fetch(request, env, ctx) {
     return handleFront(request, env, {
       toServer: (r) => getContainer(env.SERVER).fetch(r),
       toChecker: (r) => getContainer(env.CHECKER).fetch(r),
+      ctx,
     });
+  },
+  // The Yomli inbox's timer (a "triggers.crons" entry in wrangler.jsonc).
+  scheduled(event, env, ctx) {
+    scheduledFront(event, env, ctx, { toServer: (r) => getContainer(env.SERVER).fetch(r) });
   },
 };

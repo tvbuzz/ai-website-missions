@@ -1,0 +1,164 @@
+// The Yomli inbox (../../inbox), joined to site control: Yomli's weekly
+// articles go live on a client's site with no person running a command.
+//
+// The inbox's door is a route of the front Worker (front/front.js): it checks
+// Yomli's signature, keeps the hand-over in the file storage, writes a job in
+// the database and wakes the runner here, in the server's container. The
+// runner (../../inbox/src/runner.js) takes the job, and here its parts are
+// site control's own:
+//
+//   the site's source   the site's newest version in the store (store.js);
+//                       the articles become a new version of it, made by
+//                       the inbox (tool "yomli") and named so in its history
+//   writing them in     a job of the work process (jobs.js, "inbox"), with its
+//   and the build       memory and stack limits and a time limit of its own,
+//                       inbox-seconds; the server's process loads neither the
+//                       generator nor the Markdown library
+//   going live          the server's publisher (golive.js where hosted, the
+//                       stand-in on one machine): the build goes up as that
+//                       version, and is made live, as preview and publish do
+//
+// A site's draft is the client's. Where it holds changes that the client has
+// not published, or the site has never gone live, the articles are written
+// into the draft and nothing is sent: they go live with the client's next
+// publish. A version that only the inbox made since what is live (an earlier
+// hand-over that stopped before its switch) is sent.
+//
+// The client's yes to an article that waits for it is the tool
+// release_articles (tools.js), which writes a release job; connecting Yomli
+// for a site is the studio's (connectYomli, below; bin/yomli-keys.js).
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRunner, Lasting } from '../../inbox/src/runner.js';
+import { createWakeHandler } from '../../inbox/src/server.js';
+import { setSiteKeys, siteKeys } from '../../inbox/src/queue.js';
+import { KEY_ID } from '../../inbox/src/sign.js';
+import { StoreError } from './store.js';
+import { InputError } from './input-error.js';
+import { readBack } from './work.js';
+import { oneAtATime as inLine } from './tools.js';
+
+// Who made a version that the inbox made, in its history.
+export const INBOX_BY = { account: 'yomli', assistant: { name: 'Yomli inbox' } };
+const rm = (dir) => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* cleared at the next start */ } };
+
+// Whether what is live can take the version `base` as it is: base has the live
+// content, or every version since the live one was the inbox's own (an
+// earlier hand-over that was kept and stopped before its switch).
+function onlyInboxSinceLive(store, base) {
+  const live = store.live();
+  if (!live) return false;
+  const serves = live.serves_build_of ?? live.version;
+  for (let n = base; n >= 1; n--) {
+    if (store.same(n, serves)) return true;
+    if (store.version(n).tool !== 'yomli') return false;
+  }
+  return false;
+}
+
+// The runner's prepare (see runner.js): the site's newest version, the
+// articles written in and the site built, in a work process.
+export function storePrepare({ sites, work }) {
+  return async (job, { data, pendingBefore }) => {
+    let store;
+    try { store = await sites.open(job.site); } catch (e) {
+      if (e instanceof StoreError && e.code === 'no_site') throw new Lasting(`there is no site "${job.site}" here`);
+      throw e;
+    }
+    const base = store.head();
+    if (base < 1) throw new Lasting(`the site "${job.site}" has no content yet`);
+    let a;
+    try {
+      a = await work.run(job.site, { kind: 'inbox', store: store.dir, base, inbox: { kind: job.kind, data, ids: job.ids ?? null, pendingBefore } }, { keep: true, lifeSeconds: work.limits.inboxSeconds });
+    } catch (e) {
+      // A limit that ran out, or a site whose line is full: tried again later.
+      if (e instanceof InputError) throw new Error(`the work process did not finish: ${e.message}`);
+      throw e;
+    }
+    const dir = a.dir;
+    if (a.lasting) { rm(dir); throw new Lasting(a.lasting); }
+    const built = a.built ? { out: path.join(dir, 'out'), pub: path.join(dir, 'out', 'public'), draft: a.built.draft, version: base } : null;
+    const hold = onlyInboxSinceLive(store, base) ? null
+      : !store.live() ? 'the site has not gone live yet, so nothing was sent; the articles are in its draft, and go live with its first publish'
+        : 'the site\'s draft holds changes that its client has not published, so nothing was sent; the articles are in the draft, and go live with the client\'s next publish';
+    return {
+      articles: a.articles,
+      notes: a.notes,
+      built,
+      buildError: a.buildError,
+      hold,
+      // The changed files become a new version, made from `base`. If the client
+      // made one since, the store refuses it, and the job is tried again later.
+      async save() {
+        if (!a.changes.length) return base;
+        const changes = a.changes.map((c) => (c.remove ? { path: c.path, remove: true } : { path: c.path, data: readBack(path.join(dir, 'changes', String(Number(c.file)))) }));
+        const record = await inLine(job.site, async () => {
+          if (store.head() !== base) throw new Error(`the site moved on to version ${store.head()} while the articles were written into version ${base}`);
+          const tree = store.applyChanges(base, changes);
+          const live = a.articles.filter((x) => x.state === 'live' || x.state === 'updated').length;
+          const held = a.articles.filter((x) => x.state === 'held').length;
+          const summary = `Yomli: ${[live ? `${live} article${live === 1 ? '' : 's'} written in` : '', held ? `${held} held` : ''].filter(Boolean).join(', ') || 'articles written in'}`;
+          return store.commit({ base, tree, by: INBOX_BY, tool: 'yomli', summary });
+        });
+        if (built) built.version = record.version;
+        return record.version;
+      },
+      async close() { rm(dir); },
+    };
+  };
+}
+
+// The runner's way to going live: the server's publisher, as preview and
+// publish use it, in the site's line for going live (tools.js).
+export function storeGoLive({ sites, publisher }) {
+  return {
+    async publish(site, build) {
+      const store = await sites.open(site);
+      const version = build.version;
+      return inLine(`${site}:live`, async () => {
+        const live = store.live();
+        if (live && store.same(live.serves_build_of ?? live.version, version)) return { version, unchanged: true };
+        const { url } = await publisher.preview(site, version, build.out);
+        const manifest = JSON.parse(readBack(path.join(build.out, 'build.json')).toString('utf8'));
+        await store.recordPreview(version, {
+          by: INBOX_BY, preview_address: url,
+          check: { ran: true, passed: true, kind: 'build-only', summary: `${manifest.pages.length} pages built by the Yomli inbox. (Build only: the browser check was not run.)`, problems: [], seconds: null },
+          pages: manifest.pages.map((p) => ({ path: p.path, sha: p.sha })),
+        });
+        return { version, previewUrl: url };
+      });
+    },
+    async makeLive(site, version) {
+      const store = await sites.open(site);
+      return inLine(`${site}:live`, async () => {
+        const live = store.live();
+        if (live && store.same(live.serves_build_of ?? live.version, version)) return null;
+        const out = await publisher.makeLive(site, version);
+        await store.setLive(version, { by: INBOX_BY, how: 'yomli' });
+        return out;
+      });
+    },
+  };
+}
+
+// The runner and its door in the server: the door takes the front's wake, at
+// /_internal/inbox/run, with the internal secret only.
+export function startInbox({ sites, db, bucket, publisher, work, secret, log = () => {} }) {
+  const runner = createRunner({
+    db, files: bucket, prepare: storePrepare({ sites, work }), goLive: storeGoLive({ sites, publisher }),
+    log: (line) => log({ level: 'info', inbox: String(line).slice(0, 2000) }),
+  });
+  const door = createWakeHandler({ runner, secret, log: (line) => log({ level: 'error', inbox: String(line).slice(0, 2000) }) });
+  return { runner, door, wake: () => door.run(), idle: () => door.idle() };
+}
+
+// The studio connects Yomli for a site: the key ids whose secrets Yomli is
+// given (inbox/bin/inbox.js works a secret out). An empty list stops the site
+// taking hand-overs. Giving Yomli the secret is the owner's step.
+export async function connectYomli({ db, sites }, site, keyIds) {
+  if (!(await sites.exists(site))) throw new Error(`No site "${site}" is stored here`);
+  const ids = [...new Set(keyIds.map(String))];
+  for (const id of ids) if (!KEY_ID.test(id)) throw new Error(`"${id}" is not a key id: 1 to 32 letters, digits, "-" or "_"`);
+  await setSiteKeys(db, site, ids, Math.floor(Date.now() / 1000));
+  return siteKeys(db, site);
+}

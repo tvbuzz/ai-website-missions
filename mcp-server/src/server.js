@@ -29,6 +29,7 @@ import { folderMailer } from './mail.js';
 import { createMcp } from './mcp.js';
 import { runCheck } from './build.js';
 import { createWork } from './work.js';
+import { startInbox } from './inbox.js';
 import { allLimits } from './limits.js';
 import { callerOf, perMinute } from './rate.js';
 
@@ -153,9 +154,10 @@ function logGate({ perCaller, overall, write }) {
 //   front          { secret }: every request comes through the front Worker,
 //                  which sends the secret, and the caller's address, in
 //                  headers of its own. A request without the secret is refused.
-export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check = runCheck, fetchAllowOrigins = [], clientDocumentOrigins = [], allowedOrigins = ASSISTANT_ORIGINS, limits = {}, log, fetchDocument, db, bucket, mailer, publisher: makePublisher, publicUrl, front } = {}) {
+export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check = runCheck, fetchAllowOrigins = [], clientDocumentOrigins = [], allowedOrigins = ASSISTANT_ORIGINS, limits = {}, log, fetchDocument, db, bucket, mailer, publisher: makePublisher, publicUrl, front, inbox } = {}) {
   if (!dataDir) throw new Error('startServer needs dataDir');
   if (front && (typeof front.secret !== 'string' || front.secret.length < 32)) throw new Error('The front\'s secret must be at least 32 characters');
+  if (inbox && (typeof inbox.secret !== 'string' || inbox.secret.length < 32)) throw new Error('The Yomli inbox\'s wake needs the internal secret, 32 characters or more');
   // Stops the start if a limit was given a figure it cannot have.
   const L = allLimits(limits);
   fs.mkdirSync(dataDir, { recursive: true });
@@ -286,6 +288,10 @@ export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check
   const work = createWork({ root: path.join(dataDir, 'work'), limits, log: safeLog });
   const previews = { held: 0 };
   const env = { publisher, check, fetchAllowOrigins, limits, log: safeLog, work, previews };
+  // The Yomli inbox's runner (inbox.js): its jobs are in this database, its
+  // hand-overs in this storage, and its builds run in the work process.
+  const yomli = inbox ? startInbox({ sites, db: database, bucket: storage, publisher, work, secret: inbox.secret, log: safeLog }) : null;
+  if (yomli) env.inbox = { db: database, wake: () => { yomli.wake(); } };
   const mcp = createMcp({ sites, auth, env, serverInfo: SERVER_INFO, allowedOrigins, limits });
 
   const json = (body, status = 200, extra = {}) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...extra } });
@@ -296,6 +302,8 @@ export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check
     // The built sites, each on a host name of its own, where the publisher shows them here.
     const viewed = await publisher.view?.(request);
     if (viewed) return viewed;
+    // The front's wake for the inbox's runner, with the internal secret only.
+    if (yomli) { const woken = await yomli.door.handle(request); if (woken) return woken; }
     const p = u.pathname;
     if (request.method === 'OPTIONS') {
       const origin = request.headers.get('origin');
@@ -341,8 +349,8 @@ export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check
     machineRate: perMinute(L.machinePerMinute),
   };
   return {
-    url, port: actual, mcpUrl: `${url}/mcp`, sites, auth, publisher, env, handle, db: database, bucket: storage, mailer: mail,
-    close: async () => { await new Promise((resolve) => { server.closeAllConnections?.(); server.close(() => resolve()); }); gate.close(); await work.close(); await publisher.close?.(); if (local) local.db.close(); },
+    url, port: actual, mcpUrl: `${url}/mcp`, sites, auth, publisher, env, handle, db: database, bucket: storage, mailer: mail, inbox: yomli,
+    close: async () => { await new Promise((resolve) => { server.closeAllConnections?.(); server.close(() => resolve()); }); gate.close(); if (yomli) await yomli.idle().catch(() => {}); await work.close(); await publisher.close?.(); if (local) local.db.close(); },
     // Takes no new request, lets the answers under way go out, and comes back
     // when the last one has gone, or after graceMs with the rest cut off.
     finish: (graceMs) => new Promise((resolve) => {

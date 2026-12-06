@@ -87,7 +87,10 @@ test('a form sent on a site that site control published reaches the lead store, 
     const hosting = await w.server.publisher.hostingOf('north');
     const state = fake.inspect(hosting.worker);
     const liveVersion = state.versions.find((v) => v.id === state.liveVersionId);
-    assert.deepEqual(liveVersion.bindings.map((b) => [b.type, b.name]).sort(), [['assets', 'ASSETS'], ['plain_text', 'CAMPAIGN_TAGS'], ['plain_text', 'LEAD_PATH'], ['plain_text', 'THANKS_PATH'], ['secret_text', 'LEAD_STORE_TOKEN'], ['service', 'LEAD_STORE']]);
+    // The options are the build's own record of them (build.json, "form"), each
+    // one it names: the visitor cookie too, which the sample leaves off.
+    assert.deepEqual(liveVersion.bindings.map((b) => [b.type, b.name]).sort(), [['assets', 'ASSETS'], ['plain_text', 'CAMPAIGN_TAGS'], ['plain_text', 'LEAD_PATH'], ['plain_text', 'THANKS_PATH'], ['plain_text', 'VISITOR_COOKIE'], ['secret_text', 'LEAD_STORE_TOKEN'], ['service', 'LEAD_STORE']]);
+    assert.equal(liveVersion.bindings.find((b) => b.name === 'VISITOR_COOKIE').text, 'off');
     assert.deepEqual(liveVersion.config.run_worker_first, ['/api/lead']);
     // The preview Worker is not linked: a preview's form keeps nothing.
     const previewState = fake.inspect(hosting.previewWorker);

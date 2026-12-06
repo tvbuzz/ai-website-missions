@@ -24,6 +24,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseError, answerDatabaseCall, allowedStatement } from './answers.js';
+import { SCHEMA as INBOX_SCHEMA } from '../../inbox/src/queue.js';
 
 export const SCHEMA = `
 CREATE TABLE IF NOT EXISTS sites (
@@ -62,6 +63,7 @@ CREATE TABLE IF NOT EXISTS access (hash TEXT PRIMARY KEY, grant_id TEXT NOT NULL
 CREATE INDEX IF NOT EXISTS access_by_grant ON access(grant_id);
 CREATE TABLE IF NOT EXISTS refresh (hash TEXT PRIMARY KEY, grant_id TEXT NOT NULL, expires INTEGER NOT NULL, used INTEGER);
 CREATE INDEX IF NOT EXISTS refresh_by_grant ON refresh(grant_id);
+${INBOX_SCHEMA.map((s) => `${s};`).join('\n')}
 `;
 
 // The schema, made where it is not there yet. Each statement on its own: D1's

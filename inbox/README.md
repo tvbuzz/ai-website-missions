@@ -24,7 +24,7 @@ A site is static files on a Worker. That Worker cannot rebuild its own pages: th
 | Needed | Used | Why not something else |
 |---|---|---|
 | A door on the web | one more route on site control's front Worker | A Worker per client site would be a deploy per site and a secret per Worker. One route serves every site; the site is in the path. |
-| A place to keep the article and the job | site control's D1 database and R2 storage | Already bound to the front. Three small tables, one file per hand-over. |
+| A place to keep the article and the job | site control's D1 database and R2 storage | Already bound to the front. Four small tables, one file per hand-over. |
 | A machine that builds | site control's container, which builds and publishes already | A second container, or a build service elsewhere (GitHub Actions and the like), would be a second place to keep secrets and sites. The sites live in site control's store; the build goes where they are. |
 
 The door answers Yomli at once and leaves the work to the runner: a build and an upload take seconds to a minute, and Yomli need not wait on them, nor send again because it waited too long.
@@ -66,10 +66,10 @@ Yomli-Signature: v1=<64 hex digits>
 
 ## Joining it to site control
 
-Site control is on another branch, built on an older tree, and the two have not been joined. The inbox is written to slot in:
+The fourth join did this (site control's read-me, "The Yomli inbox, joined", says how it came out; `mcp-server/src/inbox.js` holds the container's part). The steps it followed:
 
 1. **The front** (`front/front.js`): before passing a request to the container, `if (isInboxPath(url.pathname)) return inboxFetch(request, env, ctx, { toRunner: toServer })`; in `scheduled`, `inboxScheduled(event, env, ctx, { toRunner: toServer })`. New secret: `INBOX_MASTER_SECRET`. A cron trigger every 5 minutes.
-2. **The database**: the inbox's three tables (`queue.js`, `SCHEMA`, `TABLES`) join site control's schema and the list its database route takes (`answers.js`), so the container reaches them through the front as it reaches its own.
+2. **The database**: the inbox's four tables (`queue.js`, `SCHEMA`, `TABLES`) join site control's schema and the list its database route takes (`answers.js`), so the container reaches them through the front as it reaches its own.
 3. **The container's server**: `createWakeHandler({ runner, secret: INTERNAL_SECRET }).handle(request)` as one more route, and a `createRunner` with `files` = its remote bucket, `goLive` = its `GoLivePublisher` (its `preview` and `makeLive`), and `sites` = an adapter on its store: materialize a site's latest version into a folder; make a new version from the folder.
 4. **Site control's tools**: connecting Yomli for a site calls `setSiteKeys`; the client's approval of a held article calls `addRelease`.
 
@@ -99,7 +99,7 @@ So about two dollars a month for a hundred sites at worst, on top of what site c
 
 ## What is left
 
-- Joining it to site control (above). Until then it runs in the tests only.
-- A time limit on one job's build. The runner here builds in its own process; site control already runs its builds in a separate work process with limits, and the join should run the inbox's builds there too. Until then a build that hung would hold its site's jobs, and come back every 15 minutes until it fails after five tries.
+- A deploy. Joined to site control (above), it runs in the tests on this machine only, as site control does.
+- Joined, a job's writing-in and build run in site control's work process, with its memory and stack limits and a time limit of its own (`inbox-seconds`, 120 by default). On this machine alone (`localPrepare`, the tests here) the runner still builds in its own process, with no such limit.
 - Yomli's side: nothing there sends yet. It needs the site's address, key id and secret, given by the owner; and the receipt route if Yomli wants to show what became of an article.
 - The original-copy choice is fixed for now: the client's page names itself as the original. Pointing it at The Expert Index instead would need Yomli to send that page's address, and a setting per site.

@@ -198,6 +198,62 @@ async function noLarger(store, base, bytes, dir) {
   return before.ok && bytes <= before.bytes;
 }
 
+// ---- a hand-over from Yomli ---------------------------------------------------
+
+// The Yomli inbox's steps 2 and 4 (../../inbox/src/local.js), here, with this
+// process's limits: the articles written into the site as version `base` has
+// it, each tried in a build first, or held; then, where an article went live
+// or an earlier send was left unended (pendingBefore), the site built to
+// publish into <dir>/out. The changed files are left in <dir>/changes, as a
+// change to the draft leaves them; the server makes the version (inbox.js).
+// A fault no retry mends comes back as { lasting }, in words that name no
+// folder of this machine.
+async function inbox(store, job, dir) {
+  const { writeAndBuild, Lasting, WENT_LIVE } = await import('../../inbox/src/local.js');
+  const siteDir = path.join(dir, 'site');
+  const outDir = path.join(dir, 'out');
+  const base = job.base;
+  store.materialize(base, siteDir);
+  const said = (s) => String(s).split(siteDir).join('the site').split(dir).join('a folder');
+  const { kind, data, ids, pendingBefore } = job.inbox;
+  let done;
+  try {
+    done = await writeAndBuild({ siteDir, outDir, kind, data, ids, build: (list) => Boolean(pendingBefore) || list.some((a) => WENT_LIVE.has(a.state)) });
+  } catch (e) {
+    if (e instanceof Lasting) return { ok: true, lasting: said(e.message) };
+    throw e;
+  }
+  // What the articles changed, against the version they were written into:
+  // every file that a build reads, as materialize wrote them.
+  const before = store.tree(base);
+  const reads = /^(brief\.json|site\.json|content\/|assets\/)/;
+  const now = new Map();
+  for (const f of fs.readdirSync(siteDir, { recursive: true, withFileTypes: true })) {
+    if (!f.isFile()) continue;
+    const rel = path.relative(siteDir, path.join(f.parentPath ?? f.path, f.name)).split(path.sep).join('/');
+    now.set(rel, fs.readFileSync(path.join(siteDir, rel)));
+  }
+  const changes = [];
+  fs.mkdirSync(path.join(dir, 'changes'), { recursive: true });
+  for (const [rel, buf] of now) {
+    const hash = sha256(buf);
+    if (before[rel] === hash) continue;
+    if (!isStorePath(rel)) return { ok: true, lasting: `the article would be written to ${said(rel)}, which is not a place a site keeps a file` };
+    const file = String(changes.length);
+    fs.writeFileSync(path.join(dir, 'changes', file), buf);
+    changes.push({ path: rel, file, sha: hash });
+  }
+  for (const rel of Object.keys(before)) if (reads.test(rel) && !now.has(rel)) changes.push({ path: rel, remove: true });
+  return {
+    ok: true,
+    articles: done.articles.map((a) => ({ id: String(a.id), state: a.state, ...(a.slug ? { slug: a.slug } : {}), ...(a.why ? { why: said(a.why) } : {}) })),
+    notes: (done.notes || []).map(said),
+    changes,
+    built: done.built ? { draft: done.built.draft } : null,
+    buildError: done.buildError ? said(done.buildError) : null,
+  };
+}
+
 // ---- one job ------------------------------------------------------------------
 
 export async function runJob(job, dir) {
@@ -210,6 +266,7 @@ export async function runJob(job, dir) {
     case 'images': return { ok: true, data: listImages(store, job.base) };
     // The few words of a note, where no change is made with them (undo).
     case 'note': return { ok: true, reason: plainText(job.note, 'note', { max: 300 }) };
+    case 'inbox': return inbox(store, job, dir);
     // A version built for keeping, in this job's own folder (the build-only check).
     case 'build': {
       const b = await buildVersion(store, job.version, { into: dir });

@@ -4,13 +4,18 @@
 // can take it as it is; the tests run it on the stand-ins.
 
 // A key of the file storage is a path of plain names. Nothing a caller passes can climb out.
-export const KEY = /^(sites|publisher)\/[a-z0-9][a-z0-9-]{0,62}(\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}){1,8}$/;
+// inbox/<site>/<receipt>.json is a hand-over from Yomli, which the front's inbox
+// door keeps and the runner in the server's container reads (../../inbox).
+export const KEY = /^(sites|publisher|inbox)\/[a-z0-9][a-z0-9-]{0,62}(\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}){1,8}$/;
 
 export class DatabaseError extends Error {}
 
 // The server's own tables. The route takes statements on these and nothing
 // else; db.js's schema is held to this list by a test.
-export const TABLES = ['sites', 'versions', 'previews', 'live_log', 'events', 'publish_locks', 'accounts', 'clients', 'pending', 'mail_sent', 'codes', 'grants', 'access', 'refresh'];
+// The last four are the Yomli inbox's (../../inbox/src/queue.js), which keeps
+// its hand-overs and jobs in the same database: the front's inbox door writes
+// them with the binding, and the runner in the container through this route.
+export const TABLES = ['sites', 'versions', 'previews', 'live_log', 'events', 'publish_locks', 'accounts', 'clients', 'pending', 'mail_sent', 'codes', 'grants', 'access', 'refresh', 'inbox_sites', 'inbox_nonces', 'inbox_jobs', 'inbox_sent'];
 
 // One statement of the kinds the server sends: a SELECT, INSERT, UPDATE or
 // DELETE on its own tables, or the schema's own CREATE ... IF NOT EXISTS. No

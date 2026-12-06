@@ -62,6 +62,9 @@ const ALLOWED = [
   // (content/pages/case-studies/<name>.md); a post never does.
   new RegExp(`^(content|archive)/pages/(${SLUG}/){0,2}${SLUG}\\.md$`),
   new RegExp(`^(content|archive)/articles/${SLUG}\\.md$`),
+  // An article from Yomli that waits for the client's yes, or for a build,
+  // in no build until it is released (../../core/articles-in.js).
+  new RegExp(`^content/held/${SLUG}\\.md$`),
   new RegExp(`^(assets|art)/${SEG}(/${SEG})*$`),
 ];
 export const isStorePath = (p) => typeof p === 'string' && p.length <= 200 && ALLOWED.some((re) => re.test(p));

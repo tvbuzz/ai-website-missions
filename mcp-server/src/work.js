@@ -100,7 +100,8 @@ export function createWork({ root, limits = {}, log = () => {} } = {}) {
   let running = 0;
   let closed = false;
 
-  function child(dir) {
+  // lifeSeconds: how long this one may run (work-seconds unless the job has a limit of its own).
+  function child(dir, lifeSeconds = L.workSeconds) {
     return new Promise((resolve) => {
       const started = Date.now();
       const tmp = path.join(dir, 'tmp');
@@ -111,7 +112,7 @@ export function createWork({ root, limits = {}, log = () => {} } = {}) {
       let proc;
       try {
         fs.mkdirSync(tmp);
-        proc = spawn(process.execPath, [...flags, ENTRY, dir, String(L.workSeconds * 1000 + 2000), String(process.pid)], { cwd: dir, env, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+        proc = spawn(process.execPath, [...flags, ENTRY, dir, String(lifeSeconds * 1000 + 2000), String(process.pid)], { cwd: dir, env, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
       } catch (e) { resolve({ failed: e }); return; }
       let err = '', timedOut = false, done = false, timer = null;
       const finish = (r) => { if (done) return; done = true; clearTimeout(timer); live.delete(proc); resolve(r); };
@@ -119,7 +120,7 @@ export function createWork({ root, limits = {}, log = () => {} } = {}) {
       // no process, the error arrives a moment later, and an error with no
       // listener would end the server. A process that did start is waited for.
       proc.on('error', (e) => { if (proc.pid === undefined) finish({ failed: e }); });
-      proc.on('close', (code, signal) => finish({ code, signal, err, timedOut: timedOut || (signal === 'SIGKILL' && Date.now() - started >= L.workSeconds * 1000) }));
+      proc.on('close', (code, signal) => finish({ code, signal, err, timedOut: timedOut || (signal === 'SIGKILL' && Date.now() - started >= lifeSeconds * 1000) }));
       proc.stderr?.on('data', (c) => { if (err.length < 8000) err += c; });
       proc.stderr?.on('error', () => {});
       live.add(proc);
@@ -129,14 +130,14 @@ export function createWork({ root, limits = {}, log = () => {} } = {}) {
         // A killed process says at once that it ended. Should that word never
         // come, the job ends all the same: nothing waits behind it for ever.
         timer = setTimeout(() => finish({ code: null, signal: 'SIGKILL', err, timedOut: true }), KILLED_WITHIN);
-      }, L.workSeconds * 1000);
+      }, lifeSeconds * 1000);
     });
   }
 
   // What became of the process, as the job's answer or as the error to answer with.
-  function outcome(end, dir, about) {
+  function outcome(end, dir, about, lifeSeconds = L.workSeconds) {
     if (end.failed) { log({ level: 'error', ...about, error: `a work process could not be started: ${end.failed.message}` }); throw new InputError(NOT_STARTED); }
-    if (end.timedOut) { log({ level: 'limit', ...about, limit: 'work-seconds', is: L.workSeconds }); throw new InputError(TOO_LONG(L.workSeconds)); }
+    if (end.timedOut) { log({ level: 'limit', ...about, limit: about.job === 'inbox' ? 'inbox-seconds' : 'work-seconds', is: lifeSeconds }); throw new InputError(TOO_LONG(lifeSeconds)); }
     let a = null;
     if (end.code === 0) { try { a = JSON.parse(readBack(path.join(dir, 'answer.json'), ANSWER_MOST).toString('utf8')); } catch { a = null; } }
     // One reading of a text ran past read-seconds: the work process's clock
@@ -161,7 +162,7 @@ export function createWork({ root, limits = {}, log = () => {} } = {}) {
     throw new Error(`a work process ended without an answer (code ${end.code}, signal ${end.signal}): ${a?.fault || end.err.trim().split('\n').slice(-6).join(' | ').slice(0, 1500) || 'it said nothing'}`);
   }
 
-  async function one({ siteId, job, files, then, keep }) {
+  async function one({ siteId, job, files, then, keep, lifeSeconds }) {
     fs.mkdirSync(base, { recursive: true });
     const dir = fs.mkdtempSync(path.join(base, 'job-'));
     let kept = false;
@@ -172,7 +173,7 @@ export function createWork({ root, limits = {}, log = () => {} } = {}) {
       try { text = JSON.stringify({ ...job, limits: { tableCells: L.tableCells, nesting: L.nesting, builtBytes: L.builtBytes, readSeconds: L.readSeconds } }); } catch (e) { if (e instanceof RangeError) throw new InputError(TOO_DEEP); throw e; }
       fs.writeFileSync(path.join(dir, 'job.json'), text);
       for (const [name, data] of Object.entries(files || {})) fs.writeFileSync(path.join(dir, path.basename(name)), data);
-      const a = outcome(await child(dir), dir, { site: siteId, job: job.kind, ...(job.tool ? { tool: job.tool } : {}) });
+      const a = outcome(await child(dir, lifeSeconds), dir, { site: siteId, job: job.kind, ...(job.tool ? { tool: job.tool } : {}) }, lifeSeconds);
       const out = then ? await then(a, dir) : a;
       if (!keep) return out;
       kept = true;
@@ -201,16 +202,18 @@ export function createWork({ root, limits = {}, log = () => {} } = {}) {
   //   files  { name: Buffer } to put into the job's folder beside job.json
   //   then   (answer, folder) => result, called before the folder is removed
   //   keep   true leaves the folder to the caller, as `dir` of the result
+  //   lifeSeconds  a time limit of this job's own, in place of work-seconds (the
+  //          Yomli inbox's jobs: inbox-seconds); memory and stack are the same
   // It throws an InputError for what is said to the caller in plain words (a
   // refusal of the job's own, or a limit that ran out), and any other error
   // for a fault.
-  function run(siteId, job, { files, then, keep = false } = {}) {
+  function run(siteId, job, { files, then, keep = false, lifeSeconds = L.workSeconds } = {}) {
     if (closed) return Promise.reject(new Error('the server is closing'));
     let s = sites.get(siteId);
     if (!s) sites.set(siteId, s = { busy: false, waiting: [] });
     if (s.waiting.length >= L.workWaiting && (s.busy || s.waiting.length)) return Promise.reject(new InputError(BUSY));
     return new Promise((resolve, reject) => {
-      s.waiting.push({ siteId, job, files, then, keep, resolve, reject });
+      s.waiting.push({ siteId, job, files, then, keep, lifeSeconds, resolve, reject });
       if (!order.includes(siteId)) order.push(siteId);
       pump();
     });

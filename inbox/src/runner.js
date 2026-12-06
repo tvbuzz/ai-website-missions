@@ -30,55 +30,39 @@
 // What it is given, so that the tests can stand in for each part:
 //   db      the database (queue.js)
 //   files   the file storage, as an R2 binding: get(key) -> { text() } | null
-//   sites   checkout(site) -> { dir, save(), close() }   (sites.js)
+//   prepare how a job's site is made ready (below; local.js, or site control's inbox.js)
 //   goLive  publish(site, build) -> { version }, makeLive(site, version)
-//           build is { out, pub }: the generator's output folder and its public/
+//           build is { out, pub, version? }: the generator's output folder, its public/, and the store's version where save() made one
 //   now     seconds, as a function
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import crypto from 'node:crypto';
 import { claim, finish, fault, renew, sendState, markPending, setSent } from './queue.js';
-
-// The generator is loaded when the first job needs it.
-const core = async () => {
-  const [{ buildSite, BuildError }, articles] = await Promise.all([import('../../core/index.js'), import('../../core/articles-in.js')]);
-  return { buildSite, BuildError, importArticles: articles.importArticles, releaseArticle: articles.releaseArticle };
-};
 
 const short = (s, n = 400) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
 // What goes back to Yomli in a receipt names no folder of this machine: a path
 // that does not stand in an address (after "x:" or "x/") is said as "a folder".
 export const noPaths = (s) => String(s ?? '').replace(/(?<![\w:/.-])\/(?:[\w.@+-]+\/)*[\w.@+-]+/g, 'a folder');
-const WENT_LIVE = new Set(['live', 'updated']);
+export const WENT_LIVE = new Set(['live', 'updated']);
 
 // A fault no retry mends: the hand-over itself, or the site's settings, are wrong.
-class Lasting extends Error {}
+export class Lasting extends Error {}
 // This runner's lease ran out and another runner took the job: it stops, and changes nothing more.
 class LeaseLost extends Error {}
 
-export function createRunner({ db, files, sites, goLive, now = () => Math.floor(Date.now() / 1000), holder = `runner-${crypto.randomUUID()}`, log = () => {}, generator = core, workDir = os.tmpdir() }) {
+// How a job's site is made ready (steps 1 to 4), passed in as `prepare`:
+//   prepare(job, { data, build, pendingBefore }) -> { articles, notes, built, buildError, hold?, save(), close() }
+// built may carry the version that save() made (site control's store); hold,
+// where set, says why nothing is sent though an article went live (the site's
+// draft is its client's: mcp-server/src/inbox.js). This file loads no part of
+// the generator: on this machine, local.js passes a prepare that runs it here;
+// in site control, its work process runs it (mcp-server/src/jobs.js, "inbox").
+export function createRunner({ db, files, goLive, prepare, now = () => Math.floor(Date.now() / 1000), holder = `runner-${crypto.randomUUID()}`, log = () => {} }) {
+  if (typeof prepare !== 'function') throw new Error('The runner needs a prepare: local.js gives one for this machine, mcp-server/src/inbox.js one for site control');
+  const steps = prepare;
+
   async function articlesOf(job) {
     const object = await files.get(job.body_key);
     if (!object) throw new Lasting(`the hand-over's file ${job.body_key} is not in the storage`);
     try { return JSON.parse(await object.text()); } catch { throw new Lasting('the hand-over\'s file is not JSON'); }
-  }
-
-  async function runJob(job) {
-    const { buildSite, BuildError, importArticles, releaseArticle } = await generator();
-    const outDir = fs.mkdtempSync(path.join(workDir, 'inbox-build-'));
-    let site = null;
-    try {
-      site = await sites.checkout(job.site);
-      return await runSteps(job, site, outDir, { buildSite, BuildError, importArticles, releaseArticle });
-    } catch (e) {
-      // What goes back to Yomli in a receipt names no folder of this machine.
-      if (e && typeof e.message === 'string' && site) e.message = e.message.split(site.dir).join('the site');
-      throw e;
-    } finally {
-      fs.rmSync(outDir, { recursive: true, force: true });
-      if (site) await site.close().catch(() => {});
-    }
   }
 
   // Before a step that changes the site or what visitors see: the job is still this runner's.
@@ -86,51 +70,47 @@ export function createRunner({ db, files, sites, goLive, now = () => Math.floor(
     if (!(await renew(db, job.receipt, { holder, now: now() }))) throw new LeaseLost(`the lease on ${job.receipt} ran out and the job is another runner's now`);
   }
 
-  async function runSteps(job, site, outDir, { buildSite, BuildError, importArticles, releaseArticle }) {
-    let articles;
-    let notes = [];
+  async function runJob(job) {
+    const data = job.kind === 'import' ? await articlesOf(job) : undefined;
+    const pendingBefore = (await sendState(db, job.site)).pending;
+    // The site is built only when it will be sent: an article went live in
+    // this job, or an earlier send was left unended.
+    const site = await steps(job, { data, pendingBefore, build: (list) => pendingBefore || list.some((a) => WENT_LIVE.has(a.state)) });
     try {
-      if (job.kind === 'import') {
-        const data = await articlesOf(job);
-        ({ results: articles, notes } = await importArticles({ siteDir: site.dir, data }));
-      } else if (job.kind === 'release') {
-        articles = [];
-        for (const id of job.ids) {
-          try { articles.push(await releaseArticle({ siteDir: site.dir, id })); } catch (e) {
-            if (!(e instanceof BuildError)) throw e;
-            articles.push({ id: String(id), state: 'refused', why: short(e.message) });
-          }
-        }
-      } else throw new Lasting(`a job of the kind "${job.kind}" is not one this runner knows`);
-    } catch (e) {
-      if (e instanceof BuildError) throw new Lasting(Array.isArray(e.problems) && e.problems.length ? e.problems.join('; ') : e.message);
-      throw e;
+      return await runSteps(job, site, pendingBefore);
+    } finally {
+      await site.close().catch(() => {});
     }
+  }
+
+  async function runSteps(job, site, pendingBefore) {
+    const { articles, notes = [] } = site;
     const result = {
       articles: articles.map((a) => ({ id: a.id, state: a.state, ...(a.slug ? { slug: a.slug } : {}), ...(a.why ? { why: short(noPaths(a.why)) } : {}) })),
       ...(notes.length ? { notes: notes.map((n) => short(noPaths(n))) } : {}),
     };
     const wentLive = result.articles.filter((a) => WENT_LIVE.has(a.state)).map((a) => a.id);
-    const pendingBefore = (await sendState(db, job.site)).pending;
     if (articles.some((a) => ['live', 'updated', 'held'].includes(a.state))) {
       await stillMine(job);
-      if (wentLive.length) await markPending(db, job.site, now());
+      if (wentLive.length && !site.hold) await markPending(db, job.site, now());
       await site.save();
+    }
+    if (site.hold) {
+      result.note = short(noPaths(site.hold));
+      return result;
     }
     // Nothing written live now, and no earlier send left unended: the live site needs nothing.
     if (!wentLive.length && !pendingBefore) {
       result.note = 'nothing new went live, so nothing was sent';
       return result;
     }
-    const built = await buildSite({ siteDir: site.dir, outDir, quiet: true }).catch((e) => {
-      throw new Error(`the site did not build after the import: ${e instanceof BuildError && e.problems?.length ? e.problems.slice(0, 3).join('; ') : e.message}`);
-    });
-    if (built.draft) {
+    if (site.buildError || !site.built) throw new Error(site.buildError || 'the site was not built after the import');
+    if (site.built.draft) {
       result.note = 'the site is still a draft, so it was not sent; the articles are in its source for its first publish';
       return result;
     }
     await stillMine(job);
-    const up = await goLive.publish(job.site, { out: built.out, pub: built.pub }, { message: `Yomli: ${wentLive.join(', ') || 'an earlier hand-over'}` });
+    const up = await goLive.publish(job.site, { ...site.built }, { message: `Yomli: ${wentLive.join(', ') || 'an earlier hand-over'}` });
     await stillMine(job);
     await goLive.makeLive(job.site, up.version);
     await setSent(db, job.site, up.version, now());

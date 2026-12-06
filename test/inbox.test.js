@@ -20,7 +20,7 @@ import { migrate, setSiteKeys, addRelease, jobOf, claim, fault, MOST_TRIES, BACK
 import { MAX_BYTES } from '../inbox/src/receive.js';
 import { inboxFetch, inboxScheduled, wakeRequest } from '../inbox/src/worker.js';
 import { createWakeHandler } from '../inbox/src/server.js';
-import { createRunner } from '../inbox/src/runner.js';
+import { createRunner } from '../inbox/src/local.js';
 import { folderSites } from '../inbox/src/sites.js';
 import { publisherGoLive } from '../inbox/src/golive.js';
 import { handOver, receiptOf } from '../inbox/src/send.js';

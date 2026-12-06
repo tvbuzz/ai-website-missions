@@ -115,7 +115,9 @@ export async function addImport(db, { receipt, site, bodyKey, bodySha, now }) {
 export async function addRelease(db, { site, ids, now, receipt = newReceipt() }) {
   if (!SITE.test(site)) throw new Error(`"${site}" is not a site id`);
   if (!Array.isArray(ids) || !ids.length || ids.length > 100 || !ids.every((id) => /^[A-Za-z0-9._:-]{1,80}$/.test(String(id)))) throw new Error('A release names 1 to 100 of Yomli\'s article ids');
-  await db.prepare("INSERT INTO inbox_jobs (receipt, site, kind, ids, received, state, not_before) VALUES (?, ?, 'release', ?, ?, 'received', ?)").bind(receipt, site, JSON.stringify(ids.map(String)), now, now).run();
+  // The kind is bound, not written into the statement: site control's database
+  // route refuses a statement that holds the word "release" (mcp-server/src/answers.js).
+  await db.prepare("INSERT INTO inbox_jobs (receipt, site, kind, ids, received, state, not_before) VALUES (?, ?, ?, ?, ?, 'received', ?)").bind(receipt, site, 'release', JSON.stringify(ids.map(String)), now, now).run();
   return receipt;
 }
 

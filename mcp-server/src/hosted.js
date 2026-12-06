@@ -47,6 +47,8 @@ export async function hostedOptions(env = process.env, { fetch = globalThis.fetc
     host: '0.0.0.0',
     publicUrl: env.PUBLIC_URL.replace(/\/$/, ''),
     front: { secret: env.FRONT_SECRET },
+    // The Yomli inbox's runner: the front wakes it with the internal secret.
+    inbox: { secret: env.INTERNAL_SECRET },
     db,
     bucket: remoteBucket({ url: internal, secret: env.INTERNAL_SECRET, fetch }),
     check: remoteCheck({ url: `${internal}/_internal`, secret: env.INTERNAL_SECRET, fetch }),

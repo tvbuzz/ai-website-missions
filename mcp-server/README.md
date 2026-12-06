@@ -20,7 +20,8 @@ it uses as it is.
 | Part | Where | State |
 | --- | --- | --- |
 | Versioned content store | `src/store.js`, `src/db.js`, `src/bucket.js` | Built on a database and file storage: SQLite and a folder on one machine, D1 and R2 through the front where hosted. |
-| The thirteen tools | `src/tools.js`, `src/edits.js` | Built. |
+| The fourteen tools | `src/tools.js`, `src/edits.js` | Built. |
+| The Yomli inbox, joined | `src/inbox.js`, `../inbox/`, `front/front.js` | Built and tested on this machine (see "The Yomli inbox, joined"). Not deployed; Yomli has no credentials yet. |
 | The door for text (no markup, no script) | `src/text.js` | Built, with the generator's own escaping as a second lock. |
 | A photo by web address | `src/images.js` | Built. An upload link is missing (see below). |
 | MCP over HTTP, specification 2026-07-28, and the older handshake | `src/mcp.js` | Built; proven with both reference clients. |
@@ -63,6 +64,7 @@ node bin/serve.js --data ./data --limit work-memory=96 --limit work-at-once=1
 | `work-memory` | 128 MB | the JavaScript heap of one work process, in which a text is read and a site built |
 | `work-stack` | 984 KB | the call stack of one work process |
 | `work-seconds` | 15 | how long one work process may run, its start included |
+| `inbox-seconds` | 120 | how long one job of the Yomli inbox may run in a work process: the articles written in, each tried in a build, and the site built to publish |
 | `work-at-once` | 2 | how many work processes run at the same time, over all sites |
 | `work-waiting` | 8 | how many requests of one site may wait for a work process; one more is refused at once. A site's changes first wait one at a time in a line of their own of the same length, so up to about twice as many changes of one site can be waiting |
 | `read-seconds` | 2 | how long the Markdown library may take to read one text |
@@ -123,6 +125,7 @@ node eval/cli.js --session data/session.json call publish '{"version":2}'
 | `update_settings` | Contact details, menu, footer, people, topics, form wording | writes the draft |
 | `preview` | Build the draft, run the generator's check, return a version number, a private address, what differs from live, and the check's result | writes (a build), not destructive |
 | `publish` | Make one previewed version public | destructive, open-world |
+| `release_articles` | The client's yes to articles from Yomli that wait for it: they go live within minutes, or with the next publish where the draft holds unpublished changes | destructive, open-world |
 | `undo` | A new version equal to an older one; with `make_live`, the live site goes back too | destructive, open-world |
 
 Two departures from the plan, both on purpose. `publish` and `undo` carry the
@@ -1641,6 +1644,50 @@ For the previews in particular, on a real account:
 If a Worker with no deployment turns out to answer no version address, the
 way out is to deploy the preview Worker once with an empty build and keep its
 workers.dev address off; the code would need that one step more.
+
+## The Yomli inbox, joined
+
+Yomli writes a client's weekly articles; the inbox (`../inbox/`) takes them and
+puts them on the client's site with nobody running a command. Here it runs as
+part of site control, by the four steps of its read-me:
+
+1. **The front.** `/yomli/...` goes to the inbox's door (`handleFront`): it
+   checks Yomli's signature, keeps the hand-over in R2, writes a job in D1 and
+   wakes the runner in the server's container. The front's timer
+   (`scheduledFront`, a cron in `wrangler.example.jsonc`) wakes it only when a
+   job is due. The wake reaches the container with the front's headers and the
+   internal secret; from outside, `/_internal/inbox/run` is not found.
+2. **The database.** The inbox's four tables are part of `db.js`'s schema and of
+   the tables the front's database route answers (`answers.js`). That route
+   refuses a statement that holds the word "release", so the inbox binds the
+   kind of a release job as a value.
+3. **The container.** `src/inbox.js` gives the inbox's runner site control's
+   own parts: the site's source is its newest version in the store; the
+   articles are written in and the site built in a work process (`jobs.js`,
+   "inbox") with the work process's memory and stack limits and a time limit of
+   its own, `inbox-seconds`; the changed files become a version made by the
+   inbox (tool `yomli`, named so in `get_history`); and the build goes up and
+   live through the server's publisher, in the site's line for going live, as
+   `preview` and `publish` do. Its check is the build alone.
+4. **The tools.** `get_site` lists the articles that wait (`waiting_articles`)
+   and why; `release_articles` is the client's yes, marked as `publish` is.
+   The studio connects Yomli for a site with `bin/yomli-keys.js`, which sets
+   the key ids the site takes; `../inbox/bin/inbox.js` works out the secret to
+   give Yomli.
+
+A site's draft is its client's. The inbox sends nothing when the site has
+never gone live, or when the draft holds a change the client has not published:
+the articles go into the draft and out with the client's next publish. A
+version that only the inbox made since what is live (a send that stopped before
+its switch) is sent.
+
+`test/inbox.test.js` runs all of it in the hosted shape on this machine: a
+signed hand-over through the front, the version and the live page; a draft
+the inbox leaves alone; a held article released through the database route;
+the door that only the front reaches; and the inbox's own time limit.
+
+Left for the owner: hosting site control, setting `INBOX_MASTER_SECRET` on the
+front, and giving Yomli its key id and secret for each site.
 
 ## A first real connection from Claude
 

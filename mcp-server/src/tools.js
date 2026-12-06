@@ -15,7 +15,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import Ajv2020 from 'ajv/dist/2020.js';
 import { InputError } from './input-error.js';
-import { readSite, todayIn, normalPath } from './content.js';
+import { readSite, todayIn, normalPath, parseDoc } from './content.js';
 import { treeHash, StoreError } from './store.js';
 import { cleanup } from './build.js';
 import { BUSY, readBack } from './work.js';
@@ -81,7 +81,42 @@ async function getSite({ store, env }) {
     people: (s.people || []).map((p) => ({ id: p.id, name: p.name, job_title: p.job_title })),
     form_offers: (s.lead_offers || []).map((o) => ({ key: o.key, title: o.title, kind: o.kind, button: o.button, ...(o.page ? { page: o.page } : {}) })),
     removed: { pages: site.archivedPages.map((p) => normalPath(p.meta.path)), posts: site.archivedPosts.map((p) => p.slug) },
+    ...(() => { const w = waitingArticles(store); return w.length ? { waiting_articles: w } : {}; })(),
     not_changed_through_this_connection: 'The design (colours, type, layout, which sections the home page has), the logo and icons, the site\'s address, where forms are sent, tracking tags, forwarding rules and the legal pages\' place.',
+  };
+}
+
+// Articles that Yomli handed over and that wait (content/held, see
+// core/articles-in.js): for the client's yes, or because the site did not
+// build with them. Read from their front matter only.
+function waitingArticles(store) {
+  const out = [];
+  for (const rel of store.list(store.head(), 'content/held/')) {
+    if (!rel.endsWith('.md')) continue;
+    let meta;
+    try { ({ meta } = parseDoc(store.readText(store.head(), rel), rel)); } catch { continue; }
+    if (meta?.yomli?.id == null) continue;
+    out.push({ id: String(meta.yomli.id), title: meta.title ?? null, waits_for: meta.yomli.held_for === 'yes' ? 'the client\'s yes (release_articles)' : 'a build that goes through with it', ...(meta.yomli.held_because ? { why: String(meta.yomli.held_because).slice(0, 300) } : {}) });
+  }
+  return out;
+}
+
+// The client's yes to articles that wait for it: a job for the Yomli inbox,
+// which writes them in, builds the site and makes it live (inbox.js), when
+// the draft holds nothing else that the client has not published.
+async function releaseArticles({ store, env, by }, args) {
+  if (!env.inbox) throw new InputError('Articles from Yomli are not taken on this server, so there is nothing to release.');
+  const waiting = new Map(waitingArticles(store).map((a) => [a.id, a]));
+  const ids = [...new Set(args.ids.map(String))];
+  const unknown = ids.filter((id) => !waiting.has(id));
+  if (unknown.length) throw new InputError(`No article waits with the id ${unknown.map((id) => `"${id}"`).join(', ')}. get_site lists those that wait, under waiting_articles.`);
+  const { addRelease } = await import('../../inbox/src/queue.js');
+  const receipt = await addRelease(env.inbox.db, { site: store.site.id, ids, now: Math.floor(Date.now() / 1000) });
+  await store.event({ kind: 'yomli_release', ids, by });
+  env.inbox.wake();
+  return {
+    released: ids, receipt,
+    what_happens: 'The articles are written into the site and tried in a build. If the draft holds no other change that the client has not published, the site goes live with them within a few minutes; otherwise they go live with the client\'s next publish. An article that stops the build stays waiting, and get_site says why.',
   };
 }
 
@@ -145,7 +180,7 @@ const locks = new Map();
 // saves the loser of a race from having to try again. The line has an end:
 // when `most` are waiting behind the one at work, one more is refused at once
 // and holds nothing, so slow work cannot pile requests up without limit.
-function oneAtATime(key, fn, most = 8) {
+export function oneAtATime(key, fn, most = 8) {
   const line = locks.get(key) || { tail: Promise.resolve(), held: 0 };
   if (line.held > most) throw new InputError(BUSY);
   line.held += 1;
@@ -495,6 +530,12 @@ export const TOOLS = [
     description: 'Makes one version of the site public: visitors see it at once. It takes only a version number that preview returned, and only if that preview\'s check passed; anything else is refused. Call it only on the client\'s word: when, in this conversation, they asked for the change to go out ("publish it", "post it today", "put it live", "go ahead") or said that changes may go live without asking them. A request for a change ("change the headline", "update the phone number") is not by itself that word: preview it, show the client the preview address and what will change, and ask whether to publish. If the client only asked to prepare or draft something, stop after preview and tell them where to look.',
     inputSchema: { type: 'object', properties: { version: { type: 'integer', minimum: 1, description: 'The version number that preview returned.' } }, required: ['version'], additionalProperties: false },
     run: publish,
+  },
+  {
+    name: 'release_articles', title: 'Let articles from Yomli go live', scope: SCOPES.publish, annotations: LIVE,
+    description: 'Gives the client\'s yes to articles that Yomli wrote for the site and that wait for it (get_site lists them under waiting_articles, with their ids). Each is written into the site, tried in a build, and goes live with it within a few minutes, unless the draft holds other changes the client has not published: then it goes live with their next publish. Call it only on the client\'s word, as publish is called: when they have read the article and said it may go out.',
+    inputSchema: { type: 'object', properties: { ids: { type: 'array', minItems: 1, maxItems: 50, items: { type: 'string', pattern: '^[A-Za-z0-9._:-]{1,80}$' }, description: 'The ids of the waiting articles, as get_site lists them.' } }, required: ['ids'], additionalProperties: false },
+    run: releaseArticles,
   },
   {
     name: 'undo', title: 'Go back to an earlier version', scope: SCOPES.write, annotations: LIVE,

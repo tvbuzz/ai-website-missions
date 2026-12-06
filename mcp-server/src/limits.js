@@ -16,6 +16,7 @@ export const LIMITS = {
   'work-stack': { key: 'workStackKb', is: 984, least: 256, most: 4096, whole: true, unit: 'KB', what: 'the call stack of one reading and building' },
   'work-seconds': { key: 'workSeconds', is: 15, least: 0.5, most: 600, unit: 's', what: 'how long one reading and building may take' },
   'work-at-once': { key: 'workAtOnce', is: 2, least: 1, most: 32, whole: true, unit: '', what: 'how many work processes run at the same time' },
+  'inbox-seconds': { key: 'inboxSeconds', is: 120, least: 1, most: 1800, unit: 's', what: 'how long one job of the Yomli inbox may take in its work process: writing the articles in, each tried in a build, and the build' },
   'work-waiting': { key: 'workWaiting', is: 8, least: 0, most: 1000, whole: true, unit: '', what: 'how many requests of one site may wait for their turn' },
   'read-seconds': { key: 'readSeconds', is: 2, least: 0.05, most: 600, unit: 's', what: 'how long the Markdown library may take to read one text' },
   'table-cells': { key: 'tableCells', is: 10000, least: 1, most: 1e9, whole: true, unit: '', what: 'the cells of all tables in one text, columns times rows' },
