@@ -212,7 +212,7 @@ Each expert is a Yomli account and who that is on this site: a person of `site.j
 
 **Social images.** Where Playwright is on the machine, the import draws each new or changed article's social image (`node bin/render-assets.js <site folder> --articles <slug>` draws those alone); elsewhere it says how. Without one the page shares the site's image, and the check fails, as for any article.
 
-**Not here.** Nothing pulls from Yomli or listens for it: something has to hand the file over, by hand, from a scheduled job, or from a receiver yet to be built. A hand-over endpoint on the site's Worker was not built: a Worker with static files cannot rebuild its own pages, so it would need storage, a build that runs elsewhere and a shared secret, and nothing on Yomli's side would call it yet. A site that builds and publishes on its own after an import is the next piece. Pictures from Yomli are not taken. Which copy search engines should take as the original, the client's page or Yomli's on The Expert Index, is not settled: the client's page names itself as canonical.
+**With no person: the inbox.** Yomli can hand an article over in one signed request, and it is received, written into the site, built and made live through the go-live module with no command run: [inbox/README.md](inbox/README.md). It is proven in tests against stand-ins for Cloudflare, and is not joined to site control yet.
 
 ## The lead form
 
