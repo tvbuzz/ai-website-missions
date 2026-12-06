@@ -4,7 +4,7 @@ description: A certificate gives a commercial building a band from A to G. Here 
 date: 2026-10-06
 updated: 2026-10-06
 topics: [rules-and-certificates]
-author: team
+author: tom-akerele
 reviewer: priya-raman
 in_short:
   text: A certificate rates how the building is built and equipped, not how it is run. Two buildings with the same band can have very different bills.

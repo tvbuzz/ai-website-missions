@@ -4,7 +4,7 @@ import { S } from '../../foundation/strings.js';
 import { breadcrumb } from '../frame.js';
 import { articleCard } from '../cards.js';
 import { faq, offerBox } from '../sections.js';
-import { section } from '../parts.js';
+import { section, author } from '../parts.js';
 
 // The offer box goes after the first section: before the second h2, or at the end of a short piece.
 function withOffer(bodyHtml, box) {
@@ -24,7 +24,7 @@ export function article(ctx) {
 ${breadcrumb(ctx)}
 <h1>${page.title}</h1>
 <p class="lead">${page.description}</p>
-<p class="byline">${S.writtenBy} <strong>${a.byline}</strong>${a.reviewer ? html` · ${S.reviewedBy} <strong>${a.reviewer.name}</strong>, ${a.reviewer.jobTitle}` : ''} · ${S.published} <time datetime="${a.published}">${a.publishedLong}</time>${page.modified !== a.published ? html` · ${S.updated} <time datetime="${page.modified}">${page.modifiedLong}</time>` : ''} · ${a.minutes} ${S.minRead}</p>
+<p class="byline">${S.writtenBy} ${author(ctx, a.author, a.byline)}${a.reviewer ? html` · ${S.reviewedBy} <strong>${a.reviewer.name}</strong>, ${a.reviewer.jobTitle}` : ''} · ${S.published} <time datetime="${a.published}">${a.publishedLong}</time>${page.modified !== a.published ? html` · ${S.updated} <time datetime="${page.modified}">${page.modifiedLong}</time>` : ''} · ${a.minutes} ${S.minRead}</p>
 </div></header>
 <div class="wrap wrap--narrow">
 ${a.inShort ? html`<aside class="in-short"><h2>${S.inShort}</h2><p>${a.inShort.text}</p>${a.inShort.points?.length ? html`<ul>${a.inShort.points.map((p) => html`<li>${p}</li>`)}</ul>` : ''}</aside>` : ''}

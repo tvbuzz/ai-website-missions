@@ -68,7 +68,7 @@ function found(v) {
   if (typeof v === 'boolean') return `the yes-or-no value ${v}; put it in quotes if it is meant as a word`;
   return `${typeof v} ${JSON.stringify(v)}`;
 }
-const WANT = { string: 'text', array: 'a list', object: 'a group of named fields', boolean: 'true or false' };
+const WANT = { string: 'text', array: 'a list', object: 'a group of named fields', boolean: 'true or false', 'string,object': 'a person\'s id from site.json, "team", or the person written out (name, and optionally job_title, url and same_as)' };
 const where = (pointer) => pointer.split('/').slice(1).map((s) => (/^\d+$/.test(s) ? `item ${Number(s) + 1}` : `"${s.replace(/~1/g, '/').replace(/~0/g, '~')}"`)).join(', ');
 
 // The fields whose text must have a set form, in words an author can act on.
@@ -81,6 +81,7 @@ function form(pointer) {
   if (last === 'case') return 'the address of a case study page on this site, starting and ending with "/" (for example /case-studies/a-name/)';
   if (last === 'href' && keys.at(-2) === 'source') return 'an address on this site that starts and ends with "/" (for example /pricing/), or a full address that starts with https://';
   if (last === 'href') return 'an address on this site that starts and ends with "/" (for example /pricing/)';
+  if (keys[0] === 'author' && (last === 'url' || last === 'same_as')) return 'a full address that starts with https:// (for example https://www.example.com/profile)';
   return 'the form its field takes in core/schema/content.schema.json';
 }
 // A fault of one of these kinds only says that a part inside did not fit: the part's own
@@ -114,6 +115,15 @@ export function frontMatterProblems(kind, meta, file) {
 // Every Markdown file under one folder of the site, by its path from the site folder.
 function walk(root, relDir) {
   return listInside(root, relDir).flatMap((e) => (e.dir ? walk(root, e.rel) : e.name.endsWith('.md') ? [e.rel] : []));
+}
+
+// An author line names a person of site.json by id, the team, or a person written out in full.
+// Written out, the name is all that is needed: the build never adds one.
+function authorProblems(src, people) {
+  const a = src.author;
+  if (a === undefined || a === 'team') return [];
+  if (typeof a === 'string') return people.has(a) ? [] : [`${src.source}: site.json has no person "${a}" (author). Name a person of site.json by id, write team, or write the person out: author: then name:, and optionally job_title:, url: and same_as:`];
+  return a.name.trim() ? [] : [`${src.source}: front matter "author", "name" is empty`];
 }
 
 const READY = ['ready', 'directions_shown', 'approved'];
@@ -201,6 +211,11 @@ export function loadSite(siteDir, { allowDraft = false } = {}) {
         else if (p.updated && !notADate(p.source, 'updated', p.updated) && toDate(p.updated) < toDate(p.date)) problems.push(`${p.source}: "updated" is earlier than "date"`);
       }
     }
+    // A case study may name who wrote it; no other page takes an author.
+    if (p.author !== undefined) {
+      if (p.template !== 'case_study') problems.push(`${p.source}: "author" is read on a case study alone; this page's template is ${p.template}. Leave it out`);
+      else problems.push(...authorProblems(p, people));
+    }
     if (p.offer && !brief.offers.some((o) => o.id === p.offer)) problems.push(`${p.source}: the brief has no offer "${p.offer}"`);
     for (const k of [].concat(p.lead_offers || [])) if (!offers.has(k)) problems.push(`${p.source}: site.json has no lead offer "${k}"`);
   }
@@ -214,7 +229,8 @@ export function loadSite(siteDir, { allowDraft = false } = {}) {
     }
     if (!Array.isArray(a.topics) || !a.topics.length) problems.push(`${a.source}: front matter needs at least one topic`);
     for (const t of a.topics || []) if (!topics.has(t)) problems.push(`${a.source}: site.json has no topic "${t}"`);
-    for (const k of ['author', 'reviewer']) if (a[k] && a[k] !== 'team' && !people.has(a[k])) problems.push(`${a.source}: site.json has no person "${a[k]}" (${k})`);
+    problems.push(...authorProblems(a, people));
+    if (a.reviewer && a.reviewer !== 'team' && !people.has(a.reviewer)) problems.push(`${a.source}: site.json has no person "${a.reviewer}" (reviewer)`);
     if (a.lead_offer && !offers.has(a.lead_offer)) problems.push(`${a.source}: site.json has no lead offer "${a.lead_offer}"`);
   }
   if (problems.length) throw new BuildError(problems);

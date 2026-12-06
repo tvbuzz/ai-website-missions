@@ -13,7 +13,8 @@ export default {
     // From the page's own "date" line only; left out when the company has given none (the build warns).
     datePublished: page.caseStudy?.published || undefined,
     dateModified: page.modified,
-    author: ref(id.org),
+    // The person the page's author line names; without one, the business, as before.
+    author: page.caseStudy?.author ? ref(id.person(page.caseStudy.author.id)) : ref(id.org),
     publisher: ref(id.org),
     image: { '@type': 'ImageObject', url: site.socialImage.url, width: site.socialImage.width, height: site.socialImage.height },
     license: site.termsWait ? undefined : site.urls.licence,

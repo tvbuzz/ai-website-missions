@@ -4,7 +4,7 @@ description: Few owners can do everything at once. How to order insulation, cont
 date: 2026-11-17
 updated: 2026-11-28
 topics: [retrofit, rules-and-certificates]
-author: team
+author: hannah-whitlow
 reviewer: tom-akerele
 in_short:
   text: Do the work in the order the building needs, not the order grants or salesmen suggest, and no phase will have to be undone.

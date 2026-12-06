@@ -24,6 +24,7 @@ import { evaluateRules, avoidedWords } from './foundation/rules.js';
 import { saidIn, findLeaks, strings, proseOf, markdownLeft } from './foundation/leaks.js';
 import { waitingFacts, watcher, watchList, exitGate, sayFinds, waysOut } from './foundation/unconfirmed.js';
 import { DESCRIPTION } from './foundation/head-rules.js';
+import { authorsOf } from './foundation/authors.js';
 import { S } from './foundation/strings.js';
 import { pagePath, fileFor } from './foundation/urls.js';
 import { BuildError, esc, raw, hash, sha256b64, isoFull, longDate, wordCount, readingMinutes, toDate, xmlSafe } from './foundation/util.js';
@@ -235,6 +236,8 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
   const { site, actions } = siteModel(input, assets, input.pages, warnings, { look, draft });
   if (theme.scheme === 'dark' && input.settings.organization.logo_on_dark) site.logoFile = input.settings.organization.logo_on_dark;
   const origin = site.origin;
+  // Who wrote each article and case study: a person of site.json, one written out in the page's own lines, or the business.
+  const authorOf = authorsOf([...input.articles, ...input.pages.filter((p) => p.template === 'case_study')], input.settings.people || [], site.people, warnings);
 
   // Proof is shown only if the brief says it may be. "Confirm first" appears in a draft build, marked.
   const proof = brief.proof.filter((p) => p.may_show === 'yes' || (draft && p.may_show === 'confirm_first'));
@@ -292,6 +295,7 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
       // its "updated" day is when it last changed, which may be long after. Without one, the data
       // states no publication date, and the build says so.
       p.caseStudy.published = src.date ? isoFull(src.date) : null;
+      p.caseStudy.author = authorOf(src);
       if (!src.date) warnings.push(`${src.source} gives no "date", the day the case study was first published, so its article data states no datePublished; search engines and AI readers then cannot tell how fresh it is. Add the day from the company's own records (date: YYYY-MM-DD), never a guess`);
     }
     if (src.template === 'case_studies') p.items = [];
@@ -329,7 +333,7 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
     const topics = src.topics.map((slug) => site.topics.find((t) => t.slug === slug));
     topics.forEach((t) => { t.count += 1; });
     const body = renderMarkdown(src.body, { img: p.img });
-    const author = src.author && src.author !== 'team' ? person(src.author) : null;
+    const author = authorOf(src);
     const inShort = src.in_short || null;
     const words = wordCount(body.html) + wordCount(inShort ? `${inShort.text} ${(inShort.points || []).join(' ')}` : '');
     const feedHtml = [
