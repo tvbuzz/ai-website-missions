@@ -100,7 +100,8 @@ test('the check command names a function that sets the cookie before a visitor a
 
 test('the check command names a "Not you?" that leaves the earlier visitor\'s campaign tags with the tab', { skip: browser.skip }, () => {
   browser.need();
-  const broken = breaking('core/foundation/forms/returning.js', "  const cut = () => { if (way.cut) try { sessionStorage.removeItem(way.cut[0]); sessionStorage.setItem(way.cut[1], '1'); } catch { /* storage is off */ } };\n", '  const cut = () => {};\n');
+  // Every script of the site cuts a tab by the one function in campaign.js (tabOf): here it cuts nothing.
+  const broken = breaking('core/foundation/forms/campaign.js', '    try { sessionStorage.removeItem(K.tags); } catch {}\n    write(', '    return;\n    write(');
   const run = check(broken, unaskedNoPanel());
   assert.equal(verdicts(run.stdout).cut, 'MISS', run.stdout.slice(-900));
   assert.match(said(run.stdout, 'cut'), /the next form from the tab \{"utm_source":"check","utm_campaign":"earlier"\}/);

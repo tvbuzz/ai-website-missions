@@ -29,10 +29,12 @@
 // site owner's to settle, and the setting is how they say it.
 //
 // "Not you?" (returning.js, only on a site that asked for the cookie that recognises a
-// returning visitor) cuts a tab off from its campaign tags: what was kept is taken away, and
-// a note is left in the tab's storage (CUT_KEY). While the note stands, the scripts of such a
-// site keep and send nothing from that tab, since nothing in its storage, its list of
-// addresses or the page that led here can be told apart from the earlier visitor's.
+// returning visitor) cuts every tab of the browser off from the campaign tags it gathered
+// before the press: what a tab kept is taken away, and a note is left in its storage
+// (CUT_KEY) that says where it was cut. From then on the scripts of such a site read and keep
+// only what the tab went to after the press, so that a new campaign link opened there counts
+// again, and nothing of the earlier visitor's does. How each tab learns of a press, and what
+// the note holds, is said at tabOf below.
 //
 // The scripts below are written into a site's files by the build. They are text here, so
 // that a site ships only the lines of its own way.
@@ -40,6 +42,9 @@ import { CHOICE_FIELD, said } from './choice.js';
 
 export const KEY = 'lead-campaign';
 export const CUT_KEY = 'lead-campaign-cut';
+// The mark that each press of "Not you?" leaves in the browser's lasting storage (returning.js,
+// which names it FORGOTTEN_KEY): a random number, new with every press, nothing of the person.
+export const MARK_KEY = 'lead-forgotten';
 // The note that the form function knew this browser, kept by the form's page (returning.js).
 // The script of a page with no form takes it away when it asks for the browser to be forgotten.
 export const KNOWN_KEY = 'lead-known';
@@ -48,6 +53,78 @@ export const MODES = ['none', 'after_yes', 'unasked'];
 const NAMES = TAGS.map((t) => `'${t}'`).join(', ');
 // The question for the visitor's choice, as it is written into a script, inside its function.
 const ASK = said.toString().replace(/\n/g, '\n  ');
+
+// Runs in the browser, in every script of a site whose forms carry "Not you?": the build
+// writes this function, as it stands, into them. `K` names the three keys: `tags` (KEY),
+// `cut` (CUT_KEY) and `mark` (MARK_KEY).
+//
+// Which press a tab went by. What a tab keeps carries the mark it was kept under (`by`, beside
+// the tags, and only once a press has been made in this browser), and so does the note of a
+// cut. A tab whose kept tags or note carry an older mark than the browser's gathered them
+// before the last press, and is cut. So is a tab whose page saw the mark change while it
+// stood open: the page of a tab on a page with no form hears the press at once (the storage
+// event), and a page that the Back button brings back looks again. A page with a form that
+// returning.js finds to be older than the last press asks for the same cut.
+//
+// What the note holds: the mark it went by (`by`), the time of the cut (`at`, by the same clock
+// as the time a page's script started), and the keys of the entries of the tab's history that
+// the tab went to after it (`now`: the browser's own random names for them, not their
+// addresses). A page that a link or a typed address opened after the cut adds its own entry,
+// and so does a link to a place in such a page; on a site that waits for a yes, only once the
+// visitor has said it, since nothing is read before. The page that led to a page is read only
+// in a browser where "Not you?" was never pressed: a tab opened from an earlier visitor's page
+// carries no note. Any other
+// entry is read as the earlier visitor's: one that stood at the press, one beyond a page of
+// another site in the tab's history, one that Back or Reload brings back, and a link to a
+// place in such a page. A browser with no list of the tab's addresses (an older Safari or
+// Firefox) has only the page's own address to go by: it counts where the page was opened by
+// a link or a typed address after the cut. A page that finds the tab's note out of date as it
+// opens, having been opened afterwards by a link or a typed address, keeps its own address out
+// of the cut.
+//
+// check(old): cuts the tab where it went by an older mark; `old`, this page is older than the
+// last press, or was just pressed on (in a browser that keeps no mark, too). noted(): the tab
+// was cut. pressed(): a press was made in this browser. note(): adds this page's entry to the note where the page came after the cut.
+// may(key): whether an entry of the tab may be read, by its key; with none, this page. keep(tags):
+// keeps the tags with the mark they went by.
+export function tabOf(K) {
+  const json = (k) => { try { return JSON.parse(sessionStorage.getItem(k)); } catch { return null; } };
+  const mark = () => { try { return localStorage.getItem(K.mark) || ''; } catch { return ''; } };
+  const here = () => { try { return navigation.currentEntry.key; } catch { return ''; } };
+  const start = Date.now();
+  const fresh = (cut) => { try { return performance.getEntriesByType('navigation')[0].type === 'navigate' && start >= cut.at; } catch { return false; } };
+  let seen = mark();
+  const write = (cut) => { try { sessionStorage.setItem(K.cut, JSON.stringify(cut)); } catch {} };
+  const cut = (mine) => {
+    try { sessionStorage.removeItem(K.tags); } catch {}
+    write({ by: mark(), at: mine ? start : Date.now(), now: mine && here() ? [here()] : [] });
+  };
+  return {
+    check(old) {
+      const m = mark(), note = json(K.cut), kept = json(K.tags);
+      if (old ? !m || note?.by !== m : m && note?.by !== m) {
+        if (old || m !== seen) cut(false);
+        else if (note || (kept && kept.by !== m)) cut(fresh({ at: 0 }));
+      }
+      seen = m;
+    },
+    noted: () => json(K.cut) !== null,
+    pressed: () => mark() !== '',
+    note() {
+      const note = json(K.cut), key = here();
+      if (note && key && fresh(note) && Array.isArray(note.now) && !note.now.includes(key)) write({ ...note, now: [...note.now, key] });
+    },
+    may(key = here()) {
+      const note = json(K.cut);
+      if (!note) return true;
+      try { return key ? note.now.includes(key) || (key === here() && fresh(note)) : fresh(note); } catch { return false; }
+    },
+    keep(tags) { try { const m = mark(); sessionStorage.setItem(K.tags, JSON.stringify(m ? { ...tags, by: m } : tags)); } catch {} },
+  };
+}
+// As it is written into a script, and the keys it is given there.
+const TAB = tabOf.toString().replace(/\n/g, '\n  ');
+export const TAB_KEYS = { tags: KEY, cut: CUT_KEY, mark: MARK_KEY };
 
 // The way of one site. `unasked` is the settings' own statement, `gate` whether the site has a consent gate.
 export const campaignMode = ({ unasked = false, gate = false } = {}) => (unasked === true ? 'unasked' : gate ? 'after_yes' : 'none');
@@ -69,20 +146,28 @@ export function pageScript(mode, { forgets = false, forgetAt = '' } = {}) {
   return `${first}
 (() => {
   ${ASK}
-  const keep = () => {
+${forgets ? `  // "Not you?": which press this tab went by, and what it may read since (campaign.js, tabOf).
+  const tabs = (${TAB})(${JSON.stringify(TAB_KEYS)});
+` : ''}  const keep = () => {
     try {
       const choice = said();
       if (choice === 'no') { sessionStorage.removeItem('${KEY}'); return; }
 ${mode === 'after_yes' ? `      if (choice !== 'yes') return;
-` : ''}${forgets ? `      if (sessionStorage.getItem('${CUT_KEY}')) return; // "Not you?" was pressed in this tab
+` : ''}${forgets ? `      tabs.check();
+      tabs.note();
+      if (!tabs.may()) return; // this page's address is from before "Not you?" was pressed
 ` : ''}      const q = new URLSearchParams(location.search), found = {};
       for (const k of [${NAMES}]) { const v = (q.get(k) || '').trim(); if (v) found[k] = v.slice(0, 100); }
-      if (Object.keys(found).length && !sessionStorage.getItem('${KEY}')) sessionStorage.setItem('${KEY}', JSON.stringify(found));
+      if (Object.keys(found).length && !sessionStorage.getItem('${KEY}')) ${forgets ? 'tabs.keep(found)' : `sessionStorage.setItem('${KEY}', JSON.stringify(found))`};
     } catch { /* storage is off: nothing is kept here */ }
   };
   keep();
   document.addEventListener('consent:change', keep); // a click in the gate, a choice in another tab, or this page brought back by Back as it was
-${forgetAt ? `  // A no: the form function forgets this browser now.
+${forgets ? `  // "Not you?" pressed in another tab: this one is cut off at once, whatever the visitor's choice. And a page that Back brings back as it was looks again.
+  addEventListener('storage', (event) => { if (event.key === '${MARK_KEY}') tabs.check(); });
+  addEventListener('pageshow', (event) => { if (event.persisted) tabs.check(); });
+  addEventListener('hashchange', keep); // a link to a place in this page: a new entry in the tab's history
+` : ''}${forgetAt ? `  // A no: the form function forgets this browser now.
   let was = said();
   document.addEventListener('consent:change', () => {
     const now = said();
@@ -117,7 +202,11 @@ ${waits ? `  // None of it before the visitor has said yes in the consent gate: 
   // from storage, that list, the page that led here or this page's address, and nothing is kept.
 ` : `  // None of it after a no: then nothing is read, from storage, that list, the page that led here
   // or this page's address, nothing is kept, and what was kept is taken away.
-`}  const KEY = '${KEY}';
+`}${forgets ? `  // "Not you?" (returning.js): a press since this tab last went by it cuts the tab off, and from
+  // then on only what the tab kept, and the addresses it went to, after the press are read
+  // (campaign.js, tabOf). The page that led here is not read in a tab that was cut off.
+  const tabs = (${TAB})(${JSON.stringify(TAB_KEYS)});
+` : ''}  const KEY = '${KEY}';
   const TAGS = [${NAMES}];
   const pick = (get) => {
     const found = {};
@@ -130,15 +219,11 @@ ${waits ? `  // None of it before the visitor has said yes in the consent gate: 
     const choice = said();
     if (choice === 'no') { try { sessionStorage.removeItem(KEY); } catch { /* nothing was kept */ } return {}; }
 ${waits ? `    if (choice !== 'yes') return {};
-` : ''}${forgets ? `    // "Not you?" was pressed in this tab: nothing of it is read again, and a form that falls
-    // back to a plain post says so too, with an empty field, so that the form function does
-    // not look in the address of this page either.
-    try {
-      if (sessionStorage.getItem('${CUT_KEY}')) {
-        for (const form of document.querySelectorAll('form[data-lead-form]')) if (!form.elements.campaign) form.insertAdjacentHTML('beforeend', '<input type="hidden" name="campaign">');
-        return {};
-      }
-    } catch { /* storage is off: no note could be left */ }
+` : ''}${forgets ? `    // In a tab that was cut off, a form that falls back to a plain post carries an empty field,
+    // so that the form function does not look in the address of this page.
+    tabs.check();
+    tabs.note();
+    if (tabs.noted()) for (const form of document.querySelectorAll('form[data-lead-form]')) if (!form.elements.campaign) form.insertAdjacentHTML('beforeend', '<input type="hidden" name="campaign">');
 ` : ''}    let tags = {};
     try {
       const kept = JSON.parse(sessionStorage.getItem(KEY)) || {};
@@ -146,11 +231,11 @@ ${waits ? `    if (choice !== 'yes') return {};
     } catch { /* storage is off, or holds something that is not ours */ }
     if (any(tags)) return tags;
     const seen = [];
-    try { for (const entry of navigation.entries()) seen.push(entry.url); } catch { /* a browser with no such list: an older Safari or Firefox */ }
-    try { if (new URL(document.referrer).origin === location.origin) seen.push(document.referrer); } catch { /* no page led here */ }
-    seen.push(location.href);
+    try { for (const entry of navigation.entries()) ${forgets ? 'if (tabs.may(entry.key)) ' : ''}seen.push(entry.url); } catch { /* a browser with no such list: an older Safari or Firefox */ }
+    try { if (${forgets ? '!tabs.pressed() && ' : ''}new URL(document.referrer).origin === location.origin) seen.push(document.referrer); } catch { /* no page led here */ }
+    ${forgets ? 'if (tabs.may()) ' : ''}seen.push(location.href);
     for (const address of seen) { tags = tagsOf(address); if (any(tags)) break; }
-    try { if (any(tags)) sessionStorage.setItem(KEY, JSON.stringify(tags)); } catch { /* storage is off: the next page with a form looks again */ }
+    ${forgets ? 'if (any(tags)) tabs.keep(tags);' : `try { if (any(tags)) sessionStorage.setItem(KEY, JSON.stringify(tags)); } catch { /* storage is off: the next page with a form looks again */ }`}
     return tags;
   };
   // Read now, while this page's address may carry them, and again when a form is sent: a page
@@ -158,7 +243,8 @@ ${waits ? `    if (choice !== 'yes') return {};
   campaign();
   // And when the gate says that the choice may have changed: ${waits ? 'a yes reads them, a no takes away what was kept' : 'a no takes away what was kept'}.
   document.addEventListener('consent:change', campaign);
-
+${forgets ? `  addEventListener('hashchange', campaign); // a link to a place in this page: a new entry in the tab's history
+` : ''}
 `;
 }
 

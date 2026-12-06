@@ -75,24 +75,27 @@
 // the visitor declines here, and a decline and a yes in quick turn, where the DELETE may land
 // after the form that followed the yes.
 //
-// "Not you?" also cuts the tab off from its campaign tags, on a site that keeps any: what was
-// kept in the tab is taken away, and a note is left there (campaign.js, CUT_KEY), by which the
-// site's scripts keep and send nothing more from that tab. Nothing in the tab's storage, its
-// list of addresses or the page that led here can be told apart from the earlier visitor's,
-// so the next person's form from that tab carries no campaign tag at all. The same is done in
-// another tab when a page with a form there learns of the press. A tab that stood on a page
-// with no form at that moment is not reached, and a browser that refuses its storage can
-// keep no note.
+// "Not you?" also cuts every tab of the browser off from the campaign tags it gathered before
+// the press, on a site that keeps any: what a tab kept is taken away, and a note is left there
+// (campaign.js, CUT_KEY, and tabOf for how), by which the site's scripts read and keep only
+// what the tab went to after the press. So the next person's form carries none of the earlier
+// visitor's tags, and their own, from a campaign link they open afterwards, again. The tab it
+// is pressed in is cut at once; so is a tab on any page of the site, with a form or without,
+// that stands open, and one that the Back button brings back as it was; a tab that kept tags
+// and was elsewhere at the press is cut on its next page of the site. Not reached: a tab that
+// was on another site at the press and had kept no tags, whose list of addresses still names
+// the earlier visitor's link; and a browser that refuses its storage, which can keep no note.
 //
 // With scripts off nobody is greeted, and the form carries a plain button that posts the
 // function's field "forget" in the greeting's place.
 import { html } from '../util.js';
 import { S } from '../strings.js';
 import { said } from './choice.js';
-import { KEY as TAGS_KEY, CUT_KEY, KNOWN_KEY } from './campaign.js';
+import { KNOWN_KEY, MARK_KEY, TAB_KEYS, tabOf } from './campaign.js';
 
-// The key of the count in the browser's lasting storage.
-export const FORGOTTEN_KEY = 'lead-forgotten';
+// The key of the count in the browser's lasting storage. It is named in campaign.js, whose
+// scripts go by it too.
+export const FORGOTTEN_KEY = MARK_KEY;
 // The key of the note that the function knew this browser, in the same storage. It is named
 // in campaign.js, whose script for a page with no form takes the note away too.
 export { KNOWN_KEY };
@@ -136,8 +139,9 @@ export const greetingCss = `
 // What runs in the browser. Written as a function so that it is read and checked as code;
 // the build writes its text into the site's file, with the words, the key, the question for
 // the visitor's choice (choice.js) and the site's way: `waits` where only a visitor who
-// accepted is greeted, `cut` the two keys of the tab's campaign tags where the site keeps any.
-function onPage(words, KEY, said, way) {
+// accepted is greeted, `cut` the keys of the tab's campaign tags where the site keeps any, with
+// the function that cuts a tab off from them (campaign.js, tabOf).
+function onPage(words, KEY, said, way, tabOf) {
   const forms = [...document.querySelectorAll('form[data-lead-form]')].filter((f) => f.querySelector('.lead-form__known'));
   if (!forms.length) return;
   const address = forms[0].action;
@@ -161,9 +165,10 @@ function onPage(words, KEY, said, way) {
   const noteKnown = (yes) => { try { if (yes) localStorage.setItem(way.known, '1'); else localStorage.removeItem(way.known); } catch { /* storage is off */ } };
   const wasKnown = () => { try { return localStorage.getItem(way.known) === '1'; } catch { return false; } };
   const forget = () => { turn += 1; known = false; greet(false); forms.forEach(empty); noteKnown(false); };
-  // "Not you?" was pressed: the campaign tags kept in this tab go, and the note that keeps the
-  // site's scripts from reading the tab again is left.
-  const cut = () => { if (way.cut) try { sessionStorage.removeItem(way.cut[0]); sessionStorage.setItem(way.cut[1], '1'); } catch { /* storage is off */ } };
+  // "Not you?" was pressed, here or since this page last looked: this page is older than the
+  // press, so the campaign tags that the tab gathered before it go, and the note that keeps the
+  // site's scripts from reading them again is left, unless the tab was already cut at that press.
+  const cut = () => { if (way.cut) tabOf(way.cut).check(true); };
 
   // The mark that the last press of "Not you?" left in this browser, and the mark this page
   // last went by. A browser that refuses its storage is blind: no page of it learns of a press.
@@ -288,8 +293,8 @@ function onPage(words, KEY, said, way) {
 // `waits`: the site waits for the visitor's yes (a site as it comes, with a consent gate).
 // `tags`: the site keeps campaign tags, so "Not you?" has a tab to cut off from them.
 export function returningScript({ waits = false, tags = false } = {}) {
-  const way = { waits: waits === true, cut: tags === true ? [TAGS_KEY, CUT_KEY] : null, known: KNOWN_KEY };
+  const way = { waits: waits === true, cut: tags === true ? TAB_KEYS : null, known: KNOWN_KEY };
   return `// On a page with a lead form, on a site that asked for the cookie that recognises a returning visitor: the greeting and "Not you?". Built from core/foundation/forms/returning.js.
-(${onPage.toString()})(${JSON.stringify({ forgotten: S.forgotten, notForgotten: S.notForgotten })}, ${JSON.stringify(FORGOTTEN_KEY)}, ${said.toString()}, ${JSON.stringify(way)});
+(${onPage.toString()})(${JSON.stringify({ forgotten: S.forgotten, notForgotten: S.notForgotten })}, ${JSON.stringify(FORGOTTEN_KEY)}, ${said.toString()}, ${JSON.stringify(way)}, ${tags === true ? tabOf.toString() : 'null'});
 `;
 }
