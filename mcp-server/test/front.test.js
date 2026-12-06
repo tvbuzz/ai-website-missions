@@ -292,6 +292,9 @@ test('the check service: one check at a time, its secret only, its folders gone 
     assert.equal(started, 2);
     rm(after.dir);
     assert.ok(fs.existsSync(path.join(r.outDir, 'public', 'index.html')));
+    // The build's own note on its folder stays where it was written.
+    assert.equal(fs.existsSync(path.join(r.outDir, '.ai-website-build')), false);
+    assert.ok(fs.existsSync(path.join(r.outDir, 'worker', 'lead-handler.js')));
     assert.equal(r.manifest.pages.length > 3, true);
     rm(r.dir);
     assert.deepEqual(fs.readdirSync(path.join(dir, 'svc')).filter((f) => f !== 'runs'), [], 'the job\'s folder is gone');

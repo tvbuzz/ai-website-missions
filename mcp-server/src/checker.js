@@ -116,13 +116,20 @@ export function checkService({ dir, secret, check = (store, n) => runCheck(store
   };
 }
 
+// The note a build leaves at the top of its folder, so that the next build
+// may empty it (core/build.js, MARKER). It is about that folder on that disk,
+// is never put up, and does not travel: pack.js takes no hidden name.
+const BUILD_MARK = '.ai-website-build';
+
 // A folder packed with its paths under a prefix.
 function packUnder(dir, prefix) {
   const files = [];
   for (const entry of fs.readdirSync(dir, { recursive: true, withFileTypes: true })) {
     if (!entry.isFile()) continue;
     const file = path.join(entry.parentPath ?? entry.path, entry.name);
-    files.push([`${prefix}/${path.relative(dir, file).split(path.sep).join('/')}`, fs.readFileSync(file)]);
+    const rel = path.relative(dir, file).split(path.sep).join('/');
+    if (rel === BUILD_MARK) continue;
+    files.push([`${prefix}/${rel}`, fs.readFileSync(file)]);
   }
   return pack(null, { extra: files });
 }

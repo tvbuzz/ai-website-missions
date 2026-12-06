@@ -13,6 +13,10 @@
 //                      CLOUDFLARE_API_TOKEN, from the environment at each call
 //   MAIL_URL, MAIL_KEY, MAIL_FROM
 //                      the mail service that sends sign-in codes (mail.js)
+//   LEAD_STORE_WORKER  optional: the lead store's Worker on the same account.
+//                      With it, each site's form is linked to the store and its
+//                      token is set at its first publish (golive.js); without
+//                      it, a published form tells each visitor to write directly
 //
 // Nothing is guessed: a missing or malformed value stops the start, and the
 // message names it without its value.
@@ -30,6 +34,7 @@ export async function hostedOptions(env = process.env, { fetch = globalThis.fetc
   for (const k of ['FRONT_SECRET', 'INTERNAL_SECRET']) if (env[k].length < 32) throw new Error(`${k} must be at least 32 characters`);
   if (!/^https:\/\//.test(env.PUBLIC_URL) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(env.PUBLIC_URL)) throw new Error('PUBLIC_URL must be an https address');
   if (!/^[0-9a-f]{32}$/.test(env.CLOUDFLARE_ACCOUNT_ID)) throw new Error('CLOUDFLARE_ACCOUNT_ID must be 32 hexadecimal characters');
+  if (env.LEAD_STORE_WORKER !== undefined && env.LEAD_STORE_WORKER !== '' && !/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(env.LEAD_STORE_WORKER)) throw new Error('LEAD_STORE_WORKER must be the name of the lead store\'s Worker: lower-case letters, digits and "-"');
   const internal = env.INTERNAL_URL.replace(/\/$/, '');
   const db = remoteDatabase({ url: internal, secret: env.INTERNAL_SECRET, fetch });
   await migrate(db);
@@ -41,6 +46,6 @@ export async function hostedOptions(env = process.env, { fetch = globalThis.fetc
     bucket: remoteBucket({ url: internal, secret: env.INTERNAL_SECRET, fetch }),
     check: remoteCheck({ url: `${internal}/_internal`, secret: env.INTERNAL_SECRET, fetch }),
     mailer: mailer || httpMailer({ url: env.MAIL_URL, key: env.MAIL_KEY, from: env.MAIL_FROM, fetch }),
-    publisher: (ctx) => new GoLivePublisher({ ...ctx, accountId: env.CLOUDFLARE_ACCOUNT_ID, subdomain: env.WORKERS_SUBDOMAIN, env, ...(apiBase ? { apiBase } : {}), ...(publisherFetch ? { fetch: publisherFetch } : {}), ...(sleep ? { sleep } : {}) }),
+    publisher: (ctx) => new GoLivePublisher({ ...ctx, accountId: env.CLOUDFLARE_ACCOUNT_ID, subdomain: env.WORKERS_SUBDOMAIN, env, ...(env.LEAD_STORE_WORKER ? { leadStore: env.LEAD_STORE_WORKER } : {}), ...(apiBase ? { apiBase } : {}), ...(publisherFetch ? { fetch: publisherFetch } : {}), ...(sleep ? { sleep } : {}) }),
   };
 }

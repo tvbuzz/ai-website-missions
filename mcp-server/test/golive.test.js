@@ -9,7 +9,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { startFakeCloudflare } from '../../publisher/test/fake-cloudflare.js';
 import { madeUpKey, localOnlyFetch, noWait } from '../../publisher/test/helpers.js';
-import { GoLivePublisher, bundleHandler } from '../src/golive.js';
+import { GoLivePublisher, siteScript } from '../src/golive.js';
 import { buildVersion } from '../src/jobs.js';
 import { buildOnlyCheck } from '../src/build.js';
 import { localSites } from '../src/store.js';
@@ -151,9 +151,14 @@ test('the form\'s script goes up with each version and runs at the host; with no
   try {
     const live = await w.server.publisher.liveUrl('north');
     // The form's path is answered by the script, not by the files.
+    // (The joined generator's form function answers a GET with whether this
+    // browser has handed in a form before: here it has not.)
     const get = await fake.siteFetch(`${live}api/lead`, { headers: { accept: 'application/json' } });
-    assert.equal(get.status, 405);
-    assert.equal((await get.json()).error, 'method_not_allowed');
+    assert.equal(get.status, 200);
+    assert.deepEqual(await get.json(), { ok: true, known: false });
+    const put = await fake.siteFetch(`${live}api/lead`, { method: 'PUT', headers: { accept: 'application/json' } });
+    assert.equal(put.status, 405);
+    assert.equal((await put.json()).error, 'method_not_allowed');
     const origin = new URL(live).origin;
     const sent = await fake.siteFetch(`${live}api/lead`, { method: 'POST', headers: { 'content-type': 'application/json', origin }, body: JSON.stringify({ name: 'A Person', email: 'person@example.test', message: 'Hello' }) });
     assert.equal(sent.status, 503);
@@ -163,32 +168,45 @@ test('the form\'s script goes up with each version and runs at the host; with no
   } finally { await w.close(); await fake.close(); }
 });
 
-test('the joined script has no import, and runs as the two files do', async () => {
-  const dir = tmp('golive-bundle-');
+// The joined generator writes its form function as one file with no imports,
+// and site control sends that file up as it is. The settings the generator
+// writes beside the build become the form's options in the go-live module,
+// which sends them as plain settings of the version: the form function reads
+// them from its env, as Cloudflare gives them.
+test('the site\'s script is the build\'s own form function, and the build\'s settings for it are the form\'s options', async () => {
+  const dir = tmp('golive-script-');
   try {
     const store = await (async () => { const s = await localSites(path.join(dir, 'data')); return { s, site: await s.sites.create({ id: 'x', account: 'a' }) }; })();
     await store.site.importFolder(SAMPLE, { by: { account: 'a', assistant: { name: 'test' } } });
     const built = await buildVersion(store.site, 1);
     assert.equal(built.ok, true, built.error);
     try {
-      const bundle = bundleHandler(built.outDir);
-      assert.deepEqual(bundle.paths, ['/api/lead']);
-      assert.doesNotMatch(bundle.source, /^\s*import\s/m);
-      assert.equal(bundle.source.match(/\bexport\s+default\b/g).length, 1);
-      const mod = await import(`data:text/javascript,${encodeURIComponent(bundle.source)}`);
+      const script = siteScript(built.outDir);
+      assert.deepEqual(script.paths, ['/api/lead']);
+      assert.equal(script.source, fs.readFileSync(path.join(built.outDir, 'worker', 'lead-handler.js'), 'utf8'));
+      assert.doesNotMatch(script.source, /^\s*import\s/m);
+      assert.deepEqual(script.form, { path: '/api/lead', thanks: '/thanks/', campaignTags: 'after_yes' });
+      const mod = await import(`data:text/javascript,${encodeURIComponent(script.source)}`);
       const assets = [];
-      const env = { ASSETS: { fetch: async (r) => { assets.push(new URL(r.url).pathname); return new Response('a file'); } } };
+      const env = { ASSETS: { fetch: async (r) => { assets.push(new URL(r.url).pathname); return new Response('a file'); } }, LEAD_PATH: '/api/lead', THANKS_PATH: '/thanks/', CAMPAIGN_TAGS: 'after_yes' };
       assert.equal(await (await mod.default.fetch(new Request('https://site.example/about/'), env)).text(), 'a file');
       assert.deepEqual(assets, ['/about/']);
       const r = await mod.default.fetch(new Request('https://site.example/api/lead', { method: 'POST', headers: { 'content-type': 'application/json', origin: 'https://site.example' }, body: JSON.stringify({ name: 'A Person', email: 'person@example.test' }) }), env);
       assert.equal(r.status, 503);
-      // A value of the Worker's own goes before the generator's default.
-      const told = [];
-      const env2 = { ...env, LEAD_STORE_URL: 'https://store.example/leads', LEAD_STORE_TOKEN: 't' };
-      const fetchBefore = globalThis.fetch;
-      globalThis.fetch = async (url) => { told.push(String(url)); return new Response('{}', { status: 200 }); };
-      try { await mod.default.fetch(new Request('https://site.example/api/lead', { method: 'POST', headers: { 'content-type': 'application/json', origin: 'https://site.example' }, body: JSON.stringify({ name: 'A Person', email: 'person@example.test' }) }), env2); } finally { globalThis.fetch = fetchBefore; }
-      assert.deepEqual(told, ['https://store.example/leads']);
+
+      // A setting of the build that this server does not know stops the build from going up:
+      // a form that went up without it would act otherwise than the site was built to.
+      const example = path.join(built.outDir, 'wrangler.example.jsonc');
+      const kept = fs.readFileSync(example, 'utf8');
+      fs.writeFileSync(example, kept.replace('"CAMPAIGN_TAGS": "after_yes"', '"CAMPAIGN_TAGS": "after_yes", "SOMETHING_NEW": "on"'));
+      assert.throws(() => siteScript(built.outDir), /SOMETHING_NEW, which this server does not pass on/);
+      fs.writeFileSync(example, kept.replace('"CAMPAIGN_TAGS": "after_yes"', '"CAMPAIGN_TAGS": "after_yes", "CAMPAIGN_FROM_ADDRESS": "on"'));
+      assert.throws(() => siteScript(built.outDir), /reads campaign tags from the page's address otherwise/);
+      fs.writeFileSync(example, kept.replace('"CAMPAIGN_TAGS": "after_yes"', '"CAMPAIGN_TAGS": "after_yes", "VISITOR_COOKIE": "on"'));
+      assert.equal(siteScript(built.outDir).form.visitorCookie, true);
+      // A build whose form goes to another host has no script of its own.
+      fs.writeFileSync(example, kept.replace(/"run_worker_first": \[[^\]]*\]/, '"run_worker_first": []'));
+      assert.equal(siteScript(built.outDir), null);
     } finally { rm(built.dir); }
     store.s.db.close();
   } finally { rm(dir); }

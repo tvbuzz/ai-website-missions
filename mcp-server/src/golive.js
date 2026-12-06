@@ -63,7 +63,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { connectPublisher, checkSettings, CloudflareError, DraftRefused } from '../../publisher/src/index.js';
+import { connectPublisher, connectStoreToken, checkSettings, CloudflareError, DraftRefused, FormRefused } from '../../publisher/src/index.js';
 import { PublishError } from './publisher.js';
 import { KEY } from './bucket.js';
 
@@ -73,58 +73,39 @@ const RECORD = 'record.json';
 const PREVIEWS = 'preview';
 const HANDLER = 'worker.js';
 
-// ---- the form's script, as one module -----------------------------------------
+// ---- the form's script ------------------------------------------------------------
 
-// The go-live module sends a version's script up as one file with no imports.
-// A build has two: worker/index.js, which imports worker/lead-handler.js.
-// They are joined here, each in a scope of its own, as an exporter of the
-// names the other imports. And the settings the generator writes for the
-// script (the form's path, the thanks page) are given to it as defaults of its
-// env, under any value the Worker's own settings give.
-export function bundleHandler(buildDir) {
-  const dir = path.join(buildDir, 'worker');
-  const main = path.join(dir, 'index.js');
-  if (!fs.existsSync(main)) return null;
-  let source = fs.readFileSync(main, 'utf8');
-  const parts = [];
-  const imports = [...source.matchAll(/^\s*import\s*\{([^}]*)\}\s*from\s*['"]\.\/([A-Za-z0-9_-]+\.js)['"];?\s*$/gm)];
-  for (const [line, names, file] of imports) {
-    const inner = fs.readFileSync(path.join(dir, file), 'utf8');
-    if (/^\s*import\s/m.test(inner) || /\bexport\s+(default|\{|\*)/.test(inner)) throw new Error(`worker/${file} imports or exports in a way this bundling does not take`);
-    const list = names.split(',').map((n) => n.trim()).filter(Boolean).map((n) => { const m = /^([A-Za-z_$][\w$]*)(?:\s+as\s+([A-Za-z_$][\w$]*))?$/.exec(n); if (!m) throw new Error(`worker/index.js imports "${n}" in a way this bundling does not take`); return { name: m[1], as: m[2] || m[1] }; });
-    const body = inner.replace(/^(\s*)export\s+(?=(async\s+)?function\b|const\b|let\b|class\b)/gm, '$1');
-    parts.push(`// worker/${file}\nconst { ${list.map((x) => (x.name === x.as ? x.name : `${x.name}: ${x.as}`)).join(', ')} } = (() => {\n${body}\nreturn { ${list.map((x) => x.name).join(', ')} };\n})();`);
-    source = source.replace(line, '');
-  }
-  if (/^\s*import\s/m.test(source)) throw new Error('worker/index.js imports in a way this bundling does not take');
-  if ((source.match(/\bexport\s+default\b/g) || []).length !== 1) throw new Error('worker/index.js must have one "export default"');
-  const site = source.replace(/\bexport\s+default\b/, 'return');
-  // The generator's own settings for the script, as it writes them beside the build.
-  let vars = {};
-  let paths = [];
+// The build's form function goes up as it is: worker/lead-handler.js is one
+// file with no imports, which the generator writes so that it can go up on
+// its own where a host takes a single module. (worker/index.js only passes it
+// on.) The settings the generator writes for it beside the build, in
+// wrangler.example.jsonc, go to the go-live module as the site's "form"
+// options: it sends them up as plain settings of each version, beside the
+// files, and refuses a build whose forms post where the function would not
+// answer. Answers null for a build with no form function of its own (its form
+// posts to another host): the module then puts up its own small script.
+// A setting the server does not know is refused, not dropped: a form that
+// went up without it would act otherwise than the site was built to.
+const FORM_OF_VAR = { LEAD_PATH: 'path', THANKS_PATH: 'thanks', ALLOWED_ORIGIN: 'allowedOrigin', CAMPAIGN_TAGS: 'campaignTags' };
+export function siteScript(buildDir) {
+  const file = path.join(buildDir, 'worker', 'lead-handler.js');
   const example = path.join(buildDir, 'wrangler.example.jsonc');
-  if (fs.existsSync(example)) {
-    const parsed = JSON.parse(fs.readFileSync(example, 'utf8').split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n'));
-    vars = Object.fromEntries(Object.entries(parsed.vars || {}).filter(([, v]) => typeof v === 'string' && v));
-    paths = (parsed.assets?.run_worker_first || []).filter((p) => typeof p === 'string');
-  }
+  if (!fs.existsSync(example)) return null;
+  const parsed = JSON.parse(fs.readFileSync(example, 'utf8').split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n'));
+  const paths = (parsed.assets?.run_worker_first || []).filter((p) => typeof p === 'string');
   if (!paths.length) return null;
-  const bundled = `// Joined for the go-live module from the build's worker/ folder: one module, no imports.
-${parts.join('\n')}
-// worker/index.js
-const site = (() => {
-${site}
-})();
-const VARS = ${JSON.stringify(vars)};
-export default {
-  async fetch(request, env, ctx) {
-    const withVars = Object.create(env || null);
-    for (const [k, v] of Object.entries(VARS)) if (env?.[k] === undefined) withVars[k] = v;
-    return site.fetch(request, withVars, ctx);
-  },
-};
-`;
-  return { source: bundled, paths };
+  if (!fs.existsSync(file)) throw new Error('the build names paths for its form function and has no worker/lead-handler.js');
+  const source = fs.readFileSync(file, 'utf8');
+  if (/^\s*import\s/m.test(source)) throw new Error('worker/lead-handler.js imports another file, and goes up as one file');
+  const vars = parsed.vars || {};
+  const form = {};
+  for (const [name, value] of Object.entries(vars)) {
+    if (typeof value !== 'string') throw new Error(`the build's setting ${name} is not text`);
+    if (name in FORM_OF_VAR) { if (value) form[FORM_OF_VAR[name]] = value; } else if (name === 'VISITOR_COOKIE') form.visitorCookie = value.trim().toLowerCase() === 'on';
+    // The module sends this one itself, for the one way with campaign tags that has it.
+    else if (name === 'CAMPAIGN_FROM_ADDRESS') { if ((value.trim().toLowerCase() === 'on') !== (vars.CAMPAIGN_TAGS === 'unasked')) throw new Error('the build reads campaign tags from the page\'s address otherwise than its way with campaign tags says'); } else throw new Error(`the build's settings name ${name}, which this server does not pass on`);
+  }
+  return { source, paths, form };
 }
 
 // ---- the adapter ----------------------------------------------------------------
@@ -144,11 +125,16 @@ export class GoLivePublisher {
   // subdomain: the account's workers.dev subdomain, for the live address;
   // name: this server's, the same at each start: a lease held under it when
   //   recover() runs was left by an earlier run of this server, which is gone.
-  constructor({ sites, db, bucket, dataDir, accountId, subdomain, apiBase, env = process.env, fetch = globalThis.fetch, compatibilityDate = '2026-12-01', plan = 'paid', log = () => {}, clock, sleep, leaseSeconds = LEASE_SECONDS, name = 'site-control' }) {
+  // leadStore: the name of the lead store's Worker on the same account, or
+  //   null for sites whose form keeps nothing yet. With it, every build that
+  //   goes up to a site's live Worker is linked to the store, and the first
+  //   publish of a site sets its token for the store (#storeToken).
+  constructor({ sites, db, bucket, dataDir, accountId, subdomain, apiBase, env = process.env, fetch = globalThis.fetch, compatibilityDate = '2026-12-01', plan = 'paid', log = () => {}, clock, sleep, leaseSeconds = LEASE_SECONDS, name = 'site-control', leadStore = null }) {
     if (!/^[a-z0-9-]{1,40}$/.test(name)) throw new Error('GoLivePublisher\'s name is lower-case letters, digits and "-"');
     if (!sites || !db || !bucket || !dataDir) throw new Error('GoLivePublisher needs the sites, the database, the file storage and a folder');
     if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(subdomain || '')) throw new Error('GoLivePublisher needs the account\'s workers.dev subdomain');
-    Object.assign(this, { sites, db, bucket, accountId, subdomain, apiBase, env, fetch, compatibilityDate, plan, log, clock, sleep, leaseSeconds, name });
+    if (leadStore !== null && !/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(String(leadStore))) throw new Error('GoLivePublisher\'s leadStore is the name of the lead store\'s Worker: lower-case letters, digits and "-"');
+    Object.assign(this, { sites, db, bucket, accountId, subdomain, apiBase, env, fetch, compatibilityDate, plan, log, clock, sleep, leaseSeconds, name, leadStore });
     this.root = path.join(path.resolve(dataDir), 'golive');
     fs.rmSync(this.root, { recursive: true, force: true });
     for (const kind of ['live', PREVIEWS]) fs.mkdirSync(path.join(this.root, kind), { recursive: true });
@@ -169,7 +155,7 @@ export class GoLivePublisher {
       const kept = hosting.versions[version];
       if (kept && hosting.history.includes(version)) return { url: kept.url, kept: true };
       let handler;
-      try { handler = bundleHandler(buildDir); } catch (e) { this.log({ level: 'error', site: siteId, publisher: `the form's script could not be joined into one: ${e.message}` }); throw new PublishError('The site\'s form script could not be prepared for the host'); }
+      try { handler = siteScript(buildDir); } catch (e) { this.log({ level: 'error', site: siteId, publisher: `the form's script could not be joined into one: ${e.message}` }); throw new PublishError('The site\'s form script could not be prepared for the host'); }
       const manifest = readJson(path.join(buildDir, 'build.json'));
       const draft = manifest?.draft === true;
       const message = `Version ${version}`;
@@ -203,6 +189,7 @@ export class GoLivePublisher {
       if (!kept || kept.n == null) throw new PublishError(`There is no kept build of version ${version}`);
       this.#sameBuild(siteId, version, kept);
       const publisher = await this.#publisher(siteId, hosting, 'live', null);
+      await this.#storeToken(siteId, hosting, version, kept);
       await this.#call(siteId, 'make live', () => publisher.makeLive(kept.n, { message: `Version ${version} made live` }));
       return { url: this.liveAddress(hosting), version };
     });
@@ -316,7 +303,13 @@ export class GoLivePublisher {
       previews, workersDev: !previews,
       compatibilityDate: this.compatibilityDate, htmlHandling: 'force-trailing-slash', notFoundHandling: '404-page', plan: this.plan,
     };
-    if (handler) { fs.writeFileSync(path.join(base, HANDLER), handler.source); raw.handler = `./${HANDLER}`; raw.handlerPaths = handler.paths; }
+    if (handler) { fs.writeFileSync(path.join(base, HANDLER), handler.source); raw.handler = `./${HANDLER}`; raw.handlerPaths = handler.paths; if (Object.keys(handler.form).length) raw.form = handler.form; }
+    // The link to the lead store, on the live Worker alone: a preview's form
+    // keeps nothing, and tells a visitor to write directly, as one with no
+    // store does. The token is set at the first publish (#storeToken).
+    // (A switch or a way back takes no script, and needs no link: the module
+    // sends a version up again with the link it was saved with.)
+    if (this.leadStore && !previews && handler) raw.leadStore = { service: this.leadStore };
     let settings;
     try { settings = await checkSettings(raw, { baseDir: base, env: this.env }); } finally { fs.rmSync(base, { recursive: true, force: true }); }
     // Every write of the record goes up as it is made. One that holds the
@@ -331,10 +324,59 @@ export class GoLivePublisher {
     return connectPublisher({ settings, stateDir: path.join(this.root, kind), apiBase: this.apiBase, env: this.env, fetch: this.fetch, clock: this.clock, sleep: this.sleep, onRecordWrite, log: (line) => this.log({ level: 'info', site: siteId, publisher: String(line).slice(0, 2000) }) });
   }
 
+  // The site's write token for the lead store, set at the site's live Worker
+  // by the go-live module's own step (store-token in publisher/), before the
+  // version that is to go live is switched to. The switch then sends that
+  // version up once more, Cloudflare carries the token into it, and its form
+  // keeps what it is sent. Nothing is done when the version names no store
+  // (it went up before the store was named), or when its newest copy carries
+  // a token already, which is every publish after the first.
+  //
+  // The step adds the site to the store if the store does not have it, with
+  // the site's name and address from the version's settings, and the
+  // client's sign-in address as the one the store tells of each enquiry. It
+  // reaches the store through the store's own database, with Cloudflare's key,
+  // and holds the token for one call: it is in nothing here, the record and
+  // the log included. A step that fails is written in the log and goes no
+  // further: the switch that follows then stops, as the module stops any
+  // switch to a version whose form would keep nothing, and the client is told.
+  async #storeToken(siteId, hosting, version, kept) {
+    if (!this.leadStore) return;
+    const data = readJson(path.join(this.#local(siteId, 'live'), RECORD));
+    const build = data?.versions?.find((b) => b.number === kept.n);
+    if (!build?.shape?.leadStore) return;
+    if (build.cloudflare?.at(-1)?.leadStoreToken === 'carried') return;
+    let siteSettings = null;
+    try { siteSettings = await this.#storeSite(siteId, version); } catch (e) { this.log({ level: 'error', site: siteId, publisher: `the site's settings for the lead store could not be read: ${String(e?.message || e).slice(0, 300)}` }); }
+    const step = connectStoreToken({
+      // What the step reads of a site's settings: its id, its Worker, the account and the store.
+      settings: { site: siteId, workerName: hosting.worker, accountId: this.accountId, leadStore: { service: build.shape.leadStore.service } },
+      stateDir: path.join(this.root, 'live'), ...(this.apiBase ? { apiBase: this.apiBase } : {}), env: this.env, fetch: this.fetch, clock: this.clock, sleep: this.sleep,
+      log: (line) => this.log({ level: 'info', site: siteId, publisher: String(line).slice(0, 2000) }),
+    });
+    try {
+      const out = await step.run({ siteSettings });
+      this.log({ level: 'info', site: siteId, publisher: `the lead store's token: ${out.token}${out.storeSite ? `; the site in the store: ${out.storeSite}` : ''}` });
+    } catch (e) {
+      this.log({ level: 'error', site: siteId, publisher: `the lead store's token could not be set: ${String(e?.message || e).slice(0, 500)}` });
+    }
+  }
+
+  // The site as the lead store keeps it, from the version that is to go live.
+  async #storeSite(siteId, version) {
+    const store = await this.sites.open(siteId);
+    const settings = JSON.parse(store.readText(version, 'site.json'));
+    const row = await this.db.prepare('SELECT a.email AS email FROM sites s JOIN accounts a ON a.id = s.account WHERE s.id = ?').bind(siteId).first();
+    return { name: String(settings.organization?.name || settings.name || store.site.name).slice(0, 100), origin: settings.origin, notify_to: row?.email ? [row.email] : [] };
+  }
+
   // One call into the go-live module, with its refusals put in words for the client.
   async #call(siteId, act, fn) {
     try { return await fn(); } catch (e) {
       if (e instanceof DraftRefused) throw new PublishError('This build is marked as a draft, and a draft is never made live');
+      if (e instanceof FormRefused) { this.log({ level: 'error', site: siteId, publisher: `${act}: ${String(e.message).slice(0, 500)}` }); throw new PublishError('The site\'s form posts to an address its host would not answer, so the build was not put up. The studio can see why in the server\'s log'); }
+      if (/has no Worker of that name/.test(String(e?.message)) && /lead store/.test(String(e?.message))) { this.log({ level: 'error', site: siteId, publisher: `${act}: ${String(e.message).slice(0, 500)}` }); throw new PublishError('The place where the site\'s enquiries are kept is not set up on the host, so nothing was put up. The studio can see why in the server\'s log'); }
+      if (/its form could keep no enquiry|whether its form could keep an enquiry is not known/.test(String(e?.message))) { this.log({ level: 'error', site: siteId, publisher: `${act}: ${String(e.message).slice(0, 500)}` }); throw new PublishError('The site\'s form is not linked to the place its enquiries are kept yet, so the site was not made live: it would take enquiries and keep none. The studio can see why in the server\'s log'); }
       if (e instanceof NoteNotKept) throw new PublishError('The record of what the host holds could not be stored, so nothing was changed. Try again in a few minutes');
       if (e instanceof CloudflareError) {
         this.log({ level: 'error', site: siteId, publisher: `${act}: the host answered ${e.status ?? 'nothing'}: ${String(e.message).slice(0, 500)}` });
