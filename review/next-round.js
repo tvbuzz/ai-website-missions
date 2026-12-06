@@ -43,14 +43,18 @@ export function applyOutcome(brief, outcome) {
   const stakeholder = (id) => (brief.stakeholders || []).find((s) => s.id === id);
   const moves = d.moves ?? [];
   let holder = (brief.stakeholders || []).find((s) => s.is_decider)?.id;
+  let since = null; // when the decision came to the present holder by a move in the round
   for (const m of moves) {
     if (m.from !== holder) bad(`the decision moved from ${m.from}, and at that point the decision-maker was ${holder}`);
     if (!stakeholder(m.to)) bad(`the decision moved to ${m.to}, who is not one of the brief's people`);
     if (stakeholder(m.to).status === 'passed_over') bad(`the decision moved to ${m.to}, whom the brief passed over`);
     if (m.how === 'named') {
       if (!m.silent_since || seconds(m.at) < workingDaysAfter(seconds(m.silent_since))) bad(`${m.to} was named to decide before ${m.from} had been silent for five working days`);
+      // A move is the receiver's act: their silence cannot have begun before it.
+      if (since != null && seconds(m.silent_since) < seconds(since)) bad(`${m.to} was named to decide while ${m.from} had held the decision only since ${since}, so ${m.from}'s silence cannot have begun at ${m.silent_since}`);
     } else if (m.how !== 'hand_over') bad(`the decision moved in a way this does not know: ${m.how}`);
     holder = m.to;
+    since = m.at;
   }
   if (d.by !== holder) bad(`${d.by} is not the brief's decision-maker${moves.length ? `: the decision moved to ${holder}` : ''}`);
   // A link given with a naming decides only for a person the account holder named under the five-day rule.

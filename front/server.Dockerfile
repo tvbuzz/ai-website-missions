@@ -12,6 +12,13 @@ COPY core ./core
 COPY bin ./bin
 COPY publisher ./publisher
 COPY mcp-server ./mcp-server
+# What the server imports beyond its own folder, by path: the article inbox,
+# the check's own pages server and scores (bin/check.js), and the lead
+# store's statements (publisher, at go-live). test/containers.test.js holds
+# this list to what the entry point reaches.
+COPY inbox ./inbox
+COPY check ./check
+COPY lead-store ./lead-store
 RUN npm ci --omit=dev && cd mcp-server && npm ci --omit=dev
 USER node
 EXPOSE 8787

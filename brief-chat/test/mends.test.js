@@ -97,6 +97,40 @@ test('the same figure in other words is one claim: one card, and the expert\'s "
   assert.deepEqual(card.positions.map((p) => p.value).sort(), ['no', 'yes']);
 });
 
+// The fourth join's check: one person who gives the same figure twice made two items, and the
+// expert's "no" landed on the first only, so the second could be shown and the brief was ready.
+// One person's repeated claim is one item, with their other wording on record.
+test('one person who gives the same figure twice makes one claim: the expert\'s "no" covers every wording of it', async () => {
+  const c = convs();
+  turn(c[0].turns, 6).reading.proof.push({ type: 'statistic', text: 'Surveyed 300 classrooms', may_show: 'yes' });
+  const ac = turn(c[1].turns, 6);
+  ac.reading.proof[0].text = 'More than 300 classrooms surveyed';
+  ac.reading.proof[0].may_show = 'no';
+  c.splice(5, 1); // the acoustician does not come back to settle
+  const run = await runScript({ ...Q, CONVERSATIONS: c });
+  const m = merged(run);
+  const figures = m.proof.filter((p) => /300/.test(p.text));
+  assert.deepEqual(figures.map((p) => [p.text, p.may_show]), [['Over 300 classrooms surveyed', 'no']], 'one claim, and it may not be shown');
+  assert.match(figures[0].note, /Surveyed 300 classrooms/, 'the person\'s other wording is kept on record');
+  assert.match(figures[0].note, /More than 300 classrooms surveyed/);
+  const cards = m.conflicts.filter((x) => /300/.test(x.question));
+  assert.equal(cards.length, 1, 'one card for the claim');
+  assert.deepEqual(cards[0].positions.map((p) => [p.value, p.by.length]).sort(), [['no', 1], ['yes', 1]], 'each person once');
+  // The brief may be ready, but with no wording of the figure left to show.
+  assert.equal(m.proof.filter((p) => /300/.test(p.text) && p.may_show !== 'no').length, 0, 'no wording of the figure may be shown');
+});
+
+// One person who says the same figure twice, once "yes" and once "no", is held to the more careful word.
+test('one person\'s two words on one figure: the more careful stands', async () => {
+  const c = convs();
+  const md = turn(c[0].turns, 6);
+  md.reading.proof.push({ type: 'statistic', text: 'Surveyed 300 classrooms', may_show: 'no' });
+  const m = merged(await runScript({ ...Q, CONVERSATIONS: c }));
+  const figures = m.proof.filter((p) => /300/.test(p.text));
+  assert.equal(figures.length, 1);
+  assert.notEqual(figures[0].may_show, 'yes');
+});
+
 // ---- 3. The expert's own "no" is not turned to "yes" by silence ------------------------------------------
 test('the person whose field it is settles a fact by their own brief at once; silence changes nothing; the decision-maker may overrule', async () => {
   const c = convs();

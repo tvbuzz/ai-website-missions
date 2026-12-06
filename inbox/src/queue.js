@@ -181,6 +181,11 @@ export async function sendState(db, site) {
 export async function markPending(db, site, now) {
   await db.prepare('INSERT INTO inbox_sent (site, version, pending, at) VALUES (?, NULL, 1, ?) ON CONFLICT(site) DO UPDATE SET pending = 1, at = excluded.at').bind(site, now).run();
 }
+// No send is left unended, though nothing was sent: the client's own choice
+// of what is live came first (runner.js, LiveMoved).
+export async function clearPending(db, site, now) {
+  await db.prepare('UPDATE inbox_sent SET pending = 0, at = ? WHERE site = ?').bind(now, site).run();
+}
 export async function setSent(db, site, version, now) {
   await db.prepare('INSERT INTO inbox_sent (site, version, pending, at) VALUES (?, ?, 0, ?) ON CONFLICT(site) DO UPDATE SET version = excluded.version, pending = 0, at = excluded.at').bind(site, version, now).run();
 }

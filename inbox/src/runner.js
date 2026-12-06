@@ -31,11 +31,13 @@
 //   db      the database (queue.js)
 //   files   the file storage, as an R2 binding: get(key) -> { text() } | null
 //   prepare how a job's site is made ready (below; local.js, or site control's inbox.js)
-//   goLive  publish(site, build) -> { version }, makeLive(site, version)
+//   goLive  publish(site, build) -> { version }, makeLive(site, version, { seen })
+//           seen is build.liveSeen, what was live at the job's hold check,
+//           where prepare gives one; makeLive throws LiveMoved if that changed
 //           build is { out, pub, version? }: the generator's output folder, its public/, and the store's version where save() made one
 //   now     seconds, as a function
 import crypto from 'node:crypto';
-import { claim, finish, fault, renew, sendState, markPending, setSent } from './queue.js';
+import { claim, finish, fault, renew, sendState, markPending, setSent, clearPending } from './queue.js';
 
 const short = (s, n = 400) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
 // What goes back to Yomli in a receipt names no folder of this machine: a path
@@ -45,6 +47,10 @@ export const WENT_LIVE = new Set(['live', 'updated']);
 
 // A fault no retry mends: the hand-over itself, or the site's settings, are wrong.
 export class Lasting extends Error {}
+// The switch was refused: what is live changed since the job's hold check
+// (its client published or took a version back), so the live site is theirs
+// as it stands. The job ends with this as its note, and sends nothing more.
+export class LiveMoved extends Error {}
 // This runner's lease ran out and another runner took the job: it stops, and changes nothing more.
 class LeaseLost extends Error {}
 
@@ -112,7 +118,15 @@ export function createRunner({ db, files, goLive, prepare, now = () => Math.floo
     await stillMine(job);
     const up = await goLive.publish(job.site, { ...site.built }, { message: `Yomli: ${wentLive.join(', ') || 'an earlier hand-over'}` });
     await stillMine(job);
-    await goLive.makeLive(job.site, up.version);
+    try {
+      await goLive.makeLive(job.site, up.version, { seen: site.built.liveSeen });
+    } catch (e) {
+      if (!(e instanceof LiveMoved)) throw e;
+      // Nothing of this job is left for a later one to send over the client's choice.
+      await clearPending(db, job.site, now());
+      result.note = short(noPaths(e.message));
+      return result;
+    }
     await setSent(db, job.site, up.version, now());
     result.published = { version: up.version };
     return result;

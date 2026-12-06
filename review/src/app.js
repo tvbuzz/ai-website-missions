@@ -338,16 +338,18 @@ export function createReviewStore({ clock = Date.now, log = (line) => console.er
         const to = round.people.find((p) => p.id === b.to);
         if (!to || to.id === who.person) return refuse(422, 'invalid', 'Name another person of this round.');
         if (to.link_from === 'replaced') return refuse(409, 'replaced_link', `${to.role}'s link was given by the account holder in place of their own, so it cannot decide. Hand the role to another person.`);
-        return done('hand-over', { to: to.id }, () => deciderMoves(env.DB, round, to.id));
+        return done('hand-over', { to: to.id }, (t) => deciderMoves(env.DB, round, to.id, t));
       }
     }
     return refuse(404, 'no_route', 'Nothing answers at this address.');
   }
 
-  // The decider moves: the old one first, so the round never has two.
-  const deciderMoves = (db, round, to) => [
+  // The decider moves: the old one first, so the round never has two. The move counts as the
+  // new decider's last act, at its time: their five working days of silence, before the account
+  // holder may name someone in their place, start here and not at some older act of theirs.
+  const deciderMoves = (db, round, to, at) => [
     db.prepare('UPDATE people SET decider = 0 WHERE round_id = ?1 AND decider = 1').bind(round.id),
-    db.prepare('UPDATE people SET decider = 1 WHERE round_id = ?1 AND id = ?2').bind(round.id, to),
+    db.prepare('UPDATE people SET decider = 1, last_act_at = ?3 WHERE round_id = ?1 AND id = ?2').bind(round.id, to, at),
     // What the decider answered was theirs: a new decider starts the list again.
     db.prepare('DELETE FROM answers WHERE round_id = ?1').bind(round.id),
     db.prepare('DELETE FROM ticks WHERE round_id = ?1').bind(round.id),
@@ -390,8 +392,8 @@ export function createReviewStore({ clock = Date.now, log = (line) => console.er
       const token = randomToken('p');
       const account = randomId('a');
       const hash = await sha256hex(token);
-      const stop = await act(env.DB, round, who, 'decider', { from: current?.id ?? null, to: to.id, silent_since: iso(silentSince), link: 'named' }, () => [
-        ...deciderMoves(env.DB, round, to.id),
+      const stop = await act(env.DB, round, who, 'decider', { from: current?.id ?? null, to: to.id, silent_since: iso(silentSince), link: 'named' }, (t) => [
+        ...deciderMoves(env.DB, round, to.id, t),
         env.DB.prepare("UPDATE people SET token_hash = ?1, account = ?2, link_from = 'named' WHERE round_id = ?3 AND id = ?4").bind(hash, account, round.id, to.id),
       ]);
       return stop || json(200, { ok: true, decider: to.id, link: token });

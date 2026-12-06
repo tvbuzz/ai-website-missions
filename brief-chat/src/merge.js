@@ -101,6 +101,9 @@ function recommend(p, positions, merged) {
 //   opened: { [card key]: date }   (kept by the caller; filled here for new cards, with since:
 //                                    the day the last brief it waited for came in)
 // ---------------------------------------------------------------------------------------------
+// The words on showing a piece of proof, the most careful first.
+const CAREFUL = ['no', 'confirm_first', 'yes'];
+
 export function merge({ people, decisions = {}, opened = {}, today, since = today, intakeId, testData = false, tokens }) {
   const decider = people.find((p) => p.is_decider);
   const said = people.filter((p) => p.status === 'answered' && p.brief);
@@ -145,16 +148,18 @@ export function merge({ people, decisions = {}, opened = {}, today, since = toda
   for (const p of ordered) for (const o of [...B(p).offers].sort((a, b) => (a.priority ?? 9) - (b.priority ?? 9))) {
     if (!offers.some((x) => fold(x.name) === fold(o.name))) offers.push({ id: `o${offers.length + 1}`, name: o.name, one_liner: o.one_liner, priority: offers.length + 1 });
   }
-  // Two people's proof is one claim when it is of one type and says the same thing: the same
-  // words, or a figure in common ("Over 300 classrooms" and "More than 300 classrooms"). So
-  // rewording a figure never gets round a "no" on it. The first wording stands; each other
-  // wording is kept on record in the item's note.
+  // Two pieces of proof are one claim when they are of one type and say the same thing: the
+  // same words, or a figure in common ("Over 300 classrooms" and "More than 300 classrooms").
+  // That holds for one person's own repeats as for two people's, so rewording a figure, or
+  // saying it twice, never gets round a "no" on it. The first wording stands; each other
+  // wording is kept on record in the item's note. A person counts once on a claim: where they
+  // gave it twice with different words on showing it, their more careful word stands.
   const proof = [];
   const proofSays = []; // per merged item: [{ by, may_show, text }]
   const proofKey = []; // per merged item: a key for its card that does not change with wording
   const sameClaim = (a, b) => a.type === b.type && (fold(a.text) === fold(b.text) || numbersIn(a.text).some((n) => numbersIn(b.text).includes(n)));
   for (const p of ordered) for (const item of B(p).proof) {
-    let i = proof.findIndex((x, k) => sameClaim(x, item) && !proofSays[k].some((w) => w.by === p.id));
+    let i = proof.findIndex((x) => sameClaim(x, item));
     if (i < 0) {
       i = proof.length;
       proof.push({ id: `p${i + 1}`, type: item.type, text: item.text, may_show: item.may_show, ...(item.source_url ? { source_url: item.source_url } : {}), ...(item.note ? { note: item.note } : {}) });
@@ -165,7 +170,9 @@ export function merge({ people, decisions = {}, opened = {}, today, since = toda
       if (!proof[i].source_url && item.source_url) proof[i].source_url = item.source_url;
       if (fold(proof[i].text) !== fold(item.text)) proof[i].note = [proof[i].note, `Also said as "${item.text}" (${p.id}).`].filter(Boolean).join(' ');
     }
-    proofSays[i].push({ by: p.id, may_show: item.may_show });
+    const own = proofSays[i].find((w) => w.by === p.id);
+    if (!own) proofSays[i].push({ by: p.id, may_show: item.may_show });
+    else if (CAREFUL.indexOf(item.may_show) < CAREFUL.indexOf(own.may_show)) own.may_show = item.may_show;
   }
 
   const merged = {
@@ -289,7 +296,8 @@ export function merge({ people, decisions = {}, opened = {}, today, since = toda
   // ---- whether each piece of proof may be shown: a fact ------------------------------------------
   proof.forEach((item, i) => {
     const vals = [...new Set(proofSays[i].map((x) => x.may_show))];
-    if (vals.length < 2) return;
+    // One word on it (a person's more careful one, where they gave it twice): that word stands.
+    if (vals.length < 2) { item.may_show = vals[0] ?? item.may_show; return; }
     const positions = vals.map((v) => ({ by: proofSays[i].filter((x) => x.may_show === v).map((x) => x.by), value: v }));
     card({ key: proofKey[i], field: `/proof/${i}/may_show`, kind: 'fact', positions, question: `May "${item.text}" be shown?`, impact: 'low' });
     // While open, the most careful side stands: nothing is shown on a word not yet given.
