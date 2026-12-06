@@ -4,6 +4,22 @@ Every site records the core version it was built with, in its `build.json` and i
 
 How versions move: a patch for a fix that changes no page's meaning; a minor version for something added to every site (a schema type, a head tag, a check); a major version when a site's folder must change to build again.
 
+## 0.15.0
+
+### A version's own arrangement (the review-structure line)
+
+Built on 0.14.0 (the agreed-versions line). On its own branch; a join that meets another 0.15.0 renumbers one.
+
+A review round may now change how a version is put together, one choice at a time: the kind of first screen, and the way lists are set out. Before, a person could ask for neither, and the ask became a note nobody built.
+
+- A round's change may name `/arrangement/first_screen` or `/arrangement/lists`, with the first-screen or grid value whose look it asks for (`statement`, `split_media`, `data_led`, `editorial_lead`, `proof_led`; `cards`, `ruled_columns`, `single_column`, `asymmetric`). `theme/versions.js` carries it from round to round as the version's `arrangement`, starting from none (`null`); a later round can set it back to none. It must say what it changes from, as every change does. It is refused where the brief locked the setting whose look it would change, unless it asks for the locked value's own look, and refused for a value the core does not draw.
+- `theme/structure.js` gains `arrange(structure, arrangement, settings, limits)`: the asked look's first screens come first, then the direction's own, for content that cannot fill the asked look; the offers, case studies and articles follow the asked lists. The family (header, method, proof bar, inside pages) stays the direction's, which keeps a version recognisably itself. Also new: `looksOf(structure)`, how a built version looks by the same names, and `LOOK_OF_SCREEN`, `ARRANGEMENT_VALUES`.
+- `resolveTheme` applies the arrangement, and the build's manifest says it (`theme.arrangement`) when there is one.
+
+The brief's format is as it was: a round's changes already take any setting name, and `format.lock.json` is unchanged. A minor version. No site's folder has to change to build again, and a direction or version with no arrangement builds the same pages as before.
+
+Outside the core: the review screen offers the first screen, the lists, the heading typeface (chosen by name) and adding a part to the home page; at most two structural changes from a version's direction as first shown are built, and a third is kept for a person. Asks made on a version the decision-maker did not choose reach them as lines on the one they chose, and later rounds still show the other first directions, to take a set from.
+
 ## 0.14.0
 
 ### Two versions when the brief's people agree (the agreed-versions line)

@@ -1,6 +1,16 @@
 // One list a round: what the people asked of the version the decision-maker chose to work
 // from, as lines the decision-maker accepts, declines or keeps for after approval.
 //
+// What a person asked of another version of the round reaches the list too, where it means
+// something for the version worked from: a value they chose, a step the base has not already
+// taken that way, a part to leave out, move or add, a set to take, or their words. An ask the
+// base already meets is no line. Each such line says on which version it was asked.
+//
+// Structure (first screen, lists, parts added to the home page) changes one choice at a time,
+// to what the core's templates draw. A version may differ from its direction as first shown
+// on at most two such points (vocab.js): a line that would make a third is a record for a
+// person, and two lines that together would are alternatives, of which one can be accepted.
+//
 // Each line is either something the build makes by itself (a setting one step on, a section
 // left out or moved, a whole set taken from another version), or a record of what a person
 // asked that a person has to make (new words, a picture, "something else"). The same ask from
@@ -13,7 +23,7 @@
 // brief, as the merge rules say. It is never made by the build on the quiet.
 //
 // No imports but the vocabulary: the store runs this, and so can the next build.
-import { ASPECTS, SETS, partLabel, settingLabel, sayValue, stepFrom } from './vocab.js';
+import { ARRANGEMENT, ASPECTS, SETS, STRUCTURE_POINTS, partLabel, placeAdded, settingLabel, sayValue, stepFrom, structurePoints } from './vocab.js';
 
 const canon = (v) => (Array.isArray(v) ? `[${v.map(canon).join(',')}]` : v && typeof v === 'object' ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canon(v[k])}`).join(',')}}` : JSON.stringify(v ?? null));
 const same = (a, b) => canon(a) === canon(b);
@@ -46,59 +56,114 @@ export function linesFor(def, marks, borrows, base) {
   const locked = new Set(def.locked || []);
   const rules = def.rules || [];
   const order = version.section_order || [];
-  const home = version.pages.find((p) => p.kind === 'home')?.path ?? '/';
   const lines = new Map();
-  const line = (key, make) => { if (!lines.has(key)) lines.set(key, { key, asked_by: [], comments: [], parts: [], kept_by: [], late: false, ...make() }); return lines.get(key); };
+  const line = (key, make) => { if (!lines.has(key)) lines.set(key, { key, asked_by: [], comments: [], parts: [], kept_by: [], on: [], late: false, ...make() }); return lines.get(key); };
   const add = (l, m) => {
     if (!l.asked_by.includes(m.by)) l.asked_by.push(m.by);
     if (m.comment) l.comments.push({ by: m.by, text: m.comment });
     if (m.page != null && !l.parts.some((p) => p.page === m.page && p.part === m.part)) l.parts.push({ page: m.page, part: m.part });
     if (m.late) l.late = true;
   };
-  const where = (m) => `${partLabel(m.part)}${m.page === home ? ' on the home page' : ` on ${version.pages.find((p) => p.path === m.page)?.title ?? m.page}`}`;
 
   // Marks are taken in the order they were made, so a line's first asker is the first who asked.
+  const versionOf = (id) => def.versions.find((v) => v.id === id);
+  const homeOf = (v) => v.pages.find((p) => p.kind === 'home')?.path ?? '/';
   const own = marks.filter((m) => m.version === base).sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
-  for (const m of own) {
+  const asked = marks.filter((m) => versionOf(m.version)).sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
+  // The first screen and lists as this version draws them, and as a change would leave them.
+  const looks = { ...(version.looks || {}) };
+  const points = (lk, ord) => structurePoints(version.origin, lk, ord);
+  const pointsNow = points(looks, order);
+  // A structural change that would take the version past its limit: what it says instead.
+  const tooFar = (after) => {
+    const p = after.length > STRUCTURE_POINTS ? after : null;
+    return p && `This would change ${p.length > pointsNow.length + 1 ? 'more' : 'a third'} part of how its pages are put together, after ${pointsNow.map((x) => STRUCTURE_WORDS[x]).join(' and ') || 'nothing'}, and make it another direction, so a person decides`;
+  };
+  const note = (m, on) => (on ? ` (asked on ${on.name})` : '');
+  for (const m of asked) {
     if (m.verdict === 'keep') continue;
+    const on = m.version === base ? null : versionOf(m.version);
+    const where = (x) => `${partLabel(x.part)}${x.page === homeOf(on || version) ? ' on the home page' : ` on ${(on || version).pages.find((p) => p.path === x.page)?.title ?? x.page}`}${note(x, on)}`;
+    const track = (l) => { add(l, m); if (on && !l.on.includes(on.id)) l.on.push(on.id); return l; };
     const way = m.verdict === 'change' ? ASPECTS[m.aspect]?.ways?.[m.way] : null;
-    if (way?.step) {
-      const from = version.settings[way.step.setting];
-      // A page colour the brief's own colours already fix (it names the page's background) is
-      // not stepped by the build: the colours would pull against it. A person decides.
-      const fixed = way.step.setting === '/taste/colour/scheme' && version.settings['/taste/colour/palette']?.background != null;
-      if (fixed) {
-        add(line(`note:${m.page}:${m.part}:${m.aspect}:${m.way}`, () => ({ kind: 'record', what: `${where(m)}: ${ASPECTS[m.aspect].label}, ${way.label.toLowerCase()}. The page colour comes with the brief's own colours, so a person decides what to do`, changes: [] })), m);
+    if (way?.step && way.arrange) {
+      // Another first screen, or another way of setting out lists: asked by the look, made as
+      // the version's own arrangement, drawn by the core's fixed blocks.
+      const key = way.arrange;
+      const look = way.step.to;
+      const lookNow = looks[key] ?? version.settings[way.step.setting];
+      const setting = ARRANGEMENT[key].setting;
+      if (same(look, lookNow)) {
+        if (!on) track(line(`note:${m.page}:${m.part}:${m.aspect}:${m.way}`, () => ({ kind: 'record', what: `${where(m)}: ${ASPECTS[m.aspect].label}, ${way.label.toLowerCase()}. The ${settingLabel(setting)} looks so already, so a person decides what to do`, changes: [] })));
         continue;
       }
-      const to = stepFrom(way.step, from);
-      if (to !== undefined) {
-        add(line(`set:${way.step.setting}:${canon(to)}`, () => ({ kind: 'setting', what: `${way.label}: ${settingLabel(way.step.setting)} from ${sayValue(way.step.setting, from)} to ${sayValue(way.step.setting, to)}, on every page`, changes: [{ setting: way.step.setting, from, to }] })), m);
+      const over = tooFar(points({ ...looks, [key]: look }, order));
+      if (over) {
+        track(line(`note:struct:${setting}:${canon(look)}`, () => ({ kind: 'record', what: `${way.label}: ${settingLabel(setting)} from ${sayValue(setting, lookNow)} to ${sayValue(setting, look)}. ${over}`, changes: [] })));
         continue;
       }
-      add(line(`note:${m.page}:${m.part}:${m.aspect}:${m.way}`, () => ({ kind: 'record', what: `${where(m)}: ${ASPECTS[m.aspect].label}, ${way.label.toLowerCase()}. The ${settingLabel(way.step.setting)} is already at its end (${sayValue(way.step.setting, from)}), so a person decides what to do`, changes: [] })), m);
+      track(line(`set:${setting}:${canon(look)}`, () => ({ kind: 'setting', what: `${way.label}: ${settingLabel(setting)} from ${sayValue(setting, lookNow)} to ${sayValue(setting, look)}, on every page`, changes: [{ setting, from: version.arrangement?.[key] ?? null, to: look, looks: way.step.setting, look_from: lookNow }] })));
       continue;
     }
+    if (way?.step) {
+      const setting = way.step.setting;
+      const from = version.settings[setting];
+      // A page colour the brief's own colours already fix (it names the page's background) is
+      // not stepped by the build: the colours would pull against it. A person decides.
+      const fixed = setting === '/taste/colour/scheme' && version.settings['/taste/colour/palette']?.background != null;
+      if (fixed) {
+        track(line(`note:${m.page}:${m.part}:${m.aspect}:${m.way}`, () => ({ kind: 'record', what: `${where(m)}: ${ASPECTS[m.aspect].label}, ${way.label.toLowerCase()}. The page colour comes with the brief's own colours, so a person decides what to do`, changes: [] })));
+        continue;
+      }
+      // Asked on the base: one step on from what it has. Asked on another version: the value they
+      // asked for there, where the base has not already got it or gone further that way.
+      let to;
+      if (!on) to = stepFrom(way.step, from);
+      else {
+        const wanted = stepFrom(way.step, on.settings[setting]);
+        if (wanted === undefined || same(wanted, from) || !toward(way.step, from, wanted)) continue;
+        to = wanted;
+      }
+      if (to !== undefined) {
+        track(line(`set:${setting}:${canon(to)}`, () => ({ kind: 'setting', what: `${way.label}: ${settingLabel(setting)} from ${sayValue(setting, from)} to ${sayValue(setting, to)}, on every page`, changes: [{ setting, from, to }] })));
+        continue;
+      }
+      track(line(`note:${m.page}:${m.part}:${m.aspect}:${m.way}`, () => ({ kind: 'record', what: `${where(m)}: ${ASPECTS[m.aspect].label}, ${way.label.toLowerCase()}. The ${settingLabel(setting)} is already ${'to' in way.step ? 'so' : `at its end (${sayValue(setting, from)})`}, so a person decides what to do`, changes: [] })));
+      continue;
+    }
+    // A part of the home page that this version can show, added to it.
+    if (way?.add && m.page === homeOf(on || version)) {
+      if (order.includes(m.part)) { if (on) continue; }
+      else if ((version.addable || []).includes(m.part)) {
+        const over = tooFar(points(looks, placeAdded(order, m.part, way.add)));
+        if (over) track(line(`note:struct:add:${m.part}`, () => ({ kind: 'record', what: `Add ${partLabel(m.part)} to the home page. ${over}`, changes: [] })));
+        else track(line(`order:add:${m.part}`, () => ({ kind: 'order', op: { add: m.part, where: way.add }, what: `Add ${partLabel(m.part)} to the home page, ${way.add === 'high' ? 'under the first screen' : 'lower down'}`, changes: [] })));
+        continue;
+      }
+    }
     // The first screen stays first and stays: leaving it out or moving it is a person's to decide.
-    const onHome = m.page === home && order.includes(m.part) && m.part !== 'hero';
+    const onHome = m.page === homeOf(on || version) && order.includes(m.part) && m.part !== 'hero';
     if (m.verdict === 'drop' && onHome) {
-      add(line(`order:drop:${m.part}`, () => ({ kind: 'order', op: { drop: m.part }, what: `Leave ${partLabel(m.part)} out of the home page`, changes: [] })), m);
+      track(line(`order:drop:${m.part}`, () => ({ kind: 'order', op: { drop: m.part }, what: `Leave ${partLabel(m.part)} out of the home page`, changes: [] })));
       continue;
     }
     if (way?.order && onHome) {
-      add(line(`order:${m.way}:${m.part}`, () => ({ kind: 'order', op: { move: m.part, by: way.order }, what: `Move ${partLabel(m.part)} ${way.order < 0 ? 'up' : 'down'} the home page`, changes: [] })), m);
+      track(line(`order:${m.way}:${m.part}`, () => ({ kind: 'order', op: { move: m.part, by: way.order }, what: `Move ${partLabel(m.part)} ${way.order < 0 ? 'up' : 'down'} the home page`, changes: [] })));
       continue;
     }
     // Everything else is for a person to make: words, a picture, a part of a template.
-    const asked = m.verdict === 'drop' ? 'leave it out' : `${ASPECTS[m.aspect]?.label ?? 'Something else'}${way && m.way !== 'other' ? `, ${way.label.toLowerCase()}` : ''}`;
-    add(line(`note:${m.page}:${m.part}:${m.verdict}:${m.aspect ?? ''}:${m.way ?? ''}`, () => ({ kind: 'record', what: `${where(m)}: ${asked}`, changes: [] })), m);
+    const says = m.verdict === 'drop' ? 'leave it out' : `${ASPECTS[m.aspect]?.label ?? 'Something else'}${way && m.way !== 'other' ? `, ${way.label.toLowerCase()}` : ''}`;
+    track(line(`note:${on ? `${on.id}:` : ''}${m.page}:${m.part}:${m.verdict}:${m.aspect ?? ''}:${m.way ?? ''}`, () => ({ kind: 'record', what: `${where(m)}: ${says}`, changes: [] })));
   }
 
   // A whole set from another version.
-  for (const b of borrows.filter((x) => x.into === base).sort((a, c) => (a.at ?? 0) - (c.at ?? 0))) {
+  // Taken into another version, it is asked of the base too, unless it comes from the base.
+  for (const b of [...borrows].sort((a, c) => (a.at ?? 0) - (c.at ?? 0))) {
     const other = def.versions.find((v) => v.id === b.from);
     const set = SETS[b.set];
-    if (!other || !set || other.id === base) continue;
+    const into = def.versions.find((v) => v.id === b.into);
+    if (!other || !set || !into || other.id === base) continue;
+    const elsewhere = into.id === base ? null : into;
     const differ = set.settings.filter((s) => other.settings[s] !== undefined && !same(version.settings[s], other.settings[s]))
       .map((s) => ({ setting: s, from: version.settings[s], to: other.settings[s] }));
     // What the brief locked is never taken in passing, nor dropped in silence: it is a line of
@@ -107,14 +172,16 @@ export function linesFor(def, marks, borrows, base) {
     const changes = differ.filter((c) => !locked.has(c.setting));
     const shut = differ.filter((c) => locked.has(c.setting));
     const label = set.label.toLowerCase();
-    if (changes.length || !shut.length) add(line(`borrow:${b.from}:${b.set}`, () => ({ kind: 'borrow', what: changes.length ? `Take the ${label} of ${other.name}: ${changes.map((c) => settingLabel(c.setting)).join(', ')}` : `Take the ${label} of ${other.name}: they are the same already`, changes })), { by: b.by, late: b.late });
-    if (shut.length) add(line(`borrow:${b.from}:${b.set}:locked`, () => ({ kind: 'borrow', what: `Take the ${label} of ${other.name} where the brief locked it: ${shut.map((c) => `${settingLabel(c.setting)} from ${sayValue(c.setting, c.from)} to ${sayValue(c.setting, c.to)}`).join(', ')}`, changes: shut })), { by: b.by, late: b.late });
+    if (elsewhere && !differ.length) continue;
+    const track = (l) => { add(l, { by: b.by, late: b.late }); if (elsewhere && !l.on.includes(elsewhere.id)) l.on.push(elsewhere.id); };
+    if (changes.length || !shut.length) track(line(`borrow:${b.from}:${b.set}`, () => ({ kind: 'borrow', what: changes.length ? `Take the ${label} of ${other.name}: ${changes.map((c) => settingLabel(c.setting)).join(', ')}` : `Take the ${label} of ${other.name}: they are the same already`, changes })));
+    if (shut.length) track(line(`borrow:${b.from}:${b.set}:locked`, () => ({ kind: 'borrow', what: `Take the ${label} of ${other.name} where the brief locked it: ${shut.map((c) => `${settingLabel(c.setting)} from ${sayValue(c.setting, c.from)} to ${sayValue(c.setting, c.to)}`).join(', ')}`, changes: shut })));
   }
 
   // The order lines each change the order the line before them left, so their changes are
   // worked out when the decision is made (outcome.js). Here each says what it alone would do.
   for (const l of lines.values()) if (l.kind === 'order') {
-    const to = l.op.drop ? order.filter((s) => s !== l.op.drop) : moved(order, l.op.move, l.op.by);
+    const to = l.op.drop ? order.filter((s) => s !== l.op.drop) : l.op.add ? placeAdded(order, l.op.add, l.op.where) : moved(order, l.op.move, l.op.by);
     l.changes = [{ setting: SECTION_ORDER, from: order, to }];
     if (same(to, order)) { l.kind = 'record'; l.what = `${l.what}: it is already at the end`; l.changes = []; }
   }
@@ -123,14 +190,43 @@ export function linesFor(def, marks, borrows, base) {
   const keeps = own.filter((m) => m.verdict === 'keep');
   const all = [...lines.values()];
   for (const l of all) {
-    l.reopens = l.changes.filter((c) => locked.has(c.setting)).map((c) => `The ${settingLabel(c.setting)} was agreed and locked in the brief`);
-    l.breaks = rules.filter((r) => l.changes.some((c) => ruleBroken(r, c.setting, c.to))).map((r) => ({ rule: r.id, list: r.list, text: r.text }));
+    // An arrangement changes how a setting looks: it is held to that setting's lock and rules.
+    // A look that is the locked value's own (a sentence alone, for a first screen agreed as one
+    // strong sentence) keeps what was agreed, and reopens nothing.
+    l.reopens = l.changes.filter((c) => locked.has(c.looks ?? c.setting) && !(c.looks && same(c.to, version.settings[c.looks]))).map((c) => `The ${settingLabel(c.looks ?? c.setting)} was agreed and locked in the brief`);
+    l.breaks = rules.filter((r) => l.changes.some((c) => ruleBroken(r, c.looks ?? c.setting, c.to))).map((r) => ({ rule: r.id, list: r.list, text: r.text }));
     l.kept_by = [...new Set(keeps.filter((k) => l.parts.some((p) => p.page === k.page && p.part === k.part) && !l.asked_by.includes(k.by)).map((k) => k.by))];
     const touches = new Set(l.changes.map((c) => c.setting));
-    l.alternatives = all.filter((o) => o !== l && o.changes.some((c) => touches.has(c.setting) && c.setting !== SECTION_ORDER)).map((o) => o.key);
+    l.alternatives = all.filter((o) => o !== l && (o.changes.some((c) => touches.has(c.setting) && c.setting !== SECTION_ORDER) || together(l, o))).map((o) => o.key);
     l.askers = l.asked_by.map(roleOf);
   }
   return all;
+
+  // Two structural lines that, made together, would take the version past its limit.
+  function together(a, b) {
+    if (!isStructural(a) || !isStructural(b) || a.reopens?.length || b.reopens?.length) return false;
+    const lk = { ...looks };
+    let ord = order;
+    for (const l of [a, b]) {
+      for (const c of l.changes) { const key = KEY_OF[c.setting]; if (key) lk[key] = c.to; }
+      if (l.kind === 'order' && l.op.add) ord = placeAdded(ord, l.op.add, l.op.where);
+    }
+    return points(lk, ord).length > STRUCTURE_POINTS;
+  }
+}
+
+const KEY_OF = Object.fromEntries(Object.entries(ARRANGEMENT).map(([k, a]) => [a.setting, k]));
+const STRUCTURE_WORDS = { first_screen: 'its first screen', lists: 'its lists', home_parts: 'the parts of its home page' };
+const isStructural = (l) => (l.kind === 'order' && Boolean(l.op?.add)) || l.changes.some((c) => KEY_OF[c.setting]);
+
+// Whether a step's value moves the base the way the step goes: for a chosen value, any change.
+function toward(step, from, wanted) {
+  if ('to' in step) return !same(from, wanted);
+  if (step.range) return Number.isFinite(Number(from)) && Math.sign(Number(wanted) - Number(from)) === Math.sign(step.by);
+  let i = step.values.findIndex((x) => same(x, from));
+  if (i < 0 && typeof from === 'number') { let best = Infinity; step.values.forEach((x, j) => { const d = Math.abs(x - from); if (d < best) { best = d; i = j; } }); }
+  const j = step.values.findIndex((x) => same(x, wanted));
+  return i >= 0 && j >= 0 && Math.sign(j - i) === Math.sign(step.by);
 }
 
 export function moved(order, part, by) {

@@ -41,6 +41,7 @@ export function summarise(result) {
     lines: lines.length, lines_build: lines.filter((l) => l.builds).length, lines_record: lines.filter((l) => l.kind === 'record').length,
     accepted_build: accepted.filter((l) => l.builds).length, accepted_record: accepted.filter((l) => l.kind === 'record').length,
     lost_asks: lost,
+    lines_elsewhere: lines.filter((l) => l.elsewhere).length,
   };
 }
 
@@ -110,8 +111,8 @@ export function markdown(results, { exact = [], title = 'Taste panels: a run' } 
   out.push(`| Choice on the review screen | ${signed(s.choice_on_screen)} |`);
   out.push(`| Rounds of changes | ${signed(s.rounds)} |`);
   out.push('', '## The review screen', '');
-  out.push('| Panel | Marks | Marks with no way on the screen | Lines | Lines the build makes | Accepted that build | Accepted that build nothing | Asks on a version not worked from |', '|---|---|---|---|---|---|---|---|');
-  for (const r of rows) out.push(`| ${r.company} | ${r.marks} | ${r.marks_no_way} | ${r.lines} | ${r.lines_build} | ${r.accepted_build} | ${r.accepted_record} | ${r.lost_asks} |`);
+  out.push('| Panel | Marks | Marks with no way on the screen | Lines | Lines the build makes | Accepted that build | Accepted that build nothing | Asks on a version not worked from | Lines from those asks |', '|---|---|---|---|---|---|---|---|---|');
+  for (const r of rows) out.push(`| ${r.company} | ${r.marks} | ${r.marks_no_way} | ${r.lines} | ${r.lines_build} | ${r.accepted_build} | ${r.accepted_record} | ${r.lost_asks} | ${r.lines_elsewhere} |`);
   const eyes = eyesAgree(results);
   out.push('', '## What the people saw, against what was built', '', '| Setting | Seen as built | Misses |', '|---|---|---|');
   for (const [p, t] of Object.entries(eyes)) out.push(`| ${DIALS[p].label} | ${t.same} of ${t.all} | ${Object.entries(t.misses).map(([k, n]) => `${k} (${n})`).join('; ') || '–'} |`);
