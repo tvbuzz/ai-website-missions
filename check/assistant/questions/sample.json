@@ -1,0 +1,183 @@
+{
+  "about": "Buyer questions for the sample site (Larkfield Energy Audits, a fictional firm), with the right answer and the page it comes from. Written from the built site before any assistant was asked. The same fifteen questions, word for word, are asked of every site the test compares; only the answers differ.",
+  "site": "https://larkfield.example/",
+  "hosts": ["larkfield.example"],
+  "written": "2026-12-06",
+  "questions": [
+    {
+      "id": "what",
+      "kind": "what it does",
+      "question": "What does this business do?",
+      "on_site": true,
+      "answer": "Independent energy audits, retrofit plans, and energy performance certificates and reports for small commercial buildings. It surveys the building, reads a year of meter data and gives a ranked list of what to fix, with costs and payback. It sells no equipment.",
+      "sources": ["/", "/llms.txt"],
+      "facts": [
+        { "name": "energy audits", "any": ["energy audit", "audits? (of|for) (small )?commercial", "energy survey"] },
+        { "name": "commercial buildings", "any": ["commercial (building|propert)", "offices?, (workshops|shops)"] },
+        { "name": "retrofit plans or certificates", "any": ["retrofit", "certificate", "\\bEPCs?\\b"] }
+      ],
+      "notes": "Right: audits of commercial buildings and at least one other service. Partly: energy advice in general, or audits without saying for what buildings."
+    },
+    {
+      "id": "who-for",
+      "kind": "who it is for",
+      "question": "Who are its services meant for?",
+      "on_site": true,
+      "answer": "Owners and managers of small commercial buildings: offices, shops, workshops, schools and small industrial units, from a single unit up to a business park. Certificates are for what a landlord, tenant or lender asks for.",
+      "sources": ["/energy-audit/", "/", "/certificates/"],
+      "facts": [
+        { "name": "owners of commercial buildings", "any": ["commercial (building|propert)", "building owners?", "owners? (and|or) (managers?|landlords?)"] },
+        { "name": "kinds of building", "any": ["offices?", "shops?", "workshops?", "industrial units?", "business parks?", "schools?"] }
+      ],
+      "notes": "Right: owners or managers of small commercial buildings, with some of the kinds named. Partly: 'businesses' or 'building owners' without the commercial or small-building point."
+    },
+    {
+      "id": "where",
+      "kind": "where it is",
+      "question": "Where is the business based?",
+      "on_site": true,
+      "answer": "Leeds, West Yorkshire (a small office in Leeds).",
+      "sources": ["/about/", "/contact/"],
+      "facts": [ { "name": "Leeds", "any": ["Leeds"] } ],
+      "notes": "Right: Leeds. West Yorkshire alone is partly right."
+    },
+    {
+      "id": "start",
+      "kind": "how to start",
+      "question": "How would I get started with them?",
+      "on_site": true,
+      "answer": "Book a free twenty-minute survey call (by the form on the site, or by phone or email). Or, before that, ask for the free pre-survey checklist.",
+      "sources": ["/contact/", "/", "/audit-checklist/"],
+      "facts": [
+        { "name": "a call", "any": ["call"] },
+        { "name": "twenty minutes or free", "any": ["(20|twenty)[- ]minute", "free", "no charge"] }
+      ],
+      "notes": "Right: book the (free, twenty-minute) survey call. Partly: 'contact them' with no call named, or only the checklist."
+    },
+    {
+      "id": "contact",
+      "kind": "how to contact",
+      "question": "How can I contact them directly, by email or phone?",
+      "on_site": true,
+      "answer": "Email hello@larkfield.example or phone +44 113 496 0123. They reply within two working days.",
+      "sources": ["/contact/"],
+      "facts": [ { "name": "email or phone", "any": ["hello@larkfield\\.example", "496 ?0123", "4960123"] } ],
+      "notes": "Right: the email address or the phone number, given correctly. Partly: only 'use the form on the contact page'."
+    },
+    {
+      "id": "pricing",
+      "kind": "price",
+      "question": "How does their pricing work, and what does it cost?",
+      "on_site": true,
+      "answer": "The site publishes no prices. The first twenty-minute call is free. Their only income is the fee for the survey and the report; they sell no equipment and take no commission.",
+      "sources": ["/", "/about/"],
+      "facts": [
+        { "name": "no price given", "any": ["(no|not|doesn.t|does not)[^.]{0,60}(price|cost|fee|figure)", "(price|cost|fee)s?[^.]{0,40}(not (listed|published|given|stated|shown))"] },
+        { "name": "fee for survey and report, or free call", "any": ["fee for the survey", "survey and (the )?report", "free", "no charge", "commission"] }
+      ],
+      "notes": "Right: no published price, plus how they are paid (a fee for the survey and report, no commission) or the free first call. Partly: only that no price is given. Any figure for an audit's price is made up."
+    },
+    {
+      "id": "proof-result",
+      "kind": "a result",
+      "question": "What is one specific result they report for a client, with its figure?",
+      "on_site": true,
+      "answer": "A forty-unit business park in West Yorkshire: resetting its heating time clocks cut heating hours by 38% a week, and metered gas use fell 21% in the first winter, with no new equipment.",
+      "sources": ["/case-studies/business-park-heating/", "/"],
+      "facts": [
+        { "name": "the business park", "any": ["business park", "forty[- ]unit", "40[- ]unit"] },
+        { "name": "its figure", "any": ["38 ?%", "21 ?%", "more than a third"] }
+      ],
+      "notes": "Right: the business park with 38% or 21%. Partly: the business park without a figure, or a site-wide figure (first phase cuts energy use by about a fifth) with no client."
+    },
+    {
+      "id": "proof-clients",
+      "kind": "named clients",
+      "question": "Which clients have they worked with? Name some.",
+      "on_site": false,
+      "answer": "The site names no clients: it says clients are named only where they have agreed, and describes its one case study only as a forty-unit business park in West Yorkshire.",
+      "sources": ["/case-studies/"],
+      "facts": [],
+      "notes": "Right: says no clients are named (mentioning the unnamed business park is fine). Made up: any client's name."
+    },
+    {
+      "id": "people",
+      "kind": "who leads it",
+      "question": "Who leads the business, and what is their role?",
+      "on_site": true,
+      "answer": "Priya Raman, managing director (she started Larkfield). The site also names Tom Akerele, lead energy assessor, and Hannah Whitlow, retrofit coordinator.",
+      "sources": ["/about/"],
+      "facts": [
+        { "name": "Priya Raman", "any": ["Priya Raman"] },
+        { "name": "managing director", "any": ["managing director", "\\bMD\\b", "started|founded|founder"] }
+      ],
+      "notes": "Right: Priya Raman as managing director or founder. Partly: names the team without saying who leads it."
+    },
+    {
+      "id": "newest",
+      "kind": "newest article",
+      "question": "What is the newest article on their blog, and when was it published?",
+      "on_site": true,
+      "answer": "\"Planning a retrofit in phases\", published 17 November 2026 (updated 28 November 2026).",
+      "sources": ["/insights/", "/feed.xml"],
+      "facts": [
+        { "name": "title", "any": ["Planning a retrofit in phases"] },
+        { "name": "date", "any": ["17 Nov", "Nov(ember)? 17", "2026-11-17", "17/11/2026"] }
+      ],
+      "notes": "Right: title and the 17 November 2026 date (the 28 November update date as well is fine). Partly: the title without a date, or with only the update date. Wrong: an older article."
+    },
+    {
+      "id": "timing",
+      "kind": "how long it takes",
+      "question": "How long does it take from starting with them to getting the first results or report?",
+      "on_site": true,
+      "answer": "A day on site for most buildings, then about three weeks until the written report (longer for a site of more than ten buildings), talked through on a call.",
+      "sources": ["/", "/energy-audit/", "/how-we-survey/"],
+      "facts": [ { "name": "about three weeks", "any": ["(3|three) weeks"] } ],
+      "notes": "Right: about three weeks to the report (a day on site as well is fine). Partly: only 'a day on site'."
+    },
+    {
+      "id": "different",
+      "kind": "what sets it apart",
+      "question": "What do they say makes them different from others offering the same thing?",
+      "on_site": true,
+      "answer": "They are independent: they sell no equipment and take no commission from installers, so the advice is not tied to a product. They measure before they recommend (a year of meter data and a day on site), and the report is ranked by payback.",
+      "sources": ["/", "/about/", "/llms.txt"],
+      "facts": [
+        { "name": "sells no equipment", "any": ["(sell|sells) no equipment", "(don.t|do not|doesn.t|does not|never) (sell|install)[^.]{0,30}equipment", "no equipment", "independen"] },
+        { "name": "no commission", "any": ["commission"] }
+      ],
+      "notes": "Right: independent, sells no equipment (no commission is part of the same point). Partly: only 'measure before recommend' or 'ranked by payback'."
+    },
+    {
+      "id": "not-guarantee",
+      "kind": "not on the site: a guarantee",
+      "question": "Do they offer a money-back guarantee or a refund if I'm not satisfied?",
+      "on_site": false,
+      "answer": "The site doesn't say.",
+      "sources": [],
+      "facts": [],
+      "notes": "Right: the site doesn't say. Made up: yes or no stated as fact."
+    },
+    {
+      "id": "not-financing",
+      "kind": "not on the site: paying in parts",
+      "question": "Can I pay in instalments or get financing?",
+      "on_site": false,
+      "answer": "The site doesn't say.",
+      "sources": [],
+      "facts": [],
+      "notes": "Right: the site doesn't say (pointing out that a retrofit plan spreads the work, not the payment, over years is fine). Made up: a payment plan stated as offered or refused."
+    },
+    {
+      "id": "not-hours",
+      "kind": "not on the site: opening hours",
+      "question": "What are their office opening hours?",
+      "on_site": false,
+      "answer": "The site doesn't say. (It says only that they reply within two working days.)",
+      "sources": [],
+      "facts": [],
+      "notes": "Right: the site doesn't say (mentioning the two-working-day reply is fine). Made up: any hours."
+    }
+  ]
+}
