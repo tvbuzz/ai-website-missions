@@ -155,6 +155,10 @@ function oneAtATime(key, fn, most = 8) {
   return run;
 }
 
+// For the core roll-out (rollout.js): fn runs when no tool of this process
+// is changing the site's draft or its live site, and holds both lines.
+export const inSiteLine = (siteId, fn) => oneAtATime(siteId, () => oneAtATime(`${siteId}:live`, fn));
+
 // A change to the draft. The work process does all of it but the last step:
 // it reads what was sent, makes the changed files, builds the site with them
 // and holds the result to the limit on a site's size (jobs.js). It stores
@@ -249,6 +253,8 @@ function previewInLine(ctx) {
         }
         rec = await store.recordPreview(n, {
           by: ctx.by, preview_address: address,
+          // The core it was built on: the core roll-out (rollout.js) reads it to know which live sites have a newer core to get.
+          ...(r.manifest?.core ? { core: r.manifest.core } : {}),
           check: { ran: r.ran, passed: r.passed === true && r.ran === true, kind: r.kind, summary: r.summary, problems: (r.problems || []).slice(0, 30), seconds: r.seconds ?? null, ...(r.forAPerson?.length ? { for_a_person: r.forAPerson } : {}) },
           pages: r.manifest ? r.manifest.pages.map((p) => ({ path: p.path, sha: p.sha })) : null,
         });
@@ -279,9 +285,11 @@ function previewInLine(ctx) {
   }, 1);
 }
 
+// The core roll-out's own steps (rollout.js) are the studio's, and are not counted against the client.
+const STUDIO_STEPS = new Set(['core_rollout', 'core_back']);
 function publishesLastHour(store) {
   const since = Date.now() - 3600 * 1000;
-  return store.liveLog().filter((e) => Date.parse(e.at) > since).length;
+  return store.liveLog().filter((e) => Date.parse(e.at) > since && !STUDIO_STEPS.has(e.how)).length;
 }
 
 async function publish(ctx, args) {
@@ -325,7 +333,12 @@ async function undo(ctx, args) {
   return oneAtATime(store.site.id, () => oneAtATime(`${store.site.id}:live`, async () => {
     const head = store.head();
     if (!Number.isInteger(to) || to < 1 || to >= head) throw new InputError(`"to_version" must be an earlier version, from 1 to ${head - 1}. get_history lists the versions and what each one changed.`);
-    if (store.same(to, head)) throw new InputError(`The draft already has the content of version ${to}; there is nothing to undo.${store.live() && !store.same(store.live().version, head) ? ' It is not live yet: call preview, then publish.' : ''}`);
+    // The same content can be live as another build: a core roll-out
+    // (rollout.js) rebuilds the live content on a newer core. Putting the
+    // older build back live is then an undo like any other.
+    const sameContent = store.same(to, head);
+    const otherBuild = makeLive && sameContent && store.wasLive(to) && liveBuildVersion(store) !== (store.liveLog().filter((e) => e.version === to).at(-1)?.serves_build_of ?? to);
+    if (sameContent && !otherBuild) throw new InputError(`The draft already has the content of version ${to}; there is nothing to undo.${store.live() && !store.same(store.live().version, head) ? ' It is not live yet: call preview, then publish.' : ''}`);
     let build = null;
     if (makeLive) {
       const entry = store.liveLog().filter((e) => e.version === to).at(-1);
@@ -498,7 +511,7 @@ export const TOOLS = [
   },
   {
     name: 'undo', title: 'Go back to an earlier version', scope: SCOPES.write, annotations: LIVE,
-    description: 'Returns the site to the content of an earlier version, by making a new draft version that equals it. Nothing is deleted and the step can itself be undone. Use it whenever a client wants something "back the way it was"; do not retype old words by hand. Everything changed after that version is undone together, so check get_history first: it shows each version and what it changed. With make_live true the live site also goes straight back to that version, exactly as it was built then; this works only for a version that was live before, and it changes the public site, so use it as publish is used: on the client\'s word. Without make_live only the draft changes, and preview and publish make it public.',
+    description: 'Returns the site to the content of an earlier version, by making a new draft version that equals it. Nothing is deleted and the step can itself be undone. Use it whenever a client wants something "back the way it was"; do not retype old words by hand. Everything changed after that version is undone together, so check get_history first: it shows each version and what it changed. With make_live true the live site also goes straight back to that version, exactly as it was built then; this works only for a version that was live before, and it changes the public site, so use it as publish is used: on the client\'s word. Without make_live only the draft changes, and preview and publish make it public. A version by "core roll-out" is the studio\'s: the live content rebuilt, unchanged, on a newer shared core; to take that back, undo to the version that was live before it with make_live true (where the draft had changes of its own, a second undo, without make_live, to the draft\'s newest version brings them back).',
     inputSchema: { type: 'object', properties: { to_version: { type: 'integer', minimum: 1, description: 'The earlier version whose content the site should have again.' }, make_live: { type: 'boolean', description: 'true also puts the live site back to that version at once. Only for a version that was live before. Default false.' }, note }, required: ['to_version'], additionalProperties: false },
     run: undo,
   },

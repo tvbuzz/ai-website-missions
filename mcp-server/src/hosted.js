@@ -21,6 +21,13 @@
 //                      starts and another for every other server; the
 //                      supervisor sets it (bin/supervise.js). Without it, a
 //                      new one at each start (golive.js says what it is for)
+//   CORE_ROLLOUT       optional: "on" rebuilds the live sites on a new shared
+//                      core with no person (rollout.js); "hold" is the switch
+//                      that keeps every site on its last good core; "off", or
+//                      nothing, leaves live sites to their own next publish
+//   CORE_ROLLOUT_MINUTES
+//                      optional: how often a pass runs with "on" or "hold"
+//                      (default 60)
 //
 // Nothing is guessed: a missing or malformed value stops the start, and the
 // message names it without its value.
@@ -40,6 +47,9 @@ export async function hostedOptions(env = process.env, { fetch = globalThis.fetc
   if (!/^[0-9a-f]{32}$/.test(env.CLOUDFLARE_ACCOUNT_ID)) throw new Error('CLOUDFLARE_ACCOUNT_ID must be 32 hexadecimal characters');
   if (env.LEAD_STORE_WORKER !== undefined && env.LEAD_STORE_WORKER !== '' && !/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(env.LEAD_STORE_WORKER)) throw new Error('LEAD_STORE_WORKER must be the name of the lead store\'s Worker: lower-case letters, digits and "-"');
   if (env.SERVER_NAME != null && !/^[a-z0-9-]{1,40}$/.test(env.SERVER_NAME)) throw new Error('SERVER_NAME must be lower-case letters, digits and "-", at most 40');
+  if (env.CORE_ROLLOUT != null && env.CORE_ROLLOUT !== '' && !['on', 'hold', 'off'].includes(env.CORE_ROLLOUT)) throw new Error('CORE_ROLLOUT must be "on", "hold" or "off"');
+  const every = env.CORE_ROLLOUT_MINUTES == null || env.CORE_ROLLOUT_MINUTES === '' ? 60 : Number(env.CORE_ROLLOUT_MINUTES);
+  if (!Number.isInteger(every) || every < 5 || every > 1440) throw new Error('CORE_ROLLOUT_MINUTES must be a whole number of minutes from 5 to 1440');
   const internal = env.INTERNAL_URL.replace(/\/$/, '');
   const db = remoteDatabase({ url: internal, secret: env.INTERNAL_SECRET, fetch });
   await migrate(db);
@@ -51,6 +61,7 @@ export async function hostedOptions(env = process.env, { fetch = globalThis.fetc
     bucket: remoteBucket({ url: internal, secret: env.INTERNAL_SECRET, fetch }),
     check: remoteCheck({ url: `${internal}/_internal`, secret: env.INTERNAL_SECRET, fetch }),
     mailer: mailer || httpMailer({ url: env.MAIL_URL, key: env.MAIL_KEY, from: env.MAIL_FROM, fetch }),
+    ...(['on', 'hold'].includes(env.CORE_ROLLOUT) ? { rollout: { everyMs: every * 60000, setting: env.CORE_ROLLOUT } } : {}),
     publisher: (ctx) => new GoLivePublisher({ ...ctx, ...(env.SERVER_NAME ? { name: env.SERVER_NAME } : {}), accountId: env.CLOUDFLARE_ACCOUNT_ID, subdomain: env.WORKERS_SUBDOMAIN, env, ...(env.LEAD_STORE_WORKER ? { leadStore: env.LEAD_STORE_WORKER } : {}), ...(apiBase ? { apiBase } : {}), ...(publisherFetch ? { fetch: publisherFetch } : {}), ...(sleep ? { sleep } : {}) }),
   };
 }

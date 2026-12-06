@@ -31,6 +31,8 @@ import { runCheck } from './build.js';
 import { createWork } from './work.js';
 import { allLimits } from './limits.js';
 import { callerOf, perMinute } from './rate.js';
+import { coreRollout, scoreBuilds } from './rollout.js';
+import { inSiteLine } from './tools.js';
 
 export const SERVER_INFO = { name: 'ai-website-site-control', title: 'Website control', version: '0.1.0' };
 // The pages of these assistants may call from a browser. Their servers send no Origin at all.
@@ -153,7 +155,11 @@ function logGate({ perCaller, overall, write }) {
 //   front          { secret }: every request comes through the front Worker,
 //                  which sends the secret, and the caller's address, in
 //                  headers of its own. A request without the secret is refused.
-export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check = runCheck, fetchAllowOrigins = [], clientDocumentOrigins = [], allowedOrigins = ASSISTANT_ORIGINS, limits = {}, log, fetchDocument, db, bucket, mailer, publisher: makePublisher, publicUrl, front } = {}) {
+//   rollout        the core roll-out (rollout.js): true, or its options
+//                  ({ everyMs, policy, core, score, check }). With everyMs, a pass
+//                  runs that often; without, only when server.rollout.run()
+//                  is called. Off by default.
+export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check = runCheck, fetchAllowOrigins = [], clientDocumentOrigins = [], allowedOrigins = ASSISTANT_ORIGINS, limits = {}, log, fetchDocument, db, bucket, mailer, publisher: makePublisher, publicUrl, front, rollout: rolloutOptions } = {}) {
   if (!dataDir) throw new Error('startServer needs dataDir');
   if (front && (typeof front.secret !== 'string' || front.secret.length < 32)) throw new Error('The front\'s secret must be at least 32 characters');
   // Stops the start if a limit was given a figure it cannot have.
@@ -331,6 +337,27 @@ export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check
   // serves (golive.js, recover), and the live log follows it here.
   if (publisher.recover) await bringLiveInStep({ sites, publisher, log: safeLog });
 
+  // The core roll-out, in the same line as the tools for each site it moves.
+  let rollout = null, rolloutTimer = null;
+  if (rolloutOptions) {
+    const { everyMs, setting, ...given } = rolloutOptions === true ? {} : rolloutOptions;
+    // The scorecard where it applies: it runs where a browser is installed, and says so where none is.
+    rollout = coreRollout({ sites, db: database, publisher, check: (store, n) => env.check(store, n, { work: env.work }), score: scoreBuilds, inSiteLine, log: safeLog, ...given });
+    // The hosted setting: "hold" turns the switch on; "on" turns off a hold
+    // that the setting turned on, and leaves any other.
+    if (setting === 'hold') await rollout.hold({ why: 'the server\'s CORE_ROLLOUT setting is "hold"', by: SETTING });
+    else if (setting === 'on') { const { hold } = await rollout.status(); if (hold?.on && hold.by === SETTING) await rollout.release({ by: SETTING }); }
+    if (everyMs) {
+      let busy = false;
+      rolloutTimer = setInterval(() => {
+        if (busy) return;
+        busy = true;
+        rollout.run().catch((e) => safeLog({ level: 'error', rollout: `a pass stopped: ${String(e?.message || e).slice(0, 500)}` })).finally(() => { busy = false; });
+      }, everyMs);
+      rolloutTimer.unref?.();
+    }
+  }
+
   app = {
     handle, env,
     // A line for the log: one for a request with no sign-in passes the gate.
@@ -341,8 +368,8 @@ export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check
     machineRate: perMinute(L.machinePerMinute),
   };
   return {
-    url, port: actual, mcpUrl: `${url}/mcp`, sites, auth, publisher, env, handle, db: database, bucket: storage, mailer: mail,
-    close: async () => { await new Promise((resolve) => { server.closeAllConnections?.(); server.close(() => resolve()); }); gate.close(); await work.close(); await publisher.close?.(); if (local) local.db.close(); },
+    url, port: actual, mcpUrl: `${url}/mcp`, sites, auth, publisher, env, handle, db: database, bucket: storage, mailer: mail, rollout,
+    close: async () => { clearInterval(rolloutTimer); await new Promise((resolve) => { server.closeAllConnections?.(); server.close(() => resolve()); }); gate.close(); await work.close(); await publisher.close?.(); if (local) local.db.close(); },
     // Takes no new request, lets the answers under way go out, and comes back
     // when the last one has gone, or after graceMs with the rest cut off.
     finish: (graceMs) => new Promise((resolve) => {
@@ -352,6 +379,8 @@ export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check
     }),
   };
 }
+
+const SETTING = 'the CORE_ROLLOUT setting';
 
 // Each site's live log against what its publisher says is live, after the
 // publisher has settled its own record. A log that names another build gets

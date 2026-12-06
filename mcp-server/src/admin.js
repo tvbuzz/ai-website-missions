@@ -20,7 +20,7 @@ export async function goLive({ store, publisher, check }) {
   try {
     if (!r.passed || !r.outDir) throw new Error(`Version ${n} of ${store.site.id} did not pass its check: ${r.summary} ${(r.problems || []).join('; ')}`);
     const { url } = await publisher.preview(store.site.id, n, r.outDir);
-    await store.recordPreview(n, { by: STUDIO(store.site.account), preview_address: url, check: { ran: true, passed: true, kind: r.kind, summary: r.summary, problems: [], seconds: r.seconds ?? null }, pages: r.manifest.pages.map((p) => ({ path: p.path, sha: p.sha })) });
+    await store.recordPreview(n, { by: STUDIO(store.site.account), preview_address: url, ...(r.manifest?.core ? { core: r.manifest.core } : {}), check: { ran: true, passed: true, kind: r.kind, summary: r.summary, problems: [], seconds: r.seconds ?? null }, pages: r.manifest.pages.map((p) => ({ path: p.path, sha: p.sha })) });
     await publisher.makeLive(store.site.id, n);
     await store.setLive(n, { by: STUDIO(store.site.account), how: 'publish' });
     return n;
