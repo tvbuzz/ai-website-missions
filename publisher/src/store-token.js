@@ -10,6 +10,17 @@
 //   3. sets that token at Cloudflare as the secret LEAD_STORE_TOKEN of the
 //      site's own Worker, in a new version that is not live
 //
+// The store is reached in one of two ways, which answer the step alike:
+//
+//   its own database, through Cloudflare's interface, with the owner's
+//   Cloudflare key (lead-store-database.js). The way for a store on
+//   Cloudflare: its admin interface then needs no address, and no admin
+//   token is read. The token is made by the store's own rule on this side,
+//   and only its hash goes to the database.
+//   its admin interface, at an address on this machine, with the store's
+//   admin token (lead-store-admin.js): a store run on this machine, as the
+//   tests run one. The admin token goes nowhere else.
+//
 // Then "live" picks the token up as it always did: it sends its copy once
 // more, Cloudflare carries the token into it, and the version goes live with
 // a form that keeps what it is sent. This step makes nothing live, sends no
@@ -130,8 +141,9 @@ export function createStoreTokenStep({ settings, stateDir, client, store, clock 
   const workerName = settings.workerName;
   const NAME = LEAD_STORE_TOKEN_BINDING;
   // Which store this run asks, as a mark that can be compared and from which
-  // the address cannot be had (lead-store-admin.js). A note keeps it.
-  const storeMark = typeof store.mark === 'string' ? store.mark : null;
+  // the address cannot be had (lead-store-admin.js, lead-store-database.js).
+  // A note keeps it. Known once the store is found, at the start of a run.
+  let storeMark = null;
 
   async function run({ siteSettings = null } = {}) {
     if (!settings.leadStore) {
@@ -150,6 +162,13 @@ export function createStoreTokenStep({ settings, stateDir, client, store, clock 
             'Nothing was asked of the lead store or of Cloudflare.',
         );
       }
+
+      // The store is found before anything is asked of it or of the site's
+      // Worker: the database that the store's live version reads, for the
+      // way through Cloudflare (which asks Cloudflare and writes nothing);
+      // nothing, for the admin interface on this machine.
+      if (typeof store.ready === 'function') await store.ready();
+      storeMark = typeof store.mark === 'string' ? store.mark : null;
 
       const state = { ...(data.storeToken ?? {}) };
       const save = async () => {
@@ -298,13 +317,14 @@ export function createStoreTokenStep({ settings, stateDir, client, store, clock 
       // A note that only the store can settle is settled before the Worker
       // is looked at: a token that reached nobody, or that Cloudflare
       // refused, is withdrawn also when the Worker has gone since.
-      // A note is settled at the store that it was made at. A run that is
-      // given another address would find none of that note's tokens there,
-      // take the note for settled, and leave its token valid where it is.
+      // A note is settled at the store that it was made at. A run that
+      // reaches another store (another database, or another address on this
+      // machine) would find none of that note's tokens there, take the note
+      // for settled, and leave its token valid where it is.
       if (state.open && state.open.store !== undefined && storeMark !== null && state.open.store !== storeMark) {
         throw new Error(
-          `An earlier run of this step for site "${site}" was cut off, and it had asked a lead store at another address than the one given now. What it left open (a token with the label "${state.open.label}"${state.open.tokenId ? `, which that store lists as ${state.open.tokenId}` : ', if that store made one'}) can be settled at that store only: ` +
-            'run this again with the address of that store. If the store itself has moved to the address given now, this ends by hand, as the readme says ("Not built"). Nothing was asked of the store given now, and nothing was changed.',
+          `An earlier run of this step for site "${site}" was cut off, and it had asked another lead store than the one this run reaches (another database, or another address). What it left open (a token with the label "${state.open.label}"${state.open.tokenId ? `, which that store lists as ${state.open.tokenId}` : ', if that store made one'}) can be settled at that store only: ` +
+            'run this again the way that reaches that store. If the store itself has moved, this ends by hand, as the readme says ("Not built"). Nothing was asked of the store reached now, and nothing was changed.',
         );
       }
       if (state.open && state.open.step === 'sending' && !(await inUse(state.open.tokenId))) {
@@ -537,8 +557,8 @@ export function createStoreTokenStep({ settings, stateDir, client, store, clock 
         }
         if (state.set.store !== undefined && storeMark !== null && state.set.store !== storeMark) {
           throw new Error(
-            `The token that this step set for site "${site}" (${state.set.tokenId}) is not in use at the lead store whose address was given, and that address is not the one the token was made at. ` +
-              'Run this with the address of that store. Nothing was changed at the store given now or at Cloudflare.',
+            `The token that this step set for site "${site}" (${state.set.tokenId}) is not in use at the lead store that this run reaches, and that is not the store the token was made at (another database, or another address). ` +
+              'Run this the way that reaches that store. Nothing was changed at the store reached now or at Cloudflare.',
           );
         }
         throw new Error(
@@ -570,10 +590,12 @@ export function createStoreTokenStep({ settings, stateDir, client, store, clock 
             `The lead store has no site "${site}", and this run was given no settings to add it with ("--store-site <file>": its name, its address, where notices go). Nothing was changed at the store or at Cloudflare.`,
           );
         }
-        await store.putSite(site, siteSettings);
-        storeSite = 'added';
+        // The database's way adds a site only where it is not there, and
+        // says so: one that came in the meantime is left as it is.
+        const put = await store.putSite(site, siteSettings);
+        storeSite = put?.added === false ? 'there already' : 'added';
         listed = null;
-        log(`Added site "${site}" to the lead store.`);
+        log(storeSite === 'added' ? `Added site "${site}" to the lead store.` : `The lead store had site "${site}" by the time it was to be added; it was left as it is.`);
       }
       // No token is made beside one that is in use. This step has none of
       // its own open or set by now, so a write token in use is one that

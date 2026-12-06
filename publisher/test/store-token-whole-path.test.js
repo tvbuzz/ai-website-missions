@@ -11,11 +11,14 @@
 // is made up.
 //
 // So this one file needs the repository around the module: the generator's
-// test helpers, and the lead store's. Nothing under lead-store/ is changed.
+// test helpers, and the lead store's.
 //
 // Everything is done through the commands, as a run with no person would do
 // it: publish, store-token, live. Nobody sets a secret, at the fake or
-// anywhere.
+// anywhere. It is done twice: once with the store's admin interface on this
+// machine (--store-url), and once the way a store on Cloudflare is reached,
+// through its own database with Cloudflare's key, while its admin interface
+// has no address and answers nobody.
 //
 // The store's token for the site is in two places only: the store's answer
 // that shows it once, and the one call that sets it at Cloudflare. The test
@@ -24,6 +27,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -317,5 +321,174 @@ test('publish, store-token, live: a built site keeps an enquiry in the lead stor
       assert.equal(holds(`${entry.url}\n${entry.body}\n${entry.answer}`, secret), false);
       if (new URL(entry.url).host !== new URL(home).host) assert.equal(holds(entry.headers, secret), false, `a key went to the other service: ${entry.url}`);
     }
+  }
+});
+
+// The same new site, the way a store on Cloudflare is reached: with no
+// address for its admin interface, and no admin token at all. The store runs
+// with its admin interface closed (ADMIN_TOKEN_SHA256 unset), and the step
+// writes its database through Cloudflare's call for a statement, with
+// Cloudflare's key alone. The store's own code answers the site's form over
+// the link, and reads the token that the step wrote.
+test('the way a store on Cloudflare is reached: publish, store-token with no address and no admin token, live, and a built site keeps an enquiry at the store\'s own code', { timeout: 120000 }, async (t) => {
+  need();
+  const { sample, built, tmp, TRAP_FIELD, makeStore, ADMIN } = outside;
+  const build = await built(sample);
+  const key = madeUpKey();
+  const fake = await startFakeCloudflare({ apiToken: key, accountId: ACCOUNT });
+  const work = tmp('store-token-database');
+  t.after(async () => {
+    await fake.close();
+    fs.rmSync(work, { recursive: true, force: true });
+  });
+
+  // The store, its database, and its Worker, whose live version reads that
+  // database as "DB".
+  const kept = await makeStore({ env: { ADMIN_TOKEN_SHA256: undefined } });
+  const databaseId = 'ab'.repeat(16);
+  fake.addDatabase(databaseId, kept.db);
+  const reached = [];
+  fake.addWorker(STORE, {
+    handler: (request) => {
+      reached.push(`${request.method} ${new URL(request.url).pathname}`);
+      return kept.store.fetch(request, kept.env, { waitUntil() {} });
+    },
+  });
+  fake.deployVersion(STORE, { bindings: [{ type: 'd1', name: 'DB', database_id: databaseId }] });
+  const tokens = () => kept.db.peek('SELECT substr(hash, 1, 12) AS id, scope, label, revoked_at FROM tokens WHERE site_id = ?1 ORDER BY created_at, hash', SITE);
+  const inUse = () => tokens().filter((token) => token.revoked_at === null).map((token) => token.id);
+  const leads = () => kept.db.peek('SELECT site_id, name, email, page, host FROM leads ORDER BY received_at, name');
+  // Its admin interface answers nobody.
+  assert.equal((await kept.call(ADMIN, 'GET', '/v1/admin/sites')).status, 401);
+
+  const dir = path.join(work, 'build');
+  fs.cpSync(build.out, dir, { recursive: true });
+  const settingsFile = path.join(dir, 'go-live.settings.json');
+  fs.writeFileSync(
+    settingsFile,
+    JSON.stringify({
+      site: SITE,
+      workerName: WORKER,
+      accountId: ACCOUNT,
+      previews: true,
+      compatibilityDate: '2026-07-01',
+      handler: './worker/lead-handler.js',
+      handlerPaths: [build.site.forms.action],
+      leadStore: { service: STORE },
+      htmlHandling: 'force-trailing-slash',
+      notFoundHandling: '404-page',
+      plan: 'paid',
+    }),
+  );
+  const storeSite = path.join(work, 'at-the-store.json');
+  fs.writeFileSync(storeSite, JSON.stringify({ name: build.site.name, origin: A, notify_to: ['office@larkfield.example'] }));
+
+  // Cloudflare's key, and nothing else.
+  const printed = [];
+  const wire = [];
+  const env = { CLOUDFLARE_API_TOKEN: key };
+  const base = ['--settings', settingsFile, '--state', path.join(work, 'state'), '--api-base', fake.apiBase];
+  const command = async (args, { fetch = localOnlyFetch } = {}) => {
+    const out = [];
+    const err = [];
+    const watched = async (input, init = {}) => {
+      const entry = { method: init.method ?? 'GET', url: String(input), headers: JSON.stringify(init.headers ?? {}), body: init.body === undefined ? '' : Buffer.from(init.body).toString('latin1'), answer: '' };
+      wire.push(entry);
+      const response = await fetch(input, init);
+      entry.answer = await response.clone().text();
+      return response;
+    };
+    const code = await run(args, { env, fetch: watched, out: (text) => out.push(text), err: (text) => err.push(text) });
+    printed.push(...out, ...err);
+    return { code, out: out.join('\n'), err: err.join('\n') };
+  };
+  const isQuery = (input, init) => init.method === 'POST' && /\/d1\/database\/[^/]+\/query$/.test(new URL(String(input)).pathname);
+
+  // 1. The first publish: the form tells a visitor to write, and "live" stops.
+  const one = await command(['publish', path.join(dir, 'public'), ...base, '--message', 'First']);
+  assert.equal(one.code, 0, one.err);
+  fake.attachDomain(new URL(A).host, WORKER);
+  const stopped = await command(['live', '1', ...base]);
+  assert.equal(stopped.code, 1);
+  assert.deepEqual(tokens(), []);
+
+  // 2. The step, cut off once: the statement that adds the token runs, and
+  // its answer is lost on the way.
+  let cuts = 1;
+  const cutting = async (input, init = {}) => {
+    const response = await localOnlyFetch(input, init);
+    if (cuts > 0 && isQuery(input, init) && JSON.parse(Buffer.from(init.body).toString('utf8')).sql.trim().startsWith('INSERT INTO tokens')) {
+      cuts -= 1;
+      await response.arrayBuffer();
+      throw new TypeError('fetch failed', { cause: new Error('the connection was lost (a test cut it)') });
+    }
+    return response;
+  };
+  const cut = await command(['store-token', ...base, '--store-site', storeSite], { fetch: cutting });
+  assert.equal(cut.code, 1);
+  assert.match(cut.err, /Whether the store made a token is not known\. None reached this step, so none was sent to Cloudflare\./);
+  assert.equal(inUse().length, 1, 'a token that nobody holds is valid at the store');
+
+  // 3. The step, whole: it withdraws that token in the database, then sets a
+  // new one.
+  const set = await command(['store-token', ...base, '--store-site', storeSite]);
+  assert.equal(set.code, 0, set.err);
+  const result = JSON.parse(set.out);
+  assert.deepEqual({ ...result, tokenId: null, cloudflareVersionId: null }, { site: SITE, worker: WORKER, leadStore: STORE, storeSite: 'there already', token: 'set', changed: true, tokenId: null, cloudflareVersionId: null, shownByCloudflare: true, nextLive: 1 });
+  assert.match(set.err, /^An earlier run of this step was cut off while the lead store made a token\. That token reached nobody, so it was withdrawn at the store \([0-9a-f]{12}\)\./);
+  assert.deepEqual(kept.db.peek('SELECT name, origin, notify_to FROM sites WHERE id = ?1', SITE), [{ name: build.site.name, origin: A, notify_to: JSON.stringify(['office@larkfield.example']) }]);
+  assert.equal(tokens().length, 2);
+  for (const token of tokens()) {
+    assert.equal(token.scope, 'write');
+    assert.match(token.label, /^go-live [0-9a-f]{16}$/);
+  }
+  assert.deepEqual(inUse(), [result.tokenId]);
+  // The store's Worker was never asked anything by the step: only its
+  // database, through Cloudflare.
+  assert.deepEqual(reached, []);
+
+  // 4. "live" picks the token up, and the form keeps an enquiry, sent as a
+  // browser sends it with scripts off, at the store's own code.
+  const live = await command(['live', '1', ...base]);
+  assert.equal(live.code, 0, live.err);
+  assert.deepEqual(JSON.parse(live.out).leadStore, { service: STORE, token: 'carried' });
+  const liveForm = formOf(await (await fake.siteFetch(`${A}/contact/`)).text());
+  const mira = { name: 'Mira Okafor', email: 'mira.okafor@visitor.example', message: 'Could you look at our office building in March?' };
+  const sent = await fake.siteFetch(...plainPost(A, liveForm.action, { ...mira, ...liveForm.hidden, [TRAP_FIELD]: '' }, '203.0.113.10'));
+  assert.equal(sent.status, 303, await sent.text());
+  assert.deepEqual(leads(), [{ site_id: SITE, name: 'Mira Okafor', email: 'mira.okafor@visitor.example', page: '/contact/', host: 'larkfield.example' }]);
+  assert.deepEqual(reached, ['POST /v1/leads']);
+
+  // 5. Said again, it changes nothing and writes nothing.
+  const writes = () => wire.filter((entry) => isQuery(entry.url, entry) && !/^SELECT/.test(JSON.parse(entry.body).sql.trim())).length;
+  const before = writes();
+  const again = await command(['store-token', ...base]);
+  assert.equal(again.code, 0, again.err);
+  assert.equal(JSON.parse(again.out).token, 'already set');
+  assert.equal(writes(), before);
+
+  // 6. The search. The token Cloudflare holds is taken from the fake: it is
+  // in the one call that set it, and in nothing else. Only its hash went to
+  // the database. The other token was made on this side, lost with the
+  // answer, and is in nothing at all: its hash is in the store.
+  const version = fake.inspect(WORKER).versions.find((entry) => entry.id === result.cloudflareVersionId);
+  const token = version.bindings.find((binding) => binding.name === 'LEAD_STORE_TOKEN').text;
+  assert.match(token, /^ls_w_[A-Za-z0-9_-]{43}$/);
+  assert.equal(createHash('sha256').update(token).digest('hex').slice(0, 12), result.tokenId);
+  const files = fs.readdirSync(work, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => path.join(entry.parentPath, entry.name));
+  let inTheCall = 0;
+  for (const text of printed) assert.equal(holds(text, token), false, 'the token was printed');
+  for (const file of files) assert.equal(holds(fs.readFileSync(file).toString('latin1'), token), false, `the token is in ${file}`);
+  for (const entry of wire) {
+    const where = `${entry.method} ${entry.url}`;
+    assert.equal(holds(`${entry.url}\n${entry.headers}\n${entry.answer}`, token), false, `the token is in the address, a header or the answer of ${where}`);
+    if (entry.method === 'PATCH' && entry.url.endsWith('/versions/latest')) inTheCall += holds(entry.body, token) ? 1 : 0;
+    else assert.equal(holds(entry.body, token), false, `the token is in the body of ${where}`);
+  }
+  assert.equal(inTheCall, 1);
+  for (const text of [...printed, ...files.map((file) => fs.readFileSync(file).toString('latin1'))]) assert.equal(holds(text, key), false);
+  for (const entry of wire) {
+    assert.equal(new URL(entry.url).origin, new URL(fake.apiBase).origin);
+    assert.equal(holds(`${entry.url}\n${entry.body}\n${entry.answer}`, key), false);
   }
 });

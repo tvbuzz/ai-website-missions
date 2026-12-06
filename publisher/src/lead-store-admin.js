@@ -4,8 +4,7 @@
 //
 // Written from the lead store as it is in this repository (lead-store/src/
 // app.js and its readme, "The store's addresses"), and tried against that code
-// in test/store-token-whole-path.test.js. Nothing under lead-store/ is changed
-// for it.
+// in test/store-token-whole-path.test.js.
 //
 //   getSite        GET    /v1/admin/sites/{id}                 404 when the store has no such site
 //   putSite        PUT    /v1/admin/sites/{id}                 201 for a new site
@@ -21,10 +20,13 @@
 // fails, but the store's own short word for a refusal, and that only if it
 // is one of a fixed list (STORE_WORDS).
 //
-// The address is the caller's to give. The store's own readme says that it
-// should have no public address at all; where its admin interface answers for
-// our tooling is not settled anywhere in this repository (the publisher's
-// readme, "The store's token without a person", says what is open).
+// The address is the caller's to give, and it is an address on this machine
+// or nothing: a store run here, as the tests run one. The store on Cloudflare
+// has no address for its admin interface, and gets none: the step reaches it
+// through its own database with Cloudflare's key (lead-store-database.js),
+// and the admin token, which opens every site's enquiries, never travels
+// over a network. The publisher's readme says why ("Where the store's admin
+// door answers").
 
 import { createHash } from 'node:crypto';
 import { scrub } from './redact.js';
@@ -60,14 +62,14 @@ const hostOf = (url) => {
   }
 };
 
-// The only places the admin token may travel to: an https address with no
-// name or password in it, or this machine (the tests' stand-in). An address
-// that is not the store's would be handed the token for every site's leads,
-// so a plain http address anywhere else is refused before anything is sent.
-// And never to Cloudflare's interface, or to an address in "not": the one
-// that this run's calls to Cloudflare go to. That is one wrong address
-// caught, the one most easily pasted beside the right one. Any other https
-// address is taken as it is given (the readme, "Not built").
+// The only place the admin token may travel to: this machine, by one of its
+// three names, over plain http, with no name, password, query or fragment in
+// the address. Every other address is refused before anything is sent, an
+// https one too: the store on Cloudflare has no address for its admin
+// interface, and an address that is not the store's would be handed the
+// token for every site's leads. And never to an address in "not": the one
+// that this run's calls to Cloudflare go to (on this machine, the tests'
+// fake), nor to Cloudflare's own interface.
 export function adminMayGoTo(url, { not = [] } = {}) {
   let parsed;
   try {
@@ -78,7 +80,6 @@ export function adminMayGoTo(url, { not = [] } = {}) {
   if (parsed.username || parsed.password || parsed.search || parsed.hash) return false;
   if (CLOUDFLARE_HOSTS.test(parsed.hostname)) return false;
   if (not.some((other) => hostOf(other) === hostKey(parsed))) return false;
-  if (parsed.protocol === 'https:') return true;
   return parsed.protocol === 'http:' && LOOPBACK.includes(parsed.hostname);
 }
 
@@ -146,7 +147,7 @@ export function createLeadStoreAdmin({ baseUrl, env = process.env, fetch: fetche
   async function call({ step, method, url, body, allow = [], quiet = false }) {
     if (!adminMayGoTo(base, { not: notAt })) {
       throw new LeadStoreError(
-        `"${step}" was addressed to a lead store at an address that is neither https nor on this machine, that holds a name, a password or a query, or that is Cloudflare's interface and not the store, so nothing was sent. The address of the store's admin interface is given whole, like "https://store.example".`,
+        `"${step}" was addressed to a lead store at an address that is not on this machine, that holds a name, a password or a query, or that is where this run's calls to Cloudflare go, so nothing was sent. The admin token goes to a store on this machine only, like "http://127.0.0.1:8787": a store on Cloudflare is reached through its own database, with no --store-url.`,
         { step },
       );
     }

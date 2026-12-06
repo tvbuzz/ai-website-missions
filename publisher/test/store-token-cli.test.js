@@ -1,7 +1,9 @@
-// The command "store-token", and the two parts under it: the calls to the
-// lead store's admin interface, and the two calls to Cloudflare that the
-// step added (set a secret, list a Worker's versions) with the fake's side
-// of them.
+// The command "store-token" with --store-url (a store on this machine), and
+// the two parts under it: the calls to the lead store's admin interface, and
+// the two calls to Cloudflare that the step added (set a secret, list a
+// Worker's versions) with the fake's side of them. The way with no
+// --store-url, through the store's own database, is in
+// store-token-database.test.js.
 //
 // Everything is on this machine, and every name and value is made up.
 
@@ -133,10 +135,15 @@ test('what "store-token" is refused for before anything is sent', async (t) => {
   await one(['store-token', ...base, '--store-url', store.url], /This command calls Cloudflare\. Add --real to mean it/);
   await one(['store-token', '--settings', WITH_STORE, '--store-url', store.url, '--real'], /--state <dir> is needed/);
   await one(['store-token', ...local, '--store-url', store.url], /CLOUDFLARE_API_TOKEN is not set, so nothing was sent and nothing was saved/, { [ADMIN_TOKEN_VARIABLE]: store.adminToken });
-  // The store's address, and where the admin token may go.
-  await one(['store-token', ...local], /store-token needs --store-url <address>: where the lead store's admin interface answers/);
-  for (const address of ['http://store.example', 'http://10.0.0.5:8787', 'https://someone:pass@store.example', 'https://store.example/?token=x', 'ftp://store.example', 'store.example', `https://store.example/#${store.adminToken}`, 'https://api.cloudflare.com/client/v4', fake.apiBase, new URL(fake.apiBase).origin]) {
-    await one(['store-token', ...local, '--store-url', address], /--store-url takes an https address with no name, password or query in it \(or an address on this machine, for tests\), and never Cloudflare's own interface: the admin token must go to the lead store or nowhere/);
+  // The store's address, and where the admin token may go: to a store on
+  // this machine, and nowhere else. A store on Cloudflare has no address for
+  // it, an https one included (store-token-database.test.js has the way
+  // with no --store-url).
+  for (const address of ['https://store.example', 'https://store.example:8443/base', 'https://127.0.0.1:8787', 'http://store.example', 'http://10.0.0.5:8787', 'http://localhost.:8787', 'https://someone:pass@store.example', 'http://someone:pass@127.0.0.1:8787', 'http://127.0.0.1:8787/?token=x', 'ftp://store.example', 'store.example', `http://127.0.0.1:8787/#${store.adminToken}`, 'https://api.cloudflare.com/client/v4', fake.apiBase, new URL(fake.apiBase).origin]) {
+    await one(
+      ['store-token', ...local, '--store-url', address],
+      /^publisher: --store-url names a lead store run on this machine \(http:\/\/127\.0\.0\.1, localhost or \[::1\], with no name, password or query in it, and not where this run's calls to Cloudflare go\), and nothing else: the admin token goes nowhere but there\. A store on Cloudflare has no address for its admin interface: leave --store-url out, and the step reaches the store through its own database, with Cloudflare's key\.$/,
+    );
   }
   // The admin token: from its variable, and of the store's shape.
   await one(['store-token', ...local, '--store-url', store.url], /LEAD_STORE_ADMIN_TOKEN is not set, so nothing was sent and nothing was saved/, { CLOUDFLARE_API_TOKEN: ctx.key });
@@ -163,8 +170,9 @@ test('what "store-token" is refused for before anything is sent', async (t) => {
 test('the help names the command, and the dry run points to it', async () => {
   const out = [];
   assert.equal(await run(['help'], { out: (text) => out.push(text), err: () => {}, fetch: noNetwork }), 0);
-  assert.match(out.join('\n'), /publisher store-token --settings <file> --state <dir> --store-url <address> \[--store-site <file>\] --real/);
-  assert.match(out.join('\n'), /Its admin token is read from the environment variable\s+LEAD_STORE_ADMIN_TOKEN and from nowhere else\./);
+  assert.match(out.join('\n'), /publisher store-token --settings <file> --state <dir> \[--store-site <file>\] \[--store-url <address>\] --real/);
+  assert.match(out.join('\n'), /The store is reached through its own database, the one its live\s+version reads, with Cloudflare's key and no other: its admin interface\s+has no address\./);
+  assert.match(out.join('\n'), /--store-url names a store run on this machine instead\s+\(an address on this machine and nowhere else\); its admin token is then\s+read from the environment variable LEAD_STORE_ADMIN_TOKEN\./);
   const plan = [];
   assert.equal(await run(['dry-run', SAMPLE_SITE, '--settings', WITH_STORE], { out: (text) => plan.push(text), err: () => {}, fetch: noNetwork }), 0);
   assert.match(plan.join('\n'), /The command "store-token" sets it with no person, after the first publish; the readme says how to do it by hand\./);
@@ -172,15 +180,16 @@ test('the help names the command, and the dry run points to it', async () => {
 
 // ---- The calls to the lead store ------------------------------------------
 
-test('where the admin token may go', () => {
-  for (const yes of ['https://store.example', 'https://store.example/', 'https://store.example:8443/base', 'http://127.0.0.1:8787', 'http://localhost:1', 'http://[::1]:9']) assert.equal(adminMayGoTo(yes), true, yes);
-  for (const no of ['http://store.example', 'http://127.0.0.2:8787', 'http://10.1.2.3', 'https://a:b@store.example', 'https://a@store.example', 'https://store.example/?x=1', 'https://store.example/#x', 'ws://127.0.0.1', 'file:///etc/hosts', '', 'store', null, undefined]) {
+test('where the admin token may go: a store on this machine, and nowhere else', () => {
+  for (const yes of ['http://127.0.0.1:8787', 'http://127.0.0.1:8787/', 'http://localhost:1', 'http://LOCALHOST:8787/admin', 'http://[::1]:9', 'http://127.0.0.1']) assert.equal(adminMayGoTo(yes), true, yes);
+  // An https address is refused, whoever it names: the store on Cloudflare
+  // has no address for its admin interface, and gets none.
+  for (const no of ['https://store.example', 'https://store.example/', 'https://store.example:8443/base', 'https://127.0.0.1:8787', 'https://localhost:8787', 'http://store.example', 'http://127.0.0.2:8787', 'http://[::ffff:127.0.0.1]:8787', 'http://localhost.:8787', 'http://10.1.2.3', 'http://a:b@127.0.0.1:8787', 'http://a@localhost:8787', 'http://127.0.0.1:8787/?x=1', 'http://127.0.0.1:8787/#x', 'https://a:b@store.example', 'ws://127.0.0.1', 'file:///etc/hosts', '', 'store', null, undefined]) {
     assert.equal(adminMayGoTo(no), false, String(no));
   }
   // Never Cloudflare's own interface, and never the address that this run's
   // calls to Cloudflare go to: the address most easily pasted in its place.
   for (const no of ['https://api.cloudflare.com', 'https://api.cloudflare.com/client/v4', 'https://API.Cloudflare.com./client/v4', 'https://eu.api.cloudflare.com/client/v4']) assert.equal(adminMayGoTo(no), false, no);
-  assert.equal(adminMayGoTo('https://store.example/admin', { not: ['https://store.example/client/v4'] }), false);
   assert.equal(adminMayGoTo('http://127.0.0.1:8787', { not: ['http://127.0.0.1:8787/client/v4'] }), false);
   assert.equal(adminMayGoTo('http://127.0.0.1:8787', { not: ['http://127.0.0.1:8788/client/v4', 'not an address', undefined] }), true);
   // The names of this machine are one place.
@@ -189,10 +198,11 @@ test('where the admin token may go', () => {
   // So are its other addresses, a name with a dot at its end, and an address
   // with the port of its kind written out or left out.
   for (const other of ['http://127.0.0.2:8787/client/v4', 'http://127.1.2.3:8787', 'http://[::ffff:127.0.0.1]:8787', 'http://localhost.:8787']) assert.equal(adminMayGoTo('http://127.0.0.1:8787', { not: [other] }), false, other);
-  assert.equal(adminMayGoTo('https://store.example', { not: ['https://store.example.:443/client/v4'] }), false);
-  assert.equal(adminMayGoTo('https://store.example:443', { not: ['https://STORE.example/client/v4'] }), false);
-  assert.equal(adminMayGoTo('https://store.example', { not: ['https://store.example:8443/client/v4'] }), true);
-  assert.equal(adminMayGoTo('https://store.example', { not: ['http://store.example/client/v4'] }), true);
+  assert.equal(adminMayGoTo('http://127.0.0.1', { not: ['http://localhost:80/client/v4'] }), false);
+  assert.equal(adminMayGoTo('http://localhost:80', { not: ['http://127.0.0.1/client/v4'] }), false);
+  assert.equal(adminMayGoTo('http://127.0.0.1:8787', { not: ['https://localhost:8787/client/v4'] }), false);
+  assert.equal(adminMayGoTo('http://127.0.0.1', { not: ['http://127.0.0.1:8787/client/v4'] }), true);
+  assert.equal(adminMayGoTo('http://127.0.0.1', { not: ['https://127.0.0.1/client/v4'] }), true);
 });
 
 test('the mark of a store\'s address: one for every way of writing the same place, another for another place, and no address in it', () => {
@@ -222,22 +232,23 @@ test('the store\'s client sends nothing to an address the admin token may not go
     return Response.json({ ok: true });
   };
   const token = madeUpAdminToken();
-  for (const baseUrl of ['http://store.example', 'https://user:pw@store.example', undefined]) {
+  const refusal = /^"[^"]+" was addressed to a lead store at an address that is not on this machine, that holds a name, a password or a query, or that is where this run's calls to Cloudflare go, so nothing was sent\. The admin token goes to a store on this machine only, like "http:\/\/127\.0\.0\.1:8787": a store on Cloudflare is reached through its own database, with no --store-url\.$/;
+  for (const baseUrl of ['https://store.example', 'https://store.example:8443/admin', 'http://store.example', 'https://user:pw@store.example', 'http://user:pw@127.0.0.1:8787', undefined]) {
     const client = createLeadStoreAdmin({ baseUrl, env: { [ADMIN_TOKEN_VARIABLE]: token }, fetch });
     for (const call of [() => client.getSite(SITE), () => client.putSite(SITE, AT_STORE), () => client.listTokens(SITE), () => client.mintWriteToken(SITE, 'x'), () => client.revokeToken(SITE, '0123456789ab')]) {
-      await assert.rejects(call(), (error) => error instanceof LeadStoreError && /neither https nor on this machine.*so nothing was sent/.test(error.message) && !holds(error.message, token));
+      await assert.rejects(call(), (error) => error instanceof LeadStoreError && refusal.test(error.message) && !holds(error.message, token));
     }
   }
   // Not to Cloudflare, whatever the address given for the store says.
-  for (const [baseUrl, notAt] of [['https://api.cloudflare.com/client/v4', []], ['http://127.0.0.1:8787', ['http://127.0.0.1:8787/client/v4']]]) {
+  for (const [baseUrl, notAt] of [['https://api.cloudflare.com/client/v4', []], ['http://127.0.0.1:8787', ['http://127.0.0.1:8787/client/v4']], ['http://localhost:8787', ['http://127.0.0.1:8787/client/v4']]]) {
     const client = createLeadStoreAdmin({ baseUrl, notAt, env: { [ADMIN_TOKEN_VARIABLE]: token }, fetch });
-    await assert.rejects(client.getSite(SITE), (error) => error instanceof LeadStoreError && /or that is Cloudflare's interface and not the store, so nothing was sent/.test(error.message) && !holds(error.message, token));
+    await assert.rejects(client.getSite(SITE), (error) => error instanceof LeadStoreError && refusal.test(error.message) && !holds(error.message, token));
   }
-  const keyless = createLeadStoreAdmin({ baseUrl: 'https://store.example', env: {}, fetch });
+  const keyless = createLeadStoreAdmin({ baseUrl: 'http://127.0.0.1:8787', env: {}, fetch });
   await assert.rejects(keyless.getSite(SITE), /LEAD_STORE_ADMIN_TOKEN is not set, so nothing was sent to the lead store/);
   assert.equal(readAdminToken({}), null);
   assert.throws(() => readAdminToken({ [ADMIN_TOKEN_VARIABLE]: 'short' }), /not of the shape the lead store reads/);
-  const fine = createLeadStoreAdmin({ baseUrl: 'https://store.example', env: { [ADMIN_TOKEN_VARIABLE]: token }, fetch });
+  const fine = createLeadStoreAdmin({ baseUrl: 'http://127.0.0.1:8787', env: { [ADMIN_TOKEN_VARIABLE]: token }, fetch });
   await assert.rejects(fine.revokeToken(SITE, '../sites'), /A token is withdrawn by its id, twelve hexadecimal characters/);
   assert.deepEqual(sent, []);
 });

@@ -22,6 +22,7 @@ import { checkLead, checkSite, SITE_ID, LEAD_ID, DEFAULT_LIMITS } from './valida
 import { SiteLeads } from './site-leads.js';
 import { deliver, maintain, retryFailed, mailNotReady, siteFromRow, unannouncedBySite, OLDEST } from './deliveries.js';
 import { crmRegistry } from './crm.js';
+import { cleanLabel } from './direct.js';
 
 const MAX_BODY = 32 * 1024;
 const CAMPAIGN = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content'];
@@ -280,7 +281,7 @@ export function createLeadStore({ mailer = null, crm = [], clock = Date.now, log
         if (scope !== 'write' && scope !== 'manage') return refuse(422, 'invalid', 'A token is for "write" (a site\'s form function) or "manage" (the client\'s export and delete).');
         const token = randomToken(scope);
         const hash = await sha256hex(token);
-        await db.prepare('INSERT INTO tokens (hash, site_id, scope, label, created_at) VALUES (?1, ?2, ?3, ?4, ?5)').bind(hash, siteId, scope, String(body.value?.label ?? '').replace(/[^\w .-]/g, '').slice(0, 60), at).run();
+        await db.prepare('INSERT INTO tokens (hash, site_id, scope, label, created_at) VALUES (?1, ?2, ?3, ?4, ?5)').bind(hash, siteId, scope, cleanLabel(body.value?.label), at).run();
         // Shown this once. The store keeps the hash and can never show the token again.
         return json(201, { ok: true, token, id: hash.slice(0, 12), scope });
       }

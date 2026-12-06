@@ -5,6 +5,7 @@ import { createCloudflareClient, createFetchTransport, REAL_API_BASE } from './c
 import { secretsOf } from './redact.js';
 import { createStoreTokenStep } from './store-token.js';
 import { createLeadStoreAdmin } from './lead-store-admin.js';
+import { createLeadStoreDatabase } from './lead-store-database.js';
 
 export { createPublisher, servedPath } from './publisher.js';
 export { createCloudflareClient, createFetchTransport, CloudflareError, REAL_API_BASE, keyMayGoTo } from './cloudflare-client.js';
@@ -16,6 +17,7 @@ export { TOKEN_VARIABLE } from './redact.js';
 export { DraftRefused, DRAFT_PREVIEW_FLAG, carriesDraftStrip, readBuildJson, draftWordOf } from './draft.js';
 export { createStoreTokenStep, checkStoreSite } from './store-token.js';
 export { createLeadStoreAdmin, LeadStoreError, ADMIN_TOKEN_VARIABLE, adminMayGoTo } from './lead-store-admin.js';
+export { createLeadStoreDatabase, DATABASE_BINDING } from './lead-store-database.js';
 
 // A publisher wired to Cloudflare's real interface, or to another address that
 // speaks the same calls (the tests' local fake). The key is read from env at
@@ -29,14 +31,20 @@ export function connectPublisher({ settings, stateDir, apiBase = REAL_API_BASE, 
 }
 
 // The step that sets a new site's token for the lead store (store-token.js),
-// wired to Cloudflare as the publisher is, and to the lead store's admin
-// interface at storeUrl. Two keys are read from env, each at the moment of a
-// call: Cloudflare's, which goes to Cloudflare's interface or to this machine
-// only, and the store's admin token, which goes to storeUrl only, and never
-// to the address that the calls to Cloudflare go to.
-export function connectStoreToken({ settings, stateDir, apiBase = REAL_API_BASE, storeUrl, env = process.env, fetch = globalThis.fetch, log, clock, sleep, newRun }) {
+// wired to Cloudflare as the publisher is. With no storeUrl, the store is
+// reached through its own database, with Cloudflare's key and no other
+// (lead-store-database.js): the way for a store on Cloudflare, whose admin
+// interface has no address. With storeUrl, an address on this machine, it is
+// reached at its admin interface there, with the store's admin token, which
+// goes to that address only (lead-store-admin.js refuses every other).
+// Each key is read from env at the moment of a call.
+// makeToken: for the tests, how the database's way makes a token.
+export function connectStoreToken({ settings, stateDir, apiBase = REAL_API_BASE, storeUrl = null, env = process.env, fetch = globalThis.fetch, log, clock, sleep, newRun, makeToken }) {
   const transport = createFetchTransport({ env, fetch, sleep });
   const client = createCloudflareClient({ accountId: settings.accountId, apiBase, transport });
-  const store = createLeadStoreAdmin({ baseUrl: storeUrl, env, fetch, notAt: [apiBase] });
+  const store =
+    storeUrl === null || storeUrl === undefined
+      ? createLeadStoreDatabase({ client, accountId: settings.accountId, storeWorker: settings.leadStore?.service, ...(clock ? { clock } : {}), makeToken })
+      : createLeadStoreAdmin({ baseUrl: storeUrl, env, fetch, notAt: [apiBase] });
   return createStoreTokenStep({ settings, stateDir, client, store, log, clock, newRun });
 }

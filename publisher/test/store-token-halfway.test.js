@@ -945,8 +945,8 @@ test('a note is settled at the store it was made at: a run that is given another
     await failing(
       run(elsewhere),
       new RegExp(
-        `^An earlier run of this step for site "sample-site" was cut off, and it had asked a lead store at another address than the one given now\\. What it left open \\(a token with the label "${note.open.label}"${where === isMint ? ', if that store made one' : `, which that store lists as ${left}`}\\) can be settled at that store only: run this again with the address of that store\\. ` +
-          `If the store itself has moved to the address given now, this ends by hand, as the readme says \\("Not built"\\)\\. Nothing was asked of the store given now, and nothing was changed\\.$`,
+        `^An earlier run of this step for site "sample-site" was cut off, and it had asked another lead store than the one this run reaches \\(another database, or another address\\)\\. What it left open \\(a token with the label "${note.open.label}"${where === isMint ? ', if that store made one' : `, which that store lists as ${left}`}\\) can be settled at that store only: run this again the way that reaches that store\\. ` +
+          `If the store itself has moved, this ends by hand, as the readme says \\("Not built"\\)\\. Nothing was asked of the store reached now, and nothing was changed\\.$`,
       ),
     );
     assert.deepEqual(other.calls, []);
@@ -960,7 +960,7 @@ test('a note is settled at the store it was made at: a run that is given another
     // store that was asked.
     await failing(
       run(elsewhere),
-      new RegExp(`^The token that this step set for site "sample-site" \\(${set.tokenId}\\) is not in use at the lead store whose address was given, and that address is not the one the token was made at\\. Run this with the address of that store\\. Nothing was changed at the store given now or at Cloudflare\\.$`),
+      new RegExp(`^The token that this step set for site "sample-site" \\(${set.tokenId}\\) is not in use at the lead store that this run reaches, and that is not the store the token was made at \\(another database, or another address\\)\\. Run this the way that reaches that store\\. Nothing was changed at the store reached now or at Cloudflare\\.$`),
     );
     assert.equal(other.hasSite(SITE), false);
     assert.equal(other.given().length, 0);

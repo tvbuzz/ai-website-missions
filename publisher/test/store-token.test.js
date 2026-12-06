@@ -346,7 +346,7 @@ test('what the step needs before it asks anybody anything', async (t) => {
   store.calls.length = 0;
   const before = ctx.wire.length;
   for (const storeUrl of [fake.apiBase, new URL(fake.apiBase).origin]) {
-    await failing(run({ storeUrl }), /or that is Cloudflare's interface and not the store, so nothing was sent/);
+    await failing(run({ storeUrl }), /or that is where this run's calls to Cloudflare go, so nothing was sent/);
   }
   assert.deepEqual(store.calls, []);
   assert.deepEqual(ctx.wire.slice(before).filter((entry) => entry.headers.includes(store.adminToken)), []);

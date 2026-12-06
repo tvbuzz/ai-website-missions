@@ -5,12 +5,14 @@
   "main": "src/worker.js",
   "compatibility_date": "2026-07-01",
 
-  // No public address: sites reach the store by a service binding, our tooling by a route
-  // behind Cloudflare Access, if it needs one at all.
+  // No public address at all: sites reach the store by a service binding, and the go-live
+  // module's step "store-token" reaches its database through Cloudflare's own interface,
+  // with the owner's Cloudflare key. The admin addresses have no address and answer nobody.
   "workers_dev": false,
   "preview_urls": false,
 
   // The database. A jurisdiction (such as the EU) can only be chosen when it is created.
+  // The go-live step finds it by this binding's name, DB, in the live version: keep that name.
   "d1_databases": [
     { "binding": "DB", "database_name": "lead-store", "database_id": "<the id that creating it gives>", "migrations_dir": "migrations" }
   ],
@@ -25,8 +27,10 @@
   "vars": { "MAIL_FROM": "<an address on the sending domain>" }
 
   // Secrets, set with the secret store and never written here:
-  //   ADMIN_TOKEN_SHA256   the SHA-256 of the admin token, as 64 hex characters
-  //   and the email provider's token, under the name its adapter reads
+  //   the email provider's token, under the name its adapter reads
+  // and NOT ADMIN_TOKEN_SHA256 (the SHA-256 of an admin token, as 64 hex characters):
+  // without it the store has no admin at all, which is how it runs on Cloudflare. It is
+  // for a store run on one's own machine.
 }
 
 // What a SITE's settings need beside what the build writes (wrangler.example.jsonc of the

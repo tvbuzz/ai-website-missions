@@ -33,16 +33,19 @@ const HELP = `publisher: puts a built static site on Cloudflare, as a Worker wit
       the version's form has no token for the store, and so could keep no
       enquiry; --form-without-token says to go live all the same.
       A version that is a draft is refused, and no word changes that.
-  publisher store-token --settings <file> --state <dir> --store-url <address> [--store-site <file>] --real
+  publisher store-token --settings <file> --state <dir> [--store-site <file>] [--store-url <address>] --real
       For a site with a lead store, after its first publish: add the site to
       the lead store if the store does not have it (--store-site <file> holds
-      its settings there: name, origin, notify_to and the rest), have the
-      store make the site's write token, and set that token at Cloudflare as
-      the Worker's secret, in a new version that is not live. The token is
-      shown to nobody and written nowhere. "live" then picks it up.
-      --store-url is the address where the lead store's admin interface
-      answers. Its admin token is read from the environment variable
-      ${ADMIN_TOKEN_VARIABLE} and from nowhere else.
+      its settings there: name, origin, notify_to and the rest), make the
+      site's write token by the store's own rule, and set that token at
+      Cloudflare as the Worker's secret, in a new version that is not live.
+      The token is shown to nobody and written nowhere. "live" then picks it
+      up.
+      The store is reached through its own database, the one its live
+      version reads, with Cloudflare's key and no other: its admin interface
+      has no address. --store-url names a store run on this machine instead
+      (an address on this machine and nowhere else); its admin token is then
+      read from the environment variable ${ADMIN_TOKEN_VARIABLE}.
       Run again, it changes nothing once the token is set, and it first
       settles what a run that was cut off left behind.
   publisher back [--to <n>] --settings <file> --state <dir> --real
@@ -185,13 +188,19 @@ export async function run(argv, { env = process.env, out = (text) => process.std
       // The store's admin token is blanked from every line as Cloudflare's
       // key is: as it stands in the variable, and as it is used.
       secrets.push(...adminSecretsOf(env));
-      const storeUrl = options['store-url'];
-      if (!storeUrl) throw new Error('store-token needs --store-url <address>: where the lead store\'s admin interface answers');
-      if (!adminMayGoTo(storeUrl, { not: [apiBase] })) {
-        throw new Error('--store-url takes an https address with no name, password or query in it (or an address on this machine, for tests), and never Cloudflare\'s own interface: the admin token must go to the lead store or nowhere');
-      }
-      if (readAdminToken(env) === null) {
-        throw new Error(`The environment variable ${ADMIN_TOKEN_VARIABLE} is not set, so nothing was sent and nothing was saved`);
+      // With no --store-url the store is reached through its own database,
+      // with Cloudflare's key alone: no admin token is read.
+      const storeUrl = options['store-url'] ?? null;
+      if (storeUrl !== null) {
+        if (!adminMayGoTo(storeUrl, { not: [apiBase] })) {
+          throw new Error(
+            '--store-url names a lead store run on this machine (http://127.0.0.1, localhost or [::1], with no name, password or query in it, and not where this run\'s calls to Cloudflare go), and nothing else: the admin token goes nowhere but there. ' +
+              'A store on Cloudflare has no address for its admin interface: leave --store-url out, and the step reaches the store through its own database, with Cloudflare\'s key.',
+          );
+        }
+        if (readAdminToken(env) === null) {
+          throw new Error(`The environment variable ${ADMIN_TOKEN_VARIABLE} is not set, so nothing was sent and nothing was saved. It is read only with --store-url, for a store on this machine.`);
+        }
       }
       let siteSettings = null;
       if (options['store-site'] !== undefined) {

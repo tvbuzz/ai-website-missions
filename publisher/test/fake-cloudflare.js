@@ -14,6 +14,12 @@
 // version's script gets in its env what the version's bindings say: the files,
 // a link to another Worker of the account, a secret.
 //
+// It also holds the account's D1 databases, for the one call that the step
+// "store-token" makes to one: a statement on the lead store's own database
+// (queryDatabase below). Written from the types of Cloudflare's SDK (npm
+// package "cloudflare" 7.5.0, d1/database), not from its pages, which our
+// network refuses: so more of it is UNDOCUMENTED than of the rest.
+//
 // A secret never comes in through a call that "publish", "live" or "back"
 // make: the fake refuses one in "create a version". It comes in one way only,
 // the way Cloudflare's own tool sets one ("wrangler versions secret put"): a
@@ -65,6 +71,7 @@ export async function startFakeCloudflare({
   const sessions = new Map(); // upload token -> session
   const completions = new Map(); // completion token -> { workerName, manifest, issuedAt }
   const workers = new Map(); // name -> worker
+  const databases = new Map(); // id -> a database with D1's own calls (prepare, bind, all), as a test gives it
   const domains = new Map(); // host -> worker name
   const calls = []; // every request received, for the tests to count
   const rateCalls = []; // every call of a rate limit binding, for the tests to see
@@ -749,13 +756,40 @@ export async function startFakeCloudflare({
     return deployment;
   }
 
+  // ---- A D1 database: one statement ---------------------------------------
+  //
+  // POST /accounts/{account_id}/d1/database/{database_id}/query, the body
+  // { sql, params }, "params: Array<string>" (the SDK's types). The answer's
+  // result is a list with one entry for each statement: { results, success,
+  // meta }. The fake takes one statement a call, the only form the step
+  // sends, and refuses the SDK's other form ({ batch }). UNDOCUMENTED: the
+  // status, code and wording of a statement that the database refuses, and of
+  // a database that is not there; that a statement's own rows (RETURNING)
+  // come back in "results"; and that a statement that fails changes nothing
+  // (as SQLite has it for one statement).
+  async function queryDatabase(databaseId, body) {
+    const database = databases.get(databaseId);
+    if (!database) throw new Refusal(404, 7404, 'The database could not be found.');
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Refusal(400, 10021, 'the body must be { sql, params }');
+    for (const name of Object.keys(body)) {
+      if (!['sql', 'params'].includes(name)) throw new Refusal(400, 10021, `${name} is not a field the fake takes in this call`);
+    }
+    if (typeof body.sql !== 'string' || body.sql.trim() === '') throw new Refusal(400, 10021, 'sql must be a statement');
+    const params = body.params ?? [];
+    if (!Array.isArray(params) || !params.every((value) => typeof value === 'string')) throw new Refusal(400, 10021, 'params must be a list of strings');
+    let out;
+    try {
+      out = await database.prepare(body.sql).bind(...params).all();
+    } catch (error) {
+      throw new Refusal(400, 7500, String(error?.message ?? error));
+    }
+    return [{ results: out.results, success: true, meta: out.meta ?? {} }];
+  }
+
   // ---- The HTTP server ----------------------------------------------------
 
   async function route(request, raw) {
     const url = new URL(request.url, 'http://fake');
-    const prefix = `/client/v4/accounts/${accountId}/workers`;
-    if (!url.pathname.startsWith(`${prefix}/`)) throw new Refusal(404, 7003, 'No route for that URI');
-    const rest = url.pathname.slice(prefix.length);
     const method = request.method;
     const json = () => {
       if (!/^application\/json\b/i.test(request.headers['content-type'] ?? '')) throw new Refusal(415, 10021, 'send application/json');
@@ -766,6 +800,19 @@ export async function startFakeCloudflare({
       }
     };
     let match;
+
+    const d1 = `/client/v4/accounts/${accountId}/d1/database/`;
+    if (url.pathname.startsWith(d1)) {
+      requireApiToken(request);
+      if (method === 'POST' && (match = /^([^/]+)\/query$/.exec(url.pathname.slice(d1.length)))) {
+        return { status: 200, body: envelope(await queryDatabase(decodeURIComponent(match[1]), json())) };
+      }
+      throw new Refusal(404, 7003, 'No route for that URI');
+    }
+
+    const prefix = `/client/v4/accounts/${accountId}/workers`;
+    if (!url.pathname.startsWith(`${prefix}/`)) throw new Refusal(404, 7003, 'No route for that URI');
+    const rest = url.pathname.slice(prefix.length);
 
     if (method === 'POST' && rest === '/assets/upload') return uploadFiles(request, url, raw);
 
@@ -1027,6 +1074,44 @@ export async function startFakeCloudflare({
       const made = makeWorker(name, { subdomainEnabled, previewsEnabled });
       made.hideSwitches = hideSwitches;
       made.handler = handler;
+    },
+    // A version of such a Worker that a person deployed beforehand with
+    // Cloudflare's own tool ("wrangler deploy"), with the bindings it was
+    // given (the lead store's: its database as { type: 'd1', name: 'DB',
+    // database_id }), live at once unless live is false. The fake does not
+    // check these bindings, and the Worker still answers with its handler.
+    // Answers the version's id.
+    deployVersion(workerName, { bindings = [], live = true } = {}) {
+      const target = worker(workerName);
+      const id = randomUUID();
+      target.versions.set(id, {
+        id,
+        number: target.nextNumber++,
+        created_on: new Date(clock()).toISOString(),
+        annotations: { 'workers/triggered_by': 'upload' },
+        files: new Map(),
+        config: {},
+        rules: { _headers: null, _redirects: null },
+        moduleSource: null,
+        bindings: bindings.map((binding) => ({ ...binding })),
+        assetsBinding: null,
+        compatibility_date: '2026-07-01',
+        main_module: 'worker.js',
+      });
+      if (live) createDeployment(workerName, { strategy: 'percentage', versions: [{ percentage: 100, version_id: id }] });
+      return id;
+    },
+    // Two versions live at once, each for part of the traffic, as a person
+    // splits them with Cloudflare's own tool.
+    splitLive(workerName, first, second) {
+      return createDeployment(workerName, { strategy: 'percentage', versions: [{ percentage: 50, version_id: first }, { percentage: 50, version_id: second }] });
+    },
+    // A D1 database of the account, made beforehand. database: anything with
+    // the calls of D1's own binding (prepare, bind, all), like the lead
+    // store's stand-in (lead-store/test/d1-standin.js), which the store's own
+    // code may use at the same time.
+    addDatabase(id, database) {
+      databases.set(id, database);
     },
     // A person setting a secret of a Worker with Cloudflare's own tool
     // ("wrangler versions secret put"): the same new version as the call

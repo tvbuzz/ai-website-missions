@@ -27,6 +27,13 @@
 //
 //   setSecret           PATCH /workers/workers/{id}/versions/latest          the code of Cloudflare's own tool, which names the Worker by name
 //   listVersions        GET   /workers/workers/{id}/versions                 the types of Cloudflare's SDK
+//
+// And two with which the same step finds and writes the lead store's own
+// database, so that the store needs no address for its admin interface
+// (lead-store-database.js):
+//
+//   versionBindings     GET   /workers/workers/{store}/versions/{id}         the types of Cloudflare's SDK
+//   queryDatabase       POST  /d1/database/{id}/query                        the types of Cloudflare's SDK
 
 import { randomBytes } from 'node:crypto';
 import { encodeMultipart } from './multipart.js';
@@ -442,6 +449,65 @@ export function createCloudflareClient({ accountId, apiBase = REAL_API_BASE, tra
           throw new CloudflareError(`The list of the Worker's versions did not end within ${maxPages} pages, more than this reads; nothing was changed`, { step });
         }
       }
+    },
+
+    // The bindings of one version of a Worker, by name and type, and for a
+    // database its id. For the lead store's Worker: which database it reads
+    // (lead-store-database.js). READ, SDK types (npm package "cloudflare"
+    // 7.5.0, workers/beta/workers/versions): a version as a read gives it
+    // has "bindings", and a database's is { type: "d1", name, database_id },
+    // with "id" as its old name. ASSUMED: that a read of a version lists
+    // them (the field is optional in the types). Answers null when the
+    // answer lists no bindings at all.
+    async versionBindings(name, versionId) {
+      const step = "read the lead store's live version";
+      const { result } = await call({
+        step,
+        method: 'GET',
+        url: `${worker(name)}/versions/${encodeURIComponent(versionId)}`,
+        token: 'api',
+        retry: true,
+      });
+      if (!Array.isArray(result?.bindings)) return null;
+      return result.bindings.map((binding) => {
+        const text = (value) => (typeof value === 'string' ? value : null);
+        const database = text(binding?.database_id) ?? text(binding?.id);
+        // Compared with what the next call names: of use only whole.
+        if (database !== null) whole(database, "a database's id", step);
+        return { name: text(binding?.name), type: text(binding?.type), database };
+      });
+    },
+
+    // One statement on a D1 database of the account, through Cloudflare's
+    // interface to it: the lead store's, for the step that sets a site's
+    // token (lead-store-database.js). READ, SDK types (npm package
+    // "cloudflare" 7.5.0, d1/database): POST /accounts/{account}/d1/
+    // database/{id}/query, the body { sql, params }, params "Array<string>";
+    // the answer's result is a list with one entry for each statement, each
+    // { results, success, meta }. ASSUMED: that a statement's own rows
+    // (RETURNING) come back in "results", and what a refusal looks like.
+    // The step sends one statement a call, so the list has one entry.
+    // "once": a statement that writes is sent once and never again by
+    // itself, also when Cloudflare says that it is busy; one that only reads
+    // may be tried again. Answers the statement's rows.
+    async queryDatabase(databaseId, { sql, params = [] }, { step, once = false }) {
+      if (!params.every((value) => typeof value === 'string')) throw new CloudflareError(`"${step}": every value of a statement is sent as text`, { step });
+      const { result } = await call({
+        step,
+        method: 'POST',
+        url: `${account}/d1/database/${encodeURIComponent(databaseId)}/query`,
+        token: 'api',
+        ...json({ sql, params }),
+        retry: !once,
+        once,
+      });
+      const entry = Array.isArray(result) && result.length === 1 ? result[0] : null;
+      if (!entry || entry.success !== true || !Array.isArray(entry.results)) {
+        // Cloudflare said yes to the call, and its answer does not say what
+        // the statement did: it is no refusal, and no status goes with it.
+        throw new CloudflareError(`Cloudflare's answer to "${step}" does not hold the statement's rows, so what it did is not known`, { step });
+      }
+      return entry.results;
     },
 
     // "The first deployment in the list is the latest deployment actively
