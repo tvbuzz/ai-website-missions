@@ -95,6 +95,7 @@ export async function setUp(t, { fake: fakeOptions = {}, settings: overrides = {
       fetch: other.fetch ?? localOnlyFetch,
       log: (line) => (other.logs ?? logs).push(line),
       sleep: noWait,
+      onRecordWrite: other.onRecordWrite,
     });
   const publisher = connect();
   t.after(async () => {

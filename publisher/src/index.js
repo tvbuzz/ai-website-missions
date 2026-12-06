@@ -26,10 +26,11 @@ export { createStoreJobs } from './lead-store-jobs.js';
 // the moment of each call, and goes to Cloudflare's interface or to this
 // machine only: a call to any other address is refused before it is sent.
 // sleep: how the waits between tries of a call are spent (the tests skip them).
-export function connectPublisher({ settings, stateDir, apiBase = REAL_API_BASE, env = process.env, fetch = globalThis.fetch, log, clock, sleep }) {
+// onRecordWrite: called after each write of the site's record (record.js).
+export function connectPublisher({ settings, stateDir, apiBase = REAL_API_BASE, env = process.env, fetch = globalThis.fetch, log, clock, sleep, onRecordWrite }) {
   const transport = createFetchTransport({ env, fetch, sleep });
   const client = createCloudflareClient({ accountId: settings.accountId, apiBase, transport });
-  return createPublisher({ settings, stateDir, client, log, clock, secrets: () => secretsOf(env) });
+  return createPublisher({ settings, stateDir, client, log, clock, secrets: () => secretsOf(env), onRecordWrite });
 }
 
 // The step that sets a new site's token for the lead store (store-token.js),
