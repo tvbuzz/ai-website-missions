@@ -14,7 +14,7 @@ import { buildSite } from '../../core/index.js';
 import { startServer } from '../server.js';
 import { makeCertificates, startHttpsFront, startGate, trustBundle, modelHosts } from './gate.js';
 import { stripSite } from './strip.js';
-import { askPrompt, answerSchema, SYSTEM_PROMPT, readTranscript, judgePrompt, judgeSchema, gradeRun, summarize, reportMarkdown } from './grade.js';
+import { askPrompt, answerSchema, SYSTEM_PROMPT, readTranscript, judgePrompt, judgeSchema, gradeRun, summarize, reportMarkdown, middleGrades } from './grade.js';
 
 const tmp = (name) => fs.mkdtempSync(path.join(os.tmpdir(), `assistant-test-${name}-`));
 
@@ -157,9 +157,9 @@ export async function askAssistant(set, { gate, trust, runDir, budget, model, ti
   return { ...read, startedAt, endedAt: new Date().toISOString() };
 }
 
-export async function judgeRun(set, run, pages, { gate, trust, runDir, model, timeoutMs }) {
-  const home = path.join(runDir, 'judge-home');
-  const work = path.join(runDir, 'judge-work');
+export async function judgeRun(set, run, pages, { gate, trust, runDir, model, timeoutMs, tag = '' }) {
+  const home = path.join(runDir, `judge-home${tag}`);
+  const work = path.join(runDir, `judge-work${tag}`);
   fs.mkdirSync(home, { recursive: true });
   fs.mkdirSync(work, { recursive: true });
   const prompt = judgePrompt(set, run, pages);
@@ -180,7 +180,8 @@ export async function judgeRun(set, run, pages, { gate, trust, runDir, model, ti
     child.on('close', (code, signal) => { clearTimeout(timer); resolve({ code, signal, stdout, stderr }); });
     child.stdin.end(prompt);
   });
-  fs.writeFileSync(path.join(runDir, 'judge-transcript.jsonl'), r.stdout);
+  fs.writeFileSync(path.join(runDir, `judge-transcript${tag}.jsonl`), r.stdout);
+  fs.rmSync(work, { recursive: true, force: true });
   fs.rmSync(home, { recursive: true, force: true });
   const events = r.stdout.split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
   const result = events.reverse().find((e) => e.type === 'result');
@@ -188,10 +189,22 @@ export async function judgeRun(set, run, pages, { gate, trust, runDir, model, ti
   return { grades: Array.isArray(grades) ? grades : null, cost: result?.total_cost_usd ?? null, error: Array.isArray(grades) ? null : String(result?.result || r.stderr || 'no grades').slice(0, 500) };
 }
 
+// Several readers grade the same run, one after another, each on its own; each question takes
+// the middle of their grades (made up < wrong < partly < right). One reader alone grades the
+// same answer differently from time to time; the middle of three is steadier.
+export async function readRun(set, run, pages, { readers = 3, ...opts }) {
+  const all = [];
+  for (let i = 1; i <= readers; i += 1) all.push(await judgeRun(set, run, pages, { ...opts, tag: readers > 1 ? `-${i}` : '' }));
+  const ok = all.filter((j) => j.grades);
+  const cost = all.reduce((sum, j) => sum + (j.cost || 0), 0);
+  if (!ok.length) return { grades: null, cost, error: all.map((j) => j.error).join(' | '), readers: all };
+  return { grades: middleGrades(set, ok.map((j) => j.grades)), cost, error: null, readers: all.map((j) => ({ grades: j.grades, cost: j.cost, error: j.error })) };
+}
+
 // ---------------------------------------------------------------------------------------------
 // The whole test for one site.
 
-export async function runTest({ set, target, label, runs = 3, outDir, strip = false, budget = 3, model = null, judgeModel = null, judge = true, timeoutMs = 20 * 60 * 1000, log = () => {} }) {
+export async function runTest({ set, target, label, runs = 3, outDir, strip = false, budget = 3, model = null, judgeModel = null, judge = true, readers = 3, timeoutMs = 20 * 60 * 1000, log = () => {} }) {
   fs.mkdirSync(outDir, { recursive: true });
   const work = tmp('run');
   const site = await prepareSite({ target, set, strip });
@@ -214,7 +227,7 @@ export async function runTest({ set, target, label, runs = 3, outDir, strip = fa
       let judged = { grades: null, cost: null, error: 'not asked' };
       if (judge && run.answers) {
         log(`${label}: run ${i}, the second reader grades`);
-        judged = await judgeRun(set, run, pages, { gate, trust, runDir, model: judgeModel, timeoutMs });
+        judged = await readRun(set, run, pages, { readers, gate, trust, runDir, model: judgeModel, timeoutMs });
       }
       const graded = gradeRun(set, run, judged.grades);
       fs.writeFileSync(path.join(runDir, 'result.json'), JSON.stringify({ run: { ...run, fetches: run.fetches.map((f) => ({ ...f, result: f.result.slice(0, 20000) })) }, judged, graded }, null, 1));
@@ -226,9 +239,14 @@ export async function runTest({ set, target, label, runs = 3, outDir, strip = fa
     await site.close();
     fs.rmSync(work, { recursive: true, force: true });
   }
+  return writeSummary(set, results, { label, outDir, stripped: site.stripped ? { pages: site.stripped.pages, files: site.stripped.files, words: site.stripped.words } : null, kind: site.kind });
+}
+
+function writeSummary(set, results, { label, outDir, stripped, kind, regraded = null }) {
   const summary = summarize(set, results.map((r) => r.graded), { label });
-  summary.stripped = site.stripped ? { pages: site.stripped.pages, files: site.stripped.files, words: site.stripped.words } : null;
-  summary.kind = site.kind;
+  summary.stripped = stripped;
+  summary.kind = kind;
+  if (regraded) summary.regraded = regraded;
   summary.runsDetail = results.map((r, i) => ({
     run: i + 1,
     error: r.run.error,
@@ -244,4 +262,34 @@ export async function runTest({ set, target, label, runs = 3, outDir, strip = fa
   fs.writeFileSync(path.join(outDir, 'summary.json'), JSON.stringify(summary, null, 1));
   fs.writeFileSync(path.join(outDir, 'report.md'), reportMarkdown(summary));
   return summary;
+}
+
+// Grade the runs of an earlier test again, with the second reader as it is now: the assistant
+// is not asked again. The earlier grading of each run is kept beside it.
+export async function regradeTest({ set, outDir, judgeModel = null, readers = 3, timeoutMs = 20 * 60 * 1000, log = () => {} }) {
+  const before = JSON.parse(fs.readFileSync(path.join(outDir, 'summary.json'), 'utf8'));
+  const pages = JSON.parse(fs.readFileSync(path.join(outDir, 'reference-pages.json'), 'utf8'));
+  const work = tmp('regrade');
+  const trust = trustBundle(work);
+  const results = [];
+  for (let i = 1; fs.existsSync(path.join(outDir, `run-${i}`, 'result.json')); i += 1) {
+    const runDir = path.join(outDir, `run-${i}`);
+    const file = path.join(runDir, 'result.json');
+    const earlier = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const keep = path.join(runDir, `result-graded-${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
+    fs.writeFileSync(keep, JSON.stringify(earlier, null, 1));
+    const run = earlier.run;
+    let judged = { grades: null, cost: null, error: 'not asked' };
+    if (run.answers) {
+      log(`${before.label}: run ${i}, the second reader grades again`);
+      judged = await readRun(set, run, pages, { readers, gate: { url: 'http://127.0.0.1:9' }, trust, runDir, model: judgeModel, timeoutMs });
+    }
+    const graded = gradeRun(set, run, judged.grades);
+    fs.writeFileSync(file, JSON.stringify({ run, judged, graded }, null, 1));
+    log(`${before.label}: run ${i}: ${graded.score} of ${graded.of} (before: ${earlier.graded.score})`);
+    results.push({ run, judged, graded });
+  }
+  fs.rmSync(work, { recursive: true, force: true });
+  if (!results.length) throw new Error(`${outDir}: no runs to grade again.`);
+  return writeSummary(set, results, { label: before.label, outDir, stripped: before.stripped ?? null, kind: before.kind, regraded: { at: new Date().toISOString(), before: before.runs.map((r) => r.score) } });
 }

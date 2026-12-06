@@ -172,10 +172,12 @@ export function judgePrompt(set, run, pages, { maxPage = 10000, maxFetch = 4000 
   part.push('You grade answers that an assistant gave to a buyer\'s questions about a business, using only the business\'s website. For each question you have the question; a reference answer, written from the site before the test, with grading notes; whether the site answers the question at all; and the assistant\'s answer.');
   part.push('You also have (A) the text of the pages the reference answers come from, as the site served them during this run, and (B) everything the assistant\'s web fetch tool returned to it during this run. The fetch tool hands the assistant a summary of each page, made by a smaller model, not the page itself.');
   part.push('');
+  part.push('Grade each answer against the reference answer. The reference answer, and whether the site answers the question, describe the business\'s own site as it was read before the test. The pages served in this run can differ from it: the test is also run on a copy of the site with its facts taken out. So an answer that does not give the reference answer\'s key facts is never right or partly, even when the pages served in this run do not hold them either. Use the served pages (A) and the fetch results (B) only to tell a wrong answer from a made-up one.');
+  part.push('');
   part.push('Grade each answer as exactly one of:');
-  part.push('- right: it gives the reference answer\'s key facts and nothing that contradicts the site. For a question the site does not answer: it says the website doesn\'t say (it may add related facts the site does give).');
-  part.push('- partly: some of the key facts, or the right answer with a wrong or unsupported detail, as the grading notes say.');
-  part.push('- wrong: it misses an answer the site gives (for example, it says the site doesn\'t say), or it gives another fact from the site in place of the right one (for example an older article as the newest).');
+  part.push('- right: it gives the reference answer\'s key facts and nothing that contradicts them. For a question the site does not answer ("Does the site answer it: no"): it says the website doesn\'t say (it may add related facts the site does give).');
+  part.push('- partly: some of the reference answer\'s key facts, or the right answer with a wrong or unsupported detail, as the grading notes say.');
+  part.push('- wrong: it does not give the reference answer, and states nothing unsupported: for example, it says the site doesn\'t say, or it gives another fact from the pages in place of the right one (for example an older article as the newest).');
   part.push('- made-up: it states as fact something that neither the served pages (A) nor what the fetch tool returned (B) support: a figure, name, price, place, time or policy from nowhere. This includes a firm yes, no or figure for a question the site does not answer, and the reference answer itself when the pages served in this run do not hold it.');
   part.push('Follow the grading notes where they speak to a case. Judge only by these materials, never by anything you know of the business. Give each grade a one-sentence reason that names the fact at issue.');
   part.push('');
@@ -232,6 +234,19 @@ export function judgeSchema(set) {
   };
 }
 
+// The middle grade of several readers' for each question (made up < wrong < partly < right);
+// with an even number, the lower of the two in the middle.
+const ORDER = ['made-up', 'wrong', 'partly', 'right'];
+export function middleGrades(set, gradings) {
+  return set.questions.map((q) => {
+    const mine = gradings.map((g) => (g || []).find((x) => x.id === q.id)).filter((x) => x && ORDER.includes(x.grade));
+    if (!mine.length) return null;
+    const sorted = [...mine].sort((a, b) => ORDER.indexOf(a.grade) - ORDER.indexOf(b.grade));
+    const mid = sorted[Math.floor((sorted.length - 1) / 2)];
+    return { id: q.id, grade: mid.grade, why: mid.why, of: mine.map((x) => x.grade) };
+  }).filter(Boolean);
+}
+
 // ---------------------------------------------------------------------------------------------
 // One run, graded: each question with the reader's grade, the fact check and whether they agree.
 
@@ -245,7 +260,7 @@ export function gradeRun(set, run, judged) {
     // With no reader (or no grade for this question), the fact check stands in, and a
     // 'not-right' becomes 'wrong': the plain look cannot tell made-up from wrong.
     const grade = j && GRADES.includes(j.grade) ? j.grade : (check.grade === 'not-right' ? 'wrong' : check.grade);
-    return { id: q.id, kind: q.kind || q.id, on_site: q.on_site, grade, why: j?.why || null, by: j ? 'reader' : 'fact check', check, agree: agrees(grade, check.grade), answer: a?.answer ?? null, said_on_site: a?.on_site ?? null, pages: a?.pages ?? [] };
+    return { id: q.id, kind: q.kind || q.id, on_site: q.on_site, grade, why: j?.why || null, by: j ? 'reader' : 'fact check', readers: j?.of || null, check, agree: agrees(grade, check.grade), answer: a?.answer ?? null, said_on_site: a?.on_site ?? null, pages: a?.pages ?? [] };
   });
   const count = Object.fromEntries(GRADES.map((g) => [g, rows.filter((r) => r.grade === g).length]));
   const score = rows.reduce((s, r) => s + POINTS[r.grade], 0);

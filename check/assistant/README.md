@@ -4,11 +4,13 @@ Does an assistant, asked about a business, answer right from the business's own 
 
 ```
 node bin/assistant-test.js <target> --questions <file> [--runs 3] [--label name] [--out folder]
-                           [--strip] [--budget USD] [--model name] [--judge-model name] [--no-judge] [--timeout-min 20]
+                           [--strip] [--budget USD] [--model name] [--judge-model name] [--no-judge]
+                           [--readers 3] [--timeout-min 20]
 node bin/assistant-test.js --compare <out folder> <out folder> ...
+node bin/assistant-test.js --regrade <out folder> --questions <file> [--readers 3]
 ```
 
-A target is a site folder (built first), a build of this generator, a folder of static files, or the `https` address of a live site. It needs the `claude` command (Claude Code) signed in, `openssl` and `curl`. Each run is one session that asks all the questions at once, so a run of 15 questions costs one session and one grading call. `--compare` puts the summaries of several sites side by side, question by question.
+A target is a site folder (built first), a build of this generator, a folder of static files, or the `https` address of a live site. It needs the `claude` command (Claude Code) signed in, `openssl` and `curl`. Each run is one session that asks all the questions at once, so a run of 15 questions costs one session and three grading calls. `--compare` puts the summaries of several sites side by side, question by question. `--regrade` grades the stored runs of an earlier test again, without asking the assistant again, and keeps the earlier grading beside each run.
 
 ## The questions
 
@@ -22,7 +24,9 @@ Its only route to the web is a gate (`gate.js`): a proxy on this machine that op
 
 ## Grading
 
-A second reader, a separate call with no tools, grades each answer. It gets the reference answers, the text of the reference pages as the site served them during the run, and everything the fetch tool returned to the assistant. An answer is **made up** when it states a fact that neither of those holds, including a firm yes or no to a question the site does not answer, and the right answer itself when the pages did not hold it. Right scores 1, partly 0.5, wrong and made up 0.
+A second reader, a separate call with no tools, grades each answer against the reference answer. It gets the reference answers with their grading notes, the text of the reference pages as the site served them during the run, and everything the fetch tool returned to the assistant. An answer that does not give the reference answer is never right, even when the pages served did not hold it (on the stripped copy they do not). An answer is **made up** when it states a fact that neither the served pages nor the fetch results hold, including a firm yes or no to a question the site does not answer. Right scores 1, partly 0.5, wrong and made up 0.
+
+One reader grades a borderline answer differently from one call to the next (partly or wrong, partly or right). So three readers grade each run, each on its own, and each question takes the middle of their three grades (`--readers`, 1 to 5). Every reader's grades are kept.
 
 A plain fact check stands beside the reader: it looks for each question's facts in the answer. It cannot tell wrong from made up, so it only checks the reader, and each run lists the questions where the two differ. With `--no-judge` it gives the grades alone.
 
@@ -39,4 +43,4 @@ A plain fact check stands beside the reader: it looks for each question's facts 
 - The assistant and the second reader come from the same family of models. The reader is held to the pages and to what the assistant was shown, and the fact check is there to catch it, but it is not an independent person.
 - The web fetch hands the assistant a short summary of each page, written by a smaller model, not the page itself. A fact that the summary drops is lost to the answer even when the page holds it. This is how the assistant reads the web, so the test keeps it.
 - Assistants with a search engine, or a crawl made weeks earlier, read a site differently. This measures one assistant reading the live pages, today.
-- The grades vary from run to run: run three times, and read the spread.
+- The grades vary from run to run, from the assistant (which pages it happens to read) and, less, from the readers: run three times, and read the spread.

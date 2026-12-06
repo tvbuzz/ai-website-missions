@@ -7,7 +7,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { root, sample, tmp, built } from './helpers.js';
-import { checkQuestions, loadQuestions, factCheck, agrees, readTranscript, gradeRun, summarize, reportMarkdown, judgePrompt, askPrompt, answerSchema } from '../check/assistant/grade.js';
+import { checkQuestions, loadQuestions, factCheck, agrees, readTranscript, gradeRun, summarize, reportMarkdown, judgePrompt, askPrompt, answerSchema, middleGrades } from '../check/assistant/grade.js';
 import { decide, splitAuthority, makeCertificates, startHttpsFront, startGate } from '../check/assistant/gate.js';
 import { stripSite, stripText } from '../check/assistant/strip.js';
 import { pageText } from '../check/assistant/run.js';
@@ -97,6 +97,24 @@ test('grades make a score per run, and the summary gives the spread between runs
   assert.match(judgePrompt(set, runA, { '/': 'Title: Home' }), /\(B\) What the fetch tool returned[\s\S]*A summary of the home page/);
   assert.match(askPrompt(set), /\[not-hours\] What are their office opening hours\?/);
   assert.deepEqual(answerSchema(set).properties.answers.items.properties.id.enum, set.questions.map((q) => q.id));
+});
+
+test('with several readers, each question takes the middle grade', () => {
+  const two = { questions: [{ id: 'a' }, { id: 'b' }, { id: 'c' }] };
+  const grades = middleGrades(two, [
+    [{ id: 'a', grade: 'right', why: 'r' }, { id: 'b', grade: 'wrong', why: 'w' }],
+    [{ id: 'a', grade: 'partly', why: 'p' }, { id: 'b', grade: 'made-up', why: 'm' }],
+    [{ id: 'a', grade: 'right', why: 'r2' }, { id: 'b', grade: 'right', why: 'r3' }],
+  ]);
+  assert.deepEqual(grades.map((g) => [g.id, g.grade]), [['a', 'right'], ['b', 'wrong']]);
+  assert.deepEqual(grades[1].of, ['wrong', 'made-up', 'right']);
+  // With two readers, the lower of the two.
+  assert.equal(middleGrades(two, [[{ id: 'a', grade: 'right', why: '' }], [{ id: 'a', grade: 'partly', why: '' }]])[0].grade, 'partly');
+});
+
+test('the reader is told to grade against the reference, not against a copy that lacks it', () => {
+  const prompt = judgePrompt(set, readTranscript(stream({ answers: allRight })), {});
+  assert.match(prompt, /never right or partly, even when the pages served in this run do not hold them/);
 });
 
 test('the gate lets the assistant reach the site\'s host on port 443 and nothing else', () => {
