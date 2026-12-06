@@ -24,6 +24,13 @@
 // publish. A version that only the inbox made since what is live (an earlier
 // hand-over that stopped before its switch) is sent.
 //
+// The client may take the site back (undo) while the inbox's build goes up.
+// Their take-back stands: the inbox never makes its version live over it, and
+// never undoes it. If it left the articles out of the client's draft, they are
+// put back into the draft as a version of their own, which waits for the
+// client's publish (keep, below); where that is not safe, the receipt says
+// plainly that Yomli must send them again.
+//
 // The client's yes to an article that waits for it is the tool
 // release_articles (tools.js), which writes a release job; connecting Yomli
 // for a site is the studio's (connectYomli, below; bin/yomli-keys.js).
@@ -53,9 +60,26 @@ function onlyInboxSinceLive(store, base) {
   const serves = live.serves_build_of ?? live.version;
   for (let n = base; n >= 1; n--) {
     if (store.same(n, serves)) return true;
-    if (store.version(n).tool !== 'yomli') return false;
+    if (!inboxOnly(store.version(n))) return false;
   }
   return false;
+}
+
+// A version that the inbox made and may send by itself. One that put articles
+// back into the draft after the client's take-back (keep, below) is the
+// inbox's too, but waits for the client's publish, as a change of theirs does.
+const inboxOnly = (v) => v.tool === 'yomli' && !v.details?.waits_for_client;
+
+// The files a run of the inbox's own versions changed, ending at `version`:
+// { paths, before, after } against the version before that run. The run is of
+// versions that never went live (a send that stopped before its switch): one
+// that went live is where the client's site stood.
+function inboxChanges(store, version) {
+  let b = version - 1;
+  while (b >= 1 && inboxOnly(store.version(b)) && !store.wasLive(b)) b--;
+  const before = store.tree(Math.max(b, 0)), after = store.tree(version);
+  const paths = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter((p) => before[p] !== after[p]).sort();
+  return { paths, before, after };
 }
 
 // What is live, as a mark that changes each time it does: the live log only
@@ -118,6 +142,45 @@ export function storePrepare({ sites, work, holds = null }) {
         if (built) built.version = record.version;
         return record.version;
       },
+      // After the go-live step: whether the client's draft still holds the
+      // articles of the inbox's version. The client may take the site back
+      // (undo) while the build goes up: their take-back stands, and is never
+      // undone here. If it left the articles out of the draft, they are put
+      // back into it as a version of their own, which waits for the client's
+      // publish, but only where that is safe: the draft has not changed since
+      // (head: the draft's version when the switch was made or refused), and
+      // each file the articles change is in the draft as the inbox found it.
+      // Otherwise nothing is written, and the receipt asks Yomli to send them
+      // again. Returns { held } (the draft holds them), { put: version } or
+      // { lost: why }, and { live } where what is live holds them.
+      async keep({ version, head }) {
+        return inLine(job.site, async () => {
+          const v = store.version(version);
+          if (!v || v.tool !== 'yomli') return { held: true };
+          const { paths, before, after } = inboxChanges(store, version);
+          const live = store.live();
+          const liveTree = live ? store.tree(live.version) : {};
+          const isLive = paths.every((p) => liveTree[p] === after[p]);
+          // What came after the switch is the client's, as after any job: only
+          // the draft as it stood then counts.
+          if (head != null && head <= store.head() && paths.every((p) => store.tree(head)[p] === after[p])) return { held: true, live: isLive };
+          const now = store.head();
+          const draft = store.tree(now);
+          const missing = paths.filter((p) => draft[p] !== after[p]);
+          if (!missing.length) return { held: true, live: isLive };
+          if (head == null || now !== head) return { lost: 'its client changed the draft again before the articles could be put back into it', live: isLive };
+          const clash = missing.filter((p) => draft[p] !== before[p]);
+          if (clash.length) return { lost: 'its client took the site back to a version in which the files these articles change are different, so they could not be put back without writing over that', live: isLive };
+          const tree = { ...draft };
+          for (const p of missing) { if (after[p] === undefined) delete tree[p]; else tree[p] = after[p]; }
+          const record = await store.commit({
+            base: now, tree, by: INBOX_BY, tool: 'yomli',
+            summary: `Yomli: the articles of version ${version} put back into the draft after the client's take-back; they go live with the client's next publish`,
+            details: { waits_for_client: true, articles_of: version },
+          });
+          return { put: record.version, live: isLive };
+        });
+      },
       async close() { rm(dir); },
     };
   };
@@ -152,19 +215,21 @@ export function storeGoLive({ sites, publisher, db = null }) {
     // seen: what was live at the job's hold check (built.liveSeen). If the
     // client has published or taken a version back since, what is live is
     // their choice, and the inbox does not put its own version over it: it
-    // refuses, and its articles wait in its version for a publish of theirs.
+    // refuses. Either way it gives the draft's version at that moment (head,
+    // on its answer or on the refusal), for the runner's keep().
     // The line here holds in this process only, and the site's log may not yet
     // name a switch that another server made: so the switch itself is made
     // only while the build the log names (as it stood at the check) is still
     // the one live, as the go-live module reads it under the site's lease over
     // all servers (onlyIfLive), and the log entry is written under that same
     // lease (afterSwitch), so no other server's switch lands between the two.
+    // A refusal for either reason is the inbox's LiveMoved, with head.
     async makeLive(site, version, { seen } = {}) {
       const store = await sites.open(site);
       return inLine(`${site}:live`, async () => {
         const live = store.live();
-        if (live && store.same(live.serves_build_of ?? live.version, version)) return null;
-        const moved = (now) => new LiveMoved(`what is live on the site changed while the articles were being sent (its client published or took a version back: version ${now ?? 'none'} is live now), so the inbox did not make its version ${version} live over that; the articles are in version ${version}, and go live when the client publishes a version that holds them`);
+        if (live && store.same(live.serves_build_of ?? live.version, version)) return { head: store.head() };
+        const moved = (now) => Object.assign(new LiveMoved(`what is live on the site changed while the articles were being sent (its client published or took a version back: version ${now ?? 'none'} is live now), so the inbox did not make its version ${version} live over that; the articles are in version ${version}, and go live when the client publishes a version that holds them`), { head: store.head() });
         if (seen != null && liveMark(store) !== seen) throw moved(live?.version);
         const held = db ? await heldCoreRefusal(db, store.preview(version)?.core) : null;
         if (held) throw new Error(`version ${version} was not made live: the studio has held back the shared core it was built on; the articles are in version ${version}, and the inbox tries again later`);
@@ -178,7 +243,8 @@ export function storeGoLive({ sites, publisher, db = null }) {
           throw e;
         }
         if (!logged) await log();
-        return out;
+        // The draft as it stood at the switch: the runner asks keep() whether it holds the articles.
+        return { ...out, head: store.head() };
       });
     },
   };

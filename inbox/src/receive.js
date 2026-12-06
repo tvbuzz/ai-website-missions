@@ -146,6 +146,7 @@ export function describeJob(job) {
     state: job.state, // received | working | retry | done | failed
     ...(r.articles ? { articles: r.articles.map((a) => ({ id: a.id, state: a.state, ...(a.why ? { why: a.why } : {}) })) } : {}),
     ...(r.published ? { published: r.published } : {}),
+    ...(r.send_again?.length ? { send_again: r.send_again } : {}),
     ...(r.note ? { note: r.note } : {}),
     ...(job.state === 'failed' || job.state === 'retry' ? { fault: r.fault || null } : {}),
   };
