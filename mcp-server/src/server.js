@@ -70,6 +70,8 @@ const ANSWERED = ['GET', 'HEAD', 'POST', 'OPTIONS'];
 // higher machine-per-minute.
 const BROWSER_STEPS = new Set(['/authorize', '/authorize/email', '/authorize/code', '/authorize/decision']);
 const MACHINE_STEPS = new Set(['/register', '/token', '/revoke']);
+// The authorization server's metadata at the addresses that put /mcp in (see the routes).
+const METADATA_UNDER_MCP = new Set(['/.well-known/oauth-authorization-server/mcp', '/.well-known/openid-configuration/mcp', '/mcp/.well-known/openid-configuration', '/mcp/.well-known/oauth-authorization-server']);
 // The headers the front adds, and which nothing else may set.
 const FRONT_SECRET = 'x-front-secret';
 const FRONT_CALLER = 'x-caller-address';
@@ -380,7 +382,14 @@ export async function startServer({ dataDir, port = 0, host = '127.0.0.1', uploa
     }
     if (request.method === 'GET') {
       if (p === '/.well-known/oauth-protected-resource' || p === '/.well-known/oauth-protected-resource/mcp') return json(auth.protectedResourceMetadata(), 200, open);
-      if (p === '/.well-known/oauth-authorization-server' || p === '/.well-known/openid-configuration') return json(auth.authorizationServerMetadata(), 200, open);
+      // The issuer is the server's own address, with no path, so the first two
+      // are where the standard's discovery looks. The others put the MCP
+      // address's path in (RFC 8414 3.1, OpenID Connect Discovery): a client
+      // that takes the MCP address for the issuer looks there first, and
+      // Google's guide for the Gemini app says it uses the first address that
+      // answers at all, so that one must answer. Each gives the same document,
+      // with the same issuer.
+      if (p === '/.well-known/oauth-authorization-server' || p === '/.well-known/openid-configuration' || METADATA_UNDER_MCP.has(p)) return json(auth.authorizationServerMetadata(), 200, open);
       if (p === '/authorize') return auth.authorize(request, { caller });
       if (p === '/') return new Response('Website control server. Assistants connect at /mcp.\n', { headers: { 'content-type': 'text/plain; charset=utf-8' } });
     }

@@ -84,7 +84,7 @@ test('an assistant finds its way from a refused request to the sign-in service',
     assert.equal(meta.token_endpoint, `${w.server.url}/token`);
     assert.equal(meta.registration_endpoint, `${w.server.url}/register`);
     assert.deepEqual(meta.code_challenge_methods_supported, ['S256']);
-    assert.deepEqual(meta.token_endpoint_auth_methods_supported, ['none']);
+    assert.deepEqual(meta.token_endpoint_auth_methods_supported, ['none', 'client_secret_basic', 'client_secret_post', 'private_key_jwt'], 'none (PKCE alone) first: what Claude uses');
     assert.equal(meta.client_id_metadata_document_supported, true);
     assert.equal(meta.authorization_response_iss_parameter_supported, true);
     assert.deepEqual(meta.grant_types_supported, ['authorization_code', 'refresh_token']);
