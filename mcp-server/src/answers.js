@@ -31,9 +31,17 @@ export function allowedStatement(sql) {
     return Boolean(made) && TABLES.includes(made[1]);
   }
   if (!['select', 'insert', 'update', 'delete'].includes(first)) return false;
+  // Names are read outside the text in single quotes, which is a value; a
+  // name in double quotes, backticks or brackets is one the server never
+  // writes, and could hide a table that is not ours.
+  const bare = flat.replace(/'(?:[^']|'')*'/g, "''");
+  if (/["`[\]]/.test(bare)) return false;
+  // Tables listed with commas after FROM are not used by the server: each
+  // table comes after FROM or JOIN, where it is read.
+  if (/\b(?:from|join)\s+[a-z_][a-z0-9_]*(?:\s+(?:as\s+)?[a-z_][a-z0-9_]*)?\s*,/.test(bare)) return false;
   // Every name after FROM, JOIN, INTO or UPDATE is one of ours ("DO UPDATE
   // SET" of an upsert names no table, and a sub-select starts with "(").
-  const names = [...flat.matchAll(/\b(?:from|join|into|update)\s+([a-z_][a-z0-9_]*)/g)].map((m) => m[1]).filter((n) => n !== 'set');
+  const names = [...bare.matchAll(/\b(?:from|join|into|update)\s+([a-z_][a-z0-9_]*)/g)].map((m) => m[1]).filter((n) => n !== 'set');
   return names.length > 0 && names.every((n) => TABLES.includes(n));
 }
 

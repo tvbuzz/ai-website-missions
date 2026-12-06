@@ -13,6 +13,10 @@
 //                      CLOUDFLARE_API_TOKEN, from the environment at each call
 //   MAIL_URL, MAIL_KEY, MAIL_FROM
 //                      the mail service that sends sign-in codes (mail.js)
+//   SERVER_NAME        optional: this server's name, the same at each of its
+//                      starts and another for every other server; the
+//                      supervisor sets it (bin/supervise.js). Without it, a
+//                      new one at each start (golive.js says what it is for)
 //
 // Nothing is guessed: a missing or malformed value stops the start, and the
 // message names it without its value.
@@ -30,6 +34,7 @@ export async function hostedOptions(env = process.env, { fetch = globalThis.fetc
   for (const k of ['FRONT_SECRET', 'INTERNAL_SECRET']) if (env[k].length < 32) throw new Error(`${k} must be at least 32 characters`);
   if (!/^https:\/\//.test(env.PUBLIC_URL) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(env.PUBLIC_URL)) throw new Error('PUBLIC_URL must be an https address');
   if (!/^[0-9a-f]{32}$/.test(env.CLOUDFLARE_ACCOUNT_ID)) throw new Error('CLOUDFLARE_ACCOUNT_ID must be 32 hexadecimal characters');
+  if (env.SERVER_NAME != null && !/^[a-z0-9-]{1,40}$/.test(env.SERVER_NAME)) throw new Error('SERVER_NAME must be lower-case letters, digits and "-", at most 40');
   const internal = env.INTERNAL_URL.replace(/\/$/, '');
   const db = remoteDatabase({ url: internal, secret: env.INTERNAL_SECRET, fetch });
   await migrate(db);
@@ -41,6 +46,6 @@ export async function hostedOptions(env = process.env, { fetch = globalThis.fetc
     bucket: remoteBucket({ url: internal, secret: env.INTERNAL_SECRET, fetch }),
     check: remoteCheck({ url: `${internal}/_internal`, secret: env.INTERNAL_SECRET, fetch }),
     mailer: mailer || httpMailer({ url: env.MAIL_URL, key: env.MAIL_KEY, from: env.MAIL_FROM, fetch }),
-    publisher: (ctx) => new GoLivePublisher({ ...ctx, accountId: env.CLOUDFLARE_ACCOUNT_ID, subdomain: env.WORKERS_SUBDOMAIN, env, ...(apiBase ? { apiBase } : {}), ...(publisherFetch ? { fetch: publisherFetch } : {}), ...(sleep ? { sleep } : {}) }),
+    publisher: (ctx) => new GoLivePublisher({ ...ctx, ...(env.SERVER_NAME ? { name: env.SERVER_NAME } : {}), accountId: env.CLOUDFLARE_ACCOUNT_ID, subdomain: env.WORKERS_SUBDOMAIN, env, ...(apiBase ? { apiBase } : {}), ...(publisherFetch ? { fetch: publisherFetch } : {}), ...(sleep ? { sleep } : {}) }),
   };
 }

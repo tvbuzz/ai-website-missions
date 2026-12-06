@@ -252,7 +252,7 @@ test('a server killed between the switch and its record: the next start finds th
     // (Run apart and waited for without blocking: the stand-in of Cloudflare answers from this process.)
     const dies = (own) => new Promise((resolve) => {
       const p = spawn(process.execPath, [fileURLToPath(new URL('./fixtures/dies-after-switch.mjs', import.meta.url)), dataDir, path.join(dataDir, own), 'north', '2'], {
-        env: { ...process.env, FAKE_API: fake.apiBase, FAKE_ACCOUNT: ACCOUNT, FAKE_SUBDOMAIN: fake.subdomain, CLOUDFLARE_API_TOKEN: key },
+        env: { ...process.env, FAKE_API: fake.apiBase, FAKE_ACCOUNT: ACCOUNT, FAKE_SUBDOMAIN: fake.subdomain, CLOUDFLARE_API_TOKEN: key, SERVER_NAME: 'site-control-one' },
       });
       let out = '';
       p.stdout.on('data', (d) => { out += d; }); p.stderr.on('data', (d) => { out += d; });
@@ -270,11 +270,16 @@ test('a server killed between the switch and its record: the next start finds th
     assert.equal((await sites.hosting('north')).live, 1);
 
     // The killed process still holds the site's lease; an act now waits for it.
-    const second = make()({ sites, db, bucket, dataDir: path.join(dataDir, 'second'), log: () => {} });
+    const second = make({ name: 'site-control-one' })({ sites, db, bucket, dataDir: path.join(dataDir, 'second'), log: () => {} });
     await assert.rejects(() => second.makeLive('north', 2), /under way/);
-    // A server started after it: recover() takes over a lease left by an
-    // earlier run of this server, settles the switch from what Cloudflare
-    // serves, and the stored record and the site's entry follow.
+    // Another server's start-up does not take it over: that lease could be
+    // a running act's, for all it can tell.
+    const other = make({ name: 'site-control-two' })({ sites, db, bucket, dataDir: path.join(dataDir, 'other'), log: () => {} });
+    await assert.rejects(() => other.recover('north'), /under way/);
+    await other.close();
+    // The same server started again: recover() takes over a lease left by an
+    // earlier start of it, settles the switch from what Cloudflare serves,
+    // and the stored record and the site's entry follow.
     assert.equal(await second.recover('north'), 2);
     assert.equal(await second.liveVersion('north'), 2);
     assert.deepEqual((await second.hostingOf('north')).history, [1, 2]);
@@ -467,5 +472,155 @@ test('a host that refuses is one plain refusal for the client, and the site\'s r
     assert.doesNotMatch(r.said, /made-up|\/tmp|golive|record\.json/, 'no key, path or file name of the server is told');
     assert.equal(w.stores.north.live().version, 1);
     assert.equal(await w.server.publisher.liveVersion('north'), 1);
+  } finally { await w.close(); await fake.close(); }
+});
+
+// Found by the second look at a2c74a7: when the answer to "make the Worker"
+// was lost, the module noted the try, and from then on refused the Worker
+// that the try had made, as it was not told to take it up. Every later act
+// on the site failed. The name is the site's own, so the Worker is taken up;
+// and if the try made nothing, the next act makes it.
+test('a site whose Worker was made but whose answer was lost goes live at the next try, on that Worker', async () => {
+  for (const when of ['after', 'before']) {
+    const key = madeUpKey();
+    const fake = await startFakeCloudflare({ apiToken: key, accountId: ACCOUNT });
+    let failing = false;
+    const creates = [];
+    const flaky = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url;
+      const method = init?.method || input.method || 'GET';
+      const create = method === 'POST' && /\/workers\/workers$/.test(url);
+      if (create) creates.push(JSON.parse(init.body).name);
+      if (create && failing && when === 'before') { failing = false; throw new TypeError('fetch failed'); }
+      const r = await localOnlyFetch(input, init);
+      // The Worker is made at the host, and its answer never arrives.
+      if (create && failing && when === 'after') { failing = false; throw new TypeError('the answer was lost'); }
+      return r;
+    };
+    const make = ({ sites, db, bucket, dataDir, log }) => new GoLivePublisher({ sites, db, bucket, dataDir, log, accountId: ACCOUNT, subdomain: fake.subdomain, apiBase: fake.apiBase, env: { CLOUDFLARE_API_TOKEN: key }, fetch: flaky, sleep: noWait });
+    const w = await world({ publisher: make, live: false });
+    try {
+      failing = true;
+      await assert.rejects(() => goLive({ store: w.stores.north, publisher: w.server.publisher, check: buildOnlyCheck }));
+      assert.equal(failing, false, `the lost answer happened (${when})`);
+      const named = await w.server.publisher.hostingOf('north');
+      for (let i = 0; i < 2; i++) {
+        // A second try, and a third: the first goes through, and the next finds it live.
+        await goLive({ store: w.stores.north, publisher: w.server.publisher, check: buildOnlyCheck });
+      }
+      const after = await w.server.publisher.hostingOf('north');
+      assert.equal(after.worker, named.worker);
+      assert.equal(after.previewWorker, named.previewWorker);
+      assert.equal(after.live, 1);
+      assert.match(await (await fake.siteFetch(await w.server.publisher.liveUrl('north'))).text(), /Larkfield/);
+      // Each Worker was asked to be made at most twice (the lost try, and the
+      // retry when it made nothing), and only under the site's own names.
+      assert.ok(creates.every((n) => n === named.worker || n === named.previewWorker));
+      assert.equal(creates.filter((n) => n === named.previewWorker).length, when === 'after' ? 1 : 2);
+    } finally { await w.close(); await fake.close(); }
+  }
+});
+
+// Found by the second look at a2c74a7: version 4, with the same content as
+// version 2 and previewed after it, shared version 2's build. Publishing 4
+// recorded 2 as live, and taking the site back to 4 was refused.
+test('a version with the same content as an earlier one is recorded live as itself, and the site can be taken back to it', async () => {
+  const { fake, make } = await cloud();
+  const w = await world({ publisher: make() });
+  try {
+    const edit = async (eyebrow) => assert.equal((await tool(w.server, w.north, 'edit_page', { path: '/about/', eyebrow })).isError, false);
+    await edit('Spring');                                    // version 2
+    assert.equal((await tool(w.server, w.north, 'preview')).isError, false);
+    await edit('Summer');                                    // version 3, never previewed
+    await edit('Spring');                                    // version 4, as version 2
+    assert.equal((await tool(w.server, w.north, 'preview')).isError, false);
+    const p = w.server.publisher;
+    const shared = await p.hostingOf('north');
+    assert.equal(shared.versions[4].n, shared.versions[2].n, 'the two share one build, as the go-live module keeps it');
+    await p.makeLive('north', 4);
+    let h = await p.hostingOf('north');
+    assert.equal(h.live, 4);
+    assert.deepEqual(h.history, [1, 4]);
+    await p.takeBack('north', 1);
+    assert.deepEqual(await p.takeBack('north', 4), { url: await p.liveUrl('north'), version: 4 });
+    h = await p.hostingOf('north');
+    assert.equal(h.live, 4);
+    assert.deepEqual(h.history, [1, 4]);
+    // Version 2 was never live, but its build was: taking the site back to it
+    // puts the same bytes live, and it is recorded as 2.
+    await p.takeBack('north', 1);
+    await p.takeBack('north', 2);
+    h = await p.hostingOf('north');
+    assert.equal(h.live, 2);
+    assert.deepEqual(h.history, [1, 4, 2]);
+    assert.match((await page(fake, `${await p.liveUrl('north')}about/`)).text, /Spring/);
+    // The live log, as the client sees it, says the same.
+    assert.equal(w.stores.north.live().version, 1, 'these acts went round the tools, so the log has not moved');
+  } finally { await w.close(); await fake.close(); }
+});
+
+// Found by the second look at a2c74a7: every server had the same name, so a
+// second one starting up took over the lease of a publish that a first one
+// was still running.
+test('a server starting up never takes over another server\'s lease, and a long act keeps its own', async () => {
+  const { fake, make } = await cloud();
+  const w = await world({ publisher: make() });
+  try {
+    const a = w.server.publisher;
+    // Another server, made as the hosted server makes one when nothing names it.
+    const b = make()({ sites: a.sites, db: a.db, bucket: a.bucket, dataDir: tmp('golive-b-'), log: () => {} });
+    assert.notEqual(a.name, b.name);
+    const later = Math.floor(Date.now() / 1000) + 300;
+    await a.db.prepare('INSERT INTO publish_locks (site, holder, until) VALUES (?, ?, ?)').bind('north', `${a.name}:an-act-under-way`, later).run();
+    await assert.rejects(() => b.recover('north'), /under way/);
+    assert.equal((await a.db.prepare('SELECT holder FROM publish_locks WHERE site = ?').bind('north').first()).holder, `${a.name}:an-act-under-way`);
+    // The same server, started again under its own name, takes it over.
+    const again = make({ name: a.name })({ sites: a.sites, db: a.db, bucket: a.bucket, dataDir: tmp('golive-again-'), log: () => {} });
+    assert.equal(await again.recover('north'), 1);
+    await b.close(); await again.close();
+
+    // A lease of three seconds, and an act that waits longer on the host:
+    // the lease is renewed while it runs, so it never lapses under the act.
+    let slow = false;
+    const c = make({ leaseSeconds: 3, fetch: async (input, init) => { if (slow) await new Promise((r) => setTimeout(r, 5000)); return localOnlyFetch(input, init); } })({ sites: a.sites, db: a.db, bucket: a.bucket, dataDir: tmp('golive-c-'), log: () => {} });
+    slow = true;
+    const act = c.makeLive('north', 1);
+    const seen = [];
+    for (let i = 0; i < 6; i++) {
+      await new Promise((r) => setTimeout(r, 1000));
+      const row = await a.db.prepare('SELECT until FROM publish_locks WHERE site = ?').bind('north').first();
+      if (row) seen.push(row.until - Math.floor(Date.now() / 1000));
+    }
+    slow = false;
+    await act;
+    assert.ok(seen.length >= 4 && seen.every((left) => left > 0), `the lease never ran out under the act: ${seen}`);
+    await c.close();
+  } finally { await w.close(); await fake.close(); }
+});
+
+// Found by the second look at a2c74a7: each write of the go-live record
+// read every stored build back from the file storage to compare it, so a
+// publish cost more with every version kept.
+test('a write of the go-live record reads nothing back from the file storage', async () => {
+  const { fake, make } = await cloud();
+  let reads = 0;
+  let counting = false;
+  const counted = (bucket) => new Proxy(bucket, { get(t, k) { const v = t[k]; if (k === 'get') return async (key) => { if (counting && /\/builds\//.test(key)) reads += 1; return v.call(t, key); }; return typeof v === 'function' ? v.bind(t) : v; } });
+  const w = await world({ publisher: (ctx) => make()({ ...ctx, bucket: counted(ctx.bucket) }) });
+  try {
+    for (let i = 0; i < 5; i++) {
+      assert.equal((await tool(w.server, w.north, 'edit_page', { path: '/about/', eyebrow: `Kept ${i}` })).isError, false);
+      assert.equal((await tool(w.server, w.north, 'preview')).isError, false);
+    }
+    const listed = async () => (await w.server.bucket.list({ prefix: 'publisher/north/', limit: 1000 })).objects.filter((o) => /\/builds\//.test(o.key)).length;
+    const before = await listed();
+    assert.ok(before >= 20, `builds kept: ${before}`);
+    assert.equal((await tool(w.server, w.north, 'edit_page', { path: '/about/', eyebrow: 'One more' })).isError, false);
+    counting = true;
+    assert.equal((await tool(w.server, w.north, 'preview')).isError, false);
+    counting = false;
+    // Each build file is brought down once at the start of the act, and no
+    // more: none for each of the act's writes of the record.
+    assert.ok(reads <= before, `${reads} reads of build files for ${before} kept`);
   } finally { await w.close(); await fake.close(); }
 });

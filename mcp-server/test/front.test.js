@@ -244,6 +244,13 @@ test('the front: only it sets who the caller is, and its inner doors open for it
       ['run', "ATTACH DATABASE 'x.db' AS x"],
       ['run', 'CREATE TRIGGER t AFTER INSERT ON sites BEGIN DELETE FROM grants; END'],
       ['all', 'SELECT * FROM sites, pragma_table_info(\'sites\')'],
+      // Found by the second look at a2c74a7: a comma join, or a name in
+      // quotes, passed the check of table names.
+      ['all', 'SELECT * FROM sites, json_each(\'[1]\')'],
+      ['all', 'SELECT * FROM sites AS s, json_tree(\'{}\')'],
+      ['all', 'SELECT * FROM "sites"'],
+      ['all', 'SELECT * FROM sites JOIN `json_each`(\'[1]\')'],
+      ['all', 'SELECT * FROM [sites]'],
     ]) {
       const r = await call(op, sql);
       assert.equal(r.status, 400, `${op} ${sql}`);

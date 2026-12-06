@@ -4,8 +4,9 @@
 // after it). Run by golive.test.js.
 //
 //   node dies-after-switch.mjs <data folder> <its own copy folder> <site> <version>
-// with FAKE_API (the stand-in's address), FAKE_ACCOUNT, FAKE_SUBDOMAIN and
-// CLOUDFLARE_API_TOKEN (made up) in the environment.
+// with FAKE_API (the stand-in's address), FAKE_ACCOUNT, FAKE_SUBDOMAIN,
+// CLOUDFLARE_API_TOKEN (made up) and SERVER_NAME (the server it plays) in the
+// environment.
 import { localSites } from '../../src/store.js';
 import { GoLivePublisher } from '../../src/golive.js';
 
@@ -24,7 +25,7 @@ const fetchThenDie = async (input, init) => {
 };
 const publisher = new GoLivePublisher({
   sites, db, bucket, dataDir: ownDir, accountId: process.env.FAKE_ACCOUNT, subdomain: process.env.FAKE_SUBDOMAIN,
-  apiBase: process.env.FAKE_API, env: { CLOUDFLARE_API_TOKEN: process.env.CLOUDFLARE_API_TOKEN }, fetch: fetchThenDie, sleep: async () => {},
+  apiBase: process.env.FAKE_API, env: { CLOUDFLARE_API_TOKEN: process.env.CLOUDFLARE_API_TOKEN }, fetch: fetchThenDie, sleep: async () => {}, name: process.env.SERVER_NAME,
 });
 await publisher.makeLive(site, Number(version));
 console.log('not killed');

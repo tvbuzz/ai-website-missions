@@ -77,7 +77,7 @@ node bin/serve.js --data ./data --limit work-memory=96 --limit work-at-once=1
 | `machine-per-minute` | 600 | requests from one address a minute that register an assistant or ask for a token (an assistant's servers speak for many people) |
 | `signins-per-address` | 20 | sign-ins under way at once from one address |
 | `mail-per-address` | 5 | sign-in codes mailed to one address an hour |
-| `mail-per-minute` | 60 | sign-in codes the server mails a minute, to all addresses |
+| `mail-per-minute` | 60 | sign-in codes the server is asked for a minute, mailed or not, to all addresses |
 | `signins-pending` | 20,000 | sign-ins under way at once from all addresses |
 | `clients-unused` | 1,000 | assistants on record that hold no grant; the oldest go first |
 | `log-unsigned` | 60 | log lines a minute for requests with no sign-in, from one address |
@@ -1198,7 +1198,9 @@ account has it, and the page looks the same whether or not one does. The code
 is held only as a hash, bound to that sign-in and that address, and lasts ten
 minutes; five wrong tries end the sign-in, a sign-in may ask for three codes,
 one address gets at most five an hour (`mail-per-address`) and the server
-sends at most sixty a minute (`mail-per-minute`). The rest of the sign-in (the
+takes at most sixty asks for a code a minute (`mail-per-minute`). Every ask on
+a sign-in under way counts, mailed or not, so the count tells nobody which
+addresses have an account; a request with no sign-in under way counts for nothing. The rest of the sign-in (the
 consent page, PKCE, tokens, refresh, revocation) is as before.
 
 Which mail service sends the codes, and from which address, is the owner's
@@ -1434,7 +1436,8 @@ failed before it:
   requests at once mailed fifteen codes to one address (five an hour is the
   limit). Each limit is now one conditional write: the sign-in's three codes,
   the address's codes in the hour, and a place in the server's minute taken
-  before anything is waited for. A code is taken only while its sign-in has
+  with no wait between the look and the taking (the second look moved it
+  after the sign-in's own count; see below). A code is taken only while its sign-in has
   had fewer than five wrong tries (`test/auth.test.js`, against a database
   that answers over the route, slowly).
 - **A site's first act.** A failure after the site's Worker was made left the
@@ -1481,14 +1484,60 @@ clients:
   redirect to any address that was registered. Holding names to a short list
   of known assistants, or leaving the name out of the mail, would close the
   first.
-- **The lease on a site is not renewed.** An act that takes longer than the
-  lease (ten minutes) can be overtaken by a second server. There is one server.
 - **The front's inner address may be http.** The route's secret goes with
   each call. Inside Cloudflare, between a container and its Worker, that may
   be all there is; it rests on memory, and a first real run should look.
 - **No seed for the hosted form.** A client's site is made with the tools on
   one machine; there is no command yet that seeds a site into the hosted
   database and storage.
+
+### Mended after the second look at the hosted form
+
+The second look, at the hardened commit, found five more. Each mend has a test
+that fails at that commit and passes now:
+
+- **The minute's mail count told who is a client.** A place in the server's
+  minute was taken before the sign-in was looked up, and given back when no
+  mail went, so it stayed taken only for an address an account has; about
+  sixty made-up requests sent at once showed which. Now each ask on a sign-in
+  under way takes a place, mail or not, and none is given back; a request with
+  no sign-in under way takes none (`src/auth.js`, `test/auth.test.js`).
+- **A lost answer while a Worker was made locked the site.** The go-live
+  module notes a try to make a Worker before it asks, and then refuses a
+  Worker of that name unless told to take it up. When the answer was lost,
+  every later act failed. The name is the site's own, random and stored
+  first, so when the module's record notes such a try for that name and
+  account, the server asks Cloudflare whether the Worker is there, and if it
+  is, takes it up (`src/golive.js`, `test/golive.test.js`).
+- **The keys could be read from the server's starting environment.** The
+  processes the server starts get no key, but one could read every key from
+  `/proc/<the server>/environ`, and from the supervisor's. Both now take the
+  keys into their memory first thing and write zeros over their values where
+  the starting environment is kept (`src/keys.js`, `bin/serve.js`,
+  `bin/supervise.js`, `test/stays-up.test.js`). A process that may trace the
+  server could still read its memory: most Linux kernels stop a process from
+  tracing its parent (Yama), and running the started processes as another
+  user would close it everywhere; that is not done.
+- **Two versions with one content were one version to the record.** A
+  version with the same content as the build the go-live module kept last
+  shares that build, and publishing it recorded the earlier version as live;
+  taking the site back to it was refused. Now the version a switch is for is
+  stored before the switch is asked for, and written beside the record's
+  entry; and a version whose build was live may be taken back to
+  (`src/golive.js`, `test/golive.test.js`).
+- **A second server took over a running publish's lease, and every record
+  write read every build back.** Every server had the same name, and a
+  server's start takes over leases under its own name. Now each server has a
+  name of its own, the same at each of its starts (the supervisor gives it as
+  `SERVER_NAME`); the lease is renewed while an act runs; and a record write
+  compares what it sends with what the server last read or wrote, and reads
+  nothing back (`src/golive.js`, `src/hosted.js`, `test/golive.test.js`).
+
+And a smaller one: the database route's check of table names let a comma join
+and a name in quotes through. Both are now refused (`src/answers.js`,
+`test/front.test.js`). Five asks still lock an address's codes for an hour, as
+above: a mend needs a column the table does not have, and the route takes no
+change of schema.
 
 ### What a first real run must show
 
