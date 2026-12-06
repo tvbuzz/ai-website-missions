@@ -395,6 +395,12 @@ export class Sites {
   }
 
   async exists(id) { return Boolean(await this.#row(id)); }
+  // The site's newest version as the database holds it now, over all
+  // servers: one read, without bringing this process's copy up to date.
+  async headOf(id) {
+    const row = await this.db.prepare('SELECT COALESCE(MAX(n), 0) AS n FROM versions WHERE site = ?').bind(id).first();
+    return Number(row?.n ?? 0);
+  }
   async ids() { return (await this.db.prepare('SELECT id FROM sites ORDER BY id').all()).results.map((r) => r.id); }
   async ofAccount(account) { return (await this.db.prepare('SELECT id, account, name, timezone, created FROM sites WHERE account = ? ORDER BY id').bind(String(account)).all()).results.map(siteRecord); }
   async owns(account, site) { return Boolean(await this.db.prepare('SELECT 1 AS yes FROM sites WHERE id = ? AND account = ?').bind(String(site), String(account)).first()); }

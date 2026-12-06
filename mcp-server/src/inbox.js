@@ -87,6 +87,17 @@ function inboxChanges(store, version) {
 // switch (storeGoLive.makeLive) refuses if it is no longer the same.
 const liveMark = (store) => { const log = store.liveLog(); return `${log.length}:${log.at(-1)?.at ?? ''}`; };
 
+// The files of what is live: of the version the go-live module serves, where
+// the go-live step said which (null: none); else of what the site's log names
+// last. The module's word is the newer: the log entry of a switch that
+// another server made can land after it.
+function liveTreeOf(store, version) {
+  if (version === null) return {};
+  if (Number.isInteger(version) && version >= 1 && version <= store.head()) return store.tree(version);
+  const live = store.live();
+  return live ? store.tree(live.version) : {};
+}
+
 // The runner's prepare (see runner.js): the site's newest version, the
 // articles written in and the site built, in a work process.
 export function storePrepare({ sites, work, holds = null }) {
@@ -153,13 +164,17 @@ export function storePrepare({ sites, work, holds = null }) {
       // Otherwise nothing is written, and the receipt asks Yomli to send them
       // again. Returns { held } (the draft holds them), { put: version } or
       // { lost: why }, and { live } where what is live holds them.
-      async keep({ version, head }) {
+      // The site is read afresh, as the database holds it over all servers:
+      // a change that another server made since this copy was opened (the
+      // client's take-back there) counts. live: the version live as the
+      // go-live module has it, where the go-live step said; else the site's log.
+      async keep({ version, head, live: liveVersion }) {
         return inLine(job.site, async () => {
+          const store = await sites.open(job.site);
           const v = store.version(version);
           if (!v || v.tool !== 'yomli') return { held: true };
           const { paths, before, after } = inboxChanges(store, version);
-          const live = store.live();
-          const liveTree = live ? store.tree(live.version) : {};
+          const liveTree = liveTreeOf(store, liveVersion);
           const isLive = paths.every((p) => liveTree[p] === after[p]);
           // What came after the switch is the client's, as after any job: only
           // the draft as it stood then counts.
@@ -216,7 +231,12 @@ export function storeGoLive({ sites, publisher, db = null }) {
     // client has published or taken a version back since, what is live is
     // their choice, and the inbox does not put its own version over it: it
     // refuses. Either way it gives the draft's version at that moment (head,
-    // on its answer or on the refusal), for the runner's keep().
+    // on its answer or on the refusal), for the runner's keep(), as the
+    // database holds it over all servers: this process's copy of the site
+    // may be older (another server's change since it was opened), and a
+    // take-back made there must count. On a refusal it gives too the version
+    // live as the go-live module has it (live): the site's log may not yet
+    // name another server's switch.
     // The line here holds in this process only, and the site's log may not yet
     // name a switch that another server made: so the switch itself is made
     // only while the build the log names (as it stood at the check) is still
@@ -227,24 +247,35 @@ export function storeGoLive({ sites, publisher, db = null }) {
     async makeLive(site, version, { seen } = {}) {
       const store = await sites.open(site);
       return inLine(`${site}:live`, async () => {
+        const draftNow = () => sites.headOf(site);
         const live = store.live();
-        if (live && store.same(live.serves_build_of ?? live.version, version)) return { head: store.head() };
-        const moved = (now) => Object.assign(new LiveMoved(`what is live on the site changed while the articles were being sent (its client published or took a version back: version ${now ?? 'none'} is live now), so the inbox did not make its version ${version} live over that; the articles are in version ${version}, and go live when the client publishes a version that holds them`), { head: store.head() });
-        if (seen != null && liveMark(store) !== seen) throw moved(live?.version);
+        if (live && store.same(live.serves_build_of ?? live.version, version)) return { head: await draftNow() };
+        // now: the version live by the go-live module, where it said so.
+        const moved = async (now) => {
+          const head = await draftNow();
+          if (now === undefined) now = publisher.liveVersion ? await publisher.liveVersion(site) : live ? live.serves_build_of ?? live.version : null;
+          return Object.assign(new LiveMoved(`what is live on the site changed while the articles were being sent (its client published or took a version back: version ${now ?? 'none'} is live now), so the inbox did not make its version ${version} live over that; the articles are in version ${version}, and go live when the client publishes a version that holds them`), { head, live: now ?? null });
+        };
+        if (seen != null && liveMark(store) !== seen) throw await moved();
         const held = db ? await heldCoreRefusal(db, store.preview(version)?.core) : null;
         if (held) throw new Error(`version ${version} was not made live: the studio has held back the shared core it was built on; the articles are in version ${version}, and the inbox tries again later`);
         let logged = false;
-        const log = async () => { logged = true; await store.setLive(version, { by: INBOX_BY, how: 'yomli' }); };
+        let head = null;
+        // Under the go-live module's lease, once the switch is made: the log
+        // entry, then the draft's version at the switch (read again after the
+        // lease if the database did not answer then: the switch stands).
+        const log = async () => { logged = true; await store.setLive(version, { by: INBOX_BY, how: 'yomli' }); head = await draftNow().catch(() => null); };
         let out;
         try {
           out = await publisher.makeLive(site, version, { onlyIfLive: live ? live.serves_build_of ?? live.version : undefined, afterSwitch: log });
         } catch (e) {
-          if (e instanceof PublisherLiveMoved && !logged) throw moved(e.live);
+          if (e instanceof PublisherLiveMoved && !logged) throw await moved(e.live ?? null);
           throw e;
         }
         if (!logged) await log();
+        if (head == null) head = await draftNow();
         // The draft as it stood at the switch: the runner asks keep() whether it holds the articles.
-        return { ...out, head: store.head() };
+        return { ...out, head, live: version };
       });
     },
   };

@@ -31,11 +31,11 @@
 //   db      the database (queue.js)
 //   files   the file storage, as an R2 binding: get(key) -> { text() } | null
 //   prepare how a job's site is made ready (below; local.js, or site control's inbox.js)
-//   goLive  publish(site, build) -> { version }, makeLive(site, version, { seen }) -> { head? }
+//   goLive  publish(site, build) -> { version }, makeLive(site, version, { seen }) -> { head?, live? }
 //           seen is build.liveSeen, what was live at the job's hold check,
 //           where prepare gives one; makeLive throws LiveMoved if that changed.
 //           head (on the answer, or on the LiveMoved) is the draft's version
-//           at that moment, for prepare's keep()
+//           at that moment, and live the version then live, for prepare's keep()
 //           build is { out, pub, version? }: the generator's output folder, its public/, and the store's version where save() made one
 //   now     seconds, as a function
 import crypto from 'node:crypto';
@@ -58,7 +58,7 @@ class LeaseLost extends Error {}
 
 // How a job's site is made ready (steps 1 to 4), passed in as `prepare`:
 //   prepare(job, { data, build, pendingBefore }) -> { articles, notes, built, buildError, hold?, save(), keep?(), close() }
-// keep({ version, head }), where given, runs after the go-live step: if the
+// keep({ version, head, live }), where given, runs after the go-live step: if the
 // client took the site back meanwhile and their draft no longer holds the
 // articles, it puts them back into it, or says why it could not
 // ({ held } | { put: version } | { lost: why }, and live where what is live
@@ -144,7 +144,8 @@ export function createRunner({ db, files, goLive, prepare, now = () => Math.floo
     // The client may have taken the site back while the build went up. Their
     // take-back stands; the articles must not vanish with no word, so they are
     // put back into the client's draft, or the receipt asks for them again.
-    const kept = await keepAfterTakeBack(site, { version: up.version, head: (moved ?? switched)?.head });
+    const at = moved ?? switched;
+    const kept = await keepAfterTakeBack(site, { version: up.version, head: at?.head, live: at?.live });
     if (moved) return afterLiveMoved(result, kept, up.version);
     result.published = { version: up.version };
     if (kept.put != null) {

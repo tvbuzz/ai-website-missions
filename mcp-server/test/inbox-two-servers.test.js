@@ -137,9 +137,12 @@ for (const logged of [true, false]) {
     // the client's draft) or send_again.
     const post = readSite(w.store, V).posts.find((p) => p.slug === SLUG);
     assert.ok(post, 'the client\'s version holds the article');
+    // The receipt matches what is live: the article is live with the client's
+    // version, and the receipt says so, also while B's log entry has not landed
+    // (the go-live module's word on what is live, not the log's).
     const state = job.result.articles.find((a) => a.id === String(fixture.id))?.state;
-    if (state === 'live') assert.equal((await w.livePage(post.path)).status, 200, 'an article the receipt calls live is on the live site');
-    else assert.ok(['held', 'send_again'].includes(state), `the receipt says where the article is: ${JSON.stringify(job.result)}`);
+    assert.equal((await w.livePage(post.path)).status, 200, 'the article is on the live site');
+    assert.equal(state, 'live', `the receipt says what is live: ${JSON.stringify(job.result)}`);
     // Nothing of this job is left for a later one to send over the client's choice.
     assert.equal((await sendState(w.env.DB, 'north')).pending, false);
     assert.ok(w.store.version(V - 1).tool === 'yomli' && w.store.version(V - 1).by.account === INBOX_BY.account);
