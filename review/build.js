@@ -25,6 +25,7 @@ import { BuildError } from '../core/foundation/util.js';
 import { countVerdict } from '../core/foundation/rules.js';
 import { tasteLeaves } from '../core/theme/resolve.js';
 import { roundsOf } from '../core/theme/versions.js';
+import { directionsBuilt } from '../core/theme/samples.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -71,7 +72,9 @@ export function roundPlan(brief) {
   const n = Math.max(0, ...(a.rounds || []).map((r) => r.n)) + 1;
   const all = brief.directions || [];
   if (!all.length) throw new BuildError('The brief has no directions to review');
-  if (!a.chosen_direction) return { n, versions: all.map((d) => ({ id: d.id, direction: d.id, choosable: true })) };
+  // Round 1 shows the directions that the round of sample first screens kept (all of them where
+  // there was none).
+  if (!a.chosen_direction) return { n, versions: directionsBuilt(brief).map((d) => ({ id: d.id, direction: d.id, choosable: true })) };
   const dir = a.chosen_direction;
   if (!all.some((d) => d.id === dir)) throw new BuildError(`The brief's chosen direction "${dir}" is not one of its directions`);
   const made = roundsOf(brief, dir).map((r) => r.version);

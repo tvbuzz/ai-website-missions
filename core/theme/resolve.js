@@ -9,6 +9,7 @@ import { completePalette, bandPalette, contrast, luminance } from './colour.js';
 import { structureOf } from './structure.js';
 import { BuildError } from '../foundation/util.js';
 import { versionOf, defaultVersion } from './versions.js';
+import { directionsBuilt } from './samples.js';
 
 // Six digits, as the brief's format asks: the contrast sum reads six.
 const HEX = /^#[0-9a-f]{6}$/i;
@@ -42,11 +43,12 @@ const differs = (p, a, b) => {
   return JSON.stringify(a) !== JSON.stringify(b);
 };
 
-// Two directions shown together must look like different sites.
+// Two directions shown together must look like different sites. A direction the round of
+// sample first screens set aside is not shown (samples.js).
 export function directionsDistinct(brief, table) {
   const problems = [];
   const dials = table.primary_dials;
-  const ds = (brief.directions || []).map((d) => [d.id, effectiveSettings(brief, d).settings]);
+  const ds = directionsBuilt(brief).map((d) => [d.id, effectiveSettings(brief, d).settings]);
   for (let i = 0; i < ds.length; i++) for (let j = i + 1; j < ds.length; j++) {
     const diff = dials.dials.filter((p) => differs(p, ds[i][1][p], ds[j][1][p]));
     if (diff.length < dials.min_different || dials.must_differ.some((p) => !diff.includes(p))) {

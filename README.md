@@ -17,7 +17,7 @@ npm test             # 895 tests: the core, the lead form's function, the lead s
                      # Counted with the two end-to-end ones left out, each as one test skipped; run, the first of them adds its own steps. They need Cloudflare's local runtime first: see "The lead form"
 ```
 
-The go-live module, which puts a built site on Cloudflare and takes it back, is in `publisher/`, with [a read-me](publisher/README.md) and tests of its own. The brief by chat, which asks the intake's questions through tools any assistant can call over MCP and merges several people's answers into one brief, is in `brief-chat/`, with [a read-me](brief-chat/README.md) and tests of its own. One command runs every part's tests in turn, and stops at the first part that fails: this folder's, which bring the lead store's with them, then the publisher's, then site control's (`mcp-server/`), then the client's review (`review/`), then the brief by chat's. Each test runs once: this folder's run brings in every test file of the lead store, the same files that the lead store's own `npm test` runs, so the command leaves that one out, and a test holds it to that. (Here they run together in one process, there each file in its own.)
+The go-live module, which puts a built site on Cloudflare and takes it back, is in `publisher/`, with [a read-me](publisher/README.md) and tests of its own. The brief by chat, which asks the intake's questions through tools any assistant can call over MCP and merges several people's answers into one brief, is in `brief-chat/`, with [a read-me](brief-chat/README.md) and tests of its own. One command runs every part's tests in turn, and stops at the first part that fails: this folder's, which bring the lead store's with them, then the publisher's, then site control's (`mcp-server/`), then the client's review (`review/`), then the round of sample first screens (`samples/`), then the brief by chat's. Each test runs once: this folder's run brings in every test file of the lead store, the same files that the lead store's own `npm test` runs, so the command leaves that one out, and a test holds it to that. (Here they run together in one process, there each file in its own.)
 
 ```
 npm run test:all
@@ -35,6 +35,8 @@ node bin/yomli.js release <site folder> <Yomli id>
 node bin/yomli.js list <site folder>
 node bin/review.js <site folder> [--out <folder>] [--as-of-round <n>] [--no-browser]
 node bin/next-round.js <site folder> --outcome <file> [--write]
+node bin/samples.js <site folder> [--out <folder>] [--before-first-look]
+node bin/samples-apply.js <site folder> --record <file> [--write]
 ```
 
 - `--direction` builds one of the brief's design directions, or a version of one (`d1-r1`: direction `d1` with the changes of the approval's round 1). Without it the build takes the version the brief's approval names, else the chosen direction's newest. See "The client's review".
@@ -184,6 +186,23 @@ dist/<site>-handover/
 ```
 
 Each page is a draft build's own page, so it carries the draft strip, the line that names its direction, and "to confirm" on every unconfirmed fact. Three things are changed, and no word: addresses lead from file to file; a form's button is switched off and the form says so; the form's script, the script that asks before counting visits and the script that keeps a visitor's campaign tags are left out, so nothing is sent, no visit is counted and no tag is kept. The schema data keeps the site's real addresses. The cover is read by the rule on unconfirmed facts like any page: a waiting fact in a direction's name or line is marked there, and one that may not be shown stops the hand-over. The folder is written whole or not at all, and only where a build may write: it is written new beside the folder asked for and takes its place at the end, so a run that fails leaves an earlier folder as it was. A direction's id names its folder, so the brief's ids are plain names (letters, digits, `-` and `_`, like `d1`), and a build stops on any other before it writes.
+
+### The round of sample first screens
+
+Clients often turn down a site that is right for them, over its type, its colours, its spacing or its pictures. So before any version is built, each of the client's people (one to four) sees small first screens and marks each one "Like" or "Not for us", with a reason if they have one, from a link of their own. A sample is the top of a home page (the header, the first screen and the section after it), cut from the generator's own draft of the home page, so it holds only what the brief and the site's words hold, with every fact that waits marked "to confirm". There is one sample for each direction as it stands, and a few deliberate contrasts: one direction with one thing changed, one for each of type, colour, spacing and pictures, each taking where it can a value another direction has, never a setting the brief locks, and left out where it would look no different.
+
+Nobody sees anyone else's reactions until they hand in theirs. The last person in closes the round; a person silent five working days after it opened is passed over, and the account holder can close it without them. The closed round is written into the brief (`sample_round`), and the generator reads it:
+
+- a direction nobody liked, and somebody disliked, is set aside: the first look and the hand-over leave it out. A direction one person liked stays, however many disliked it.
+- a sample with one thing changed that more people liked than its direction as it stands changes that direction's settings, unless the direction would then look like another one built; then it is held, with why.
+- every sample one person liked and another disliked is a disagreement, shown and kept, never averaged away. If nobody liked anything, nothing changes, and the brief's reading of taste needs another look.
+
+```
+npm run samples          # the sample's round, as its brief stood before the first look -> dist/sample-samples
+npm run samples:serve    # that round on this machine, with the store on the stand-in; prints each person's link
+```
+
+See [its read-me](samples/README.md).
 
 ### The client's review
 
@@ -357,7 +376,7 @@ What the full template set would still take:
 2. **Articles.** A single article has one reading layout in every direction. Only its header, type and colours change.
 3. **Fidelity to the mockups.** The masthead, the front page with its "more reading" list, numbered rows, the case table and the result as large figures are here. Not here: a drawing made by the generator (the copy must name a picture), a result drawn as bars, filter chips on the case list, and a second link in the header such as a client login.
 4. **Pictures.** The "kind of picture" setting picks no picture: a block shows the image the content names, or none.
-5. **The sample round.** The interview's twelve small first screens need a way to build one first screen alone from a table of settings. `buildSite` builds whole sites only.
+5. **The sample round.** Here (see "The round of sample first screens"), but not as the interview drew it: a sample is a whole draft of the home page, cut to its first screen, so no second way to build is needed, and a round shows each direction and four contrasts (seven samples for three directions), not twelve, so that each of up to four people can react to every one.
 6. **Styles for one direction only.** Every page carries the styles of every arrangement, 28 KB before compression, though it uses one of each. Leaving out what a direction does not use is not built.
 
 ## Assumptions

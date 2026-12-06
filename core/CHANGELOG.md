@@ -4,6 +4,19 @@ Every site records the core version it was built with, in its `build.json` and i
 
 How versions move: a patch for a fix that changes no page's meaning; a minor version for something added to every site (a schema type, a head tag, a check); a major version when a site's folder must change to build again.
 
+## 0.12.0
+
+### The round of sample first screens (the taste line)
+
+Before any version is built, each of the client's people (one to four) marks small first screens drawn from the directions liked or disliked, with a reason if they have one; the round's outcome is written into the brief, and the generator reads it (the taste line). The round itself (building the samples, the store, the screen and the step that writes the outcome into the brief) is `samples/`, outside the core.
+
+- The brief's format has a place for the round: `sample_round`, after `directions`, written once when a closed round is applied. It holds what was shown (each sample's direction, and the one thing it changed: type, colours, spacing or pictures), who reacted and how (reacted, reacted late, or passed over for silence), every counted reaction with its reason, and the outcome: the directions built, those set aside with why, each setting a sample changed and who liked it, each change held back with why, each sample people disagreed on, and whether nobody liked anything. A brief without it reads as before.
+- `directionsBuilt(brief)` (`core/theme/samples.js`, exported) is the one place that reads the outcome: the directions still in. The review's first round shows those, the hand-over builds those by default, and both number them among themselves. A direction set aside stays in the brief and is still built when it is named.
+- Two directions must look like different sites only where they are shown together: the check of the primary dials now skips a direction the round set aside.
+- A change a sample showed is already in its direction's settings when the brief is written, with a line in the direction's `takes_from` for each person who liked it, so a build needs nothing else to make it.
+
+A minor version. A brief with no `sample_round` builds byte for byte as before, bar the core's version and digest: tried on the sample's three directions.
+
 ## 0.11.0
 
 The fourth round of work, built apart, is one core here: articles from Yomli (the Yomli line), the form's options read from the build (the go-live line), and the review of versions (the design line). Each line's entry stands below, under a heading that says which line wrote it. Outside the core, site control's inbox for Yomli's articles, the version review screen, the brief by chat and the scorecard's count of a closed draft's links came with them.
