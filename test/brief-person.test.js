@@ -7,6 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildSite, extractJsonLd, BuildError } from '../core/index.js';
 import { sample, minimal, tmp, read, copyOf } from './helpers.js';
+import { briefPersonOf, authorOf } from '../core/foundation/authors.js';
 
 const graphOf = (b, file) => extractJsonLd(read(b, file)).map((t) => JSON.parse(t)).flatMap((g) => g['@graph'] || [g]);
 const articleNode = (g) => g.find((n) => n['@type'] === 'BlogPosting');
@@ -105,4 +106,20 @@ test('a brief that names nobody gives no person anywhere', async () => {
   const dir = copyOf(minimal, (edit) => edit(till, noAuthorLine));
   const b = await build(dir);
   for (const p of b.manifest.pages) assert.equal(graphOf(b, p.file).filter((n) => n['@type'] === 'Person').length, 0, p.file);
+});
+
+test('the rule site control asks too: who the brief\'s person is, and who signs an article', () => {
+  const settings = { people: [{ id: 'kit-osei', name: 'Kit Osei', job_title: 'Bookkeeper' }] };
+  const brief = (person) => ({ company: { name: 'Tidewater', person } });
+  assert.equal(briefPersonOf(brief(undefined), settings), null);
+  const b = briefPersonOf(brief({ ...maya, signs_articles: true }), settings);
+  assert.deepEqual(b, { person: { id: 'maya-okafor', name: 'Maya Okafor', job_title: 'Founder', same_as: ['https://profiles.example/maya-okafor'], from_brief: true }, listed: false, signs: true });
+  assert.equal(settings.people.length, 1, 'nothing is changed');
+  assert.deepEqual(briefPersonOf(brief({ name: 'kit  OSEI', job_title: 'Founder' }), settings), { person: settings.people[0], listed: true, signs: false });
+  assert.equal(briefPersonOf(brief(maya), { people: [{ id: 'maya-okafor', name: 'Maya Okafor-Lind', job_title: 'Bookkeeper' }] }).clash.name, 'Maya Okafor-Lind');
+  assert.equal(authorOf({}, 'maya-okafor'), 'maya-okafor');
+  assert.equal(authorOf({ author: 'team' }, 'maya-okafor'), 'team');
+  assert.equal(authorOf({ author: 'kit-osei' }, 'maya-okafor'), 'kit-osei');
+  assert.equal(authorOf({ yomli: { id: 7 } }, 'maya-okafor'), undefined, 'an article from Yomli keeps its own');
+  assert.equal(authorOf({}, null), undefined);
 });

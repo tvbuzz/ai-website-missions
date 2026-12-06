@@ -13,6 +13,7 @@
 // the new version.
 import path from 'node:path';
 import { InputError, plainText, markdownText, markdownFits, markdownImages, markdownLinks, altForMarkdown, slugify, pageAddress, linkTarget, LIBRARY_PATH } from './text.js';
+import { postPeople, postAuthor } from './signing.js';
 import { HOME, SETTINGS, LIBRARY, pageFile, postFile, archivedPageFile, archivedPostFile, composeDoc, findPage, findPost, mustFindPage, mustFindPost, knownPaths, libraryImages, sameImage, normalPath } from './content.js';
 
 const clone = (v) => structuredClone(v);
@@ -430,13 +431,21 @@ function topicsFor(site, value) {
   if (!out.length) throw new InputError('A post needs at least one topic.');
   return [...new Set(out)];
 }
+// A person a post names: one of the settings' people, or the person the brief names, by id or
+// name; or "team" for the business.
 function personFor(site, value, name) {
   const s = String(value).trim();
   if (s.toLowerCase() === 'team') return 'team';
-  const people = site.settings.people || [];
+  const { people } = postPeople(site);
   const found = people.find((p) => p.id === s) || people.find((p) => p.name.toLowerCase() === s.toLowerCase());
   if (!found) throw new InputError(`"${name}": the site lists no person "${s}". It lists: ${people.map((p) => `${p.id} (${p.name})`).join(', ') || '(nobody)'}, or "team" for the editorial team.`);
   return found.id;
+}
+// Said beside a new post that names no author, so that the assistant can tell the client who signs it.
+function signedNote(site, meta) {
+  if (meta.author !== undefined) return {};
+  const { signer } = postPeople(site);
+  return { signed_by: signer ? `${signer.name}, ${signer.job_title}: the person the site's brief names, who signs the articles that name no author` : 'the business (no one person signs the articles)' };
 }
 function inShort(value) {
   obj(value, 'in_short'); only(value, ['text', 'points'], 'in_short');
@@ -475,7 +484,10 @@ function createPost(site, args, { today }) {
   }
   meta.date = date; meta.updated = today;
   meta.topics = topicsFor(site, args.topics);
-  meta.author = has(args, 'author') ? personFor(site, args.author, 'author') : 'team';
+  // With no author given, the post names none, and the site builder signs it by its own rule:
+  // the brief's person where the client said they sign the articles, else the business. An
+  // author given ("team" too) is written as given.
+  if (has(args, 'author')) meta.author = personFor(site, args.author, 'author');
   if (has(args, 'reviewer')) meta.reviewer = personFor(site, args.reviewer, 'reviewer');
   if (has(args, 'lead_offer') && args.lead_offer) meta.lead_offer = leadOfferKey(site, args.lead_offer);
   if (has(args, 'in_short')) meta.in_short = inShort(args.in_short);
@@ -491,7 +503,7 @@ function createPost(site, args, { today }) {
   return {
     changes: [{ path: postFile(slug), data: composeDoc(meta, text) }],
     summary: `Wrote the post "${meta.title}"`,
-    result: { slug, address: `${site.articlesPath}${slug}/`, created: true, date, topics: meta.topics, author: meta.author },
+    result: { slug, address: `${site.articlesPath}${slug}/`, created: true, date, topics: meta.topics, author: postAuthor(site, { meta }), ...signedNote(site, meta) },
   };
 }
 
@@ -503,7 +515,7 @@ function changePost(site, post, args, { today }) {
   if (has(args, 'description')) { meta.description = description(args.description); did.push('description'); }
   if (has(args, 'body')) { text = body(args.body, 'body', site); did.push('main text'); }
   if (has(args, 'topics')) { meta.topics = topicsFor(site, args.topics); did.push('topics'); }
-  if (has(args, 'author')) { meta.author = personFor(site, args.author, 'author'); did.push('author'); }
+  if (has(args, 'author') || args.author === null) { if (args.author === null) delete meta.author; else meta.author = personFor(site, args.author, 'author'); did.push('author'); }
   if (has(args, 'reviewer') || args.reviewer === null) { if (args.reviewer === null) delete meta.reviewer; else meta.reviewer = personFor(site, args.reviewer, 'reviewer'); did.push('reviewer'); }
   if (has(args, 'lead_offer') || args.lead_offer === null) { if (!args.lead_offer) delete meta.lead_offer; else meta.lead_offer = leadOfferKey(site, args.lead_offer); did.push('form offer'); }
   if (has(args, 'in_short') || args.in_short === null) { if (args.in_short === null) delete meta.in_short; else meta.in_short = inShort(args.in_short); did.push('summary box'); }
