@@ -607,7 +607,7 @@
     }
   },
   "primary_dials": {
-    "about": "The dials that make two directions look like different sites. Any two directions shown together differ on at least 4 of these 7, and always on the hero.",
+    "about": "The dials that make two directions look like different sites. Any two directions shown together differ on at least 4 of these 7, and always on the hero; where the brief's people agreed on too much for that, they differ in structure instead (when_agreed).",
     "dials": [
       "/taste/layout/hero",
       "/taste/layout/grid",
@@ -624,6 +624,23 @@
     "counts_as_different": {
       "/taste/imagery/kind": "first item differs",
       "/taste/tone/assertiveness": "two or more steps apart"
+    },
+    "when_agreed": {
+      "about": "When the brief locks the hero, or leaves fewer than min_different of the dials free, no two directions can keep the rule above without changing what its people agreed. Two directions shown together may then share every locked setting, the hero among them, and must differ in structure instead: on at least min_different of these arrangements, as the theme draws them from each direction's settings (core/theme/structure.js). The first screen, what a visitor sees before anything else, counts twice (counts_twice) where the two can never show the same one; where one may fall back to the other's, as a sentence set to the left stands alone when its words name no drawing, it counts once. A list (offers, case studies, method, articles) counts only where the home page shows it; the order of the home page's sections counts as one. No direction changes a locked setting.",
+      "arrangements": [
+        "first_screen",
+        "header",
+        "offers",
+        "case_studies",
+        "method",
+        "insights",
+        "inside_pages",
+        "section_order"
+      ],
+      "counts_twice": [
+        "first_screen"
+      ],
+      "min_different": 3
     }
   },
   "transferable_sets": {

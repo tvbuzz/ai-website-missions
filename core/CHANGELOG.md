@@ -4,6 +4,24 @@ Every site records the core version it was built with, in its `build.json` and i
 
 How versions move: a patch for a fix that changes no page's meaning; a minor version for something added to every site (a schema type, a head tag, a check); a major version when a site's folder must change to build again.
 
+## 0.14.0
+
+### Two versions when the brief's people agree (the agreed-versions line)
+
+Built on the seventh join's 0.13.0. On its own branch; a join that meets another 0.14.0 renumbers one.
+
+When everyone in a brief agreed on the look (the first screen locked, or fewer than four of the seven main settings left free), no two directions could differ on four of the seven and always on the first screen, so the brief by chat made one, and the brief's format, which asks two directions of a brief whose version was chosen, then refused every choice on the review screen. Such a brief now gets two, each true to everything agreed and put together differently, from the core's fixed arrangements.
+
+- The token table's rule of distance has a second part, `primary_dials.when_agreed`. Where the brief agreed on too much for the first part, two directions shown together may share every locked setting, the first screen among them, and must differ in structure instead: on at least three (`min_different`) of the first screen, the header, the offers, the case studies, the method, the articles, the inside pages and the order of the home page, as `theme/structure.js` draws them from each direction's settings. A list counts only where the home page shows it. The first screen counts twice (`counts_twice`) where the two can never show the same one, and once where one may fall back to the other's (a sentence set to the left stands alone when its words name no drawing, as a centred one does). No direction changes a locked setting.
+- `directionsDistinct` holds every pair to the first part, and a pair of an agreed brief that fails it to the second; a pair that fails both is refused in words that say which arrangements differ and how far that is from enough. New beside it: `agreedTooMuch(brief, table)`, `arrangementsOf(brief, table, direction)` and `structureApart(brief, table, a, b)` (which arrangements differ, and the distance the rule weighs).
+- Centred words change the structure where they did not: a statement's sentence stands alone (no drawing beside it), and a statement sets its offers, and a journal its case studies and articles, by the grid, as every other family does; set to the left they keep their own (numbered rows; a table and a list). A figures site's figures stand in a band under centred words, as a showcase's picture does. `ARRANGED` in `theme/structure.js` names each arrangement by the rule's words.
+
+The brief's format changes in the token table alone (`taste-tokens.json`: `primary_dials.when_agreed`, and a clause in `primary_dials.about`); `brief.schema.json` and `marks.json` are as they were. Its lock (`core/schema/format.lock.json`) is written anew, and the intake's copy of the format is renewed with it.
+
+A minor version. No site's folder has to change to build again. A brief whose directions differ on four main settings is checked as before. A direction with its words centred and a statement, figures or journal first screen draws differently, as above; no brief in this repository has one.
+
+Outside the core: the brief by chat makes the second direction of an agreed brief by moving only what nobody fixed (the first screen where it is free and the content can fill another, the grid, the alignment, the density) and gives its home page another order of sections; it names the two by how they differ ("The Showcase, side by side" and "The Showcase, stacked") and says why in the brief's notes, or why only one could be made. The review's refusal of a one-direction brief says when the merge still makes one.
+
 ## 0.13.0
 
 The seventh round of work, built apart, is one core here: what a buyer asks first (the buying line), the company's profiles and its named person (the schema-points line), the kind of business (the business line), and a next step that fits each page (the funnel line, continued). Each line's entry stands below, under a heading that says which line wrote it. On their own branches the buying line numbered itself 0.12.0 and the schema-points line 0.13.0, while the other two rode on 0.12.0 with no number; the seventh join gives all four this one version, and leaves 0.12.0 as the sixth join wrote it.

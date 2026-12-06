@@ -119,12 +119,14 @@ export function applySettingsFacts(settings, outcome) {
 
 // The brief written back must hold to the brief's format, or no build reads it again: a brief
 // that cannot be read stops every build of the site, the one live included. One case the format
-// itself rules out is said in words: a brief with a single direction (the merge makes one when
-// everyone who spoke agreed on the first screen) may not be "directions_shown" or "approved",
-// since the format asks two directions of those. Nothing is written; the format has to change.
+// itself rules out is said in words: a brief with a single direction may not be
+// "directions_shown" or "approved", since the format asks two directions of those. The merge
+// makes two even where everyone who spoke agreed on the look, put together differently (the
+// token table's rule for an agreed brief); it makes one only where nothing they left free changes
+// enough of how the pages are put together. Nothing is written; the format has to change.
 function held(next, version, bad) {
   if ((next.directions || []).length < 2 && ['directions_shown', 'approved'].includes(next.status)) {
-    bad(`the brief has a single direction, and the brief's format asks for two or more once a version has been chosen or approved (brief.schema.json: directions, minItems 2, when the status is "${next.status}"). The merge gives a brief one direction when everyone who spoke agreed on the first screen; until the format allows that, such a brief cannot take a round's outcome. Nothing is written`);
+    bad(`the brief has a single direction, and the brief's format asks for two or more once a version has been chosen or approved (brief.schema.json: directions, minItems 2, when the status is "${next.status}"). The merge gives a brief one direction only when everyone who spoke agreed on so much that nothing they left free puts a second together differently enough; until the format allows that, such a brief cannot take a round's outcome. Nothing is written`);
   }
   const faults = validate('brief.schema.json', next, 'brief.json');
   if (faults.length) bad(`the brief it would write does not hold to the brief's format: ${faults.join('; ')}. Nothing is written`);

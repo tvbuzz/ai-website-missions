@@ -11,10 +11,20 @@
 //
 // No direction changes a locked setting. Any two differ on four or more of the seven main
 // settings, and always on the first screen; the generator's own check is run on them, and a
-// direction that cannot be made far enough from the others is not made. When too little is
-// free, fewer directions are made and the reason is given.
+// direction that cannot be made far enough from the others is not made.
+//
+// Where the people agreed on too much for that (the first screen is locked, or fewer than four
+// of the seven are free), two directions are still made, by the token table's rule for an
+// agreed brief: the second keeps every setting they agreed on, the first screen among them, and
+// takes the other side of each carried disagreement, as other_side does; and it is put together
+// differently, from the core's fixed arrangements, by moving only what nobody fixed: the first
+// screen where it is free and the content can fill another, the arrangement of lists, the
+// alignment and the density. Its home page takes its sections in another order. Only where
+// nothing free changes enough of how the pages are put together is one direction made, and
+// the reason given.
 import { MAIN, leaf } from './brief.js';
 import { same } from './merge.js';
+import { structureApart, arrangementsOf } from '../../core/theme/resolve.js';
 
 const ALTERNATIVES = {
   '/taste/layout/hero': ['statement', 'proof_led', 'editorial_lead', 'split_media', 'data_led'],
@@ -58,12 +68,62 @@ function needsOf(hero, brief) {
 }
 
 function sectionOrder(hero, brief, tokens) {
-  const recipe = tokens.recipes.list.find((r) => r.id === FAMILY[hero].recipe);
+  return orderOf(tokens.recipes.list.find((r) => r.id === FAMILY[hero].recipe), brief);
+}
+
+// A recipe's order of sections, for the sections this brief's home page has.
+function orderOf(recipe, brief) {
   const have = brief.content.home_sections.map((s) => s.type);
   const order = (recipe?.section_order || []).filter((t) => have.includes(t));
   for (const t of have) if (!order.includes(t)) order.splice(Math.max(order.indexOf('cta_band'), 0) || order.length, 0, t);
   return ['hero', ...order.filter((t) => t !== 'hero')];
 }
+
+// Another order of the same sections, for a direction that shares the first screen with the one
+// before it: another recipe's for that first screen, where it differs; else the two sections a
+// visitor meets first after the first screen change places (the proof before the offer, or the
+// offer before the proof). The closing sections stay last.
+const CLOSING = ['cta_band', 'contact_form', 'newsletter'];
+function otherOrder(hero, brief, tokens, than) {
+  for (const r of tokens.recipes.list.filter((x) => x.id !== FAMILY[hero].recipe && [].concat(x.settings['/taste/layout/hero']).includes(hero))) {
+    const o = orderOf(r, brief);
+    if (JSON.stringify(o) !== JSON.stringify(than)) return o;
+  }
+  const o = [...than];
+  const at = o.map((t, i) => [t, i]).filter(([t]) => t !== 'hero' && !CLOSING.includes(t)).map(([, i]) => i);
+  if (at.length >= 2) [o[at[0]], o[at[1]]] = [o[at[1]], o[at[0]]];
+  return o;
+}
+
+// The settings that change how pages are put together and that a direction of an agreed brief
+// may move where nobody fixed them. The menu is left as the brief has it: the smallest header
+// has no menu, and a site's pages would be reached by none.
+const LEVERS = {
+  '/taste/layout/hero': ALTERNATIVES['/taste/layout/hero'],
+  '/taste/layout/grid': ALTERNATIVES['/taste/layout/grid'],
+  '/taste/layout/align': ['left', 'centre'],
+  '/taste/density': ALTERNATIVES['/taste/density'],
+};
+
+// Words for how a direction is put together, to tell two of one family apart on the screen.
+const SAY = {
+  first_screen: { 'statement-drawing': 'one sentence set to the left, with a drawing beside it where the words name one', statement: 'one sentence alone, centred', split: 'the picture beside the words', stacked: 'the picture under the words', panel: 'its figures in a panel beside the words', band: 'its figures in a band under the words', front: 'a front page of articles', side: 'the lead article beside the words', result: 'one result first', quote: 'a customer\'s words first', names: 'customers\' names first' },
+  offers: { cards: 'what it offers in cards', ruled: 'what it offers in ruled columns', rows: 'what it offers in rows', feature: 'one offer large, then the rest' },
+  case_studies: { cards: 'case studies in cards', results: 'case studies with the result first', ruled: 'case studies in ruled columns', table: 'case studies as a table', feature: 'one case study large' },
+  insights: { cards: 'articles in cards', ruled: 'articles in ruled columns', list: 'articles as a list' },
+  method: { steps: 'the method as steps', timeline: 'the method as a timeline', split: 'the method beside its heading' },
+  header: { full: 'the full menu', masthead: 'a masthead', minimal: 'a logo and one button' },
+  proof_bar: { band: 'the proof in a band', ruled: 'the proof between rules' },
+};
+const PART = { first_screen: 'the first screen', header: 'the header', offers: 'the offers', case_studies: 'the case studies', method: 'the method', insights: 'the articles', proof_bar: 'the proof', inside_pages: 'the inside pages', section_order: 'the order of the home page' };
+const SECTION = { proof_bar: 'the proof', problem: 'the problem', offers: 'what it offers', method: 'the method', results: 'the results', case_studies: 'the case studies', insights: 'the articles', about: 'who they are', team: 'the team', faq: 'the questions', pricing: 'the prices', lead_magnet: 'the guide' };
+const SHORT = {
+  first_screen: { 'statement-drawing': 'set left', statement: 'centred', split: 'side by side', stacked: 'stacked', panel: 'with a panel of figures', band: 'with a band of figures', front: 'as a front page', side: 'with a lead article', result: 'result first', quote: 'in a customer\'s words', names: 'by name' },
+  offers: { cards: 'offers in cards', ruled: 'offers in ruled columns', rows: 'offers in rows', feature: 'one offer large' },
+  case_studies: { cards: 'cases in cards', results: 'results first', ruled: 'cases ruled', table: 'cases in a table', feature: 'one case large' },
+  insights: { cards: 'articles in cards', ruled: 'articles ruled', list: 'articles listed' },
+  method: { steps: 'in steps', timeline: 'as a timeline', split: 'method beside' },
+};
 
 export function makeDirections(brief, { said, packages, deciderId, tokens }) {
   const notes = [];
@@ -72,9 +132,11 @@ export function makeDirections(brief, { said, packages, deciderId, tokens }) {
   const carried = brief.conflicts.filter((c) => c.resolution.state === 'carried_into_directions');
   const carriedFields = new Set(carried.map((c) => c.field));
   const free = MAIN.filter((p) => node(p) && !locked(p));
-  if (locked('/taste/layout/hero') || free.length < tokens.primary_dials.min_different) {
-    notes.push(`Everyone agrees on almost everything (${MAIN.length - free.length} of the seven main settings are fixed${locked('/taste/layout/hero') ? ', the first screen among them' : ''}), so no second direction can look like a different site. One is made, and the generator builds it.`);
-  }
+  // Agreed on too much for the dials rule: two directions are held to the token table's rule
+  // for an agreed brief instead (when_agreed), as the core checks them.
+  const rule = tokens.primary_dials.when_agreed;
+  const agreed = locked('/taste/layout/hero') || free.length < tokens.primary_dials.min_different;
+  const fixed = `${MAIN.length - free.length} of the seven main settings are fixed${locked('/taste/layout/hero') ? ', the first screen among them' : ''}`;
   const base = Object.fromEntries([...MAIN, ...carriedFields].map((p) => [p, structuredClone(node(p).value)]));
 
   // The people whose look is carried, and the side each takes.
@@ -104,7 +166,7 @@ export function makeDirections(brief, { said, packages, deciderId, tokens }) {
   const theirHero = voice && carried.find((c) => c.field === '/taste/layout/hero')?.positions.find((x) => x.by.includes(voice))?.value;
   const pick = (theirHero && fit.find((x) => x.hero === theirHero && x.ok)) || fit.find((x) => x.ok && x.hero !== base['/taste/layout/hero']) || fit.find((x) => x.hero !== base['/taste/layout/hero']);
   for (const [p, v] of Object.entries(pick.r.settings)) if (MAIN.includes(p) && !locked(p)) stretch.settings[p] = structuredClone(Array.isArray(v) && p !== '/taste/imagery/kind' ? v[0] : v);
-  if (voice) {
+  if (voice && !agreed) {
     for (const c of carried) {
       const x = c.positions.find((y) => y.by.includes(voice));
       if (x) { stretch.settings[c.field] = structuredClone(x.value); kept.add(c.field); }
@@ -112,8 +174,44 @@ export function makeDirections(brief, { said, packages, deciderId, tokens }) {
     notes.push(`The stretch direction takes the look of the person whose strong view neither of the other two shows (the ${said.find((x) => x.id === voice)?.brief.stakeholders[0].role || 'colleague'}).`);
   }
 
+  // Far enough apart: the dials rule; or, for an agreed brief, put together differently enough.
+  const orderOfD = (d) => d.order ?? sectionOrder(d.settings['/taste/layout/hero'], brief, tokens);
+  const asDirection = (d) => ({ id: d.role, settings: d.settings, section_order: orderOfD(d) });
+  const apartOn = (d, e) => structureApart(brief, tokens, asDirection(e), asDirection(d)).on;
+  const distance = (d, e) => structureApart(brief, tokens, asDirection(e), asDirection(d)).distance;
+  const apart = (d, e) => farEnough(d.settings, e.settings, tokens) || (agreed && Boolean(rule) && distance(d, e) >= rule.min_different);
+
   const all = [closest];
-  if (!locked('/taste/layout/hero') && free.length >= tokens.primary_dials.min_different) all.push(other, stretch);
+  if (!agreed) all.push(other, stretch);
+  else if (rule) {
+    // The second direction of an agreed brief: other_side's settings, then, of what nobody fixed,
+    // the values that put its pages together most differently from the first, moving as little
+    // as that allows. A first screen it moves to is one the content can fill.
+    const levers = Object.keys(LEVERS).filter((p) => node(p) && !locked(p)).map((p) => {
+      const now = other.settings[p] ?? node(p).value;
+      const pool = carriedFields.has(p) ? carried.find((c) => c.field === p).positions.map((x) => x.value) : LEVERS[p];
+      const ok = pool.filter((v) => JSON.stringify(v) !== JSON.stringify(now) && (p !== '/taste/layout/hero' || !needsOf(v, brief)));
+      return [p, [now, ...ok]];
+    });
+    let best = null;
+    const walk = (i, settings, moved) => {
+      if (i < levers.length) {
+        levers[i][1].forEach((v, k) => walk(i + 1, k ? { ...settings, [levers[i][0]]: structuredClone(v) } : settings, moved + (k ? 1 : 0)));
+        return;
+      }
+      const hero = settings['/taste/layout/hero'];
+      const d = { role: 'other_side', settings, ...(hero === closest.settings['/taste/layout/hero'] ? { order: otherOrder(hero, brief, tokens, sectionOrder(hero, brief, tokens)) } : {}) };
+      const n = distance(d, closest);
+      if (!best || n > best.n || (n === best.n && moved < best.moved)) best = { n, moved, d };
+    };
+    walk(0, { ...other.settings }, 0);
+    if (best && best.n >= rule.min_different) {
+      all.push(best.d);
+      notes.push(`Everyone agrees on almost everything (${fixed}), so no two directions can differ on four of them. The second keeps every setting they agreed on${carried.length ? ', takes the other side of each look they disagreed on,' : ''} and is put together differently: ${apartOn(best.d, closest).map((k) => PART[k]).join(', ')}.`);
+    } else {
+      notes.push(`Everyone agrees on almost everything (${fixed}), and what nobody fixed changes too little of how the pages are put together (${best?.n ?? 0} of the ${rule.min_different} needed, a wholly different first screen counting twice). One is made, and the generator builds it.`);
+    }
+  }
 
   // Make each later direction far enough from every earlier one, moving only what it may move:
   // never a locked setting, and on a carried disagreement only to a side somebody asked for,
@@ -126,7 +224,7 @@ export function makeDirections(brief, { said, packages, deciderId, tokens }) {
   for (let i = 1; i < all.length; i++) {
     const d = all[i];
     for (let guard = 0; guard < 20; guard++) {
-      const near = all.slice(0, i).find((e) => !farEnough(d.settings, e.settings, tokens));
+      const near = all.slice(0, i).find((e) => !apart(d, e));
       if (!near) break;
       const p = tryOrder.find((q) => movable(d, q) && (q === '/taste/layout/hero' ? all.slice(0, i).some((e) => !differs(q, d.settings[q], e.settings[q])) : !differs(q, d.settings[q], near.settings[q])));
       if (!p) break;
@@ -135,8 +233,27 @@ export function makeDirections(brief, { said, packages, deciderId, tokens }) {
       d.settings[p] = structuredClone(next);
     }
   }
-  const made = all.filter((d, i) => i === 0 || all.slice(0, i).every((e) => farEnough(d.settings, e.settings, tokens)));
+  const made = all.filter((d, i) => i === 0 || all.slice(0, i).every((e) => apart(d, e)));
   for (const d of all) if (!made.includes(d)) notes.push(`No ${d.role.replace(/_/g, ' ')} direction was made: it could not differ from the others on four main settings without changing a locked one.`);
+  // Two of one family (an agreed brief's first screen) are told apart by how they are put together.
+  const shape = new Map(made.map((d) => [d, arrangementsOf(brief, tokens, asDirection(d))]));
+  const told = new Map();
+  for (const d of made) {
+    const kin = made.filter((e) => e !== d && FAMILY[e.settings['/taste/layout/hero']] === FAMILY[d.settings['/taste/layout/hero']]);
+    if (!kin.length) continue;
+    const mine = shape.get(d);
+    const on = orderOfD(d);
+    const shown = (k) => k === 'first_screen' || on.includes({ offers: 'offers', case_studies: 'case_studies', insights: 'insights', method: 'method', proof_bar: 'proof_bar' }[k]);
+    const own = Object.keys(SAY).filter((k) => shown(k) && kin.every((e) => JSON.stringify(shape.get(e)[k]) !== JSON.stringify(mine[k])));
+    const key = own.find((k) => SHORT[k]?.[[].concat(mine[k])[0]]);
+    const first = on.find((t) => t !== 'hero');
+    const theirs = orderOfD(kin[0]).find((t) => t !== 'hero');
+    const orderSaid = first !== theirs && SECTION[first] && SECTION[theirs] ? `${SECTION[first]} before ${SECTION[theirs]}` : null;
+    told.set(d, {
+      name: key ? `${FAMILY[d.settings['/taste/layout/hero']].name}, ${SHORT[key][[].concat(mine[key])[0]]}` : null,
+      how: [...own.slice(0, 3).map((k) => SAY[k][[].concat(mine[k])[0]]).filter(Boolean), orderSaid].filter(Boolean),
+    });
+  }
 
   // Dress each one: name, idea, sections, what it carries, takes and sets aside, its risks.
   const out = made.map((d, i) => {
@@ -158,14 +275,15 @@ export function makeDirections(brief, { said, packages, deciderId, tokens }) {
       return sides.map((x) => `${c.question || c.field}: ${JSON.stringify(x.value)} (${x.by.join(', ')})`);
     });
     const risk = needsOf(hero, brief);
+    const t = told.get(d);
     return {
       id: `d${i + 1}`,
-      name: fam.name,
+      name: t?.name || (t ? `${fam.name} ${i + 1}` : fam.name),
       role: d.role,
-      organising_idea: fam.idea,
+      organising_idea: t?.how.length ? `${fam.idea.replace(/\.$/, '')}: ${t.how.join('; ')}.` : t ? `${fam.idea.replace(/\.$/, '')} (direction ${i + 1}).` : fam.idea,
       first_five_seconds: fam.first,
       settings: Object.fromEntries(Object.entries(d.settings).map(([p, v]) => [p, structuredClone(v)])),
-      section_order: sectionOrder(hero, brief, tokens),
+      section_order: orderOfD(d),
       ...(carries.length ? { carries } : {}),
       ...(takesFrom.length ? { takes_from: takesFrom } : {}),
       ...(setsAside.length ? { sets_aside: setsAside } : {}),
