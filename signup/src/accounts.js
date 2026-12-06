@@ -255,10 +255,17 @@ export async function settleSession(ctx, sessionId, hint = null) {
   return { result: 'made', account: fresh };
 }
 
+// Has a payment for this address arrived: an account of that address, or a paid sign-up
+// on which it was typed (the payment may have come from another address)?
+export const addressPaid = (ctx, email) => ctx.db.prepare("SELECT 1 AS yes FROM accounts WHERE email = ? UNION ALL SELECT 1 FROM signups WHERE email = ? AND state = 'paid' LIMIT 1").bind(email, email).first();
+
 // Closes every open page of these addresses but the one that was paid: the address that
-// paid, and the one typed on the sign-up, where they differ. A page whose request is
-// still being opened is not here yet: that request asks after the account itself, once
-// its page is recorded (see startPayment), so one of the two always sees the other.
+// paid, and the one typed on the sign-up, where they differ. Both are written as paid
+// (the account, and the sign-up) before this reads. A page whose request is still being
+// opened is not here yet: that request asks after both itself, once its page is recorded
+// (see startPayment), so one of the two always sees the other. That holds on one database
+// that every read goes to, as here; read replicas would need another look.
+// If this call is cut off before it gets here, the timer closes such a page (reconcile).
 async function closeOtherPages(ctx, emails, paidSessionId) {
   const addresses = [...new Set(emails.filter(Boolean))];
   const open = await ctx.db.prepare(`SELECT id, stripe_session_id FROM signups WHERE email IN (${addresses.map(() => '?').join(', ')})
@@ -528,11 +535,19 @@ export async function reconcile(ctx, { pageAfterSeconds = 300, subscriptionAfter
 
   // The page looked at longest ago comes first, so one that stays open (a bank debit on
   // its way, say) cannot keep the others from their turn.
-  const pages = await ctx.db.prepare("SELECT id, stripe_session_id FROM signups WHERE state = 'open' AND stripe_session_id IS NOT NULL AND attempt_at < ? ORDER BY checked_at, attempt_at LIMIT ?")
+  const pages = await ctx.db.prepare("SELECT id, email, stripe_session_id FROM signups WHERE state = 'open' AND stripe_session_id IS NOT NULL AND attempt_at < ? ORDER BY checked_at, attempt_at LIMIT ?")
     .bind(now - pageAfterSeconds, limit).all();
   for (const row of pages.results) {
     await ctx.db.prepare('UPDATE signups SET checked_at = ? WHERE id = ?').bind(now, row.id).run();
-    try { await settleSession(ctx, row.stripe_session_id); counts.pages += 1; } catch (error) { failed('page', error); }
+    try {
+      const settled = await settleSession(ctx, row.stripe_session_id);
+      counts.pages += 1;
+      // Still open beside a payment for its address: the payment that made the account
+      // closes such a page, but its call may have been cut off before it could.
+      if (settled.result === 'open' && await addressPaid(ctx, row.email)) {
+        if (await closePage(ctx, row.stripe_session_id, { signupId: row.id, why: 'a payment for this address arrived on another page' })) counts.closed += 1;
+      }
+    } catch (error) { failed('page', error); }
   }
 
   // Pages that should have been closed when Stripe could not be asked. Stripe is asked

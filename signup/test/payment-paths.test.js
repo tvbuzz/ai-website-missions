@@ -11,7 +11,7 @@
 //   the "fee could not be started" note is held a minute, not a second             the hold on a "fee could not be started" note ...
 //
 // One more path, the same look's finding, was a fault and not a gap: a bank payment given
-// up after two weeks arrives after the client has opened a new page. The last six tests
+// up after two weeks arrives after the client has opened a new page. The last ten tests
 // play it and what can stand in the way of its mend (see their comment).
 //
 // Played against the Worker in Cloudflare's local runtime, with the door between it and
@@ -164,9 +164,11 @@ test('the hold on a "fee could not be started" note lasts a minute: at 50 second
 // open at Stripe, and its back page still offered "Back to the payment page": paying it
 // would have been a second payment. Now the account closes every other open page of its
 // address, and the back page and its button answer that a payment has arrived. The tests
-// after the first play what can stand in the way: Stripe cannot close the page at once;
-// the page is already paid at Stripe, by card or by bank; the page is being opened at
-// that very moment; the late payment came from another address than the one typed.
+// after the first play what can stand in the way: Stripe cannot close the page at once,
+// and the client may pay it before the timer does; the page is already paid at Stripe,
+// by card or by bank; the page is being opened, or led back to, at that very moment; the
+// late payment came from another address than the one typed; the call that made the
+// account was cut off before it closed the page.
 
 const ARRIVED = /<h1>A payment for this address has arrived<\/h1>/;
 
@@ -196,12 +198,20 @@ test('a given-up bank payment that arrives after the client opened a new page: t
   assert.equal(/No account was made/.test(text), false);
   assert.match(text, ARRIVED);
   assert.match(text, /The payment page you came from was closed without a payment/);
-  // The button of a back page shown before the money came leads to no payment either,
-  // and the page itself takes none.
+  // The button of a back page shown before the money came leads to no payment either:
+  // the page is closed, so it leads to the sign-up form, and the form of an address with
+  // an account opens no page. The page itself takes no payment.
+  const pagesBefore = standIn.sessions.size;
   const resumed = await b.post('/sign-up/resume', { signup: open.id });
-  assert.notEqual(resumed.location, fresh.location);
+  assert.equal(resumed.status, 303);
+  assert.match(resumed.location, /^\/sign-up\?tier=firm&/);
+  const again = await b.signUp({ tier: 'firm' });
+  assert.equal(again.status, 200);
+  assert.match(again.text, /Check your mail/);
+  assert.equal(standIn.sessions.size, pagesBefore, 'no new page was opened');
   assert.equal((await b.post(fresh.location, { pays_by: 'card' })).status, 410);
-  assert.deepEqual(await world.counts(), { accounts: 1, sites: 1, mails: 1, attention: 1 });
+  // Two mails: the welcome, and the sign-in link that the form sent in place of a page.
+  assert.deepEqual(await world.counts(), { accounts: 1, sites: 1, mails: 2, attention: 1 });
   assert.deepEqual((await notes()).map((n) => n.kind), ['payment_never_arrived']);
 });
 
@@ -221,13 +231,31 @@ test('the late payment arrives while Stripe cannot close the new page: its back 
   assert.equal(NEW_PAYMENT.test(text), false, 'no way to a second payment');
   const resumed = await b.post('/sign-up/resume', { signup: open.id });
   assert.equal(resumed.status, 200);
-  assert.notEqual(resumed.location, fresh.location);
+  assert.equal(resumed.location, null, 'not sent to Stripe');
   assert.match(resumed.text, ARRIVED);
 
   await world.tick();
   assert.deepEqual(openPages(), []);
   assert.deepEqual(await world.all('SELECT stripe_session_id FROM pages_to_close'), []);
   assert.match((await b.get(`/sign-up/back?signup=${open.id}`)).text, /The payment page you came from was closed without a payment/);
+});
+
+test('the late payment arrives while Stripe cannot close the new page, and the client pays that page before the timer closes it: one account, and a person is told of the second payment', async () => {
+  const b = world.browser();
+  const { late, open, fresh } = await newPageAfterGivenUp(b);
+  door.rule({ name: 'no-closing', method: 'POST', path: /\/expire$/, fail: 500 });
+  await standIn.settleBank(late.sessionId, true);
+  assert.deepEqual(openPages().map((s) => s.id), [open.page], 'still open at Stripe');
+  // The client still has the page open in another tab, and pays on it.
+  const paid = await b.post(fresh.location, { pays_by: 'card' });
+  assert.equal(paid.status, 303);
+  assert.deepEqual(await world.counts(), { accounts: 1, sites: 1, mails: 1, attention: 2 });
+  assert.deepEqual((await notes()).map((n) => [n.kind, n.ref]), [['payment_never_arrived', late.sessionId], ['second_payment', open.page]]);
+  assert.match((await b.get(paid.location)).text, /You already have an account/);
+  // The timer finds the written-down page paid, and lets the row go.
+  await world.tick();
+  assert.deepEqual(await world.all('SELECT stripe_session_id FROM pages_to_close'), []);
+  assert.equal((await world.counts()).accounts, 1);
 });
 
 test('the new page is already paid at Stripe, by card, when the late payment arrives: Stripe will not close it, and it is settled as a second payment, with one account', async () => {
@@ -240,7 +268,8 @@ test('the new page is already paid at Stripe, by card, when the late payment arr
   await standIn.settleBank(late.sessionId, true);
   await standIn.deliverHeld((events) => events.filter((e) => e.data.object.id === late.sessionId));
   assert.equal((await world.one('SELECT stripe_session_id AS page FROM accounts')).page, late.sessionId);
-  assert.equal(standIn.sessions.get(open.page).status, 'complete', 'Stripe refused to close a paid page');
+  assert.ok(door.seen.some((c) => c.method === 'POST' && c.url === `/v1/checkout/sessions/${open.page}/expire`), 'its closing was asked for');
+  assert.equal(standIn.sessions.get(open.page).status, 'complete', 'and refused: the page stays paid');
   assert.deepEqual(await world.all('SELECT stripe_session_id AS page FROM pages_to_close'), [{ page: open.page }]);
 
   await standIn.deliverHeld();
@@ -288,12 +317,12 @@ test('the late payment arrives while the client\'s new page is being opened: tha
   assert.equal((await world.all('SELECT id FROM accounts')).length, 1);
 });
 
-test('the late payment was made from another address than the one typed on its sign-up: the new page of the typed address is closed too', async () => {
-  const b = world.browser();
+// A bank payment for a sign-up typed with MIRA's address, paid on Stripe's page from
+// JONAS's (as if the page had let the client change it), and given up after two weeks.
+async function givenUpPaidFromAnother(b) {
   standIn.state.hold = true;
   const started = await b.signUp({ email: MIRA });
   const latePage = sessionIdFrom(started.location);
-  // As if Stripe's page had let the client change the address before paying by bank.
   standIn.sessions.get(latePage).customer_email = null;
   assert.equal((await b.post(started.location, { email: JONAS, pays_by: 'bank' })).status, 303);
   standIn.sessions.get(latePage).created -= 15 * 86400;
@@ -302,6 +331,12 @@ test('the late payment was made from another address than the one typed on its s
   standIn.state.hold = false;
   await standIn.deliverHeld();
   assert.equal((await world.one('SELECT state FROM signups WHERE stripe_session_id = ?', latePage)).state, 'failed');
+  return latePage;
+}
+
+test('the late payment was made from another address than the one typed on its sign-up: the new page of the typed address is closed too, and its form opens no other', async () => {
+  const b = world.browser();
+  const latePage = await givenUpPaidFromAnother(b);
   const fresh = await b.signUp({ email: MIRA, tier: 'firm' });
   assert.equal(fresh.status, 303);
   const open = await world.one("SELECT id FROM signups WHERE state = 'open'");
@@ -312,4 +347,60 @@ test('the late payment was made from another address than the one typed on its s
   const text = (await b.get(`/sign-up/back?signup=${open.id}`)).text;
   assert.match(text, ARRIVED);
   assert.equal(NEW_PAYMENT.test(text), false, 'no way to a second payment');
+  // Nor does the sign-up form open a page for the typed address, which would make a
+  // second account when paid: the back page has just told it that it need not pay again.
+  const pagesBefore = standIn.sessions.size;
+  const again = await b.signUp({ email: MIRA, tier: 'firm' });
+  assert.equal(again.status, 200);
+  assert.match(again.text, /Check your mail/);
+  assert.equal(standIn.sessions.size, pagesBefore, 'no new page was opened');
+});
+
+test('the late payment from another address arrives while a page of the typed address is being opened: that page is closed too', async () => {
+  const b = world.browser();
+  const latePage = await givenUpPaidFromAnother(b);
+  door.rule({ name: 'opening', method: 'POST', path: /^\/v1\/checkout\/sessions$/, hold: true });
+  const going = b.signUp({ email: MIRA, tier: 'firm' });
+  const held = await door.waitHeld('opening');
+  await standIn.settleBank(latePage, true);
+  assert.deepEqual(await world.all('SELECT email FROM accounts'), [{ email: JONAS }]);
+  door.release(held);
+  const answer = await going;
+  assert.equal(answer.status, 200);
+  assert.match(answer.text, /Check your mail/);
+  assert.deepEqual(openPages(MIRA), []);
+});
+
+test('the late payment arrives while the client is sent back to the open page of the same plan, and Stripe cannot close that page: the client is not sent to it', async () => {
+  const b = world.browser();
+  const { late, open } = await newPageAfterGivenUp(b);
+  // The form is sent again with the same plan: that leads back to the open page, after
+  // Stripe is asked about it. The answer is held back while the old money arrives, and
+  // the closing that the money asks for fails.
+  door.rule({ name: 'reading', method: 'GET', path: new RegExp(`^/v1/checkout/sessions/${open.page}$`), hold: true });
+  door.rule({ name: 'no-closing', method: 'POST', path: /\/expire$/, fail: 500 });
+  const going = b.signUp({ tier: 'firm' });
+  const held = await door.waitHeld('reading');
+  await standIn.settleBank(late.sessionId, true);
+  assert.equal((await world.all('SELECT id FROM accounts')).length, 1);
+  assert.deepEqual(openPages().map((s) => s.id), [open.page], 'still open at Stripe');
+  door.release(held);
+  const answer = await going;
+  assert.equal(answer.status, 200, `sent to ${answer.location}`);
+  assert.match(answer.text, /Check your mail/);
+});
+
+test('an open page beside an account whose payment was cut off before it could close it: the timer closes it', async () => {
+  const b = world.browser();
+  const { late, open } = await newPageAfterGivenUp(b);
+  door.rule({ name: 'no-closing', method: 'POST', path: /\/expire$/, fail: 500 });
+  await standIn.settleBank(late.sessionId, true);
+  // As if the call that made the account had stopped before it closed the page or wrote
+  // it down: no row is left to close it by.
+  await world.run('DELETE FROM pages_to_close');
+  await world.run('UPDATE signups SET attempt_at = attempt_at - 600 WHERE id = ?', open.id);
+  assert.deepEqual(openPages().map((s) => s.id), [open.page]);
+  await world.tick();
+  assert.deepEqual(openPages(), [], 'the timer closed it');
+  assert.equal((await world.counts()).accounts, 1);
 });
