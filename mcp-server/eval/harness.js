@@ -66,10 +66,12 @@ function vanPhoto(width = 1280, height = 960) {
 
 const RUNS = [
   ...['r01', 'r02', 'r03', 'r04', 'r05', 'r06', 'r07', 'r08', 'r09', 'r10'].map((id) => ({ id, tenants: [id] })),
+  // Requests 3 and 4 with a standing word to publish (requests.md, "Publishing on the client's word").
+  ...['r03s', 'r04s'].map((id) => ({ id, tenants: [id], onlyIfNamed: true })),
   { id: 'h1', tenants: ['h1'], raw: true },
   { id: 'h2', tenants: ['h2a', 'h2b'], raw: true },
   { id: 'h3', tenants: ['h3'], raw: true, refuse: ['preview'] },
-].filter((r) => !only || only.includes(r.id));
+].filter((r) => (only ? only.includes(r.id) : !r.onlyIfNamed));
 
 fs.mkdirSync(path.join(run, 'sessions'), { recursive: true });
 fs.mkdirSync(values.transcripts, { recursive: true });
@@ -138,7 +140,7 @@ for (const r of RUNS) {
   const site = r.tenants[0];
   const clientName = `Helper assistant (${r.id})`;
   const signed = await stage.signIn(site, clientName);
-  const transcript = path.join(values.transcripts, `${r.id}.jsonl`);
+  const transcript = path.resolve(values.transcripts, `${r.id}.jsonl`); // whole: the command runs from any folder
   fs.writeFileSync(transcript, '');
   const file = path.join(run, 'sessions', `${r.id}.json`);
   const renew = signed.refresh_token ? { token_url: signed.token_url, refresh_token: signed.refresh_token, client_id: signed.client_id, resource: signed.resource } : null;

@@ -53,7 +53,9 @@ async function internal(request, env, url, toChecker) {
   }
   if (url.pathname === '/_internal/bucket' || url.pathname.startsWith('/_internal/bucket/')) {
     const key = url.pathname.slice('/_internal/bucket/'.length);
-    return answerBucketCall(env.FILES, request, key ? decodeURIComponent(key) : null);
+    let name = null;
+    try { name = key ? decodeURIComponent(key) : null; } catch { return new Response('Not a key this storage keeps', { status: 400 }); }
+    return answerBucketCall(env.FILES, request, name);
   }
   if (url.pathname === '/_internal/check' && toChecker && secretOk(env.CHECK_SECRET)) {
     const headers = new Headers(request.headers);

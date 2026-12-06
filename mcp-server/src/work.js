@@ -39,6 +39,7 @@ import { fileURLToPath } from 'node:url';
 import { InputError } from './input-error.js';
 import { StoreError } from './store.js';
 import { allLimits } from './limits.js';
+import { childEnv } from './childenv.js';
 
 const ENTRY = fileURLToPath(new URL('./work-process.js', import.meta.url));
 const rm = (dir) => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* cleared at the next start */ } };
@@ -103,10 +104,10 @@ export function createWork({ root, limits = {}, log = () => {} } = {}) {
     return new Promise((resolve) => {
       const started = Date.now();
       const tmp = path.join(dir, 'tmp');
-      const env = { ...process.env, TMPDIR: tmp, TMP: tmp, TEMP: tmp, FORCE_COLOR: '0' };
-      // Nothing set from outside changes the limits: the flags are on the
-      // command line, and what the environment would add to them is left out.
-      delete env.NODE_OPTIONS;
+      // Only what a program needs to run (childenv.js): no key or secret of
+      // the server's. Nothing set from outside changes the limits either: the
+      // flags are on the command line, and NODE_OPTIONS is not passed.
+      const env = childEnv(process.env, { TMPDIR: tmp, TMP: tmp, TEMP: tmp, FORCE_COLOR: '0' });
       let proc;
       try {
         fs.mkdirSync(tmp);

@@ -19,6 +19,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { InputError } from './input-error.js';
 import { sharedWork, readBack } from './work.js';
+import { childEnv } from './childenv.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const REPO = path.resolve(here, '..', '..');
@@ -45,7 +46,7 @@ export function plainProblems(list, siteDir) {
 // browser it started stays behind. The check service runs it so.
 function run(cmd, args, { timeoutMs, cwd, group = false }) {
   return new Promise((resolve) => {
-    const child = spawn(cmd, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, FORCE_COLOR: '0' }, detached: group });
+    const child = spawn(cmd, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], env: childEnv(process.env, { FORCE_COLOR: '0' }), detached: group });
     const endGroup = () => { if (group && child.pid) { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* the group is gone */ } } };
     // The check starts a browser, and nothing here limits its memory. Should
     // the machine or its memory group run short while it runs, the kernel is

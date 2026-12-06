@@ -11,9 +11,10 @@ import { startFakeCloudflare } from '../../publisher/test/fake-cloudflare.js';
 import { madeUpKey, localOnlyFetch, noWait } from '../../publisher/test/helpers.js';
 import { GoLivePublisher, bundleHandler } from '../src/golive.js';
 import { buildVersion } from '../src/jobs.js';
+import { buildOnlyCheck } from '../src/build.js';
 import { localSites } from '../src/store.js';
 import { world, tool, tmp, rm, SAMPLE } from './helpers.js';
-import { seedSite } from '../src/admin.js';
+import { seedSite, goLive } from '../src/admin.js';
 import { Auth } from '../src/auth.js';
 import { memoryMailer } from '../src/mail.js';
 import { spawn } from 'node:child_process';
@@ -313,6 +314,125 @@ test('a switch whose note cannot be stored is not asked for', async () => {
     const again = await tool(w.server, w.north, 'publish', { version: 2 });
     assert.equal(again.isError, false, again.said);
     assert.match((await page(fake, `${live}about/`)).text, /Kept back/);
+  } finally { await w.close(); await fake.close(); }
+});
+
+// The look at ca5cc05 found this: the site's entry was written although the
+// record that holds its build was not stored. After a restart the next
+// preview took the same build number, and publishing the version that had
+// been approved put the later draft live.
+test('a preview whose record cannot be stored is not kept: after a restart, publishing the approved version never puts a later draft live', async () => {
+  const { fake, make } = await cloud();
+  const dataDir = tmp('golive-stale-');
+  const { db, bucket, sites } = await localSites(dataDir);
+  const auth = new Auth({ db, issuer: 'http://localhost', resource: 'http://localhost/mcp', sites, mailer: memoryMailer() });
+  let failRecord = false;
+  const flaky = new Proxy(bucket, { get(target, name) {
+    if (name === 'put') return async (key, value) => { if (failRecord && key.endsWith('/record.json')) throw new Error('the storage did not answer'); return target.put(key, value); };
+    const v = target[name];
+    return typeof v === 'function' ? v.bind(target) : v;
+  } });
+  const edit = (store, eyebrow) => store.commit({ base: store.head(), changes: [{ path: 'content/pages/about.md', data: store.readText(1, 'content/pages/about.md').replace(/^eyebrow:.*$/m, `eyebrow: ${eyebrow}`) }], by: { account: 'acct-north' }, summary: eyebrow });
+  const preview = async (pub, store) => { const built = await buildVersion(store, store.head()); try { return await pub.preview('north', store.head(), built.outDir); } finally { rm(built.dir); } };
+  try {
+    const store = await seedSite({ sites, auth }, { id: 'north', account: 'acct-north', email: 'north@example.test', from: SAMPLE, name: 'Larkfield north' });
+    const A = make()({ sites, db, bucket: flaky, dataDir: path.join(dataDir, 'a'), log: () => {} });
+    await preview(A, store); await A.makeLive('north', 1);
+    await edit(store, 'Approved by the client'); // version 2
+    failRecord = true;
+    await assert.rejects(() => preview(A, store), /could not be stored, so this preview was not kept/);
+    failRecord = false;
+    assert.equal((await A.hostingOf('north')).versions[2], undefined, 'the site\'s entry names no build that the stored record lacks');
+    await A.close(); // the server restarts
+    const B = make()({ sites, db, bucket, dataDir: path.join(dataDir, 'b'), log: () => {} });
+    await assert.rejects(() => B.makeLive('north', 2), /no kept build of version 2/);
+    await edit(store, 'Half-written draft'); // version 3
+    await preview(B, store);
+    const v3 = (await B.hostingOf('north')).versions[3];
+    // Version 2 is previewed again, as the refusal said, and published.
+    await store.commit({ base: store.head(), changes: [{ path: 'content/pages/about.md', data: store.readText(2, 'content/pages/about.md') }], by: { account: 'acct-north' }, summary: 'back to 2' });
+    const built2 = await buildVersion(store, 2);
+    try { await B.preview('north', 2, built2.outDir); } finally { rm(built2.dir); }
+    const v2 = (await B.hostingOf('north')).versions[2];
+    assert.notEqual(v2.n, v3.n);
+    await B.makeLive('north', 2);
+    const live = await B.liveUrl('north');
+    const html = await (await fake.siteFetch(`${live}about/`)).text();
+    assert.match(html, /Approved by the client/);
+    assert.doesNotMatch(html, /Half-written draft/);
+    // And the stored files of every build are the ones its record names.
+    const dir = tmp('golive-stale-export-');
+    try {
+      const C = make()({ sites, db, bucket, dataDir: path.join(dataDir, 'c'), log: () => {} });
+      await C.exportVersion('north', null, path.join(dir, 'live'));
+      assert.match(fs.readFileSync(path.join(dir, 'live', 'about', 'index.html'), 'utf8'), /Approved by the client/);
+      // Version 3 took the build number that the lost preview had used: the
+      // stored files of that number are version 3's, not the lost ones.
+      await C.makeLive('north', 3);
+      assert.match(await (await fake.siteFetch(`${live}about/`)).text(), /Half-written draft/);
+      await C.exportVersion('north', null, path.join(dir, 'three'));
+      assert.match(fs.readFileSync(path.join(dir, 'three', 'about', 'index.html'), 'utf8'), /Half-written draft/);
+      await C.close();
+    } finally { rm(dir); }
+    await B.close();
+  } finally { db.close(); rm(dataDir); await fake.close(); }
+});
+
+// The same mend from the other side: each version keeps its build's digest,
+// and a switch to a build number whose stored build is another is refused.
+test('a version whose build number now holds another build is not made live', async () => {
+  const { fake, make } = await cloud();
+  const w = await world({ publisher: make() });
+  try {
+    assert.equal((await tool(w.server, w.north, 'edit_page', { path: '/about/', eyebrow: 'Two' })).isError, false);
+    assert.equal((await tool(w.server, w.north, 'preview')).isError, false);
+    assert.equal((await tool(w.server, w.north, 'edit_page', { path: '/about/', eyebrow: 'Three' })).isError, false);
+    assert.equal((await tool(w.server, w.north, 'preview')).isError, false);
+    const { sites } = w.server.publisher;
+    const hosting = await w.server.publisher.hostingOf('north');
+    assert.match(hosting.versions[2].d, /^[0-9a-f]{64}$/);
+    // As if the entry and the record had come apart: version 2 names the build of version 3.
+    hosting.versions[2] = { ...hosting.versions[2], n: hosting.versions[3].n };
+    await sites.setHosting('north', hosting);
+    const r = await tool(w.server, w.north, 'publish', { version: 2 });
+    assert.equal(r.isError, true);
+    assert.match(r.said, /not the one that was previewed/);
+    const live = await w.server.publisher.liveUrl('north');
+    assert.doesNotMatch((await page(fake, `${live}about/`)).text, /Three/);
+  } finally { await w.close(); await fake.close(); }
+});
+
+// Found by the look at ca5cc05: a site whose first act failed after its
+// Worker was made at Cloudflare could never publish, as the Worker's name had
+// not been stored. The names are now written before the first call.
+test('a site whose first act fails after its Worker is made goes live at the next try, on the same Worker', async () => {
+  const key = madeUpKey();
+  const fake = await startFakeCloudflare({ apiToken: key, accountId: ACCOUNT });
+  let failing = false;
+  let made = false;
+  const flaky = async (input, init) => {
+    const url = typeof input === 'string' ? input : input.url;
+    const method = init?.method || input.method || 'GET';
+    if (failing && made && /assets-upload-session/.test(url)) throw new TypeError('fetch failed');
+    const r = await localOnlyFetch(input, init);
+    if ((method === 'PUT' && /\/workers\/scripts\/aiws-/.test(url) && !/\/(versions|deployments|subdomain|settings)/.test(url)) || (method === 'POST' && /\/workers\/workers$/.test(url))) made = true;
+    return r;
+  };
+  const make = ({ sites, db, bucket, dataDir, log }) => new GoLivePublisher({ sites, db, bucket, dataDir, log, accountId: ACCOUNT, subdomain: fake.subdomain, apiBase: fake.apiBase, env: { CLOUDFLARE_API_TOKEN: key }, fetch: flaky, sleep: noWait });
+  const w = await world({ publisher: make, live: false });
+  try {
+    failing = true;
+    await assert.rejects(() => goLive({ store: w.stores.north, publisher: w.server.publisher, check: buildOnlyCheck }));
+    failing = false;
+    assert.equal(made, true, 'the Worker was made before the failure');
+    const named = await w.server.publisher.hostingOf('north');
+    assert.match(named.worker, /^aiws-[0-9a-f]{16}$/);
+    assert.match(named.previewWorker, /^aiwp-[0-9a-f]{32}$/);
+    await goLive({ store: w.stores.north, publisher: w.server.publisher, check: buildOnlyCheck });
+    const after = await w.server.publisher.hostingOf('north');
+    assert.equal(after.worker, named.worker, 'the same Worker, found again by its stored name');
+    assert.equal(after.live, 1);
+    assert.match(await (await fake.siteFetch(await w.server.publisher.liveUrl('north'))).text(), /Larkfield/);
   } finally { await w.close(); await fake.close(); }
 });
 

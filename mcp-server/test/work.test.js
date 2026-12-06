@@ -97,6 +97,38 @@ test('a reading that fills its memory is refused, whatever the environment asks 
   }
 });
 
+// Found by the look at ca5cc05: the work process was given the server's whole
+// environment, and with it every key the server holds. It reads clients'
+// texts and builds their sites, so it now gets only what a program needs.
+test('a work process gets none of the server\'s keys and secrets, only what it needs to run', async () => {
+  const kept = { CLOUDFLARE_API_TOKEN: 'made-up-key', INTERNAL_SECRET: 'made-up-secret', MAIL_API_KEY: 'made-up-mail', SOMETHING_ELSE: 'x' };
+  for (const [k, v] of Object.entries(kept)) process.env[k] = v;
+  const r = runner();
+  const dir = tmp('work-env-');
+  const file = path.join(dir, 'names.json');
+  try {
+    await r.work.run('north', note(`[test: env to ${file}]`));
+    const names = JSON.parse(fs.readFileSync(file, 'utf8'));
+    for (const k of Object.keys(kept)) assert.equal(names.includes(k), false, `${k} reached the work process`);
+    assert.ok(names.includes('PATH') && names.includes('TMPDIR'));
+    r.nothingLeft();
+  } finally {
+    for (const k of Object.keys(kept)) delete process.env[k];
+    rm(dir);
+    await r.close();
+  }
+});
+
+// The same for the check: it runs the site's own code in a browser.
+test('the check gets none of the server\'s keys and secrets either', async () => {
+  const { childEnv } = await import('../src/childenv.js');
+  const env = childEnv({ PATH: '/bin', HOME: '/h', LC_ALL: 'C', CLOUDFLARE_API_TOKEN: 'k', INTERNAL_SECRET: 's', CHECK_SECRET: 'c', FRONT_SECRET: 'f', MAIL_API_KEY: 'm', NODE_OPTIONS: '--import=x', AWS_SECRET_ACCESS_KEY: 'a' }, { FORCE_COLOR: '0' });
+  assert.deepEqual(env, { PATH: '/bin', HOME: '/h', LC_ALL: 'C', FORCE_COLOR: '0' });
+  const build = fs.readFileSync(path.join(SRC, 'build.js'), 'utf8');
+  assert.match(build, /spawn\(cmd, args, \{[^}]*env: childEnv\(/, 'the check is started with childEnv');
+  assert.doesNotMatch(build, /\.\.\.process\.env/);
+});
+
 test('a work process that ends without an answer is a fault of the server, not of the text, and holds nothing up', async () => {
   const r = runner();
   try {

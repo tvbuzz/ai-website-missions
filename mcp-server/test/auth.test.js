@@ -11,6 +11,11 @@ import { Client as OlderClient } from '@modelcontextprotocol/sdk/client/index.js
 import { StreamableHTTPClientTransport as OlderTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { seedSite } from '../src/admin.js';
 import { world, mcp, tool, pkce, webHost, drippingHost, SAMPLE } from './helpers.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { localDatabase, remoteDatabase, answerDatabaseCall, migrate } from '../src/db.js';
+import { folderBucket } from '../src/bucket.js';
 
 const CLAUDE = 'https://claude.ai/api/mcp/auth_callback';
 const form = (url, fields) => fetch(url, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: fields instanceof URLSearchParams ? fields : new URLSearchParams(fields) });
@@ -520,5 +525,66 @@ test('codes by mail are held to a few an hour for one address, and a few a minut
     const past = await form(`${w.server.url}/authorize/email`, { request: await start(), email: 'south@example.test' });
     assert.equal(past.status, 503);
     assert.ok(Number(past.headers.get('retry-after')) > 0);
+  } finally { await w.close(); }
+});
+
+// The look at ca5cc05 found that each limit on codes was read, then written,
+// with a wait between: with a slow database, fifteen requests at once mailed
+// fifteen codes to one address. Here the database answers over the route, as
+// on the host, and each answer waits.
+async function slowWorld(extra = {}) {
+  const local = await localDatabase(':memory:');
+  const slowFetch = async (url, init) => {
+    await new Promise((r) => setTimeout(r, 15));
+    const call = JSON.parse(init.body);
+    try { return Response.json({ ok: true, results: await answerDatabaseCall(local, { op: call.op, statements: call.statements.map((s) => ({ sql: s.sql, params: s.params })) }) }); } catch (e) { return Response.json({ ok: false, error: String(e.message) }, { status: 400 }); }
+  };
+  const db = remoteDatabase({ url: 'http://front.invalid', secret: 'x'.repeat(40), fetch: slowFetch });
+  await migrate(db);
+  const bucket = folderBucket(fs.mkdtempSync(path.join(os.tmpdir(), 'slow-db-')));
+  return { local, w: await world({ db, bucket, ...extra }) };
+}
+
+test('codes asked for at the same moment are held to the limits all the same: the address\'s, the minute\'s and the sign-in\'s', async () => {
+  const { w } = await slowWorld({ limits: { signinPerMinute: 1000, signinsPerAddress: 1000, signinsPending: 1000, mailPerMinute: 1000 } });
+  try {
+    const client = (await register(w, { client_name: 'Claude', redirect_uris: [CLAUDE] })).json.client_id;
+    const start = async () => field(await (await fetch(authorizeUrl(w, { client_id: client, challenge: pkce().challenge }))).text(), 'request');
+    const ids = [];
+    for (let i = 0; i < 15; i++) ids.push(await start());
+    await Promise.all(ids.map((request) => form(`${w.server.url}/authorize/email`, { request, email: 'north@example.test' })));
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(w.mailer.sent.filter((m) => m.to === 'north@example.test').length, 5, 'five an hour for one address, however many come at once');
+    // One sign-in, many asks at once: three codes at most.
+    const one = await start();
+    await Promise.all(Array.from({ length: 8 }, () => form(`${w.server.url}/authorize/email`, { request: one, email: 'south@example.test' })));
+    await new Promise((r) => setTimeout(r, 200));
+    assert.ok(w.mailer.sent.filter((m) => m.to === 'south@example.test').length <= 3);
+  } finally { await w.close(); }
+  const tight = await slowWorld({ limits: { signinPerMinute: 1000, signinsPerAddress: 1000, signinsPending: 1000, mailPerMinute: 2, mailPerAddress: 1000 } });
+  try {
+    const w2 = tight.w;
+    const client = (await register(w2, { client_name: 'Claude', redirect_uris: [CLAUDE] })).json.client_id;
+    const ids = [];
+    for (let i = 0; i < 6; i++) ids.push(field(await (await fetch(authorizeUrl(w2, { client_id: client, challenge: pkce().challenge }))).text(), 'request'));
+    await Promise.all(ids.map((request) => form(`${w2.server.url}/authorize/email`, { request, email: 'north@example.test' })));
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(w2.mailer.sent.length, 2, 'two a minute for the whole server, however many come at once');
+  } finally { await tight.w.close(); }
+});
+
+test('a right code typed after the fifth wrong one is not taken, even when the wrong ones are still being counted', async () => {
+  const { local, w } = await slowWorld();
+  try {
+    const client = (await register(w, { client_name: 'Claude', redirect_uris: [CLAUDE] })).json.client_id;
+    const request = field(await (await fetch(authorizeUrl(w, { client_id: client, challenge: pkce().challenge }))).text(), 'request');
+    await form(`${w.server.url}/authorize/email`, { request, email: 'north@example.test' });
+    await new Promise((r) => setTimeout(r, 100));
+    const right = w.mailer.lastCode('north@example.test');
+    // As if five wrong codes had been counted while the right one was on its
+    // way: the row is there still, with its tries used up.
+    await local.prepare('UPDATE pending SET tries = 5').run();
+    const r = await form(`${w.server.url}/authorize/code`, { request, code: right });
+    assert.doesNotMatch(await r.text(), /name="ticket"/);
   } finally { await w.close(); }
 });

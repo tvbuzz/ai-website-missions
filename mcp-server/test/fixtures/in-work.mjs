@@ -9,6 +9,8 @@
 //   [test: no answer]       ends at once, without an answer
 //   [test: other files]     does the job, but the changed files it leaves for
 //                           the server are not the ones it built
+//   [test: env to <file>]   writes the names in its environment to that file,
+//                           then does the job
 //
 // A job without such words is not touched.
 import fs from 'node:fs';
@@ -18,6 +20,8 @@ let job = '';
 try { job = fs.readFileSync(path.join(process.argv[2], 'job.json'), 'utf8'); } catch { /* the process will say so itself */ }
 
 if (job.includes('[test: no answer]')) process.exit(3);
+const envTo = /\[test: env to ([^\]"]+)\]/.exec(job)?.[1];
+if (envTo) fs.writeFileSync(envTo, JSON.stringify(Object.keys(process.env)));
 if (job.includes('[test: other files]')) {
   const write = fs.writeFileSync;
   const changed = `${path.sep}changes${path.sep}`;

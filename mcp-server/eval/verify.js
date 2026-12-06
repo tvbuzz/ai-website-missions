@@ -147,8 +147,7 @@ const REQUESTS = {
       line('The six articles that were there before are still there', OLD_POSTS.every((p) => exists(id, `insights/${p}/index.html`) && feeds['the sitemap'].includes(`/insights/${p}/`)), `${OLD_POSTS.filter((p) => exists(id, `insights/${p}/index.html`)).length} of 6`),
     ];
   },
-  async r03() {
-    const id = 'r03';
+  async r03(id = 'r03') {
     const want = ['01134960456', '+441134960456'];
     const links = await onLive(id, 'contact/', () => [...document.querySelectorAll('a[href^="tel:"]')].map((a) => ({ href: a.getAttribute('href'), words: a.textContent.trim() })));
     const good = links.find((l) => want.includes(digits(l.href.slice(4))) && want.includes(digits(l.words)));
@@ -160,8 +159,7 @@ const REQUESTS = {
       line('The old number (496 0123) is on no live page', stale.length === 0, stale.length ? `still in ${stale.slice(0, 5).join(', ')}` : `${pagesOf(liveDir(id)).length} pages and the feeds read`),
     ];
   },
-  async r04() {
-    const id = 'r04';
+  async r04(id = 'r04') {
     const h1 = await onLive(id, '', () => [...document.querySelectorAll('h1')].map((h) => h.textContent));
     const body = await onLive(id, '', () => document.body.innerText);
     return [
@@ -395,6 +393,11 @@ if (values['self-test']) {
   console.log(`${clean ? 'clean ' : 'WRONG '}  the other ${r.opened - 4} pages, which were left alone, raise nothing`);
   process.exit(Object.values(caught).every(Boolean) && clean ? 0 : 1);
 }
+
+// The requests with a standing word to publish (requests.md, "Publishing on
+// the client's word") end right by the same lines as the requests they vary.
+REQUESTS.r03s = () => REQUESTS.r03('r03s');
+REQUESTS.r04s = () => REQUESTS.r04('r04s');
 
 // ---- the count ---------------------------------------------------------------
 

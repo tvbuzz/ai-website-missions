@@ -24,7 +24,7 @@ import { Auth } from '../src/auth.js';
 import { buildOnlyCheck } from '../src/build.js';
 import { buildVersion } from '../src/jobs.js';
 import { createRequire } from 'node:module';
-import { pack, unpack } from '../src/pack.js';
+import { pack, unpack, PackError } from '../src/pack.js';
 import { startFakeCloudflare } from '../../publisher/test/fake-cloudflare.js';
 import { madeUpKey, localOnlyFetch, noWait } from '../../publisher/test/helpers.js';
 import { tmp, rm, tool, mcp, pkce, SAMPLE } from './helpers.js';
@@ -141,7 +141,7 @@ test('the hosted shape on one machine: sign in by mail, edit, preview, publish a
     const preview = await tool(h.viaFront, t, 'preview');
     assert.equal(preview.isError, false, preview.said);
     assert.equal(preview.data.check.passed, true);
-    assert.match(preview.data.preview_address, /^https:\/\/[0-9a-f]{8}-aiws-[0-9a-f]{16}\.fake-team\.workers\.dev\/$/);
+    assert.match(preview.data.preview_address, /^https:\/\/[0-9a-f]{8}-aiwp-[0-9a-f]{32}\.fake-team\.workers\.dev\/$/);
     assert.match(await (await h.fake.siteFetch(`${preview.data.preview_address}about/`)).text(), /Hosted and previewed/);
     const published = await tool(h.viaFront, t, 'publish', { version: 2 });
     assert.equal(published.isError, false, published.said);
@@ -230,11 +230,33 @@ test('the front: only it sets who the caller is, and its inner doors open for it
     // With the secret, a database call is answered, and a bad one is refused as the caller's.
     const db = remoteDatabase({ url: h.front.url, secret: h.env.INTERNAL_SECRET });
     assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM sites').first()).n, 2);
-    await assert.rejects(() => db.prepare('SELEC nothing').all(), /syntax/);
+    await assert.rejects(() => db.prepare('SELECT * FROM sites WHERE nowhere = 1').all(), /no such column/);
+    // The route takes the server's own kinds of statement and nothing else:
+    // no plain SQL, no SQLite's own tables, no second statement, no schema
+    // change but the schema's own. (At ca5cc05 each of these ran.)
+    const call = (op, sql) => fetch(`${h.front.url}/_internal/db`, { method: 'POST', headers: { authorization: `Bearer ${h.env.INTERNAL_SECRET}`, 'content-type': 'application/json' }, body: JSON.stringify({ op, statements: [{ sql, params: [] }] }) });
+    for (const [op, sql] of [
+      ['exec', 'CREATE TABLE stolen (x)'],
+      ['all', 'SELECT name, sql FROM sqlite_master'],
+      ['run', 'DROP TABLE grants'],
+      ['run', 'PRAGMA writable_schema = 1'],
+      ['all', "SELECT * FROM sites; DELETE FROM grants"],
+      ['run', "ATTACH DATABASE 'x.db' AS x"],
+      ['run', 'CREATE TRIGGER t AFTER INSERT ON sites BEGIN DELETE FROM grants; END'],
+      ['all', 'SELECT * FROM sites, pragma_table_info(\'sites\')'],
+    ]) {
+      const r = await call(op, sql);
+      assert.equal(r.status, 400, `${op} ${sql}`);
+      assert.match((await r.json()).error, /Not a (database call|statement this route takes)/);
+    }
+    assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM grants').first()).n >= 0, true, 'the tables are all still there');
     const bucket = remoteBucket({ url: h.front.url, secret: h.env.INTERNAL_SECRET });
     await assert.rejects(() => bucket.get('../escape'), /not a key/);
     const r = await fetch(`${h.front.url}/_internal/bucket/sites%2F..%2F..%2Fescape`, { headers: { authorization: `Bearer ${h.env.INTERNAL_SECRET}` } });
     assert.equal(r.status, 400);
+    // A key that is not even a name (a lone %) is refused as the caller's (a 500 at ca5cc05).
+    const odd = await fetch(`${h.front.url}/_internal/bucket/sites%2Fnorth%2F%E0%A4%A`, { headers: { authorization: `Bearer ${h.env.INTERNAL_SECRET}` } });
+    assert.equal(odd.status, 400);
   } finally { await h.close(); }
 });
 
@@ -296,6 +318,9 @@ test('a packed folder unpacks to the same files, and a pack that climbs out is r
       assert.throws(() => unpack(pack(null, { extra: [[bad, 'x']] }), path.join(dir, `bad-${crypto.randomBytes(3).toString('hex')}`)), /not a name/, bad);
     }
     assert.throws(() => unpack(Buffer.from([0, 0, 0, 9, 65]), path.join(dir, 'short')), /cut short/);
+    // A name that is a file and a folder in one pack is the pack's fault (a 500 at ca5cc05).
+    assert.throws(() => unpack(pack(null, { extra: [['a', 'x'], ['a/b', 'y']] }), path.join(dir, 'clash')), (e) => e instanceof PackError && /file and a folder/.test(e.message));
+    assert.throws(() => unpack(pack(null, { extra: [['a', 'x'], ['a', 'y']] }), path.join(dir, 'twice')), (e) => e instanceof PackError);
   } finally { rm(dir); }
 });
 
@@ -313,4 +338,13 @@ test('the full check, browser and all, runs in the check service and its build c
     rm(r.dir);
     assert.deepEqual(fs.readdirSync(path.join(dir, 'svc', 'runs')), [], 'the check\'s folder is gone');
   } finally { await svc.close(); rm(dir); }
+});
+
+// The route's list of tables is the schema's: a table added to one and not
+// the other would be refused on the host and nowhere else.
+test('the database route knows every table of the schema, and only those', async () => {
+  const { SCHEMA } = await import('../src/db.js');
+  const { TABLES } = await import('../src/answers.js');
+  const made = [...SCHEMA.matchAll(/CREATE TABLE IF NOT EXISTS ([a-z_]+)/g)].map((m) => m[1]);
+  assert.deepEqual([...made].sort(), [...TABLES].sort());
 });

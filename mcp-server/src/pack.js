@@ -52,8 +52,14 @@ export function unpack(bytes, dir, { maxFiles = 10000, maxBytes = 256 * 1024 * 1
     const contents = take(take(4).readUInt32BE(0));
     const file = path.join(root, ...parts);
     if (!file.startsWith(root + path.sep)) throw new PackError('outside');
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, contents, { flag: 'wx' });
+    try {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, contents, { flag: 'wx' });
+    } catch (e) {
+      // A name given twice, or as a file and as a folder: the pack's fault, not the server's.
+      if (['EEXIST', 'ENOTDIR', 'EISDIR'].includes(e.code)) throw new PackError(`"${rel.slice(0, 120)}" is given twice, or as a file and a folder`);
+      throw e;
+    }
     names.push(rel);
   }
   return names;

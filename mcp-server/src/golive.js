@@ -180,12 +180,17 @@ export class GoLivePublisher {
       // Then the same folder to the live Worker, where it waits, with no
       // address, until it is made live. A draft is never made live.
       let n = null;
+      let d = null;
       if (shown.draft !== true) {
         const live = await this.#publisher(siteId, hosting, 'live', handler);
-        n = (await this.#call(siteId, 'preview', () => live.publish(pub, { message }))).version;
+        const kept = await this.#call(siteId, 'preview', () => live.publish(pub, { message }));
+        n = kept.version;
+        d = kept.digest ?? null;
       }
       const url = new URL(shown.previewUrl).href;
-      hosting.versions[version] = { n, p: shown.version, url, draft: shown.draft === true };
+      // d: the live Worker's own digest of the build, so that a later switch
+      // can tell that build number n is still this build.
+      hosting.versions[version] = { n, d, p: shown.version, url, draft: shown.draft === true };
       return { url };
     });
   }
@@ -196,6 +201,7 @@ export class GoLivePublisher {
       const kept = hosting.versions[version];
       if (kept?.draft === true) throw new PublishError('This build is marked as a draft, and a draft is never made live');
       if (!kept || kept.n == null) throw new PublishError(`There is no kept build of version ${version}`);
+      this.#sameBuild(siteId, version, kept);
       const publisher = await this.#publisher(siteId, hosting, 'live', null);
       await this.#call(siteId, 'make live', () => publisher.makeLive(kept.n, { message: `Version ${version} made live` }));
       return { url: this.liveAddress(hosting), version };
@@ -207,6 +213,7 @@ export class GoLivePublisher {
     return this.#act(siteId, async (hosting) => {
       const kept = hosting.versions[toVersion];
       if (!kept || kept.n == null || !hosting.history.includes(toVersion)) throw new PublishError(`Version ${toVersion} was never live, so there is nothing to take the site back to`);
+      this.#sameBuild(siteId, toVersion, kept);
       const publisher = await this.#publisher(siteId, hosting, 'live', null);
       await this.#call(siteId, 'take back', () => publisher.takeBack({ to: kept.n, message: `Back to version ${toVersion}` }));
       return { url: this.liveAddress(hosting), version: toVersion };
@@ -262,6 +269,18 @@ export class GoLivePublisher {
   // ---- inside ----
 
   #site(siteId) { if (!SITE.test(siteId || '')) throw new PublishError('No such site'); }
+
+  // A switch goes only to the build that the version was previewed as: the
+  // stored record must hold build n, and its digest must be the one kept
+  // beside the version. An entry from before digests were kept has none.
+  #sameBuild(siteId, version, kept) {
+    const data = readJson(path.join(this.#local(siteId, 'live'), RECORD));
+    const build = data?.versions?.find((b) => b.number === kept.n);
+    if (!build || (kept.d != null && build.digest !== kept.d)) {
+      this.log({ level: 'error', site: siteId, publisher: `version ${version} names build ${kept.n} of the live Worker, which the stored record ${build ? 'holds with another digest' : 'does not hold'}` });
+      throw new PublishError(`The kept build of version ${version} is not the one that was previewed. Preview version ${version} again, show it, then publish`);
+    }
+  }
 
   async #hosting(siteId) {
     const raw = await this.sites.hosting(siteId);
@@ -346,20 +365,40 @@ export class GoLivePublisher {
       try {
         for (const kind of ['live', PREVIEWS]) await this.#bringDown(siteId, kind);
         const hosting = await this.#hosting(siteId);
+        // A site's Worker names are written down before the go-live module
+        // is first asked for anything: a Worker made at Cloudflare under a
+        // name that was never stored could not be found again, and a site
+        // whose first act failed after that would be held up for good.
+        if (!readOnly && (!hosting.worker || !hosting.previewWorker)) {
+          hosting.worker ||= `aiws-${crypto.randomBytes(8).toString('hex')}`;
+          hosting.previewWorker ||= `aiwp-${crypto.randomBytes(16).toString('hex')}`;
+          await this.sites.setHosting(siteId, hosting);
+        }
         const stored = JSON.stringify(hosting);
         this.#follow(siteId, hosting);
+        let done = false;
+        let notStored = false;
         try {
           const out = await fn(hosting);
+          done = true;
           return out;
         } finally {
           this.#follow(siteId, hosting);
           // What the module wrote went up with each write; anything a failed
           // write left behind goes now. Then the site's entry, which must not
-          // name a version whose record is not stored.
+          // name a build that the stored record lacks: if a record could not
+          // be stored, the versions this act added are not written. Their
+          // build numbers are free again in the stored record, and an entry
+          // naming one would point at whatever build takes that number next.
           if (!readOnly) {
-            for (const kind of ['live', PREVIEWS]) await this.#sendUp(siteId, kind).then(() => this.unsent.delete(`${kind}:${siteId}`)).catch((e) => { this.unsent.add(`${kind}:${siteId}`); this.log({ level: 'error', site: siteId, publisher: `the go-live record could not be stored: ${e.message}` }); });
+            for (const kind of ['live', PREVIEWS]) await this.#sendUp(siteId, kind).then(() => this.unsent.delete(`${kind}:${siteId}`)).catch((e) => { notStored = true; this.unsent.add(`${kind}:${siteId}`); this.log({ level: 'error', site: siteId, publisher: `the go-live record could not be stored: ${e.message}` }); });
           }
+          const before = JSON.parse(stored).versions;
+          const added = notStored && JSON.stringify(hosting.versions) !== JSON.stringify(before);
+          if (added) { hosting.versions = before; this.#follow(siteId, hosting); }
           if (JSON.stringify(hosting) !== stored) await this.sites.setHosting(siteId, hosting);
+          // eslint-disable-next-line no-unsafe-finally
+          if (done && added) throw new PublishError('The record of what the host holds could not be stored, so this preview was not kept. Try again in a few minutes');
         }
       } finally {
         await this.db.prepare('DELETE FROM publish_locks WHERE site = ? AND holder = ?').bind(siteId, holder).run();
@@ -398,7 +437,10 @@ export class GoLivePublisher {
     for (const key of keys) {
       const rel = key.slice(prefix.length);
       const file = path.join(local, ...rel.split('/'));
-      if (rel !== RECORD && fs.existsSync(file)) continue;
+      // A build's own files (builds/<n>/) can be written again under the same
+      // name when a build number is used a second time; only blobs are named
+      // by their bytes. So those come down each time.
+      if (rel !== RECORD && rel.startsWith('blobs/') && fs.existsSync(file)) continue;
       const obj = await this.bucket.get(key);
       if (!obj) continue;
       fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -407,6 +449,12 @@ export class GoLivePublisher {
       fs.renameSync(tmp, file);
     }
     if (!keys.has(`${prefix}${RECORD}`)) fs.rmSync(path.join(local, RECORD), { force: true });
+  }
+
+  async #differs(key, file) {
+    const obj = await this.bucket.get(key);
+    if (!obj) return true;
+    return !Buffer.from(await obj.arrayBuffer()).equals(fs.readFileSync(file));
   }
 
   // The copy's files that the storage lacks, then record.json, last: a stored
@@ -426,7 +474,9 @@ export class GoLivePublisher {
       const key = `${prefix}${rel}`;
       if (!KEY.test(key)) { this.log({ level: 'error', site: siteId, publisher: `a file of the go-live record has a name the storage does not keep: ${rel.slice(0, 120)}` }); continue; }
       if (rel === RECORD) { record = { key, file }; continue; }
-      if (known.has(key)) continue;
+      // Blobs are named by their bytes, so one the storage has is the same.
+      // A build's own files are sent again if they differ from the stored.
+      if (known.has(key) && (rel.startsWith('blobs/') || !(await this.#differs(key, file)))) continue;
       await this.bucket.put(key, fs.readFileSync(file));
       known.add(key);
     }

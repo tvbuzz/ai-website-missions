@@ -7,7 +7,8 @@
 //
 //   db.prepare(sql).bind(...values)  then  .first()  .all()  .run()
 //   db.batch([statements])           all of them or none, in one transaction
-//   db.exec(sql)                     plain SQL, for the schema
+//   db.exec(sql)                     plain SQL; on this machine only: the route
+//                                    takes no plain SQL (answers.js)
 //
 // so the same code runs on three databases:
 //   - localDatabase(file): SQLite on this machine, through Node's own module.
@@ -22,7 +23,7 @@
 // list of what a first real run must show.
 import fs from 'node:fs';
 import path from 'node:path';
-import { DatabaseError, answerDatabaseCall } from './answers.js';
+import { DatabaseError, answerDatabaseCall, allowedStatement } from './answers.js';
 
 export const SCHEMA = `
 CREATE TABLE IF NOT EXISTS sites (
@@ -117,7 +118,9 @@ class LocalStatement {
 
 class LocalDatabase {
   constructor(handle) { this.handle = handle; }
-  prepare(sql) { return new LocalStatement(this, sql); }
+  // The same statements as the front's database route takes (answers.js), so
+  // that one that the hosted form would refuse fails here first.
+  prepare(sql) { if (!allowedStatement(sql)) throw new DatabaseError(`Not a statement the database route takes: ${String(sql).slice(0, 80)}`); return new LocalStatement(this, sql); }
   async batch(statements) {
     this.handle.exec('BEGIN IMMEDIATE');
     try {
@@ -178,7 +181,7 @@ class RemoteDatabase {
     return body.results;
   }
   async batch(statements) { return this.call('batch', statements); }
-  async exec(sql) { return (await this.call('exec', [{ sql, values: [] }]))[0]; }
+  // No exec: the route takes single statements of the server's own kinds (answers.js).
 }
 
 export const remoteDatabase = (options) => new RemoteDatabase(options);
