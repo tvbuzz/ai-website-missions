@@ -79,6 +79,9 @@ const MIN_FILL_MS = 1500;
 // The first part may hold letters of any script, but no blank, no control or unseen mark and
 // nothing else that shows as nothing: the address would not be what it looks like.
 const EMAIL = /^[^\s@<>",;:\\()[\]\p{C}\p{Default_Ignorable_Code_Point}\u2800]+@[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/u;
+// What is taken off either end of a pasted address, as a blank is: the same as the lead
+// store's, kept the same by a test. Inside an address such a mark is refused.
+const EMAIL_EDGES = /^[\s\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}⠀]+|[\s\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}⠀]+$/gu;
 // Every control character but the line feed; carriage returns become line feeds first.
 // With them go the characters that turn the direction of the text around, which can make
 // a line read as something it is not.
@@ -143,9 +146,10 @@ function respond(wantsJson, status, body, extra = {}, home = '') {
 export function validateLead(input) {
   const fields = {};
   const name = text(input.name, 101);
-  // The address is read as it was typed, with only the blanks around it taken off: a
-  // control character or a turning mark inside it is refused by the rule, never taken out.
-  const email = String(input.email ?? '').trim().slice(0, 255).toLowerCase();
+  // The address is read as it was typed, with only what shows as nothing taken off its ends
+  // (a blank, or an unseen mark that a paste brought along): such a mark inside it is refused
+  // by the rule, never taken out.
+  const email = String(input.email ?? '').replace(EMAIL_EDGES, '').slice(0, 255).toLowerCase();
   const message = text(input.message, 5001);
   if (!name) fields.name = 'Please give your name.';
   else if (name.length > 100 || /https?:\/\/|\n/i.test(name)) fields.name = 'That name does not look right.';

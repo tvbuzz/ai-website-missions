@@ -14,9 +14,20 @@
 // version's script gets in its env what the version's bindings say: the files,
 // a link to another Worker of the account, a secret.
 //
-// A secret never comes in through a call that the publisher makes: the fake
-// refuses one there. It is set as a person would set it with Cloudflare's own
-// tool (setSecret below), and the fake alone holds its text.
+// It also holds the account's D1 databases, for the one call that the step
+// "store-token" makes to one: a statement on the lead store's own database
+// (queryDatabase below). Written from the types of Cloudflare's SDK (npm
+// package "cloudflare" 7.5.0, d1/database), not from its pages, which our
+// network refuses: so more of it is UNDOCUMENTED than of the rest.
+//
+// A secret never comes in through a call that "publish", "live" or "back"
+// make: the fake refuses one in "create a version". It comes in one way only,
+// the way Cloudflare's own tool sets one ("wrangler versions secret put"): a
+// PATCH of the Worker's latest version, which makes a new version that is not
+// live. The publisher's step "store-token" sends that call (patchLatest
+// below); a test that plays a person setting a secret by hand uses setSecret,
+// which does the same without a request. The fake alone holds a secret's
+// text, and no answer of its gives it back.
 
 import http from 'node:http';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -60,8 +71,10 @@ export async function startFakeCloudflare({
   const sessions = new Map(); // upload token -> session
   const completions = new Map(); // completion token -> { workerName, manifest, issuedAt }
   const workers = new Map(); // name -> worker
+  const databases = new Map(); // id -> a database with D1's own calls (prepare, bind, all), as a test gives it
   const domains = new Map(); // host -> worker name
   const calls = []; // every request received, for the tests to count
+  const rateCalls = []; // every call of a rate limit binding, for the tests to see
   const moduleDir = await mkdtemp(join(tmpdir(), 'fake-cloudflare-'));
   // What the fake does with an "inherit" binding that has nothing to carry:
   // 'refuse' (error 10057, as Cloudflare's pages say) or 'leave out'.
@@ -361,6 +374,18 @@ export async function startFakeCloudflare({
   //            "latest" to inherit from the most recently uploaded version,
   //            which may not be the deployed version. Defaults to "latest"."
   //
+  //   plain_text  { name, text, type: "plain_text" }, "text: The text value to
+  //            use" (the SDK's types; Cloudflare's own tool sends its "vars" so).
+  //            The script reads the text as a string. UNDOCUMENTED: how a
+  //            version's settings list it back; the fake gives it as sent
+  //   ratelimit   { name, namespace_id, simple: { limit, period,
+  //            mitigation_timeout? }, type: "ratelimit" } (the SDK's types;
+  //            the tool holds period to 10 or 60; the SDK types the
+  //            numbers as numbers). The script gets an object
+  //            whose limit({ key }) answers { success }. UNDOCUMENTED here:
+  //            how Cloudflare counts. The fake counts each key's calls in a
+  //            window of the period and says no past the limit
+  //
   // The fake knows no other kind. A secret (secret_text) is a kind the real
   // call takes; the fake refuses it, since the publisher must never send one.
   function checkBindings(target, bindings, useUpToken) {
@@ -420,10 +445,29 @@ export async function startFakeCloudflare({
           throw new Refusal(400, 10057, `inherit binding '${binding.name}' is invalid`);
         }
         kept.push({ ...found, name: binding.name });
+      } else if (binding.type === 'plain_text') {
+        if (!has(binding, ['name', 'type', 'text'])) throw new Refusal(400, 10021, 'a plain text binding is { "type": "plain_text", "name": "<VARIABLE_NAME>", "text": "<value>" }');
+        kept.push({ type: 'plain_text', name: binding.name, text: binding.text });
+      } else if (binding.type === 'ratelimit') {
+        const simple = binding.simple;
+        const fields = Object.keys(binding).sort().join(',');
+        if (
+          fields !== 'name,namespace_id,simple,type' ||
+          typeof binding.namespace_id !== 'string' ||
+          !simple ||
+          typeof simple !== 'object' ||
+          !Object.keys(simple).every((name) => ['limit', 'period', 'mitigation_timeout'].includes(name)) ||
+          typeof simple.limit !== 'number' ||
+          ![10, 60].includes(simple.period) ||
+          ('mitigation_timeout' in simple && typeof simple.mitigation_timeout !== 'number')
+        ) {
+          throw new Refusal(400, 10021, 'a rate limit binding is { "type": "ratelimit", "name": "<VARIABLE_NAME>", "namespace_id": "<id>", "simple": { "limit": <n>, "period": 10 or 60 } }');
+        }
+        kept.push({ type: 'ratelimit', name: binding.name, namespace_id: binding.namespace_id, simple: { ...simple } });
       } else if (binding.type === 'secret_text') {
         throw new Refusal(400, 10021, 'the fake takes no secret through this call: the publisher never sends one');
       } else {
-        throw new Refusal(400, 10021, `the fake knows the assets, service and inherit bindings; not ${JSON.stringify(binding.type)}`);
+        throw new Refusal(400, 10021, `the fake knows the assets, service, inherit, plain_text and ratelimit bindings; not ${JSON.stringify(binding.type)}`);
       }
     }
     return kept;
@@ -553,6 +597,98 @@ export async function startFakeCloudflare({
     };
   }
 
+  // ---- A secret: a new version from the latest one ------------------------
+  //
+  // As the code of Cloudflare's own tool has it ("versions secret put",
+  // wrangler 4.171.0): a new version is made from the most recently uploaded
+  // one, with the secret added (or, for null, taken out); it is the latest
+  // from then on, and it is not live. A Worker with no version yet is refused
+  // with error 10222 ("Please upload a version before modifying a secret").
+  // "In a patch, env entries merge one binding at a time": every other
+  // binding of the latest version stays as it was.
+  function versionWithSecrets(target, env, annotations) {
+    const latest = [...target.versions.values()].at(-1);
+    // UNDOCUMENTED: the status that comes with error 10222.
+    if (!latest) throw new Refusal(400, 10222, 'Please upload a version before modifying a secret.');
+    const id = randomUUID();
+    const { module: _module, scriptRuns: _runs, ...copied } = latest;
+    const names = Object.keys(env);
+    const version = {
+      ...copied,
+      id,
+      number: target.nextNumber++,
+      created_on: new Date(clock()).toISOString(),
+      annotations,
+      bindings: [...latest.bindings.filter((binding) => !names.includes(binding.name)), ...names.filter((name) => env[name] !== null).map((name) => ({ type: 'secret_text', name, text: env[name] }))],
+    };
+    target.versions.set(id, version);
+    return version;
+  }
+
+  // The call itself: PATCH .../workers/{id or name}/versions/latest.
+  // UNDOCUMENTED: that the Worker may be named by its id here. Cloudflare's
+  // tool names it by name; "ID or name" is what the SDK's types say of the
+  // calls that get and delete a version.
+  function patchLatest(target, request, raw) {
+    // The tool sends "Content-Type": "application/merge-patch+json".
+    // UNDOCUMENTED: whether Cloudflare refuses another type. The fake does.
+    if (!/^application\/merge-patch\+json\b/i.test(request.headers['content-type'] ?? '')) throw new Refusal(415, 10021, 'send application/merge-patch+json');
+    let body;
+    try {
+      body = JSON.parse(raw.toString('utf8'));
+    } catch {
+      throw new Refusal(400, 10021, 'the body is not JSON');
+    }
+    // "A create or patch request can send bindings or env ... A request that
+    // sends both fails with error 10021." The fake takes env and annotations
+    // and nothing else: that is all the tool sends.
+    for (const name of Object.keys(body ?? {})) {
+      if (name !== 'env' && name !== 'annotations') throw new Refusal(400, 10021, `the fake takes env and annotations in a patch of the latest version; not ${name}`);
+    }
+    const env = body?.env;
+    if (!env || typeof env !== 'object' || Array.isArray(env) || Object.keys(env).length === 0) throw new Refusal(400, 10021, 'env must name at least one binding');
+    const values = {};
+    for (const [name, entry] of Object.entries(env)) {
+      if (!/^[A-Za-z_$][\w$]*$/.test(name)) throw new Refusal(400, 10021, 'a binding needs a name that a script can read from its env');
+      if (entry === null) {
+        values[name] = null;
+        continue;
+      }
+      // The fake knows one kind here, the one the tool sends:
+      // { "type": "secret_text", "text": "<value>" }.
+      if (!entry || typeof entry !== 'object' || Object.keys(entry).sort().join(',') !== 'text,type' || entry.type !== 'secret_text' || typeof entry.text !== 'string' || entry.text === '') {
+        throw new Refusal(400, 10021, `env.${name} must be null or { "type": "secret_text", "text": "<value>" }`);
+      }
+      values[name] = entry.text;
+    }
+    const annotations = body.annotations ?? {};
+    for (const [name, value] of Object.entries(annotations)) {
+      if (!['workers/message', 'workers/tag'].includes(name) || typeof value !== 'string') throw new Refusal(400, 10021, `annotation ${name} is not one this call takes`);
+    }
+    if (Buffer.byteLength(annotations['workers/tag'] ?? '') > 100) throw new Refusal(400, 10021, 'workers/tag is longer than 100 bytes');
+    // UNDOCUMENTED: what the answer holds. The tool reads only the new
+    // version's id from it. The fake answers the version as a read gives it,
+    // bindings listed, a secret by name and type and never with its text.
+    return publicVersion(target, versionWithSecrets(target, values, { ...annotations, 'workers/triggered_by': 'secret' }));
+  }
+
+  // "List all versions for a Worker", in pages. UNDOCUMENTED: the order (the
+  // fake gives the newest first), the default page size, and what a page
+  // past the end answers (the fake: an empty list).
+  function listVersions(target, url) {
+    const whole = (name, fallback) => {
+      const text = url.searchParams.get(name);
+      if (text === null) return fallback;
+      if (!/^[1-9]\d{0,5}$/.test(text)) throw new Refusal(400, 10021, `${name} must be a whole number from 1`);
+      return Number(text);
+    };
+    const page = whole('page', 1);
+    const perPage = whole('per_page', 20);
+    if (perPage > 100) throw new Refusal(400, 10021, 'per_page is at most 100');
+    const all = [...target.versions.values()].reverse();
+    return all.slice((page - 1) * perPage, page * perPage).map((version) => publicVersion(target, version));
+  }
+
   // version_id "can be a UUID, a UUID prefix (minimum length 8), or the
   // literal "latest"".
   function findVersion(target, key) {
@@ -620,13 +756,40 @@ export async function startFakeCloudflare({
     return deployment;
   }
 
+  // ---- A D1 database: one statement ---------------------------------------
+  //
+  // POST /accounts/{account_id}/d1/database/{database_id}/query, the body
+  // { sql, params }, "params: Array<string>" (the SDK's types). The answer's
+  // result is a list with one entry for each statement: { results, success,
+  // meta }. The fake takes one statement a call, the only form the step
+  // sends, and refuses the SDK's other form ({ batch }). UNDOCUMENTED: the
+  // status, code and wording of a statement that the database refuses, and of
+  // a database that is not there; that a statement's own rows (RETURNING)
+  // come back in "results"; and that a statement that fails changes nothing
+  // (as SQLite has it for one statement).
+  async function queryDatabase(databaseId, body) {
+    const database = databases.get(databaseId);
+    if (!database) throw new Refusal(404, 7404, 'The database could not be found.');
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Refusal(400, 10021, 'the body must be { sql, params }');
+    for (const name of Object.keys(body)) {
+      if (!['sql', 'params'].includes(name)) throw new Refusal(400, 10021, `${name} is not a field the fake takes in this call`);
+    }
+    if (typeof body.sql !== 'string' || body.sql.trim() === '') throw new Refusal(400, 10021, 'sql must be a statement');
+    const params = body.params ?? [];
+    if (!Array.isArray(params) || !params.every((value) => typeof value === 'string')) throw new Refusal(400, 10021, 'params must be a list of strings');
+    let out;
+    try {
+      out = await database.prepare(body.sql).bind(...params).all();
+    } catch (error) {
+      throw new Refusal(400, 7500, String(error?.message ?? error));
+    }
+    return [{ results: out.results, success: true, meta: out.meta ?? {} }];
+  }
+
   // ---- The HTTP server ----------------------------------------------------
 
   async function route(request, raw) {
     const url = new URL(request.url, 'http://fake');
-    const prefix = `/client/v4/accounts/${accountId}/workers`;
-    if (!url.pathname.startsWith(`${prefix}/`)) throw new Refusal(404, 7003, 'No route for that URI');
-    const rest = url.pathname.slice(prefix.length);
     const method = request.method;
     const json = () => {
       if (!/^application\/json\b/i.test(request.headers['content-type'] ?? '')) throw new Refusal(415, 10021, 'send application/json');
@@ -637,6 +800,19 @@ export async function startFakeCloudflare({
       }
     };
     let match;
+
+    const d1 = `/client/v4/accounts/${accountId}/d1/database/`;
+    if (url.pathname.startsWith(d1)) {
+      requireApiToken(request);
+      if (method === 'POST' && (match = /^([^/]+)\/query$/.exec(url.pathname.slice(d1.length)))) {
+        return { status: 200, body: envelope(await queryDatabase(decodeURIComponent(match[1]), json())) };
+      }
+      throw new Refusal(404, 7003, 'No route for that URI');
+    }
+
+    const prefix = `/client/v4/accounts/${accountId}/workers`;
+    if (!url.pathname.startsWith(`${prefix}/`)) throw new Refusal(404, 7003, 'No route for that URI');
+    const rest = url.pathname.slice(prefix.length);
 
     if (method === 'POST' && rest === '/assets/upload') return uploadFiles(request, url, raw);
 
@@ -657,6 +833,12 @@ export async function startFakeCloudflare({
     if (method === 'POST' && (match = /^\/workers\/([^/]+)\/versions$/.exec(rest))) {
       const target = workerByIdOrName(decodeURIComponent(match[1]));
       return { status: 200, body: envelope(createVersion(target, url, json())) };
+    }
+    if (method === 'PATCH' && (match = /^\/workers\/([^/]+)\/versions\/latest$/.exec(rest))) {
+      return { status: 200, body: envelope(patchLatest(workerByIdOrName(decodeURIComponent(match[1])), request, raw)) };
+    }
+    if (method === 'GET' && (match = /^\/workers\/([^/]+)\/versions$/.exec(rest))) {
+      return { status: 200, body: envelope(listVersions(workerByIdOrName(decodeURIComponent(match[1])), url)) };
     }
     if (method === 'GET' && (match = /^\/workers\/([^/]+)\/versions\/([^/]+)$/.exec(rest))) {
       const target = workerByIdOrName(decodeURIComponent(match[1]));
@@ -782,11 +964,30 @@ export async function startFakeCloudflare({
         // A link to another Worker of the account: its fetch reaches that
         // Worker, whatever host the address names.
         env[binding.name] = { fetch: async (input, init) => serviceFetch(binding.service, new Request(input, init)) };
-      } else if (binding.type === 'secret_text') {
+      } else if (binding.type === 'secret_text' || binding.type === 'plain_text') {
         env[binding.name] = binding.text;
+      } else if (binding.type === 'ratelimit') {
+        env[binding.name] = { limit: async ({ key }) => ({ success: countRate(binding, key) }) };
       }
     }
     return version.module.fetch(request, env, { waitUntil() {}, passThroughOnException() {} });
+  }
+
+  // A rate limit's count: one window of the period for each namespace and
+  // key, kept for the whole run of the fake. Answers whether this call is
+  // within the limit.
+  const rateWindows = new Map();
+  function countRate(binding, key) {
+    const id = `${binding.namespace_id}\0${key}`;
+    const now = clock();
+    let window = rateWindows.get(id);
+    if (!window || now - window.start >= binding.simple.period * 1000) {
+      window = { start: now, count: 0 };
+      rateWindows.set(id, window);
+    }
+    window.count += 1;
+    rateCalls.push({ namespace: binding.namespace_id, key });
+    return window.count <= binding.simple.limit;
   }
 
   // What a linked Worker answers: its own handler, if a test gave it one, or
@@ -862,6 +1063,7 @@ export async function startFakeCloudflare({
     subdomain,
     calls,
     siteFetch,
+    rateCalls,
     // What a person would have set up in Cloudflare beforehand, or what time
     // does to an account. None of this is a call the publisher makes.
     // A Worker that was there before the publisher came.
@@ -873,28 +1075,51 @@ export async function startFakeCloudflare({
       made.hideSwitches = hideSwitches;
       made.handler = handler;
     },
-    // A person setting a secret of a Worker with Cloudflare's own tool
-    // ("wrangler versions secret put"). As that tool's code has it: a new
-    // version is made from the most recently uploaded one, with the secret
-    // added; it is the latest from then on, and it is not live. A Worker with
-    // no version yet is refused ("Please upload a version before modifying a
-    // secret", error 10222). With deploy: true it is "wrangler secret put",
-    // which makes the new version live at once.
-    setSecret(workerName, name, text, { deploy = false } = {}) {
+    // A version of such a Worker that a person deployed beforehand with
+    // Cloudflare's own tool ("wrangler deploy"), with the bindings it was
+    // given (the lead store's: its database as { type: 'd1', name: 'DB',
+    // database_id }), live at once unless live is false. The fake does not
+    // check these bindings, and the Worker still answers with its handler.
+    // Answers the version's id.
+    deployVersion(workerName, { bindings = [], live = true } = {}) {
       const target = worker(workerName);
-      const latest = [...target.versions.values()].at(-1);
-      if (!latest) throw new Refusal(400, 10222, 'Please upload a version before modifying a secret.');
       const id = randomUUID();
-      const { module: _module, scriptRuns: _runs, ...copied } = latest;
-      const version = {
-        ...copied,
+      target.versions.set(id, {
         id,
         number: target.nextNumber++,
         created_on: new Date(clock()).toISOString(),
-        annotations: { 'workers/triggered_by': 'secret' },
-        bindings: [...latest.bindings.filter((binding) => binding.name !== name), ...(text === null ? [] : [{ type: 'secret_text', name, text }])],
-      };
-      target.versions.set(id, version);
+        annotations: { 'workers/triggered_by': 'upload' },
+        files: new Map(),
+        config: {},
+        rules: { _headers: null, _redirects: null },
+        moduleSource: null,
+        bindings: bindings.map((binding) => ({ ...binding })),
+        assetsBinding: null,
+        compatibility_date: '2026-07-01',
+        main_module: 'worker.js',
+      });
+      if (live) createDeployment(workerName, { strategy: 'percentage', versions: [{ percentage: 100, version_id: id }] });
+      return id;
+    },
+    // Two versions live at once, each for part of the traffic, as a person
+    // splits them with Cloudflare's own tool.
+    splitLive(workerName, first, second) {
+      return createDeployment(workerName, { strategy: 'percentage', versions: [{ percentage: 50, version_id: first }, { percentage: 50, version_id: second }] });
+    },
+    // A D1 database of the account, made beforehand. database: anything with
+    // the calls of D1's own binding (prepare, bind, all), like the lead
+    // store's stand-in (lead-store/test/d1-standin.js), which the store's own
+    // code may use at the same time.
+    addDatabase(id, database) {
+      databases.set(id, database);
+    },
+    // A person setting a secret of a Worker with Cloudflare's own tool
+    // ("wrangler versions secret put"): the same new version as the call
+    // makes (versionWithSecrets above), with no request. With deploy: true it
+    // is "wrangler secret put", which makes the new version live at once.
+    setSecret(workerName, name, text, { deploy = false } = {}) {
+      const target = worker(workerName);
+      const { id } = versionWithSecrets(target, { [name]: text }, { 'workers/triggered_by': 'secret' });
       if (deploy) createDeployment(workerName, { strategy: 'percentage', versions: [{ percentage: 100, version_id: id }] });
       return id;
     },

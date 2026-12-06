@@ -173,11 +173,13 @@ test('ordinary enquiries behind long ones go with the same run, another site\'s 
   assert.deepEqual(s.mailer.sent.map(leadOf), [long[0], ...plain.slice(0, fit)].map((l) => l.id));
   assert.ok(s.mailer.sent.slice(1).every((m) => m.to === 'frontdesk@northfield.example'));
   // The next run sends the rest of the enquiries, and with the room that is left more of
-  // the long ones than the one at the head: so the enquiries waited one run, not seven.
+  // the long ones than the one at the head: so the enquiries waited one run, not seven. They
+  // go out in the order of the two sites' turns: the head of the line, the other site's
+  // first, the first site's next, and so on.
   s.forward(300);
   const second = await run(s);
   assert.equal(s.mailer.sent.filter((m) => m.to === 'frontdesk@northfield.example').length, 40);
-  assert.deepEqual(s.mailer.sent.slice(1 + fit).map(leadOf), [long[1], long[2], ...plain.slice(fit)].map((l) => l.id));
+  assert.deepEqual(s.mailer.sent.slice(1 + fit).map(leadOf), [long[1], plain[fit], long[2], ...plain.slice(fit + 1)].map((l) => l.id));
   assert.deepEqual(second, { sent: 2 + 40 - fit, waiting: 37, failed: 0, dropped: 0, moved: 0 });
 });
 
@@ -276,10 +278,11 @@ test('three hundred long hostile notices ahead of forty ordinary enquiries: the 
   assert.equal(after.filter((d) => d.status === 'waiting').length, 300);
   assert.equal(after.filter((d) => d.status === 'sent' && d.attempts === 2).length, 40);
   // The run after, five minutes later, sends the fortieth enquiry, and the long ones go on
-  // as before, the head of the line first, three a run.
+  // as before, the head of the line first, three a run. They go out in the order of the two
+  // sites' turns: the head of the line, the other site's enquiry, the first site's next.
   s.forward(300);
   assert.deepEqual(await run(s), { sent: 4, waiting: 197, failed: 0, dropped: 0, moved: 0 });
-  assert.deepEqual(s.mailer.sent.slice(40).map(leadOf), [long[1], long[2], long[3], plain[39]].map((l) => l.id));
+  assert.deepEqual(s.mailer.sent.slice(40).map(leadOf), [long[1], plain[39], long[2], long[3]].map((l) => l.id));
   assert.equal(s.db.peek("SELECT count(*) AS n FROM leads WHERE site_id = 'northfield' AND announced_at IS NULL")[0].n, 0);
   assert.equal(s.mailer.sent.filter((m) => m.to === to).length, 40);
 });
@@ -703,7 +706,7 @@ test('a database made from the table as it was before is not half-used: the stor
   db.close();
 });
 
-test('the timer\'s two lists of what is due are each read by the index, in its order, and no lead is read to make them', async () => {
+test('the timer\'s two lists of what is due are read site by site, each by the index, in its order, and no lead is read to make them', async () => {
   const s = await makeStore();
   const a = await s.addSite('harbour-lane', joinery);
   const caught = new Set();
@@ -714,19 +717,32 @@ test('the timer\'s two lists of what is due are each read by the index, in its o
   // The pass right after a lead is kept asks as it did before there was a bound.
   assert.equal(caught.size, 0);
   assert.ok(asked.includes("SELECT site_id, lead_id, kind, target, attempts FROM deliveries WHERE site_id = ?1 AND lead_id = ?2 AND status = 'waiting' AND next_try_at <= ?3 ORDER BY kind, target LIMIT ?4"));
+  // A notice waits for the timer, so that the run reads a head too.
+  s.mailer.failNext(1);
+  assert.equal((await s.call(a.write, 'POST', '/v1/leads', lead())).status, 201);
+  s.forward(120);
   asked.length = 0;
+  caught.clear();
   await s.tick();
   s.db.prepare = prepare;
-  // One text, asked twice in one batch: for the ordinary rows and for the long notices.
-  assert.equal(caught.size, 1, 'the timer\'s');
-  const [sql] = caught;
-  assert.equal(asked.filter((text) => text === sql).length, 2);
-  assert.equal(sql, "SELECT d.site_id, d.lead_id, d.kind, d.target, d.attempts, d.letters, d.long, d.next_try_at FROM deliveries AS d WHERE d.status = 'waiting' AND d.long = ?2 AND d.next_try_at <= ?1 ORDER BY d.next_try_at, d.site_id, d.lead_id, d.kind, d.target LIMIT ?3");
+  // Two texts: the sites that have something due, asked for each kind; and the head of one
+  // site's line, asked for each site and kind that has something due.
+  const sites = "SELECT id, first FROM (SELECT s.id AS id, (SELECT min(d.next_try_at) FROM deliveries AS d WHERE d.status = 'waiting' AND d.long = ?2 AND d.site_id = s.id) AS first FROM sites AS s) WHERE first <= ?1 ORDER BY first, id LIMIT ?3";
+  const head = "SELECT d.site_id, d.lead_id, d.kind, d.target, d.attempts, d.letters, d.long, d.next_try_at FROM deliveries AS d WHERE d.status = 'waiting' AND d.long = ?2 AND d.site_id = ?3 AND d.next_try_at <= ?1 ORDER BY d.next_try_at, d.lead_id, d.kind, d.target LIMIT ?4";
+  assert.deepEqual([...caught].sort(), [head, sites].sort(), 'the timer\'s');
+  assert.equal(asked.filter((text) => text === sites).length, 2);
+  assert.equal(asked.filter((text) => text === head).length, 1, 'one site, with ordinary rows due only');
   for (const long of [0, 1]) {
-    const plan = s.db.peek(`EXPLAIN QUERY PLAN ${sql}`, 0, long, 200).map((r) => r.detail);
-    // The line by its own index and nothing else: no sorting of what was found, no reading
-    // of every row, and no lead.
-    assert.deepEqual(plan, ['SEARCH d USING INDEX deliveries_due_by_size (status=? AND long=? AND next_try_at<?)']);
+    // The head of a site's line by its own index and nothing else: no sorting of what was
+    // found, no reading of every row, and no lead.
+    assert.deepEqual(s.db.peek(`EXPLAIN QUERY PLAN ${head}`, 0, long, 'harbour-lane', 200).map((r) => r.detail), ['SEARCH d USING INDEX deliveries_due_by_site (status=? AND long=? AND site_id=? AND next_try_at<?)']);
+    // The sites: each one look into the index at the head of its own line. What is sorted is
+    // the list of sites, one row for each.
+    const plan = s.db.peek(`EXPLAIN QUERY PLAN ${sites}`, 0, long, 40).map((r) => r.detail);
+    assert.equal(plan[0], 'SCAN s USING COVERING INDEX sqlite_autoindex_sites_1');
+    assert.deepEqual(plan.filter((d) => / d /.test(d)), plan.filter((d) => d === 'SEARCH d USING INDEX deliveries_due_by_site (status=? AND long=? AND site_id=?)'));
+    assert.ok(plan.filter((d) => / d /.test(d)).length >= 1);
+    assert.deepEqual(plan.filter((d) => /SCAN/.test(d)), ['SCAN s USING COVERING INDEX sqlite_autoindex_sites_1']);
   }
   // The other statements that find rows by their state still do so by the index.
   for (const [text, values] of [
@@ -734,33 +750,42 @@ test('the timer\'s two lists of what is due are each read by the index, in its o
     ["UPDATE deliveries SET status = 'waiting', attempts = 0, next_try_at = ?1, done_at = NULL WHERE status = 'failed'", [0]],
   ]) {
     assert.ok(asked.includes(text) || fs.readFileSync(path.join(here, '..', 'src', 'deliveries.js'), 'utf8').includes(text), text);
-    assert.deepEqual(s.db.peek(`EXPLAIN QUERY PLAN ${text}`, ...values).map((r) => r.detail), ['SEARCH deliveries USING INDEX deliveries_due_by_size (status=?)']);
+    assert.deepEqual(s.db.peek(`EXPLAIN QUERY PLAN ${text}`, ...values).map((r) => r.detail), ['SEARCH deliveries USING INDEX deliveries_due_by_site (status=?)']);
   }
 });
 
-test('the overview says how long the oldest waiting row has waited, whichever kind it is', async () => {
+test('the overview says how long the oldest waiting row has waited, whichever kind and site it is', async () => {
   const oldest = async (s) => (await s.admin('GET', '/health')).data.oldest_waiting_seconds;
   const s = await makeStore();
   const a = await s.addSite('harbour-lane', joinery);
+  const b = await s.addSite('northfield', dental);
   assert.equal(await oldest(s), null);
-  // A long notice waits, due in a minute; then an ordinary one, a second later.
-  s.mailer.failNext(2);
+  // A long notice waits, due in a minute; then an ordinary one, a second later; then one of
+  // another site, a second after that.
+  s.mailer.failNext(3);
   assert.equal((await s.call(a.write, 'POST', '/v1/leads', hostile(0))).status, 201);
   s.forward(1);
   assert.equal((await s.call(a.write, 'POST', '/v1/leads', ordinary(0))).status, 201);
-  assert.deepEqual(s.db.peek('SELECT long FROM deliveries ORDER BY next_try_at').map((d) => d.long), [1, 0]);
-  s.forward(159);
+  s.forward(1);
+  assert.equal((await s.call(b.write, 'POST', '/v1/leads', { ...ordinary(1), site: 'www.northfield.example' })).status, 201);
+  assert.deepEqual(s.db.peek('SELECT long, site_id FROM deliveries ORDER BY next_try_at').map((d) => [d.long, d.site_id]), [[1, 'harbour-lane'], [0, 'harbour-lane'], [0, 'northfield']]);
+  s.forward(158);
   assert.equal(await oldest(s), 100);
   // The long one goes; the ordinary one is now the oldest.
   s.db.peek("UPDATE deliveries SET status = 'sent' WHERE long = 1");
   assert.equal(await oldest(s), 99);
-  // And the other way round.
+  // The first site's go too: the other site's is the oldest.
+  s.db.peek("UPDATE deliveries SET status = 'sent' WHERE site_id = 'harbour-lane'");
+  assert.equal(await oldest(s), 98);
+  // And the long one alone.
   s.db.peek("UPDATE deliveries SET status = CASE long WHEN 1 THEN 'waiting' ELSE 'sent' END");
   assert.equal(await oldest(s), 100);
-  // Each of the two is one look into the index.
-  const sql = "SELECT min(next_try_at) AS t FROM deliveries WHERE status = 'waiting' AND long = 0";
-  assert.ok(fs.readFileSync(path.join(here, '..', 'src', 'app.js'), 'utf8').includes(sql));
-  assert.deepEqual(s.db.peek(`EXPLAIN QUERY PLAN ${sql}`).map((r) => r.detail), ['SEARCH deliveries USING INDEX deliveries_due_by_size (status=? AND long=?)']);
+  // Each is one look into the index, two for each site.
+  const sql = "SELECT min(t) AS t FROM (SELECT (SELECT min(d.next_try_at) FROM deliveries AS d WHERE d.status = 'waiting' AND d.long = 0 AND d.site_id = s.id) AS t FROM sites AS s UNION ALL SELECT (SELECT min(d.next_try_at) FROM deliveries AS d WHERE d.status = 'waiting' AND d.long = 1 AND d.site_id = s.id) FROM sites AS s)";
+  assert.ok(fs.readFileSync(path.join(here, '..', 'src', 'deliveries.js'), 'utf8').includes(sql));
+  const plan = s.db.peek(`EXPLAIN QUERY PLAN ${sql}`).map((r) => r.detail);
+  assert.deepEqual(plan.filter((d) => / d /.test(d)), ['SEARCH d USING INDEX deliveries_due_by_site (status=? AND long=? AND site_id=?)', 'SEARCH d USING INDEX deliveries_due_by_site (status=? AND long=? AND site_id=?)']);
+  assert.deepEqual(plan.filter((d) => /^SCAN/.test(d)), ['SCAN s USING COVERING INDEX sqlite_autoindex_sites_1', 'SCAN s USING COVERING INDEX sqlite_autoindex_sites_1']);
 });
 
 test('a plain setting may give another bound, and anything that is no whole number leaves ours', async () => {

@@ -8,7 +8,9 @@
 //   a site's MANAGE token   list, export and delete that one site's leads. For the client,
 //                           or for our own tooling on the client's behalf.
 //   the ADMIN token         add and change sites, make and withdraw their tokens.
-//                           Held by our own backend only.
+//                           Only where ADMIN_TOKEN_SHA256 is set: a store run on
+//                           one's own machine. On Cloudflare there is none, and the
+//                           go-live step writes the database instead (direct.js).
 //
 // A site's token carries no site id that a caller could change: the store looks the token's
 // hash up and reads the site from its own table. There is no route by which a site's token
@@ -17,11 +19,12 @@
 //
 // The store is called by servers only. It answers no browser: there are no cross-origin
 // headers, and every route wants a token.
-import { json, refuse, ownHeaders, now, sha256hex, sameText, randomToken, readJson, isEmail, safeReason, iso } from './util.js';
+import { json, refuse, ownHeaders, now, sha256hex, sameText, randomToken, readJson, isEmail, tidyEmail, safeReason, iso } from './util.js';
 import { checkLead, checkSite, SITE_ID, LEAD_ID, DEFAULT_LIMITS } from './validate.js';
 import { SiteLeads } from './site-leads.js';
-import { deliver, maintain, retryFailed, mailNotReady, siteFromRow, unannouncedBySite } from './deliveries.js';
+import { deliver, maintain, retryFailed, mailNotReady, siteFromRow, unannouncedBySite, healthReading } from './deliveries.js';
 import { crmRegistry } from './crm.js';
+import { cleanLabel } from './direct.js';
 
 const MAX_BODY = 32 * 1024;
 const CAMPAIGN = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content'];
@@ -176,7 +179,7 @@ export function createLeadStore({ mailer = null, crm = [], clock = Date.now, log
     }
     if (rest === '/erase' && method === 'POST') {
       const body = await readJson(request, MAX_BODY);
-      const email = String(body.value?.email ?? '').trim().toLowerCase();
+      const email = tidyEmail(body.value?.email);
       if (!isEmail(email)) return refuse(422, 'invalid', 'Name the address whose leads are to be deleted: { "email": "..." }.');
       return json(200, { ok: true, deleted: await leads.erase(email) });
     }
@@ -199,15 +202,18 @@ export function createLeadStore({ mailer = null, crm = [], clock = Date.now, log
     const { method } = request;
     const at = now(clock);
     if (path === '/health' && method === 'GET') {
-      const counts = await db.prepare('SELECT status, count(*) AS n FROM deliveries GROUP BY status').all();
-      // The line is kept as two, the ordinary rows and the long notices (deliveries.js): the
-      // head of each is one look into the index, where one question for both would read
-      // every waiting row.
-      const oldest = await db.prepare("SELECT min(t) AS t FROM (SELECT min(next_try_at) AS t FROM deliveries WHERE status = 'waiting' AND long = 0 UNION ALL SELECT min(next_try_at) FROM deliveries WHERE status = 'waiting' AND long = 1)").first('t');
+      // The statements are the store's own, shared with the overview that runs them through
+      // Cloudflare's interface (direct.js). The line is kept for each site as two, the
+      // ordinary rows and the long notices (deliveries.js): the head of each is one look
+      // into the index, two for each site, where a question over all rows would read every
+      // waiting row.
+      const read = healthReading(db);
+      const counts = await read.deliveries.all();
+      const oldest = await read.oldest.first('t');
       return json(200, {
         ok: true,
-        sites: await db.prepare('SELECT count(*) AS n FROM sites').first('n'),
-        leads: await db.prepare('SELECT count(*) AS n FROM leads').first('n'),
+        sites: await read.sites.first('n'),
+        leads: await read.leads.first('n'),
         deliveries: Object.fromEntries(counts.results.map((r) => [r.status, r.n])),
         // Leads nobody has been told of, over all sites. Which sites: GET /v1/admin/unannounced.
         unannounced: (await unannouncedBySite(env, { clock })).total,
@@ -280,7 +286,7 @@ export function createLeadStore({ mailer = null, crm = [], clock = Date.now, log
         if (scope !== 'write' && scope !== 'manage') return refuse(422, 'invalid', 'A token is for "write" (a site\'s form function) or "manage" (the client\'s export and delete).');
         const token = randomToken(scope);
         const hash = await sha256hex(token);
-        await db.prepare('INSERT INTO tokens (hash, site_id, scope, label, created_at) VALUES (?1, ?2, ?3, ?4, ?5)').bind(hash, siteId, scope, String(body.value?.label ?? '').replace(/[^\w .-]/g, '').slice(0, 60), at).run();
+        await db.prepare('INSERT INTO tokens (hash, site_id, scope, label, created_at) VALUES (?1, ?2, ?3, ?4, ?5)').bind(hash, siteId, scope, cleanLabel(body.value?.label), at).run();
         // Shown this once. The store keeps the hash and can never show the token again.
         return json(201, { ok: true, token, id: hash.slice(0, 12), scope });
       }

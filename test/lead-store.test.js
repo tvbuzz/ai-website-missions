@@ -10,3 +10,7 @@ import '../lead-store/test/second-review.test.js';
 import '../lead-store/test/notice-speed.test.js';
 import '../lead-store/test/seen-and-moved.test.js';
 import '../lead-store/test/run-bound.test.js';
+import '../lead-store/test/fair-turns.test.js';
+import '../lead-store/test/capture-edges.test.js';
+import '../lead-store/test/direct.test.js';
+import '../lead-store/test/direct-jobs.test.js';

@@ -115,7 +115,7 @@ function shownOneByOne(text) {
 }
 const WIDTH = 72;
 const LONGEST = 200;
-function foldedAsBefore(line, first) {
+function foldedAsBefore(line, first, later = WIDTH) {
   const parts = [];
   let width = Math.max(1, first);
   while (line.length > width) {
@@ -128,16 +128,20 @@ function foldedAsBefore(line, first) {
     }
     parts.push(line.slice(0, cut));
     line = line.slice(cut).trimStart();
-    width = WIDTH;
+    width = later;
   }
   parts.push(line);
   return parts;
 }
+// Since then, one change: under a label every further line stands in by the label's column
+// (eleven letters, or the label's length if shorter), and is folded to fit, so that no visitor's line can begin
+// where a label of ours begins.
 function markedAsBefore(text, label = '') {
   const out = [];
+  const under = ' '.repeat(Math.min(label.length, 11));
   shownOneByOne(text).split('\n').forEach((line, i) => {
-    const lead = i === 0 ? label : '';
-    foldedAsBefore(line, WIDTH - lead.length).forEach((part, j) => out.push(`> ${j === 0 ? lead : ''}${part}`));
+    if (label) foldedAsBefore(line, WIDTH - (i ? under : label).length, WIDTH - under.length).forEach((part, j) => out.push(`> ${i === 0 && j === 0 ? label : under}${part}`));
+    else foldedAsBefore(line, WIDTH).forEach((part) => out.push(`> ${part}`));
   });
   return out;
 }
@@ -148,7 +152,7 @@ const messageLines = (mail) => { const l = linesOf(mail); return l.slice(l.index
 const headLines = (mail) => { const l = linesOf(mail); return l.slice(2, l.indexOf(`Received:  ${plain.received_at}`)); };
 const campaignLines = (mail) => { const l = linesOf(mail); return l.slice(l.indexOf('Sent along by the visitor\'s browser:') + 2, l.indexOf('Message:') - 1); };
 
-test('the notice shows every text as it did before the mend: the same letters on the same marked lines', () => {
+test('the notice shows every text as it did before the mend: the same letters on the same marked lines, a label\'s lines standing in', () => {
   let compared = 0;
   const same = (text, what) => {
     assert.deepEqual(messageLines(notice({ message: text })), markedAsBefore(text), `the message: ${what}`);
@@ -309,6 +313,7 @@ test('the visitor\'s address stands on a marked line and is shown like the rest 
   const parts = shown.slice(3, shown.indexOf(`Received:  ${plain.received_at}`));
   assert.ok(parts.length >= 2 && parts.every((l) => l.startsWith('> ')) && parts[0].startsWith('> Email:     e e e'));
   assert.ok(parts.slice(0, -1).every((l) => l.length <= 74), 'each part but the last, which is one long word, fits the fold');
-  assert.equal(parts.map((l) => l.slice(2)).join(' '), `Email:     ${longest.email.replaceAll(blank, ' ')}`);
+  assert.ok(parts.slice(1).every((l) => /^> {12}[^ ]/.test(l)), 'every part after the first stands in under the label');
+  assert.equal(parts.map((l, i) => (i ? l.slice(13) : l.slice(2))).join(' '), `Email:     ${longest.email.replaceAll(blank, ' ')}`);
   assert.ok(!shown.filter((l) => !l.startsWith('>')).some((l) => l.includes('.example') && !l.includes('harbourlane')));
 });

@@ -6,8 +6,9 @@
 // The key never enters a description: a description says only which token a
 // call carries.
 //
-// The calls, in the order of a first publish. The readme lists the page each
-// was written from, with its date.
+// The calls, in the order of a first publish. The readme lists what each was
+// written from, with its date: a page of Cloudflare's documentation for the
+// first ten, and for the last two no page at all.
 //
 //   getWorker           GET   /workers/workers/{name}                        Workers (beta)
 //   createWorker        POST  /workers/workers                               Workers (beta)
@@ -19,6 +20,20 @@
 //   versionExists       GET   /workers/workers/{name}/versions/{id}          Workers (beta), versions
 //   createDeployment    POST  /workers/scripts/{name}/deployments            Deployments
 //   currentDeployment   GET   /workers/scripts/{name}/deployments            Deployments
+//
+// And two that only the step in store-token.js makes, which sets a new
+// site's token for the lead store. Both name the Worker by its id, not its
+// name, so that the secret can reach no Worker but the one in the record:
+//
+//   setSecret           PATCH /workers/workers/{id}/versions/latest          the code of Cloudflare's own tool, which names the Worker by name
+//   listVersions        GET   /workers/workers/{id}/versions                 the types of Cloudflare's SDK
+//
+// And two with which the same step finds and writes the lead store's own
+// database, so that the store needs no address for its admin interface
+// (lead-store-database.js):
+//
+//   versionBindings     GET   /workers/workers/{store}/versions/{id}         the types of Cloudflare's SDK
+//   queryDatabase       POST  /d1/database/{id}/query                        the types of Cloudflare's SDK
 
 import { randomBytes } from 'node:crypto';
 import { encodeMultipart } from './multipart.js';
@@ -330,6 +345,171 @@ export function createCloudflareClient({ accountId, apiBase = REAL_API_BASE, tra
       return result ?? {};
     },
 
+    // Sets one secret of a Worker, as a new version that is not live.
+    //
+    // READ, in the code of Cloudflare's own command-line tool (npm package
+    // "wrangler" 4.171.0, "versions secret put"): it sends PATCH to
+    // /accounts/{account}/workers/workers/{name}/versions/latest, with the
+    // content type application/merge-patch+json and the body
+    // { env: { NAME: { type: "secret_text", text } }, annotations: {
+    // "workers/message", "workers/tag" } }; reads the new version's id from
+    // the answer; and takes error 10222 for "no uploaded versions of this
+    // Worker". READ, SDK types (npm package "cloudflare" 7.5.0): "In a patch,
+    // env entries merge one binding at a time", so every other binding of the
+    // latest version stays; a request that sends both env and bindings fails;
+    // "Reads omit secret values". READ, the tool's words after the call:
+    // "Created version ... To deploy this version with secret ... to
+    // production traffic use the command": nothing is made live by it.
+    // ASSUMED: that the call takes the Worker's id where the tool sends its
+    // name (the types say "ID or name" for the other calls on a version);
+    // and that its answer is the new version as a read gives it, with its
+    // bindings listed by name and type.
+    //
+    // The secret's text is in the body of this one call and nowhere else: it
+    // is in no description that is shown or kept ("show" holds a placeholder),
+    // it is blanked from whatever comes back for the call, a failure or a
+    // yes ("hideAlways"), and of the answer only the id, the number and each
+    // binding's name and type leave this function. The call is sent once
+    // ("once"), also when Cloudflare says that it is busy: whether a call
+    // that got no answer arrived is for the caller to find out, and a call
+    // that was turned away is for the caller to send again, not for a second
+    // try from here with the secret in it.
+    async setSecret(workerId, { name, text, message, tag }) {
+      const annotations = { 'workers/message': cut(message, 1000), 'workers/tag': cut(tag, 100) };
+      const step = "set the Worker's secret";
+      const { result } = await call({
+        step,
+        method: 'PATCH',
+        url: `${worker(workerId)}/versions/latest`,
+        token: 'api',
+        contentType: 'application/merge-patch+json',
+        body: JSON.stringify({ env: { [name]: { type: 'secret_text', text } }, annotations }),
+        hideAlways: [text],
+        show: { env: { [name]: { type: 'secret_text', text: '<the secret, which is never shown>' } }, annotations },
+        retry: false,
+        once: true,
+      });
+      if (typeof result?.id !== 'string') {
+        throw new CloudflareError('Cloudflare took the secret but returned no id for the new version', { step });
+      }
+      whole(result.id, "the version's id", step);
+      const bindings = Array.isArray(result.bindings)
+        ? result.bindings.map((binding) => ({ name: typeof binding?.name === 'string' ? binding.name : null, type: typeof binding?.type === 'string' ? binding.type : null }))
+        : null;
+      return { id: result.id, number: Number.isInteger(result.number) ? result.number : null, bindings };
+    },
+
+    // "List all versions for a Worker." READ, SDK types: the list comes in
+    // pages (page, per_page), and a version has its id, its number, when it
+    // was created, and its annotations, "workers/tag" among them.
+    // ASSUMED: the order of the list, which nothing here rests on (every page
+    // is read, up to one that adds nothing), and that a page past the end is
+    // empty or repeats what came before. ASSUMED too, and store-token.js
+    // rests on it: that a version made later has a higher number ("the
+    // integer version number, starting from one" is all the types say).
+    // Answers each version cut down to id, number and tag; of a version's
+    // bindings nothing is read here.
+    async listVersions(workerId, { perPage = 100, maxPages = 20 } = {}) {
+      const step = "list the Worker's versions";
+      const found = [];
+      const seen = new Set();
+      for (let page = 1; ; page += 1) {
+        const { result } = await call({
+          step,
+          method: 'GET',
+          url: `${worker(workerId)}/versions?page=${page}&per_page=${perPage}`,
+          token: 'api',
+          retry: true,
+        });
+        if (!Array.isArray(result)) throw new CloudflareError("Cloudflare's answer holds no list of versions", { step });
+        let added = 0;
+        for (const entry of result) {
+          const tag = typeof entry?.annotations?.['workers/tag'] === 'string' ? entry.annotations['workers/tag'] : null;
+          // A tag is compared with the one a run left: it is of use only whole.
+          if (tag !== null) whole(tag, "a version's tag", step);
+          const id = typeof entry?.id === 'string' ? entry.id : null;
+          const number = Number.isInteger(entry?.number) ? entry.number : null;
+          // A version that an earlier page listed already is not listed
+          // twice: known by its id, or, where the id cannot be read, by its
+          // number and tag, so that a list whose pages repeat ends all the
+          // same.
+          const key = id !== null ? `id ${id}` : `no id ${number} ${tag}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          found.push({ id, number, tag });
+          added += 1;
+        }
+        // The end of the list is a page that adds nothing: an empty one, or
+        // one that repeats what was read. A page that is merely shorter than
+        // was asked for is not taken as the last, since Cloudflare may give
+        // fewer a page than it is asked for, and a list cut short would read
+        // as "that version is not there".
+        if (added === 0) return found;
+        if (page >= maxPages) {
+          throw new CloudflareError(`The list of the Worker's versions did not end within ${maxPages} pages, more than this reads; nothing was changed`, { step });
+        }
+      }
+    },
+
+    // The bindings of one version of a Worker, by name and type, and for a
+    // database its id. For the lead store's Worker: which database it reads
+    // (lead-store-database.js). READ, SDK types (npm package "cloudflare"
+    // 7.5.0, workers/beta/workers/versions): a version as a read gives it
+    // has "bindings", and a database's is { type: "d1", name, database_id },
+    // with "id" as its old name. ASSUMED: that a read of a version lists
+    // them (the field is optional in the types). Answers null when the
+    // answer lists no bindings at all.
+    async versionBindings(name, versionId) {
+      const step = "read the lead store's live version";
+      const { result } = await call({
+        step,
+        method: 'GET',
+        url: `${worker(name)}/versions/${encodeURIComponent(versionId)}`,
+        token: 'api',
+        retry: true,
+      });
+      if (!Array.isArray(result?.bindings)) return null;
+      return result.bindings.map((binding) => {
+        const text = (value) => (typeof value === 'string' ? value : null);
+        const database = text(binding?.database_id) ?? text(binding?.id);
+        // Compared with what the next call names: of use only whole.
+        if (database !== null) whole(database, "a database's id", step);
+        return { name: text(binding?.name), type: text(binding?.type), database };
+      });
+    },
+
+    // One statement on a D1 database of the account, through Cloudflare's
+    // interface to it: the lead store's, for the step that sets a site's
+    // token (lead-store-database.js). READ, SDK types (npm package
+    // "cloudflare" 7.5.0, d1/database): POST /accounts/{account}/d1/
+    // database/{id}/query, the body { sql, params }, params "Array<string>";
+    // the answer's result is a list with one entry for each statement, each
+    // { results, success, meta }. ASSUMED: that a statement's own rows
+    // (RETURNING) come back in "results", and what a refusal looks like.
+    // The step sends one statement a call, so the list has one entry.
+    // "once": a statement that writes is sent once and never again by
+    // itself, also when Cloudflare says that it is busy; one that only reads
+    // may be tried again. Answers the statement's rows.
+    async queryDatabase(databaseId, { sql, params = [] }, { step, once = false }) {
+      if (!params.every((value) => typeof value === 'string')) throw new CloudflareError(`"${step}": every value of a statement is sent as text`, { step });
+      const { result } = await call({
+        step,
+        method: 'POST',
+        url: `${account}/d1/database/${encodeURIComponent(databaseId)}/query`,
+        token: 'api',
+        ...json({ sql, params }),
+        retry: !once,
+        once,
+      });
+      const entry = Array.isArray(result) && result.length === 1 ? result[0] : null;
+      if (!entry || entry.success !== true || !Array.isArray(entry.results)) {
+        // Cloudflare said yes to the call, and its answer does not say what
+        // the statement did: it is no refusal, and no status goes with it.
+        throw new CloudflareError(`Cloudflare's answer to "${step}" does not hold the statement's rows, so what it did is not known`, { step });
+      }
+      return entry.results;
+    },
+
     // "The first deployment in the list is the latest deployment actively
     // serving traffic."
     async currentDeployment(name) {
@@ -389,7 +569,10 @@ export function createFetchTransport({ env = process.env, fetch: fetcher = globa
     // tokens begin alike, as tokens of one kind do: blanking the one that was
     // sent, and every run of 16 characters it shares, would cut the one that
     // came back, and the next call would be refused.
-    const keyOnly = [apiKey, env[TOKEN_VARIABLE]];
+    // "hideAlways" is for a value that no answer has any business repeating,
+    // a secret that the call sets: it is blanked from an answer that succeeds
+    // as well.
+    const keyOnly = [apiKey, env[TOKEN_VARIABLE], ...(description.hideAlways ?? [])];
     const secrets = [...keyOnly, description.tokenValue, ...(description.hide ?? [])];
     // The address of a call holds the account's id and the Worker's name, and
     // Cloudflare's answers repeat both. A value in the variable that shares 16
@@ -422,7 +605,7 @@ export function createFetchTransport({ env = process.env, fetch: fetcher = globa
       } catch (error) {
         // The request may or may not have arrived, so only a call that is safe
         // to repeat is sent again.
-        if (description.retry && attempt < attempts) {
+        if (description.retry && !description.once && attempt < attempts) {
           await sleep(250 * 2 ** attempt);
           continue;
         }
@@ -431,14 +614,26 @@ export function createFetchTransport({ env = process.env, fetch: fetcher = globa
           { step: description.step },
         );
       }
-      // 429: Cloudflare did not take the request, so any call may be sent again.
-      const tryAgain = response.status === 429 || (description.retry && response.status >= 502 && response.status <= 504);
+      // 429: Cloudflare did not take the request, so any call may be sent
+      // again, unless it is one that goes out once and no more ("once").
+      const tryAgain = !description.once && (response.status === 429 || (description.retry && response.status >= 502 && response.status <= 504));
       if (tryAgain && attempt < attempts) {
         await response.arrayBuffer().catch(() => {});
         await sleep((response.status === 429 ? 1000 : 250) * 2 ** attempt);
         continue;
       }
-      const text = await response.text();
+      let text;
+      try {
+        text = await response.text();
+      } catch (error) {
+        // The answer began and broke off. Cloudflare has the request, and
+        // what it did with it is not known: no status goes with this failure,
+        // so no caller reads it as a refusal.
+        throw new CloudflareError(
+          scrub(`Cloudflare's answer for "${description.step}" broke off: ${error?.cause?.message ?? error?.message ?? 'unknown error'}`, secrets),
+          { step: description.step },
+        );
+      }
       let parsed = null;
       try {
         // Every string of the answer is blanked before the module sees it, so

@@ -68,7 +68,7 @@ const isLetter = (code) => (code >= 65 && code <= 90) || (code >= 97 && code <= 
 
 // One byte to one character: tags and attribute names are plain ASCII in
 // every encoding a page is served in.
-function textOf(bytes) {
+export function textOf(bytes) {
   if (typeof bytes === 'string') return bytes;
   const buffer = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   return buffer.toString('latin1');
@@ -141,7 +141,14 @@ const TEXT_IN_DRAWING = new Set(['title', 'desc', 'style']);
 const MAX_DRAWING_DEPTH = 64;
 const OPTIONS = new Set(['option', 'optgroup', 'hr']);
 
-function holdsDraftElement(text) {
+// Reads a page tag by tag, by the rules described above, and hands each tag
+// to onTag: { at, tag, closing, attributes, cutOff }. attributes is a list of
+// [name, value] in the order written, names in lower case, values as written
+// (no character reference decoded), "" for an attribute with no value. A tag
+// that the page's end cuts off is handed on with what it held up to there
+// (cutOff: true). Where two readings are followed, a tag can be handed on
+// once for each. onTag answers true to stop: readTags then answers true.
+export function readTags(text, onTag) {
   const end = text.length;
   // The next place of something, from a place on. A search that was made
   // once answers every later one that it covers, so that a page which
@@ -238,6 +245,7 @@ function holdsDraftElement(text) {
       const tag = text.slice(nameStart, here).toLowerCase();
       let slash = false;
       let cutOff = false;
+      const attributes = [];
       while (here < end && text[here] !== '>') {
         if (isSpace(text.charCodeAt(here))) {
           here += 1;
@@ -251,23 +259,31 @@ function holdsDraftElement(text) {
         slash = false;
         let nameEnd = here + 1;
         while (nameEnd < end && !isSpace(text.charCodeAt(nameEnd)) && text[nameEnd] !== '=' && text[nameEnd] !== '/' && text[nameEnd] !== '>') nameEnd += 1;
-        if (!closing && text.slice(here, nameEnd).toLowerCase() === DRAFT_ATTRIBUTE) return true;
+        const name = text.slice(here, nameEnd).toLowerCase();
         here = nameEnd;
         while (here < end && isSpace(text.charCodeAt(here))) here += 1;
-        if (text[here] !== '=') continue;
+        if (text[here] !== '=') {
+          attributes.push([name, '']);
+          continue;
+        }
         here += 1;
         while (here < end && isSpace(text.charCodeAt(here))) here += 1;
         if (text[here] === '"' || text[here] === "'") {
           const close = next(text[here], text[here], here + 1).index;
           if (close === -1) {
+            attributes.push([name, text.slice(here + 1)]);
             cutOff = true;
             break;
           }
+          attributes.push([name, text.slice(here + 1, close)]);
           here = close + 1;
         } else {
+          const start = here;
           while (here < end && !isSpace(text.charCodeAt(here)) && text[here] !== '>') here += 1;
+          attributes.push([name, text.slice(start, here)]);
         }
       }
+      if (onTag({ at: open, tag, closing, attributes, cutOff: cutOff || here >= end })) return true;
       // A quoted value that never ends takes the rest of the page with it.
       if (cutOff) break;
       at = here + 1;
@@ -358,6 +374,8 @@ function holdsDraftElement(text) {
 //
 // A page with empty bytes in it is read a second time without them: a page
 // saved two bytes to a character has one between any two letters.
+const holdsDraftElement = (text) => readTags(text, (found) => !found.closing && found.attributes.some(([name]) => name === DRAFT_ATTRIBUTE));
+
 export function carriesDraftStrip(bytes) {
   const text = textOf(bytes);
   if (holdsDraftElement(text)) return true;
@@ -458,10 +476,16 @@ export function noStripWords(pageCount) {
 }
 
 // What a draft would do if it were live. leadStore: the name of the site's
-// lead store, for a site that has one.
-const ifLive = (leadStore) =>
+// lead store, for a site that has one. linked: only for a copy that an
+// earlier publisher sent up with the link to the store; a draft goes up
+// without it (lead-store-link.js).
+const ifLive = (leadStore, linked = false) =>
   'Live, a draft would show its draft strip to every visitor, keep search engines out and show proof that nobody has confirmed' +
-  (leadStore ? `, and its form would reach the real lead store "${leadStore}".` : '.');
+  (leadStore
+    ? linked
+      ? `, and its form would reach the real lead store "${leadStore}": a copy of it went up before drafts were kept off the store.`
+      : `, and its form would keep no enquiry: a draft goes up without the link to the lead store "${leadStore}".`
+    : '.');
 
 // The stop before a build is saved, sent or planned. asked: whether the word
 // for a preview was said. happened: what to say was not done ("nothing was
@@ -495,10 +519,10 @@ export function draftGate(word, { site, asked, happened, leadStore = null }) {
 
 // The stop before a switch: a version that is a draft is never made live, by
 // "live" or by "back", and no word changes that.
-export function refuseDraftSwitch({ site, number, action, how, leadStore = null }) {
+export function refuseDraftSwitch({ site, number, action, how, leadStore = null, linked = false }) {
   const asked = action === 'take-back' ? 'the live site was not taken back to it' : 'it was not made live';
   throw new DraftRefused(
-    `Version ${number} of site "${site}" is a draft, and a draft is never made live: ${asked}, and no copy was sent and no switch was asked for. ${how} ${ifLive(leadStore)} ` +
+    `Version ${number} of site "${site}" is a draft, and a draft is never made live: ${asked}, and no copy was sent and no switch was asked for. ${how} ${ifLive(leadStore, linked)} ` +
       `To go live, build the site again without the draft setting, publish that build, and make that version live.`,
   );
 }

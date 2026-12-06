@@ -65,7 +65,7 @@ const LONGEST = 200;
 const SPACE = 32;
 const firstHalf = (code) => code >= 0xd800 && code <= 0xdbff;
 // One line, folded: its parts with a line break between them.
-function folded(line, room = WIDTH) {
+function folded(line, room = WIDTH, later = WIDTH) {
   const end = line.length;
   let parts = '';
   let at = 0;
@@ -85,7 +85,7 @@ function folded(line, room = WIDTH) {
     parts += `${line.slice(at, cut)}\n`;
     at = cut;
     while (at < end && line.charCodeAt(at) === SPACE) at += 1;
-    room = WIDTH;
+    room = later;
   }
   return parts + line.slice(at);
 }
@@ -96,9 +96,20 @@ const foldedLine = (line) => folded(line);
 const BREAK = /\n/g;
 const MARK = '\n> ';
 // The lines of a visitor's text, each with the mark. A label of ours may stand before the
-// first of them, inside the mark: the line is the visitor's all the same.
+// first of them, inside the mark: the line is the visitor's all the same. Under a label, every
+// further line stands in, under the label's words, so that no line of the visitor's can
+// begin where a label of ours begins: a long name folded at "Email: someone else's address"
+// would otherwise read as the line that gives the address. A label longer than the column the
+// short ones share has its further lines stand in by that column only.
+const COLUMN = 'Campaign:  '.length;
 function marked(text, label = '') {
   const s = shown(text);
+  if (label) {
+    const pad = Math.min(label.length, COLUMN);
+    const under = `\n> ${' '.repeat(pad)}`;
+    const lines = s.split('\n').map((line, i) => folded(line, Math.max(1, WIDTH - (i ? pad : label.length)), WIDTH - pad));
+    return `> ${label}${lines.join('\n').replace(BREAK, under)}`;
+  }
   const firstBreak = s.indexOf('\n');
   const first = folded(firstBreak === -1 ? s : s.slice(0, firstBreak), Math.max(1, WIDTH - label.length));
   const rest = firstBreak === -1 ? '' : s.slice(firstBreak).replace(LONG_LINE, foldedLine);

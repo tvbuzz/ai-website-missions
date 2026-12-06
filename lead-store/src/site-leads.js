@@ -165,16 +165,27 @@ export class SiteLeads {
 
   // Newest first. `before` is the cursor that the last page gave.
   async list({ limit = 50, before = '' } = {}) {
+    const { statement, size } = this.listing({ limit, before });
+    return SiteLeads.listShape(await statement.all(), size);
+  }
+
+  // The read behind list(), for a caller that runs it itself (direct.js), and the form its
+  // answer is given.
+  listing({ limit = 50, before = '' } = {}) {
     const size = Math.min(PAGE, Math.max(1, Math.trunc(Number(limit)) || 50));
     const [t, ...rest] = String(before).split('.');
     const cursorTime = /^\d{1,12}$/.test(t) ? Number(t) : null;
     const cursorId = rest.join('.');
-    const rows = cursorTime === null
-      ? await this.db.prepare(`SELECT ${COLUMNS} FROM leads WHERE site_id = ?1 ORDER BY received_at DESC, id DESC LIMIT ?2`).bind(this.site, size + 1).all()
-      : await this.db.prepare(`SELECT ${COLUMNS} FROM leads WHERE site_id = ?1 AND (received_at < ?3 OR (received_at = ?3 AND id < ?4)) ORDER BY received_at DESC, id DESC LIMIT ?2`).bind(this.site, size + 1, cursorTime, cursorId).all();
-    const page = rows.results.slice(0, size);
+    const statement = cursorTime === null
+      ? this.db.prepare(`SELECT ${COLUMNS} FROM leads WHERE site_id = ?1 ORDER BY received_at DESC, id DESC LIMIT ?2`).bind(this.site, size + 1)
+      : this.db.prepare(`SELECT ${COLUMNS} FROM leads WHERE site_id = ?1 AND (received_at < ?3 OR (received_at = ?3 AND id < ?4)) ORDER BY received_at DESC, id DESC LIMIT ?2`).bind(this.site, size + 1, cursorTime, cursorId);
+    return { statement, size };
+  }
+
+  static listShape(answer, size) {
+    const page = answer.results.slice(0, size);
     const last = page.at(-1);
-    return { leads: page.map(shape), next: rows.results.length > size && last ? `${last.received_at}.${last.id}` : null };
+    return { leads: page.map(shape), next: answer.results.length > size && last ? `${last.received_at}.${last.id}` : null };
   }
 
   // Every lead of this site, page by page, for an export.
@@ -196,12 +207,21 @@ export class SiteLeads {
   // Each says why: the site had no address for notices ("no_address"), the notice was given
   // up ("failed"), or it has been on its way for more than an hour ("late").
   async unannounced({ at, limit = 50 }) {
+    return SiteLeads.unannouncedShape(await this.db.batch(this.unannouncedReading({ at, limit })));
+  }
+
+  // The two reads behind unannounced(), for a caller that runs them itself (direct.js), and
+  // the form its answers are given. One source for both ways, so the two cannot drift.
+  unannouncedReading({ at, limit = 50 }) {
     const size = Math.min(PAGE, Math.max(1, Math.trunc(Number(limit)) || 50));
-    const [count, rows] = await this.db.batch([
+    return [
       this.db.prepare(`SELECT count(*) AS n FROM leads INDEXED BY leads_unannounced WHERE site_id = ?1 AND ${untold(2)}`).bind(this.site, at - NOTICE_GRACE),
       this.db.prepare(`SELECT ${COLUMNS}, (${NOTICES}) AS notices, (${NOTICES} AND d.status IN ('waiting', 'sending')) AS notices_open
         FROM leads INDEXED BY leads_unannounced WHERE site_id = ?1 AND ${untold(2)} ORDER BY received_at, id LIMIT ?3`).bind(this.site, at - NOTICE_GRACE, size),
-    ]);
+    ];
+  }
+
+  static unannouncedShape([count, rows]) {
     const why = (row) => (row.notices === 0 ? 'no_address' : (row.notices_open ? 'late' : 'failed'));
     return { count: count.results[0].n, leads: rows.results.map((row) => ({ ...shape(row), why: why(row) })) };
   }
@@ -226,8 +246,17 @@ export class SiteLeads {
   // notice that was set aside while it was being sent is not among them: that mail may still
   // go, and "withdrawn" is said only of a mail that will not.
   async markSeen(ids, at) {
+    const [gone, , done] = await this.db.batch(this.markingSeen(ids, at));
+    return { marked: done.meta.changes, withdrawn: gone.meta.changes };
+  }
+
+  // The three statements of markSeen(), in this order, for a caller that runs them itself
+  // (direct.js). Each may be run again and changes nothing more; run one at a time and cut
+  // off between two, the lead is left on the list of those nobody was told of until they
+  // are run again, and no mail goes out for it meanwhile.
+  markingSeen(ids, at) {
     const named = JSON.stringify(ids);
-    const [gone, , done] = await this.db.batch([
+    return [
       this.db.prepare(`DELETE FROM deliveries WHERE site_id = ?1 AND kind = 'notice' AND status IN ('waiting', 'failed') AND lead_id IN (SELECT value FROM json_each(?2))`)
         .bind(this.site, named),
       this.db.prepare(`UPDATE deliveries SET status = 'skipped', done_at = ?3, claimed_at = NULL, last_error = 'the lead was marked as seen while this notice was being sent'
@@ -235,8 +264,7 @@ export class SiteLeads {
         .bind(this.site, named, at),
       this.db.prepare('UPDATE leads SET announced_at = ?2 WHERE site_id = ?1 AND announced_at IS NULL AND id IN (SELECT value FROM json_each(?3))')
         .bind(this.site, at, named),
-    ]);
-    return { marked: done.meta.changes, withdrawn: gone.meta.changes };
+    ];
   }
 
   // The statement that writes down that a notice for this lead went out, for the caller to
@@ -298,23 +326,69 @@ export class SiteLeads {
 
   // Everything this site holds of one person, by their address.
   async erase(email) {
-    const [, gone] = await this.db.batch([
+    const [, gone] = await this.db.batch(this.erasing(email));
+    return gone.meta.changes;
+  }
+
+  // The two statements of erase(), for a caller that runs them itself (direct.js). Either
+  // may be run again. Cut off between the two, what was to go out for the person's leads is
+  // gone and the leads are not yet; a run of the timer drops a row whose lead is gone.
+  erasing(email) {
+    return [
       this.db.prepare('DELETE FROM deliveries WHERE site_id = ?1 AND lead_id IN (SELECT id FROM leads WHERE site_id = ?1 AND email = ?2)').bind(this.site, email),
       this.db.prepare('DELETE FROM leads WHERE site_id = ?1 AND email = ?2').bind(this.site, email),
-    ]);
-    return gone.meta.changes;
+    ];
+  }
+
+  // Three counts for a caller that runs the statements above one at a time (direct.js), to
+  // say what a run did, or that a run was cut off: how many of the named leads nobody was
+  // told of yet, how many leads a person's address has here, and what the store holds of
+  // this site, table by table.
+  unannouncedOfReading(ids) {
+    return this.db.prepare('SELECT count(*) AS n FROM leads WHERE site_id = ?1 AND announced_at IS NULL AND id IN (SELECT value FROM json_each(?2))').bind(this.site, JSON.stringify(ids));
+  }
+
+  byAddressReading(email) {
+    return this.db.prepare('SELECT count(*) AS n FROM leads WHERE site_id = ?1 AND email = ?2').bind(this.site, email);
+  }
+
+  // Notices of the named leads that still wait, or were given up and could be put back in
+  // line: none should be left once the leads are marked as seen.
+  openNoticesOfReading(ids) {
+    return this.db.prepare(`SELECT count(*) AS n FROM deliveries WHERE site_id = ?1 AND kind = 'notice' AND status IN ('waiting', 'failed') AND lead_id IN (SELECT value FROM json_each(?2))`).bind(this.site, JSON.stringify(ids));
+  }
+
+  holdingsReading() {
+    return this.db.prepare(`SELECT (SELECT count(*) FROM sites WHERE id = ?1) AS site, (SELECT count(*) FROM tokens WHERE site_id = ?1) AS tokens,
+      (SELECT count(*) FROM leads WHERE site_id = ?1) AS leads, (SELECT count(*) FROM deliveries WHERE site_id = ?1) AS deliveries,
+      (SELECT count(*) FROM sends WHERE site_id = ?1) AS sends`).bind(this.site);
   }
 
   // The site leaves: its leads, what was to go out for them, its counts, its tokens and its settings.
   async removeEverything() {
-    const results = await this.db.batch([
+    const results = await this.db.batch(this.removingEverything());
+    return { leads: results[3].meta.changes, site: results[1].meta.changes };
+  }
+
+  // The statements of removeEverything(). Here they go in one step, so their order changes
+  // nothing. A caller that runs them one at a time (direct.js, through Cloudflare's
+  // interface) gets them in an order that is safe at every cut: the tokens go first, so no
+  // site's token opens anything of it; then the site's row, so no lead can be written for it
+  // any more (a lead is written only from its site's own row, in one step, see add()); then
+  // what was to go out, the leads, each in one statement, and the counts. Every statement may
+  // be run again and changes nothing more, so a run cut off is finished by running them all
+  // again. What a cut leaves is no site with some of its rows: the timer reads none of them
+  // (its line starts from the sites), the overview names the site id among the leftovers
+  // (deliveries.js, LEFTOVERS), and direct.js will not add a site of that id until the
+  // deletion is finished, or the rows would become the new site's.
+  removingEverything() {
+    return [
+      this.db.prepare('DELETE FROM tokens WHERE site_id = ?1').bind(this.site),
+      this.db.prepare('DELETE FROM sites WHERE id = ?1').bind(this.site),
       this.db.prepare('DELETE FROM deliveries WHERE site_id = ?1').bind(this.site),
       this.db.prepare('DELETE FROM leads WHERE site_id = ?1').bind(this.site),
       this.db.prepare('DELETE FROM sends WHERE site_id = ?1').bind(this.site),
-      this.db.prepare('DELETE FROM tokens WHERE site_id = ?1').bind(this.site),
-      this.db.prepare('DELETE FROM sites WHERE id = ?1').bind(this.site),
-    ]);
-    return { leads: results[1].meta.changes, site: results[4].meta.changes };
+    ];
   }
 
   // A shorter or longer keeping time reaches the leads already kept. This is the statement,

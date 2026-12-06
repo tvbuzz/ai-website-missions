@@ -1,7 +1,7 @@
 // Everything that arrives is checked here again, whoever sent it. The site's function
 // checks a form before it passes a lead on, but a write token that leaked would let
 // anyone post straight to the store, so the store trusts no caller's checking.
-import { clean, oneLine, isEmail, isObject } from './util.js';
+import { clean, oneLine, isEmail, tidyEmail, isObject } from './util.js';
 
 const SAFE_PATH = /^\/(?!\/)[A-Za-z0-9/_-]{0,300}$/;
 const CAMPAIGN = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content'];
@@ -26,9 +26,10 @@ export function checkLead(input) {
   const name = clean(input.name, 101);
   if (!name) errors.name = 'A name is needed.';
   else if (name.length > 100 || /https?:\/\/|\n/i.test(name)) errors.name = 'That name does not look right.';
-  // The address is read as it was typed, with only the blanks around it taken off: a
-  // control character or a turning mark inside it is refused by the rule, never taken out.
-  const email = String(input.email ?? '').trim().slice(0, 255).toLowerCase();
+  // The address is read as it was typed, with only what shows as nothing taken off its ends
+  // (a blank, or an unseen mark that a paste brought along): such a mark inside it is refused
+  // by the rule, never taken out.
+  const email = tidyEmail(input.email);
   if (!isEmail(email)) errors.email = 'That email address does not look right.';
   const message = clean(input.message, 5001);
   if (message.length > 5000) errors.message = 'The message is too long.';

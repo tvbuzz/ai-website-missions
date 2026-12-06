@@ -458,7 +458,7 @@ test('a site as it comes sets no cookie: it is off unless the site asked for it,
     assert.deepEqual(await look.json(), { ok: true, known: false }, String(setting));
   }
   // The store reached by a service binding, with nothing but the binding and the token: what a
-  // site gets from the go-live module, which sends no plain settings.
+  // site gets from the go-live module when its settings name no form options.
   const binding = { fetch: async () => new Response('{}', { status: 201 }) };
   const published = await handleLead(json(good), { LEAD_STORE: binding, LEAD_STORE_TOKEN: plainEnv.LEAD_STORE_TOKEN });
   assert.equal(published.status, 200);

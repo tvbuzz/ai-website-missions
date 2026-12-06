@@ -8,6 +8,10 @@ import { connectPublisher } from './index.js';
 import { REAL_API_BASE, keyMayGoTo } from './cloudflare-client.js';
 import { scrub, readKey, secretsOf, TOKEN_VARIABLE } from './redact.js';
 import { DRAFT_PREVIEW_FLAG } from './draft.js';
+import { readFile } from 'node:fs/promises';
+import { connectStoreToken, connectStoreJobs } from './index.js';
+import { ADMIN_TOKEN_VARIABLE, adminMayGoTo, adminSecretsOf, readAdminToken } from './lead-store-admin.js';
+import { checkStoreSite } from './store-token.js';
 
 const HELP = `publisher: puts a built static site on Cloudflare, as a Worker with static files.
 
@@ -29,6 +33,48 @@ const HELP = `publisher: puts a built static site on Cloudflare, as a Worker wit
       the version's form has no token for the store, and so could keep no
       enquiry; --form-without-token says to go live all the same.
       A version that is a draft is refused, and no word changes that.
+  publisher store-token --settings <file> --state <dir> [--store-site <file>] [--store-url <address>] --real
+      For a site with a lead store, after its first publish: add the site to
+      the lead store if the store does not have it (--store-site <file> holds
+      its settings there: name, origin, notify_to and the rest), make the
+      site's write token by the store's own rule, and set that token at
+      Cloudflare as the Worker's secret, in a new version that is not live.
+      The token is shown to nobody and written nowhere. "live" then picks it
+      up.
+      The store is reached through its own database, the one its live
+      version reads, with Cloudflare's key and no other: its admin interface
+      has no address. --store-url names a store run on this machine instead
+      (an address on this machine and nowhere else); its admin token is then
+      read from the environment variable ${ADMIN_TOKEN_VARIABLE}.
+      Run again, it changes nothing once the token is set, and it first
+      settles what a run that was cut off left behind.
+  publisher store-admin <job> --settings <file> --real
+      The lead store's other admin jobs, on Cloudflare, where its admin
+      interface has no address: reached through its own database, as
+      store-token reaches it, with Cloudflare's key and no other. The
+      settings are those of any site that uses the store. No record is kept.
+        overview                         counts over all sites, and for each
+                                         site the leads that nobody was told
+                                         of; no word of a lead
+        site <id>                        a site's settings
+        leads <id> [--limit <n>] [--before <cursor>]
+                                         a site's leads, newest first, with
+                                         what people wrote: printed here,
+                                         nowhere else. "next" is the cursor
+                                         of the page after
+        unannounced <id> [--limit <n>]   those that nobody was told of, with
+                                         why, the longest wait first
+        seen <id> <lead-id>...           those leads, read: off that list
+        retry-failed [--site <id>]       given-up notices back in line
+        tokens <id>                      a site's tokens, by id
+        withdraw-token <id> <token-id>   withdraw one
+        erase <id> --email <address>     all the site holds of one person.
+                                         --email - reads the address from
+                                         what is typed next, so that it is
+                                         not kept in the shell's history
+        delete-site <id> --confirm <id>  the site, its leads and its tokens
+      A job that stops on the way says so; the same command run again
+      finishes it.
   publisher back [--to <n>] --settings <file> --state <dir> --real
       Take the live site back to the version before, or to version n.
       Never to a version that is a draft. To a version that was live before
@@ -55,7 +101,10 @@ taken, since the key must go to Cloudflare's interface or nowhere.
 A publish stops at a Worker of the settings' name that this site's record did
 not create. "adoptWorker": true in the settings says that it is this site's.`;
 
-const FLAGS_WITH_VALUE = new Set(['--settings', '--state', '--message', '--to', '--url', '--api-base']);
+const FLAGS_WITH_VALUE = new Set(['--settings', '--state', '--message', '--to', '--url', '--api-base', '--store-url', '--store-site', '--site', '--limit', '--email', '--confirm', '--before']);
+// The words of the store's admin jobs, which no other command takes.
+const JOB_OPTIONS = ['site', 'limit', 'email', 'confirm', 'before'];
+const JOBS = ['overview', 'site', 'leads', 'unannounced', 'seen', 'retry-failed', 'tokens', 'withdraw-token', 'erase', 'delete-site'];
 const FLAGS = new Set(['--real', '--json', '--force', '--help', '--form-without-token', DRAFT_PREVIEW_FLAG]);
 const DRAFT_PREVIEW = DRAFT_PREVIEW_FLAG.slice(2);
 
@@ -100,7 +149,18 @@ function apiBaseFor(options) {
   return REAL_API_BASE;
 }
 
-export async function run(argv, { env = process.env, out = (text) => process.stdout.write(`${text}\n`), err = (text) => process.stderr.write(`${text}\n`), fetch = globalThis.fetch } = {}) {
+// What is typed after the command, for "store-admin erase --email -": the
+// address of a person is then read here and kept out of the shell's history.
+async function readInput() {
+  let text = '';
+  for await (const chunk of process.stdin) {
+    text += chunk;
+    if (text.length > 2000) break;
+  }
+  return text;
+}
+
+export async function run(argv, { env = process.env, out = (text) => process.stdout.write(`${text}\n`), err = (text) => process.stderr.write(`${text}\n`), fetch = globalThis.fetch, input = readInput } = {}) {
   // The key is looked at only by commands that call Cloudflare; the dry run
   // and the commands that read our own record never touch the variable.
   const secrets = [];
@@ -127,8 +187,65 @@ export async function run(argv, { env = process.env, out = (text) => process.std
         '--form-without-token goes with "live" only. "back" needs no word to go back to a version that was live before, and takes none for a version that was never live: use "live <n> --form-without-token" for that.',
       );
     }
+    // The lead store's address and a site's settings there belong to the one
+    // command that talks to the store.
+    if ((options['store-url'] !== undefined || options['store-site'] !== undefined) && command !== 'store-token') {
+      throw new Error('--store-url and --store-site go with "store-token" only: no other command talks to the lead store.');
+    }
+    for (const name of JOB_OPTIONS) {
+      if (options[name] !== undefined && command !== 'store-admin') throw new Error(`--${name} goes with "store-admin" only.`);
+    }
     if (!options.settings) throw new Error('--settings <file> is needed');
     const settings = await loadSettings(resolve(options.settings), { env });
+
+    if (command === 'store-admin') {
+      const [job, ...words] = rest;
+      if (!JOBS.includes(job)) throw new Error(`store-admin needs a job: ${JOBS.join(', ')}. Run "publisher help".`);
+      if (!settings.leadStore?.service) throw new Error('store-admin needs the settings of a site that uses the lead store: "leadStore" names the store\'s Worker there.');
+      const id = () => {
+        if (!words[0]) throw new Error(`store-admin ${job} needs the site's id`);
+        return words[0];
+      };
+      const allowed = { 'retry-failed': ['site'], leads: ['limit', 'before'], unannounced: ['limit'], erase: ['email'], 'delete-site': ['confirm'] }[job] ?? [];
+      for (const name of JOB_OPTIONS) {
+        if (options[name] !== undefined && !allowed.includes(name)) throw new Error(`--${name} does not go with "store-admin ${job}".`);
+      }
+      const most = { overview: 0, 'retry-failed': 0, site: 1, leads: 1, unannounced: 1, tokens: 1, erase: 1, 'delete-site': 1, 'withdraw-token': 2, seen: 501 }[job];
+      if (words.length > most) throw new Error(`store-admin ${job} takes ${most === 0 ? 'no word' : 'fewer words'} after it: "${words.slice(most).join(' ')}" is one too many.`);
+      if (options.limit !== undefined && (!/^[1-9]\d{0,2}$/.test(options.limit) || Number(options.limit) > 500)) throw new Error('--limit is a whole number from 1 to 500');
+      const apiBase = apiBaseFor(options);
+      secrets.push(env[TOKEN_VARIABLE]);
+      const key = readKey(env);
+      if (key === null) throw new Error(`The environment variable ${TOKEN_VARIABLE} is not set, so nothing was sent`);
+      secrets.push(key);
+      // The admin token is never read here; its variable is blanked from what
+      // is printed in case it was typed where it does not belong.
+      secrets.push(...adminSecretsOf(env));
+      const jobs = connectStoreJobs({ settings, apiBase, env, fetch });
+      const answer = await {
+        overview: () => jobs.overview(),
+        site: () => jobs.site(id()),
+        leads: () => jobs.leads(id(), { limit: options.limit === undefined ? 50 : Number(options.limit), before: options.before ?? '' }),
+        unannounced: () => jobs.unannounced(id(), { limit: options.limit === undefined ? 50 : Number(options.limit) }),
+        seen: () => {
+          if (words.length < 2) throw new Error('store-admin seen needs the site\'s id and the ids of the leads that were read');
+          return jobs.seen(id(), words.slice(1));
+        },
+        'retry-failed': () => jobs.retryFailed(options.site ?? null),
+        tokens: () => jobs.tokens(id()),
+        'withdraw-token': () => {
+          if (!words[1]) throw new Error('store-admin withdraw-token needs the site\'s id and the token\'s id');
+          return jobs.withdrawToken(id(), words[1]);
+        },
+        erase: () => {
+          if (options.email === undefined) throw new Error('store-admin erase needs --email <the address whose leads go>, or --email - to type it after the command');
+          return (async () => jobs.erase(id(), options.email === '-' ? String(await input()).split(/\r?\n/)[0] : options.email))();
+        },
+        'delete-site': () => jobs.deleteSite(id(), { confirm: options.confirm }),
+      }[job]();
+      say(JSON.stringify(answer, null, 2));
+      return 0;
+    }
 
     if (command === 'dry-run') {
       if (!rest[0]) throw new Error('dry-run needs the folder of the build');
@@ -145,7 +262,7 @@ export async function run(argv, { env = process.env, out = (text) => process.std
 
     if (!options.state) throw new Error('--state <dir> is needed: the folder of the publisher\'s own record');
     const stateDir = resolve(options.state);
-    const known = ['publish', 'preview', 'live', 'back', 'list', 'status', 'verify', 'export'];
+    const known = ['publish', 'preview', 'live', 'back', 'list', 'status', 'verify', 'export', 'store-token'];
     if (!known.includes(command)) throw new Error(`Unknown command "${command}". Run "publisher help".`);
     const local = ['preview', 'list', 'verify', 'export'].includes(command);
     let apiBase = REAL_API_BASE;
@@ -159,6 +276,38 @@ export async function run(argv, { env = process.env, out = (text) => process.std
         throw new Error(`The environment variable ${TOKEN_VARIABLE} is not set, so nothing was sent and nothing was saved`);
       }
       secrets.push(key);
+    }
+    if (command === 'store-token') {
+      // The store's admin token is blanked from every line as Cloudflare's
+      // key is: as it stands in the variable, and as it is used.
+      secrets.push(...adminSecretsOf(env));
+      // With no --store-url the store is reached through its own database,
+      // with Cloudflare's key alone: the admin token is never sent, and its
+      // variable is read only to blank it, above.
+      const storeUrl = options['store-url'] ?? null;
+      if (storeUrl !== null) {
+        if (!adminMayGoTo(storeUrl, { not: [apiBase] })) {
+          throw new Error(
+            '--store-url names a lead store run on this machine (http://127.0.0.1, localhost or [::1], with no name, password or query in it, and not where this run\'s calls to Cloudflare go), and nothing else: the admin token goes nowhere but there. ' +
+              'A store on Cloudflare has no address for its admin interface: leave --store-url out, and the step reaches the store through its own database, with Cloudflare\'s key.',
+          );
+        }
+        if (readAdminToken(env) === null) {
+          throw new Error(`The environment variable ${ADMIN_TOKEN_VARIABLE} is not set, so nothing was sent and nothing was saved. It is used only with --store-url, for a store on this machine.`);
+        }
+      }
+      let siteSettings = null;
+      if (options['store-site'] !== undefined) {
+        try {
+          siteSettings = JSON.parse(await readFile(resolve(options['store-site']), 'utf8'));
+        } catch (error) {
+          throw new Error(`Could not read the site's settings for the lead store "${options['store-site']}": ${error.message}`);
+        }
+        checkStoreSite(siteSettings);
+      }
+      const step = connectStoreToken({ settings, stateDir, apiBase, storeUrl, env, fetch, log: (text) => err(scrub(text, secrets)) });
+      say(JSON.stringify(await step.run({ siteSettings }), null, 2));
+      return 0;
     }
     const publisher = connectPublisher({
       settings,
@@ -220,7 +369,7 @@ export async function run(argv, { env = process.env, out = (text) => process.std
     // A refusal may repeat what was typed, and a key is sometimes typed where
     // it does not belong. So the variable is looked at here, for blanking
     // only, whatever the command was.
-    err(scrub(`publisher: ${error.message}`, [...secrets, ...secretsOf(env)]));
+    err(scrub(`publisher: ${error.message}`, [...secrets, ...secretsOf(env), ...adminSecretsOf(env)]));
     return 1;
   }
 }

@@ -13,9 +13,9 @@
 // Nothing secret is ever written here.
 
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, writeFile, rename, rm, stat, copyFile } from 'node:fs/promises';
+import { mkdir, open, readFile, writeFile, rename, rm, stat, copyFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 const RECORD_FORMAT = 1;
 
@@ -33,10 +33,32 @@ async function exists(path) {
   }
 }
 
+// Written beside the file and moved over it, so that a run that is killed
+// leaves the old file or the new one, whole. And synced to the disk before
+// and after the move: a step that notes what it is about to do, and then
+// does it somewhere else, must find its note again after the machine went
+// down (store-token.js).
 async function writeAtomic(path, text) {
   const temp = `${path}.${process.pid}.tmp`;
-  await writeFile(temp, text);
+  const file = await open(temp, 'w');
+  try {
+    await file.writeFile(text);
+    await file.sync();
+  } finally {
+    await file.close();
+  }
   await rename(temp, path);
+  // The folder holds the move. Not every system lets a folder be synced:
+  // where it does not, the file's own sync has to do.
+  let folder = null;
+  try {
+    folder = await open(dirname(path), 'r');
+    await folder.sync();
+  } catch {
+    // Nothing to do about it.
+  } finally {
+    await folder?.close().catch(() => {});
+  }
 }
 
 function processIsAlive(pid) {

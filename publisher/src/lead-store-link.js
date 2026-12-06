@@ -3,11 +3,13 @@
 // A site's form function keeps an enquiry only if two things reach it at
 // Cloudflare: a link to the lead store's Worker (a service binding), and the
 // site's own write token for that store (a secret). The publisher names the
-// first in every version it uploads, and has Cloudflare carry the second over
-// from the version before. It never holds the token: it cannot send one, read
-// one or print one. It only learns whether there was one to carry: from
-// Cloudflare's refusal, or from the bindings that its yes lists for the new
-// version, by name and type.
+// first in every version it uploads but a draft's, and has Cloudflare carry
+// the second over from the version before. In "publish", "live" and "back" it never holds the
+// token: they cannot send one, read one or print one. They only learn whether
+// there was one to carry: from Cloudflare's refusal, or from the bindings that
+// its yes lists for the new version, by name and type. (One step does hold a
+// token, for the length of one run and in one call: store-token.js, which
+// sets a new site's first one. Nothing in this file is part of it.)
 //
 // Everything the publisher takes for granted about Cloudflare on this point is
 // in this file. Each line below says where it was read, or that it was not:
@@ -75,9 +77,20 @@ export function carriedToken() {
 
 // What a version's upload says about the lead store, beside its files
 // binding. carryToken: whether to ask Cloudflare to carry the token over.
-export function leadStoreBindings(leadStore, { carryToken }) {
+//
+// link: whether the version names the link to the store. A draft does not
+// (false): it goes up to be looked at on a public address, and a form on
+// that address must not reach the real store. The form function then finds
+// no store in its env, tells the visitor to write directly, and keeps
+// nothing (core/foundation/forms/lead-handler.js: "no lead store is set").
+// A draft still asks for the token to be carried over, since Cloudflare
+// carries it from the most recently uploaded version to the next: a draft
+// that did not hold it would leave the version published after it without
+// one. Held with no link, the token opens nothing: the store has no public
+// address, and the script reaches it by the link alone.
+export function leadStoreBindings(leadStore, { carryToken, link = true }) {
   if (!leadStore) return [];
-  return carryToken ? [serviceLink(leadStore), carriedToken()] : [serviceLink(leadStore)];
+  return [...(link ? [serviceLink(leadStore)] : []), ...(carryToken ? [carriedToken()] : [])];
 }
 
 // Whether a refusal of "create a version" says: there was no token to carry
