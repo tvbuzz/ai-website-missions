@@ -139,6 +139,12 @@ export function noticeMessage({ site, lead, to, from }) {
     // Each of these is marked like the message: a form can be posted with any of them made up.
     marked(`${site.origin}${lead.page}`, 'Page:      '),
     ...(campaign ? [marked(campaign, 'Campaign:  ')] : []),
+    // Where the visit began, and the site whose link led there: kept only where the site's rules
+    // let the browser send them (sources.js).
+    ...(lead.landing ? [marked(`${site.origin}${lead.landing}`, 'Landed on: ')] : []),
+    ...(lead.referrer ? [marked(lead.referrer, 'Came from: ')] : []),
+    // Our words for the form function's own: no visitor's text.
+    ...(lead.source_basis === 'withheld' ? ['Source:    not recorded: the visitor did not agree to it, or their browser asks sites not to'] : []),
     ...(unlisted.length ? [marked(unlisted.join(', '), 'Named as an offer, and not one of this site\'s: ')] : []),
     '',
     'Message:',

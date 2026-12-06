@@ -151,6 +151,19 @@ export function createStoreJobs({ client, accountId, storeWorker, clock = () => 
       return { site, ...(await runJob((direct) => direct.leads(site, { limit, before }), step)) };
     },
 
+    // What brought a site's leads of a time, counted (lead-store/src/sources.js): the store's
+    // own read, bound to the one site, through Cloudflare's interface. `query` as the store's
+    // sourcesQuery takes it: { days } or { from, to }, { by, contacts, latest }. No name or
+    // address unless contacts is true. Site control asks it for the site its sign-in names.
+    async sources(site, query = {}) {
+      const step = "count a site's leads by what brought them";
+      checkSite(site, step);
+      await db.ready();
+      const asked = db.direct.sourcesQuery(query, now());
+      if (asked.error) throw new LeadStoreError(`${asked.error} Nothing was sent.`, { status: 400, step });
+      return { site, ...(await runJob((direct) => direct.leadSources(site, asked.query), step)) };
+    },
+
     async unannounced(site, { limit = 50 } = {}) {
       const step = "read a site's leads that nobody was told of";
       checkSite(site, step);

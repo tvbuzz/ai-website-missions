@@ -81,16 +81,23 @@ async function comes(site, { noList = false } = {}) {
     },
     back: async (page) => { await page.goBack(); await page.waitForLoadState('load'); await page.waitForTimeout(300); },
     reload: async (page) => { await page.reload(); await page.waitForLoadState('load'); await page.waitForTimeout(300); },
-    // The campaign tags that the tab keeps for the site, without the mark they went by.
+    // The campaign tags that the tab keeps for the site, without the mark they went by, and
+    // without the first page of the visit and the site that led there, which lead-sources.test.js tries.
     kept: (page) => page.evaluate(() => {
       const kept = JSON.parse(sessionStorage.getItem('lead-campaign'));
       if (!kept) return null;
       delete kept.by;
+      delete kept.landing;
+      delete kept.from;
       return kept;
     }),
     sends: async (page) => {
       const email = `visitor.${n += 1}@visitor.example`;
       const form = page.locator('form[data-lead-form]').first();
+      // A visitor who asked for this form's offer from this browser before sees a line of thanks
+      // in its place (campaign.js, sentOf), with a button that brings the form back.
+      const again = form.locator('.lead-form__sent button');
+      if (await again.isVisible()) await again.click();
       await form.locator('input[name="name"]').fill('Ines Varga');
       await form.locator('input[name="email"]').fill(email);
       await page.waitForTimeout(1600); // a form filled faster than a person types is refused

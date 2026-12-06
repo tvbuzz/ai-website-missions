@@ -244,8 +244,10 @@ test('campaign tags and offer names come from the visitor: the notice marks them
   assert.deepEqual(kept.offers, ['survey-call']);
   assert.deepEqual(kept.offers_unlisted, ['free-prize-claim-now', 'constructor']);
   const csv = (await s.call(a.manage, 'GET', '/v1/leads/export')).text.trim().split('\r\n');
-  assert.ok(csv[0].endsWith(',announced_at,offers_unlisted'));
-  assert.ok(csv[1].endsWith(',"free-prize-claim-now constructor"'));
+  assert.ok(csv[0].endsWith(',announced_at,offers_unlisted,landing,referrer,source_basis,source'));
+  // The tags came from a form function from before the word for what may be kept: they are
+  // what the lead has, and the source names them, as the visitor's own word.
+  assert.ok(csv[1].includes(',"free-prize-claim-now constructor","","","","Campaign: Urgent: your invoice is overdue"'));
   assert.deepEqual(s.crm.forwarded[0].lead.offers, ['survey-call'], 'a CRM is handed the site\'s own offers as offers');
   assert.deepEqual(s.crm.forwarded[0].lead.offers_unlisted, ['free-prize-claim-now', 'constructor']);
 });
@@ -307,6 +309,9 @@ const STATED = {
     offers_unlisted: /any other key that the form named as an offer/,
     page: /the page,/,
     campaign: /campaign tags from the link that brought the visitor/,
+    landing: /the first page of the site the visitor landed on/,
+    referrer: /the host alone \(never the address\) of the site whose link brought them there/,
+    source_basis: /a word for whether the visit's source could be kept with the enquiry/,
     host: /the site's address \(its host\)/,
     visitor: /whether the same browser enquired before/,
     fingerprint: /a mark that spots double sends: a digest of the site, the email address, the message, the offers and the page/,
@@ -337,7 +342,7 @@ const STATED = {
     // How many letters of the visitor's text a notice is built from: the lengths of the lead's
     // message, name, address, page, campaign tags and offer keys, added up, and 0 on a row that
     // builds no notice. No word that the visitor typed, but worked out from what they typed.
-    letters: /a count of the letters of its message, name, email address, page, campaign tags and offer keys, added up/,
+    letters: /a count of the letters of its message, name, email address, page, campaign tags, offer keys, landing page and referring site, added up/,
     // Whether that count is above 600. The database works it out from the count, and nothing
     // writes it. The index deliveries_due_by_site orders the rows by it, and so holds a copy of
     // this mark beside the row's status, site and next time, and nothing else. The list names
@@ -353,7 +358,7 @@ test('the read-me\'s list for a privacy page names every column that is kept of 
   const start = readme.indexOf('### What a privacy page could state');
   assert.ok(start > 0, 'the read-me has the list');
   const list = readme.slice(start, readme.indexOf('\n## ', start));
-  assert.ok(list.length > 500 && list.length < 6000, 'the list alone, not the read-me after it');
+  assert.ok(list.length > 500 && list.length < 7000, 'the list alone, not the read-me after it');
   const { readdir } = await import('node:fs/promises');
   const files = (await readdir(new URL('migrations/', root))).filter((f) => f.endsWith('.sql')).sort();
   assert.ok(files.includes('0001_init.sql'), 'the migration files were found');

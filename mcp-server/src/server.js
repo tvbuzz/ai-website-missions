@@ -164,7 +164,7 @@ function logGate({ perCaller, overall, write }) {
 //                  ({ everyMs, policy, core, score, check }). With everyMs, a pass
 //                  runs that often; without, only when server.rollout.run()
 //                  is called. Off by default.
-export async function startServer({ dataDir, port = 0, host = '127.0.0.1', uploadSweepMs = 60000, check = runCheck, fetchAllowOrigins = [], clientDocumentOrigins = [], allowedOrigins = ASSISTANT_ORIGINS, limits = {}, log, fetchDocument, db, bucket, mailer, publisher: makePublisher, publicUrl, front, inbox, rollout: rolloutOptions } = {}) {
+export async function startServer({ dataDir, port = 0, host = '127.0.0.1', uploadSweepMs = 60000, check = runCheck, fetchAllowOrigins = [], clientDocumentOrigins = [], allowedOrigins = ASSISTANT_ORIGINS, limits = {}, log, fetchDocument, db, bucket, mailer, publisher: makePublisher, publicUrl, front, inbox, rollout: rolloutOptions, leads = null } = {}) {
   if (!dataDir) throw new Error('startServer needs dataDir');
   if (front && (typeof front.secret !== 'string' || front.secret.length < 32)) throw new Error('The front\'s secret must be at least 32 characters');
   if (inbox && (typeof inbox.secret !== 'string' || inbox.secret.length < 32)) throw new Error('The Yomli inbox\'s wake needs the internal secret, 32 characters or more');
@@ -347,7 +347,7 @@ export async function startServer({ dataDir, port = 0, host = '127.0.0.1', uploa
   // Pauses on sites' changes, set from outside (holds.js): the tools and the inbox read them.
   const holds = siteHolds(database);
   // heldCore: the refusal, while the core roll-out's hold names the core a build records (rollout.js).
-  const env = { publisher, check, fetchAllowOrigins, limits, log: safeLog, work, previews, uploads, holds, heldCore: (core) => heldCoreRefusal(database, core) };
+  const env = { publisher, check, fetchAllowOrigins, limits, log: safeLog, work, previews, uploads, holds, heldCore: (core) => heldCoreRefusal(database, core), ...(leads ? { leads } : {}) };
   // The Yomli inbox's runner (inbox.js): its jobs are in this database, its
   // hand-overs in this storage, and its builds run in the work process.
   const yomli = inbox ? startInbox({ sites, db: database, bucket: storage, publisher, work, holds, secret: inbox.secret, log: safeLog }) : null;

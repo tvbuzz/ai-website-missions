@@ -39,6 +39,8 @@
 import { checkSite, checkOffers, SITE_ID, LEAD_ID } from './validate.js';
 import { randomToken, sha256hex, tidyEmail, isEmail } from './util.js';
 import { SiteLeads } from './site-leads.js';
+// The rule for what a count of sources may be asked, for the callers that run it here.
+export { sourcesQuery } from './sources.js';
 import { siteFromRow, retryingFailed, unannouncedBySiteReading, unannouncedBySiteShape, healthReading, LEFTOVERS } from './deliveries.js';
 
 // A value as Cloudflare's interface takes it: text. A whole number goes as its digits.
@@ -225,6 +227,13 @@ export function unannouncedLeads(siteId, at, limit = 50) {
 export function leads(siteId, { limit = 50, before = '' } = {}) {
   const { statement, size } = ofSite(siteId).listing({ limit, before });
   return { statements: [plain(statement)], shape: ([rows]) => SiteLeads.listShape({ results: rows }, size) };
+}
+
+// What brought a site's leads of a time, counted (sources.js): the store's own read
+// (SiteLeads.sourcesReading), one statement. `query` as sourcesQuery answers it.
+export function leadSources(siteId, query) {
+  const { statement, options } = ofSite(siteId).sourcesReading(query);
+  return { statements: [plain(statement)], shape: ([rows]) => SiteLeads.sourcesShape({ results: rows }, options) };
 }
 
 // Leads of a site that someone has read: they leave the list of those nobody was told of,

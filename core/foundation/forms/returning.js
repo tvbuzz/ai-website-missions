@@ -91,7 +91,7 @@
 import { html } from '../util.js';
 import { S } from '../strings.js';
 import { said } from './choice.js';
-import { KNOWN_KEY, MARK_KEY, TAB_KEYS, tabOf } from './campaign.js';
+import { KNOWN_KEY, MARK_KEY, TAB_KEYS, SENT_KEY, tabOf } from './campaign.js';
 
 // The key of the count in the browser's lasting storage. It is named in campaign.js, whose
 // scripts go by it too.
@@ -164,7 +164,8 @@ function onPage(words, KEY, said, way, tabOf) {
   // The note that the function knew this browser (see the head of this file).
   const noteKnown = (yes) => { try { if (yes) localStorage.setItem(way.known, '1'); else localStorage.removeItem(way.known); } catch { /* storage is off */ } };
   const wasKnown = () => { try { return localStorage.getItem(way.known) === '1'; } catch { return false; } };
-  const forget = () => { turn += 1; known = false; greet(false); forms.forEach(empty); noteKnown(false); };
+  // The note of the offers asked for from this browser goes too, on a site that keeps one (campaign.js, SENT_KEY).
+  const forget = () => { turn += 1; known = false; greet(false); forms.forEach(empty); noteKnown(false); if (way.sent) { try { localStorage.removeItem(way.sent); } catch { /* storage is off */ } document.dispatchEvent(new Event('lead:forgotten')); } };
   // "Not you?" was pressed, here or since this page last looked: this page is older than the
   // press, so the campaign tags that the tab gathered before it go, and the note that keeps the
   // site's scripts from reading them again is left, unless the tab was already cut at that press.
@@ -293,7 +294,7 @@ function onPage(words, KEY, said, way, tabOf) {
 // `waits`: the site waits for the visitor's yes (a site as it comes, with a consent gate).
 // `tags`: the site keeps campaign tags, so "Not you?" has a tab to cut off from them.
 export function returningScript({ waits = false, tags = false } = {}) {
-  const way = { waits: waits === true, cut: tags === true ? TAB_KEYS : null, known: KNOWN_KEY };
+  const way = { waits: waits === true, cut: tags === true ? TAB_KEYS : null, known: KNOWN_KEY, sent: tags === true ? SENT_KEY : null };
   return `// On a page with a lead form, on a site that asked for the cookie that recognises a returning visitor: the greeting and "Not you?". Built from core/foundation/forms/returning.js.
 (${onPage.toString()})(${JSON.stringify({ forgotten: S.forgotten, notForgotten: S.notForgotten })}, ${JSON.stringify(FORGOTTEN_KEY)}, ${said.toString()}, ${JSON.stringify(way)}, ${tags === true ? tabOf.toString() : 'null'});
 `;

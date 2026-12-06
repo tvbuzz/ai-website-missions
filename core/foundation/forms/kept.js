@@ -12,10 +12,14 @@
 //   lead-forgotten     localStorage, the mark of the last press of "Not you?"; read by every
 //                      page with a form, and by every page where campaign tags are kept,
 //                      with its copy in the page's entry of the tab's history
-//   lead-campaign      sessionStorage, the campaign tags and the mark they went by; only
+//   lead-campaign      sessionStorage, the campaign tags, the first page of the visit and the
+//                      host of the site that led there, and the mark they went by; only
 //                      where the site keeps campaign tags (campaign.js)
 //   lead-campaign-cut  sessionStorage, the note that "Not you?" cut the tab: mark, time and
 //                      the history entries' own keys; only where campaign tags are kept
+//   lead-sent          localStorage, the offers asked for from this browser and the day of each;
+//                      only where campaign tags are kept, by their rule, on a site that greets
+//                      a returning visitor (campaign.js, sentOf)
 //   consent            localStorage, the answer in the site's consent gate; only where it has one
 //
 // and, not in the browser but in every form, the hidden field that tells the function of the
@@ -27,7 +31,7 @@ import { S } from '../strings.js';
 import { CHOICE_KEY } from '../consent/gate.js';
 import { greets } from './returning.js';
 import { waitsForYes } from './lead-form.js';
-import { KEY, CUT_KEY, MARK_KEY, KNOWN_KEY } from './campaign.js';
+import { KEY, CUT_KEY, MARK_KEY, KNOWN_KEY, SENT_KEY } from './campaign.js';
 import { CHOICE_FIELD } from './choice.js';
 import { VISITOR_COOKIE } from './names.js';
 
@@ -48,6 +52,7 @@ export function keptInBrowser(site) {
   if (tags) {
     lines.push({ name: KEY, where: W.session, text: `${W.tagsText} ${way(W.tagsWaits, W.tagsGate, W.tagsNoGate)}` });
     lines.push({ name: CUT_KEY, where: W.session, text: waits ? `${W.cutText} ${W.cutWaits}` : W.cutText });
+    lines.push({ name: SENT_KEY, where: W.local, text: W.sentText });
   }
   if (gate) lines.push({ name: CHOICE_KEY, where: W.local, text: W.choiceText });
   return lines;

@@ -25,6 +25,7 @@ import { SiteLeads } from './site-leads.js';
 import { deliver, maintain, retryFailed, mailNotReady, siteFromRow, unannouncedBySite, healthReading } from './deliveries.js';
 import { crmRegistry } from './crm.js';
 import { cleanLabel } from './direct.js';
+import { sourceOf, sourcesQuery } from './sources.js';
 
 const MAX_BODY = 32 * 1024;
 const CAMPAIGN = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content'];
@@ -48,8 +49,11 @@ const csvCell = (v) => {
 };
 // announced_at is empty for a lead that nobody has been told of yet. offers_unlisted holds
 // offer keys that came with the form and are no offer of the site.
-const CSV_HEAD = ['id', 'received_at', 'expires_at', 'name', 'email', 'message', 'offers', 'page', ...CAMPAIGN, 'host', 'returning_visitor', 'announced_at', 'offers_unlisted'];
-const csvRow = (l) => [l.id, l.received_at, l.expires_at, l.name, l.email, l.message, l.offers.join(' '), l.page, ...CAMPAIGN.map((k) => l.campaign[k] || ''), l.host, l.returning_visitor ? 'yes' : 'no', l.announced_at || '', l.offers_unlisted.join(' ')].map(csvCell).join(',');
+// landing, referrer and source_basis: what brought the lead (sources.js), at the end so that
+// a sheet that reads the columns before them by place reads them as before; source is our
+// words for them.
+const CSV_HEAD = ['id', 'received_at', 'expires_at', 'name', 'email', 'message', 'offers', 'page', ...CAMPAIGN, 'host', 'returning_visitor', 'announced_at', 'offers_unlisted', 'landing', 'referrer', 'source_basis', 'source'];
+const csvRow = (l) => [l.id, l.received_at, l.expires_at, l.name, l.email, l.message, l.offers.join(' '), l.page, ...CAMPAIGN.map((k) => l.campaign[k] || ''), l.host, l.returning_visitor ? 'yes' : 'no', l.announced_at || '', l.offers_unlisted.join(' '), l.landing, l.referrer, l.source_basis, sourceOf(l).channel].map(csvCell).join(',');
 
 // An export is written page by page as it is read, so a site with many leads does not have
 // to fit in memory at once.
@@ -162,6 +166,14 @@ export function createLeadStore({ mailer = null, crm = [], clock = Date.now, log
       const format = url.searchParams.get('format') || 'csv';
       if (format !== 'csv' && format !== 'json') return refuse(400, 'bad_format', 'An export is csv or json.');
       return exportResponse(leads, siteId, format, now(clock));
+    }
+    // What brought the leads of a time, counted: GET /v1/leads/sources?days=30&by=channel, or
+    // from=YYYY-MM-DD&to=YYYY-MM-DD (to: the day after the last). No name or address unless
+    // contacts=1.
+    if (rest === '/sources' && method === 'GET') {
+      const q = sourcesQuery(url.searchParams, now(clock));
+      if (q.error) return refuse(400, 'bad_query', q.error);
+      return json(200, { ok: true, ...(await leads.sources(q.query)) });
     }
     // The leads nobody has been told of: no notice went out for them, and nobody marked them as seen.
     if (rest === '/unannounced' && method === 'GET') {

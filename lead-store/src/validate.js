@@ -6,6 +6,10 @@ import { clean, oneLine, isEmail, tidyEmail, isObject } from './util.js';
 const SAFE_PATH = /^\/(?!\/)[A-Za-z0-9/_-]{0,300}$/;
 const CAMPAIGN = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content'];
 const OFFER_KEY = /^[a-z0-9-]{1,60}$/;
+// The host of the site whose link brought a visitor: a host alone, lower case, no port.
+export const REFERRER_HOST = /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/;
+// What brought a lead may be kept, as the form function says (sources.js).
+export const SOURCE_BASES = ['recorded', 'withheld', 'off'];
 export const SITE_ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
 export const LEAD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -41,7 +45,17 @@ export function checkLead(input) {
   const host = /^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?$/.test(String(input.site ?? '')) ? String(input.site) : '';
   const sender = /^[A-Za-z0-9_-]{8,64}$/.test(String(input.sender ?? '')) ? String(input.sender) : '';
   const visitor = /^[A-Za-z0-9_-]{16,32}$/.test(String(input.visitor ?? '')) ? String(input.visitor) : '';
-  return { ok: !Object.keys(errors).length, errors, lead: { id, name, email, message, offers: [...new Set(offers)], page, campaign, host, sender, visitor } };
+  // What brought the lead: the page the visitor landed on and the host of the site that sent
+  // them there, beside the campaign tags. The form function says whether any of it could be
+  // kept (source_basis). Where it says it could not, nothing of it is kept here either, whatever
+  // came with it: a leaked write token is no visitor's yes. A form function from before the word
+  // says nothing, and what it sent is kept as before.
+  const source_basis = SOURCE_BASES.includes(input.source_basis) ? input.source_basis : '';
+  let landing = SAFE_PATH.test(String(input.landing ?? '')) ? String(input.landing) : '';
+  const named = String(input.referrer ?? '').toLowerCase();
+  let referrer = REFERRER_HOST.test(named) ? named : '';
+  if (source_basis === 'withheld' || source_basis === 'off') { for (const k of Object.keys(campaign)) delete campaign[k]; landing = ''; referrer = ''; }
+  return { ok: !Object.keys(errors).length, errors, lead: { id, name, email, message, offers: [...new Set(offers)], page, campaign, host, sender, visitor, landing, referrer, source_basis } };
 }
 
 const intBetween = (v, min, max) => Number.isInteger(v) && v >= min && v <= max;

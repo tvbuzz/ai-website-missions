@@ -52,6 +52,10 @@ function hostile(i) {
     page: `/${'p'.repeat(300)}`,
     campaign: Object.fromEntries(TAGS.map((k) => [k, `${filled(`c${UNSEEN} `, 99)}x`])),
     offers: Array.from({ length: 10 }, (_, j) => `${'k'.repeat(58)}-${j}`),
+    // The longest landing page and referring host the store keeps, where the source may be kept.
+    landing: `/${'l'.repeat(300)}`,
+    referrer: `${'r'.repeat(61)}.${'s'.repeat(61)}.${'t'.repeat(61)}.${'u'.repeat(57)}.example`.slice(0, 245) + '.example',
+    source_basis: 'recorded',
     sender: `sender-hostile-${String(i).padStart(4, '0')}`,
   });
 }
@@ -67,7 +71,7 @@ const run = async (s) => (await s.admin('POST', '/maintain')).data.delivered;
 const counted = (s) => new Map(s.db.peek("SELECT lead_id, letters FROM deliveries WHERE kind = 'notice'").map((r) => [r.lead_id, r.letters]));
 // The same count, made here from the lead as it is kept: whole characters of each field.
 const points = (text) => [...text].length;
-const byHand = (row) => points(row.message) + points(row.name) + points(row.email) + points(row.page) + points(row.campaign) + points(row.offers) + points(row.offers_unlisted);
+const byHand = (row) => points(row.message) + points(row.name) + points(row.email) + points(row.page) + points(row.campaign) + points(row.offers) + points(row.offers_unlisted) + points(row.landing) + points(row.referrer);
 
 // A store whose leads all wait for the timer: the mailer fails once for each as it comes
 // in, so every notice has one try behind it and is due again a minute later. The leads
@@ -92,9 +96,10 @@ test('forty full-length hostile notices: a run builds only what fits its bound, 
   assert.equal(before.length, 40);
   assert.ok(before.every((d) => d.status === 'waiting' && d.attempts === 1), 'each has had one try, and waits');
 
-  // Each of these leads is some 6,900 letters by the store's count, so three fit and a fourth does not.
+  // Each of these leads is some 7,400 letters by the store's count (its landing page and the
+  // host that brought it among them), so three fit and a fourth does not.
   const sizes = counted(s);
-  for (const one of leads) assert.ok(sizes.get(one.id) > 6800 && sizes.get(one.id) < 7000, `${sizes.get(one.id)} letters`);
+  for (const one of leads) assert.ok(sizes.get(one.id) > 7300 && sizes.get(one.id) < 7500, `${sizes.get(one.id)} letters`);
   const fit = 3;
   assert.ok(leads.slice(0, fit).reduce((n, l) => n + sizes.get(l.id), 0) <= RUN_LETTERS);
   assert.ok(leads.slice(0, fit + 1).reduce((n, l) => n + sizes.get(l.id), 0) > RUN_LETTERS);
@@ -560,7 +565,7 @@ test('the store counts the letters of the text a notice is built from, writes th
   assert.ok(sizes.get(kinds.at(-1).id) > 3000);
   // A count is never more than the letters a script sees in the same text, and never less than half.
   for (const row of kept.values()) {
-    const units = row.message.length + row.name.length + row.email.length + row.page.length + row.campaign.length + row.offers.length + row.offers_unlisted.length;
+    const units = row.message.length + row.name.length + row.email.length + row.page.length + row.campaign.length + row.offers.length + row.offers_unlisted.length + row.landing.length + row.referrer.length;
     assert.ok(sizes.get(row.id) <= units && sizes.get(row.id) * 2 >= units);
   }
   // The table marks as long each notice of more than 600 letters, and no other row.
@@ -573,7 +578,7 @@ test('the store counts the letters of the text a notice is built from, writes th
   // The count's own text: every column of a lead it names is inside length().
   const text = leadLetters('l');
   const named = [...text.matchAll(/(length\()?l\.([a-z_]+)/g)];
-  assert.deepEqual(named.filter(([, inLength]) => inLength).map(([, , column]) => column), ['message', 'name', 'email', 'page', 'campaign', 'offers', 'offers_unlisted']);
+  assert.deepEqual(named.filter(([, inLength]) => inLength).map(([, , column]) => column), ['message', 'name', 'email', 'page', 'campaign', 'offers', 'offers_unlisted', 'landing', 'referrer']);
   assert.deepEqual(named.filter(([, inLength]) => !inLength), []);
   // Every statement of the store that puts a row in line is in the one file that reads and
   // writes leads, and each names the count: the three that put a notice in line take it from
@@ -615,7 +620,9 @@ test('the size is right at every place a notice is put in line: with the lead, w
   const s = await makeStore();
   const three = ['office-0@harbourlane.example', 'office-1@harbourlane.example', 'office-2@harbourlane.example'];
   const a = await s.addSite('harbour-lane', { ...joinery, notify_to: three });
-  const leads = [hostile(0), ordinary(0), lead({ message: '', sender: 'sender-empty-0000' })];
+  // The long lead here carries no landing page or referring host, so that three of its notices
+  // and the six short ones fit one run's letters, as the count below sets out.
+  const leads = [{ ...hostile(0), landing: '', referrer: '' }, ordinary(0), lead({ message: '', sender: 'sender-empty-0000' })];
   s.mailer.failNext(9);
   for (const one of leads) assert.equal((await s.call(a.write, 'POST', '/v1/leads', one)).status, 201);
   const first = right(s, 'with the lead');

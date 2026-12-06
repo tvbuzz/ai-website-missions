@@ -21,6 +21,7 @@ import { cleanup } from './build.js';
 import { BUSY, readBack } from './work.js';
 import { fetchImage } from './images.js';
 import { PublishError } from './publisher.js';
+import { LeadsError } from './leads.js';
 
 export const SCOPES = { read: 'site:read', write: 'site:write', publish: 'site:publish' };
 
@@ -433,6 +434,40 @@ async function undo(ctx, args) {
   }));
 }
 
+// ---- the client's enquiries -------------------------------------------------
+
+// What brought the site's enquiries, counted (leads.js). The site is the caller's own, from
+// the sign-in; the tool takes none. Offer keys are given the site's own titles.
+const SOURCE_NOTE = 'A source is kept with an enquiry only where the visitor allowed it: where the site asks first, after the visitor accepted in "Privacy choices"; never when they declined or their browser sends Global Privacy Control. Those enquiries are counted under "Not recorded", never as "Direct". The page a form was sent from and what it asked for are kept with every enquiry.';
+async function leadsBySource({ store, env }, args) {
+  if (!env.leads) throw new InputError('The site\'s enquiries are not linked to site control on this server, so they cannot be counted here. The client receives each enquiry by email.');
+  const site = readSite(store, store.head());
+  const titles = new Map((site.settings.lead_offers || []).map((o) => [o.key, o.title || o.key]));
+  const query = { by: args.by ?? 'channel', contacts: args.include_contacts === true, latest: args.latest ?? 3 };
+  // Both forms go on as asked, so that the store refuses a question that gives both.
+  if (args.from !== undefined) query.from = args.from;
+  if (args.to !== undefined) query.to = args.to;
+  if (args.days !== undefined || (args.from === undefined && args.to === undefined)) query.days = args.days ?? 30;
+  let out;
+  try {
+    out = await env.leads.sources(store.site.id, query);
+  } catch (e) {
+    if (e instanceof LeadsError) {
+      if (e.cause) env.log?.({ level: 'error', site: store.site.id, leads: String(e.cause?.message || e.cause).slice(0, 500) });
+      throw new InputError(e.message);
+    }
+    throw e;
+  }
+  const title = (key) => titles.get(key) || key;
+  const groups = (out.groups || []).map((g) => ({
+    ...g,
+    ...(g.offer !== undefined && titles.has(g.offer) ? { offer: title(g.offer) } : {}),
+    latest: (g.latest || []).map((l) => ({ ...l, offers: (l.offers || []).map(title) })),
+  }));
+  const { site: _site, ...rest } = out;
+  return { ...rest, groups, note: SOURCE_NOTE, ...(out.more ? { more_note: 'There were more enquiries in this time than one count reads: these are the newest. Ask for a shorter time to count the rest.' } : {}) };
+}
+
 // ---- the list ---------------------------------------------------------------
 
 export const TOOLS = [
@@ -471,6 +506,23 @@ export const TOOLS = [
     description: 'Lists the site\'s versions, newest first: what each one changed, when, by which account and through which assistant, which version is live now and which were live before. Use it to answer "what changed?" and to find the version to go back to with undo.',
     inputSchema: { type: 'object', properties: { limit: { type: 'integer', minimum: 1, maximum: 50, description: 'How many versions to return. Default 20.' }, before: { type: 'integer', minimum: 2, description: 'Return versions older than this one.' } }, additionalProperties: false },
     run: getHistory,
+  },
+  {
+    name: 'leads_by_source', title: 'Count the enquiries by what brought them', scope: SCOPES.read, annotations: { ...READ, idempotentHint: false },
+    description: 'Counts the enquiries that the site\'s forms took in a time (the last 30 days unless said), grouped by what brought each one: a campaign link (its tags), a search engine, a social network, an AI assistant, another site\'s link, or direct. by "campaign", "landing" (the first page of the visit), "page" (the page the form was on) or "offer" (what the form asked for) groups them another way. Each group lists its newest few enquiries with their time, source and pages. It gives no names or email addresses unless include_contacts is true: ask for them only when the client wants to know who wrote, and say that they are personal details. It never gives what a visitor wrote. Enquiries whose visitors did not allow their source to be kept are counted apart, under "Not recorded"; say so when you report the numbers.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        days: { type: 'integer', minimum: 1, maximum: 1095, description: 'Count the enquiries of the last this many days. Default 30. Leave it out when giving from and to.' },
+        from: str('The first day to count, as YYYY-MM-DD (UTC).', { pattern: '^\\d{4}-\\d{2}-\\d{2}$' }),
+        to: str('The day after the last day to count, as YYYY-MM-DD (UTC). Default: tomorrow.', { pattern: '^\\d{4}-\\d{2}-\\d{2}$' }),
+        by: { type: 'string', enum: ['channel', 'campaign', 'landing', 'page', 'offer'], description: 'How to group them. Default "channel": where the visitor came from.' },
+        latest: { type: 'integer', minimum: 0, maximum: 10, description: 'How many of the newest enquiries each group lists. Default 3.' },
+        include_contacts: { type: 'boolean', description: 'true to list the name and email address of each enquiry listed. Default false.' },
+      },
+      additionalProperties: false,
+    },
+    run: leadsBySource,
   },
   {
     name: 'edit_page', title: 'Change, add or remove a page', scope: SCOPES.write, annotations: DRAFT,

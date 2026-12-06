@@ -336,7 +336,7 @@ test('what the go-live module uploaded, run in Cloudflare\'s local runtime, keep
     const res = await (await mf.getWorker(STORE)).fetch(`https://lead-store/v1/admin${address}`, { method, headers: { authorization: `Bearer ${ADMIN}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
     return { status: res.status, data: await res.json() };
   };
-  const schema = fs.readFileSync(path.join(root, 'lead-store', 'migrations', '0001_init.sql'), 'utf8');
+  const schema = fs.readdirSync(path.join(root, 'lead-store', 'migrations')).filter((f) => f.endsWith('.sql')).sort().map((f) => fs.readFileSync(path.join(root, 'lead-store', 'migrations', f), 'utf8')).join('\n');
   for (const one_ of schema.replace(/^\s*--.*$/gm, '').split(';').map((s) => s.trim()).filter(Boolean)) await (await d1()).prepare(one_).run();
   assert.equal((await admin('PUT', '/sites/larkfield', { name: a.site.name, origin: A, notify_to: ['office@larkfield.example'] })).status, 201);
   const token = (await admin('POST', '/sites/larkfield/tokens', { scope: 'write' })).data.token;

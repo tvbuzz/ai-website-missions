@@ -22,7 +22,7 @@ test('the reference client of the current protocol connects, lists and calls', a
       assert.equal(client.getServerVersion().name, 'ai-website-site-control');
       assert.match(client.getInstructions(), /Start with get_site/);
       const { tools } = await client.listTools();
-      assert.equal(tools.length, 15);
+      assert.equal(tools.length, 16);
       const site = await client.callTool({ name: 'get_site', arguments: {} });
       assert.equal(site.structuredContent.name, 'Larkfield Energy Audits');
       assert.equal(JSON.parse(site.content[0].text).live_version, 1);
@@ -47,7 +47,7 @@ test('clients that still use the older handshake connect too', async () => {
     const older = new OlderClient({ name: 'older-client', version: '1.0.0' });
     await older.connect(new OlderTransport(new URL(w.server.mcpUrl), { requestInit: { headers: { authorization: `Bearer ${w.north}` } } }));
     assert.equal(older.getServerVersion().name, 'ai-website-site-control');
-    assert.equal((await older.listTools()).tools.length, 15);
+    assert.equal((await older.listTools()).tools.length, 16);
     assert.equal((await older.callTool({ name: 'get_site', arguments: {} })).structuredContent.name, 'Larkfield Energy Audits');
     await older.ping();
     await older.close();
@@ -77,7 +77,7 @@ test('the current protocol: discovery, lists and the fields every answer carries
 
     const l = await mcp(w.server, w.north, 'tools/list');
     assert.equal(l.json.result.resultType, 'complete');
-    assert.equal(l.json.result.tools.length, 15);
+    assert.equal(l.json.result.tools.length, 16);
     assert.equal(typeof l.json.result.ttlMs, 'number');
     assert.equal(l.json.result.cacheScope, 'public');
     assert.equal(l.json.result.nextCursor, undefined);
@@ -162,7 +162,7 @@ test('the older handshake, request by request', async () => {
     assert.equal((await post(w, { jsonrpc: '2.0', method: 'notifications/initialized' })).status, 202);
     assert.deepEqual((await legacy(w, { id: 2, method: 'ping' })).json.result, {});
     const list = await legacy(w, { id: 3, method: 'tools/list' }, { 'mcp-protocol-version': '2025-06-18' });
-    assert.equal(list.json.result.tools.length, 15);
+    assert.equal(list.json.result.tools.length, 16);
     assert.equal(list.json.result.resultType, undefined, 'the older answer has the older shape');
     const call = await legacy(w, { id: 4, method: 'tools/call', params: { name: 'get_site', arguments: {} } }, { 'mcp-protocol-version': '2025-11-25' });
     assert.equal(call.json.result.structuredContent.live_version, 1);

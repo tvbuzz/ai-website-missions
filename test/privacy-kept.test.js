@@ -14,7 +14,7 @@ import assert from 'node:assert/strict';
 import { buildSite } from '../core/index.js';
 import { startServer } from '../check/server.js';
 import { keptInBrowser, keptSection } from '../core/foundation/forms/kept.js';
-import { KEY, CUT_KEY, MARK_KEY, KNOWN_KEY } from '../core/foundation/forms/campaign.js';
+import { KEY, CUT_KEY, MARK_KEY, KNOWN_KEY, SENT_KEY } from '../core/foundation/forms/campaign.js';
 import { CHOICE_KEY } from '../core/foundation/consent/gate.js';
 import { CHOICE_FIELD } from '../core/foundation/forms/choice.js';
 import { VISITOR_COOKIE } from '../core/foundation/forms/names.js';
@@ -83,10 +83,10 @@ test('with the cookie on, the privacy page is the same page with the list added 
 test('the list names each mark, where it is kept and what it is for, by the site\'s way', async () => {
   // The sample: a consent panel, so campaign tags wait for a yes.
   const panel = linesOf(privacyOf(await build(asking(sample))));
-  assert.deepEqual([...panel.keys()], [VISITOR_COOKIE, KNOWN_KEY, MARK_KEY, KEY, CUT_KEY, CHOICE_KEY]);
+  assert.deepEqual([...panel.keys()], [VISITOR_COOKIE, KNOWN_KEY, MARK_KEY, KEY, CUT_KEY, SENT_KEY, CHOICE_KEY]);
   const local = S.kept.local;
   assert.equal(panel.get(VISITOR_COOKIE).where, 'a cookie');
-  for (const k of [KNOWN_KEY, MARK_KEY, CHOICE_KEY]) assert.equal(panel.get(k).where, local, k);
+  for (const k of [KNOWN_KEY, MARK_KEY, SENT_KEY, CHOICE_KEY]) assert.equal(panel.get(k).where, local, k);
   for (const k of [KEY, CUT_KEY]) assert.match(panel.get(k).where, /sessionStorage/, k);
   // What each holds and what it is for, in words a reader can check against the code.
   assert.match(panel.get(VISITOR_COOKIE).text, /random number and its signature[\s\S]*after you send a form[\s\S]*180 days[\s\S]*"Not you\?"[\s\S]*only if you accepted/);
@@ -95,14 +95,18 @@ test('the list names each mark, where it is kept and what it is for, by the site
   assert.match(panel.get(KEY).text, /campaign tags[\s\S]*number of the last press[\s\S]*only after you accepted[\s\S]*until the tab is closed/);
   assert.match(panel.get(CUT_KEY).text, /presses "Not you\?", whatever was chosen[\s\S]*number of that press, its time[\s\S]*not their addresses[\s\S]*none of the earlier visitor's[\s\S]*until the tab is closed[\s\S]*only after you accepted/);
   assert.match(panel.get(CHOICE_KEY).text, /answer in "Privacy choices": the word yes or no/);
+  // The thank-you line's note of what was sent: what it holds, that it holds nothing of the person, and when it goes.
+  assert.match(panel.get(SENT_KEY).text, /short name of what it asked for and the day[\s\S]*nothing about you[\s\S]*same rule as the campaign tags[\s\S]*decline[\s\S]*Global Privacy Control[\s\S]*"Not you\?"/);
+  assert.match(panel.get(KEY).text, /first page of this site[\s\S]*name alone of the website whose link brought you/);
   const panelHtml = sectionOf(privacyOf(await build(asking(sample))));
   assert.ok(panelHtml.includes(`hidden field named <code>${CHOICE_FIELD}</code>`), 'the form\'s hidden field is not named');
-  assert.match(panelHtml, /is not kept with your enquiry/);
+  // Of the field, the enquiry keeps one word: whether what brought the visitor could be kept (its source_basis).
+  assert.match(panelHtml, /Of it, your enquiry keeps one word: whether where you came from could be kept with it/);
   assert.ok(panelHtml.includes(S.kept.others.replace(/"/g, '&quot;')), 'no word that a counting tool is not in the list');
 
   // The same site set as serving no place with a consent rule: tags kept unless there is a no.
   const unasked = linesOf(privacyOf(await build(asking(sample, (s) => { s.serves = { only_places_without_consent_rule: true }; }))));
-  assert.deepEqual([...unasked.keys()], [VISITOR_COOKIE, KNOWN_KEY, MARK_KEY, KEY, CUT_KEY, CHOICE_KEY]);
+  assert.deepEqual([...unasked.keys()], [VISITOR_COOKIE, KNOWN_KEY, MARK_KEY, KEY, CUT_KEY, SENT_KEY, CHOICE_KEY]);
   assert.match(unasked.get(VISITOR_COOKIE).text, /not set if you declined/);
   assert.match(unasked.get(KEY).text, /not kept if you declined/);
   assert.ok(!/only after you accepted/.test(unasked.get(CUT_KEY).text));

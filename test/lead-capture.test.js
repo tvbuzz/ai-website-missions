@@ -33,7 +33,7 @@ const DATE = '2026-07-01';
 const ADMIN = `trial-admin-${randomUUID()}`;
 const A = 'https://larkfield.example';
 const B = 'https://tidewater.example';
-const schema = fs.readFileSync(path.join(root, 'lead-store', 'migrations', '0001_init.sql'), 'utf8');
+const schema = fs.readdirSync(path.join(root, 'lead-store', 'migrations')).filter((f) => f.endsWith('.sql')).sort().map((f) => fs.readFileSync(path.join(root, 'lead-store', 'migrations', f), 'utf8')).join('\n');
 const statements = (sql) => sql.replace(/^\s*--.*$/gm, '').split(';').map((s) => s.trim()).filter(Boolean);
 const until = async (check, what, ms = 8000) => {
   const end = Date.now() + ms;

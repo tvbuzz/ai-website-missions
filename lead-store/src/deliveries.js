@@ -40,7 +40,8 @@ const NOT_READY_WAIT = 900;
 // about 0.07 ms for each further 1,000 letters (7.5 to 8.5 ms at 40,000, 10 to 11 at 80,000).
 // So 24,000 is about the most of a stranger's text that can be let in before it shows in a
 // run's time. It is three notices of the longest leads (5,000 letters of message and some
-// 1,900 around it), or forty notices of up to 600 letters each.
+// 2,400 around it, a landing page and a referring host among them), or forty notices of up
+// to 600 letters each.
 export const RUN_LETTERS = 24000;
 // The bound of this store: a plain setting of the same name may give another whole number,
 // for a plan with more processor time. Anything else leaves the number above, and the run

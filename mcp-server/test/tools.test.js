@@ -13,9 +13,9 @@ import { world, tool, mcp, localGet, makePng, webHost, builtPage, liveFile, sha2
 const live = (w, site, rel = 'index.html') => liveFile(w, site, rel)?.toString('utf8') ?? null;
 const OLD_H1 = '<h1>Find out where your building <em>loses its energy</em></h1>';
 
-test('the list of tools: fifteen, each marked, none of them takes a site', () => {
+test('the list of tools: sixteen, each marked, none of them takes a site', () => {
   const list = toolList();
-  assert.deepEqual(list.map((t) => t.name), ['get_site', 'get_page', 'get_post', 'list_images', 'find_text', 'get_history', 'edit_page', 'save_post', 'swap_image', 'request_upload', 'update_settings', 'preview', 'publish', 'release_articles', 'undo']);
+  assert.deepEqual(list.map((t) => t.name), ['get_site', 'get_page', 'get_post', 'list_images', 'find_text', 'get_history', 'leads_by_source', 'edit_page', 'save_post', 'swap_image', 'request_upload', 'update_settings', 'preview', 'publish', 'release_articles', 'undo']);
   for (const t of list) {
     assert.match(t.name, /^[a-zA-Z0-9_-]{1,64}$/);
     assert.ok(t.description.length > 60, `${t.name} says what it does`);
@@ -27,7 +27,7 @@ test('the list of tools: fifteen, each marked, none of them takes a site', () =>
     for (const f of fields) assert.doesNotMatch(f, /"(site|site_id|tenant|account|account_id|store|domain|origin)":/);
   }
   const marks = Object.fromEntries(list.map((t) => [t.name, t.annotations]));
-  for (const read of ['get_site', 'get_page', 'get_post', 'list_images', 'find_text', 'get_history']) assert.deepEqual([marks[read].readOnlyHint, marks[read].destructiveHint, marks[read].openWorldHint], [true, false, false], read);
+  for (const read of ['get_site', 'get_page', 'get_post', 'list_images', 'find_text', 'get_history', 'leads_by_source']) assert.deepEqual([marks[read].readOnlyHint, marks[read].destructiveHint, marks[read].openWorldHint], [true, false, false], read);
   for (const draft of ['edit_page', 'save_post', 'request_upload', 'update_settings', 'preview']) assert.deepEqual([marks[draft].readOnlyHint, marks[draft].destructiveHint, marks[draft].openWorldHint], [false, false, false], draft);
   assert.deepEqual([marks.swap_image.readOnlyHint, marks.swap_image.destructiveHint, marks.swap_image.openWorldHint], [false, false, true], 'swap_image reaches out to an address');
   for (const goesLive of ['publish', 'release_articles', 'undo']) assert.deepEqual([marks[goesLive].readOnlyHint, marks[goesLive].destructiveHint, marks[goesLive].openWorldHint], [false, true, true], goesLive);

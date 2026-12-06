@@ -4,8 +4,11 @@
 // route remembering a WHERE clause; it rests on this one file.
 import { parse, sha256hex } from './util.js';
 import { DEFAULT_LIMITS, SITE_ID } from './validate.js';
+import { bySource, GROUPINGS } from './sources.js';
 
 const PAGE = 500;
+// The most leads one count of sources reads; a time with more says so, and counts the newest.
+export const SOURCES_CAP = 5000;
 // A notice that is still on its way is given this long before its lead counts as one that
 // nobody was told of. The first four tries fall within it.
 export const NOTICE_GRACE = 3600;
@@ -28,7 +31,9 @@ export const untold = (n) => `announced_at IS NULL AND (received_at <= ?${n} OR 
 // The tags and the keys are counted as they are kept, with their brackets and quotes, which
 // is a little more than the notice shows of them. Both lists of keys count: the site's own
 // offers too, since a key that the site drops later is shown as the sender's.
-export const leadLetters = (l) => `length(${l}.message) + length(${l}.name) + length(${l}.email) + length(${l}.page) + length(${l}.campaign) + length(${l}.offers) + length(${l}.offers_unlisted)`;
+// The landing page and the host that brought the visitor are shown in the notice too, so they
+// count (both are empty, and count nothing, on a lead that carries neither).
+export const leadLetters = (l) => `length(${l}.message) + length(${l}.name) + length(${l}.email) + length(${l}.page) + length(${l}.campaign) + length(${l}.offers) + length(${l}.offers_unlisted) + length(${l}.landing) + length(${l}.referrer)`;
 const NOTICES = "SELECT count(*) FROM deliveries AS d WHERE d.site_id = leads.site_id AND d.lead_id = leads.id AND d.kind = 'notice'";
 const stamp = (seconds) => new Date(seconds * 1000).toISOString();
 
@@ -46,6 +51,11 @@ function shape(row) {
     offers_unlisted: parse(row.offers_unlisted, []),
     page: row.page,
     campaign: parse(row.campaign, {}),
+    // What brought the lead, beside the campaign tags (sources.js): the first page of the visit,
+    // the host of the site whose link led there, and whether any of it could be kept.
+    landing: row.landing,
+    referrer: row.referrer,
+    source_basis: row.source_basis,
     host: row.host,
     returning_visitor: Boolean(row.returning_visitor),
     // When somebody was first told of it, by a notice or by marking it as seen; null until then.
@@ -53,7 +63,7 @@ function shape(row) {
   };
 }
 
-const COLUMNS = `id, received_at, expires_at, name, email, message, offers, offers_unlisted, page, campaign, host, announced_at,
+const COLUMNS = `id, received_at, expires_at, name, email, message, offers, offers_unlisted, page, campaign, landing, referrer, source_basis, host, announced_at,
   (visitor <> '' AND EXISTS (SELECT 1 FROM leads AS earlier WHERE earlier.site_id = leads.site_id AND earlier.visitor = leads.visitor AND earlier.received_at < leads.received_at)) AS returning_visitor`;
 
 export class SiteLeads {
@@ -123,10 +133,10 @@ export class SiteLeads {
   // or outlive its site: with no site there is no row to read, and nothing is written.
   async add(lead, { at, fingerprint, deliveries }) {
     const statements = [
-      this.db.prepare(`INSERT INTO leads (site_id, id, received_at, expires_at, name, email, message, offers, page, campaign, host, visitor, fingerprint, offers_unlisted)
-        SELECT ?1, ?2, ?3, ?3 + s.retention_days * 86400, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13 FROM sites AS s WHERE s.id = ?1
+      this.db.prepare(`INSERT INTO leads (site_id, id, received_at, expires_at, name, email, message, offers, page, campaign, host, visitor, fingerprint, offers_unlisted, landing, referrer, source_basis)
+        SELECT ?1, ?2, ?3, ?3 + s.retention_days * 86400, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16 FROM sites AS s WHERE s.id = ?1
         ON CONFLICT (site_id, id) DO NOTHING`)
-        .bind(this.site, lead.id, at, lead.name, lead.email, lead.message, JSON.stringify(lead.offers), lead.page, JSON.stringify(lead.campaign), lead.host, lead.visitor, fingerprint, JSON.stringify(lead.offers_unlisted || [])),
+        .bind(this.site, lead.id, at, lead.name, lead.email, lead.message, JSON.stringify(lead.offers), lead.page, JSON.stringify(lead.campaign), lead.host, lead.visitor, fingerprint, JSON.stringify(lead.offers_unlisted || []), lead.landing || '', lead.referrer || '', lead.source_basis || ''),
       // The notices: one for each address the site has at the moment the lead is written, read
       // from the site's own row in this same step and not from what the caller read a moment
       // before. So a lead that arrives while the addresses are being changed is in line for
@@ -186,6 +196,39 @@ export class SiteLeads {
     const page = answer.results.slice(0, size);
     const last = page.at(-1);
     return { leads: page.map(shape), next: answer.results.length > size && last ? `${last.received_at}.${last.id}` : null };
+  }
+
+  // What brought this site's leads of a time, counted (sources.js). The read takes no name, no
+  // address and no message unless `contacts` asks for the name and the address; it reads at
+  // most `cap` leads, newest first, and one more to say that there were more.
+  async sources(query = {}) {
+    const { statement, options } = this.sourcesReading(query);
+    return SiteLeads.sourcesShape(await statement.all(), options);
+  }
+
+  sourcesReading({ from, to, by = 'channel', contacts = false, latest = 3, cap = SOURCES_CAP } = {}) {
+    if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || to <= from) throw new Error('A time to count leads in runs from one whole second to a later one');
+    if (!GROUPINGS.includes(by)) throw new Error(`Leads are counted by one of: ${GROUPINGS.join(', ')}`);
+    const size = Math.min(SOURCES_CAP, Math.max(1, Math.trunc(Number(cap)) || SOURCES_CAP));
+    const columns = `id, received_at, offers, page, campaign, landing, referrer, source_basis${contacts === true ? ', name, email' : ''}`;
+    const statement = this.db.prepare(`SELECT ${columns} FROM leads WHERE site_id = ?1 AND received_at >= ?2 AND received_at < ?3 ORDER BY received_at DESC, id DESC LIMIT ?4`)
+      .bind(this.site, from, to, size + 1);
+    return { statement, options: { by, cap: size, contacts: contacts === true, latest: Math.min(10, Math.max(0, Math.trunc(Number(latest)) || 0)), from, to } };
+  }
+
+  static sourcesShape(answer, { by, cap, contacts, latest, from, to }) {
+    const rows = answer.results.map((r) => ({
+      id: r.id,
+      received_at: stamp(r.received_at),
+      offers: parse(r.offers, []),
+      page: r.page,
+      campaign: parse(r.campaign, {}),
+      landing: r.landing,
+      referrer: r.referrer,
+      source_basis: r.source_basis,
+      ...(contacts ? { name: r.name, email: r.email } : {}),
+    }));
+    return { from: stamp(from), to: stamp(to), ...bySource(rows, { by, cap, contacts, latest }) };
   }
 
   // Every lead of this site, page by page, for an export.

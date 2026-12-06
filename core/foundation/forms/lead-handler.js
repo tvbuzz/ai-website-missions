@@ -67,6 +67,12 @@
 // With scripts off a form says only what it came with, so there the function can go by the
 // browser's header alone.
 //
+// What brought the visitor (the campaign tags, the first page of the visit and the host of the
+// site whose link led there) goes with the lead only where it may: the lead carries a word for
+// it, source_basis, "recorded", "withheld" or "off", worked out below, and with any word but
+// "recorded" it carries none of the three. The page and the offer of the form itself are part
+// of the enquiry and go with every lead.
+//
 // Never deployed. Run only by the local tests, the check command and the lead store's trials.
 
 // A plain form post writes one letter of many scripts as nine bytes, so the 5,000 letters a
@@ -88,6 +94,9 @@ const EMAIL_EDGES = /^[\s\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}⠀]+|[\s\p
 const CONTROL = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
 const SAFE_PATH = /^\/(?!\/)[A-Za-z0-9/_-]{0,300}$/;
 const CAMPAIGN = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content'];
+// The host of the site whose link brought a visitor: the same rule as the lead store's
+// (lead-store/src/validate.js, REFERRER_HOST), kept the same by a test.
+const REFERRER_HOST = /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/;
 // The trap field's name and the visitor cookie's name: copies of the two in names.js, kept
 // the same by a test. They are not exported: this file is a Worker's entry file, and the
 // runtime refuses one that exports a string. The cookie holds a random number and its
@@ -162,7 +171,14 @@ export function validateLead(input) {
   const campaign = {};
   const given = input.campaign && typeof input.campaign === 'object' ? input.campaign : input;
   for (const k of CAMPAIGN) if (given[k]) campaign[k] = text(given[k], 100);
-  return { ok: !Object.keys(fields).length, fields, lead: { name, email, message, offers, page, campaign } };
+  // What brought the visitor, beside the tags: the page's script sends them with the tags, in
+  // the same object and under the same rule (campaign.js). The first page of the visit, as a
+  // path of this site, and the host alone of the site whose link led there.
+  const visit = input.campaign && typeof input.campaign === 'object' ? input.campaign : {};
+  const landing = SAFE_PATH.test(String(visit.landing ?? '')) ? String(visit.landing) : '';
+  const from = String(visit.from ?? '').toLowerCase();
+  const referrer = REFERRER_HOST.test(from) ? from : '';
+  return { ok: !Object.keys(fields).length, fields, lead: { name, email, message, offers, page, campaign, landing, referrer } };
 }
 
 // --- Signing, for the visitor cookie and the sender's fingerprint -------------------------
@@ -328,8 +344,30 @@ export async function handleLead(request, env = {}, deps = {}) {
   // A site built to keep no campaign tags keeps none, whoever sent the post. Only the word
   // "none" drops them: a site with a consent gate takes the page's tags after a yes.
   const keepsNone = String(env.CAMPAIGN_TAGS || '').trim().toLowerCase() === 'none';
-  // After a no the lead carries no campaign tag, whatever the form sent; nor on such a site.
-  if (saidNo || keepsNone) checked.lead.campaign = {};
+  // Whether what brought the visitor may go with the lead (the store's word source_basis, its
+  // sources.js): the tags, the landing page and the referring host, all three by one rule.
+  //   off        a site that keeps none of them
+  //   withheld   a no: the visitor declined, or the browser sends Global Privacy Control; or
+  //              the page's script said that it kept nothing ("source": "withheld")
+  //   recorded   a form that carries the field for the visitor's choice: on a site that waits
+  //              for a yes (CAMPAIGN_TAGS=after_yes), the yes alone; on any other, the yes or
+  //              the word its forms come with ("unasked"). A form without that field (a site
+  //              with a gate that does not greet returning visitors) has only its page's script
+  //              to say it, which keeps and sends nothing before a yes: its word "recorded".
+  //              On a site whose settings say no consent rule applies (unasked, or no setting:
+  //              an older build), a post with no such field is recorded unless its page said
+  //              it kept nothing; a no or the privacy signal still withholds it
+  //   withheld   any other post: on a site that waits for a yes, one before a yes, a plain post
+  //              with no word, one that names no choice
+  const waitsForYes = String(env.CAMPAIGN_TAGS || '').trim().toLowerCase() === 'after_yes';
+  const carriesChoice = Object.prototype.hasOwnProperty.call(input, CHOICE_FIELD);
+  const allows = carriesChoice ? told === 'yes' || (!waitsForYes && told === UNASKED) : waitsForYes ? input.source === 'recorded' : input.source !== 'withheld';
+  const pageKeptNothing = input.source === 'withheld';
+  const basis = keepsNone ? 'off' : saidNo || pageKeptNothing || !allows ? 'withheld' : 'recorded';
+  checked.lead.source_basis = basis;
+  // After a no the lead carries no campaign tag, whatever the form sent; nor on such a site;
+  // nor where the page's script said that it kept nothing. The landing page and the host go too.
+  if (basis !== 'recorded') { checked.lead.campaign = {}; checked.lead.landing = ''; checked.lead.referrer = ''; }
   // A plain form carries no campaign tags of its own. If the page it was sent from still has
   // them in its address, they are read from there: the browser names that page to its own site.
   // Only on a site that asked for it. Only the word "on" switches it on, as for the cookie.
@@ -337,7 +375,7 @@ export async function handleLead(request, env = {}, deps = {}) {
   // always says what it found, and when it found none, or was told to send none, the address
   // of its page is not read behind its back.
   const fromAddress = String(env.CAMPAIGN_FROM_ADDRESS || '').trim().toLowerCase() === 'on';
-  if (fromAddress && !saidNo && !keepsNone && input.campaign === undefined && !Object.keys(checked.lead.campaign).length) {
+  if (fromAddress && basis === 'recorded' && !saidNo && !keepsNone && input.campaign === undefined && !Object.keys(checked.lead.campaign).length) {
     try {
       const from = new URL(request.headers.get('referer') || '');
       if (from.origin === siteOrigin) for (const k of CAMPAIGN) { const v = text(from.searchParams.get(k), 100); if (v) checked.lead.campaign[k] = v; }

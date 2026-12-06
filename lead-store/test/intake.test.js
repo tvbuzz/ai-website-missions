@@ -183,7 +183,7 @@ test('a visitor\'s entry is hostile text: it is checked again by the store, and 
   assert.equal(got.campaign.utm_term.length, 100);
   assert.equal(s.db.peek('SELECT count(*) AS n FROM leads')[0].n, 1, 'the table is still there');
   // Fields nobody asked for are not kept.
-  assert.deepEqual(Object.keys(checkLead({ ...lead(), extra: 'x', is_admin: true }).lead).sort(), ['campaign', 'email', 'host', 'id', 'message', 'name', 'offers', 'page', 'sender', 'visitor']);
+  assert.deepEqual(Object.keys(checkLead({ ...lead(), extra: 'x', is_admin: true }).lead).sort(), ['campaign', 'email', 'host', 'id', 'landing', 'message', 'name', 'offers', 'page', 'referrer', 'sender', 'source_basis', 'visitor']);
 });
 
 test('too much, not JSON, not an object: refused before anything is read into the database', async () => {

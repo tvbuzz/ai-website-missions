@@ -649,13 +649,18 @@ test('a site built to keep no campaign tags keeps none, whoever sent the post: a
       for (const [i, c] of s.calls.entries()) assert.deepEqual(c.body.campaign, {}, `post ${i + 1} to a site that keeps no campaign tags carried one into the store (${JSON.stringify(way)})`);
     }
   }
-  // Every other way, or none named: the tags arrive as before. A site with a consent gate takes the page's tags after a yes.
-  for (const way of ['after_yes', 'unasked', '', undefined, 'off']) {
+  // Every other way, or none named: the tags arrive as before. A site with a consent gate
+  // (after_yes) takes the page's tags after a yes alone, not with a post that names no choice
+  // (lead-sources.test.js).
+  for (const way of ['unasked', '', undefined, 'off']) {
     const s = store();
     const site = way === undefined ? env : { ...env, CAMPAIGN_TAGS: way };
     for (const request of posts()) await handleLead(request, site, { fetch: s.fetch });
     assert.deepEqual(s.calls.map((c) => c.body.campaign), [sent, sent, { utm_source: 'flat', utm_term: 'top-level' }, { utm_source: 'flat', utm_campaign: 'plain-post' }], `the way ${JSON.stringify(way)}`);
   }
+  const waits = store();
+  for (const request of posts()) await handleLead(request, { ...env, CAMPAIGN_TAGS: 'after_yes' }, { fetch: waits.fetch });
+  assert.deepEqual(waits.calls.map((c) => c.body.campaign), [{}, sent, {}, {}], 'the way "after_yes": the yes alone');
 });
 
 test('an older cookie is taken away with every kind of answer the function builds, also on another host than the pages', async () => {
