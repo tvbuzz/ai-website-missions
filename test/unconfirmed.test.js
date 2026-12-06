@@ -1108,11 +1108,10 @@ test('in a drawn picture a mark in a span of its own counts for the text it stan
   assert.deepEqual(counts(drawn('<text x="1" y="2"><tspan>900 kitchens</tspan></text><text x="1" y="20">(to confirm)</text>')), [0, 0, 1]);
   assert.deepEqual(counts(drawn('<text x="1" y="2"><tspan>900</tspan><tspan>kitchens</tspan></text>')), [0, 0, 1]);
   assert.deepEqual(counts(drawn('<text x="1" y="2"><tspan>900 kitchens</tspan></text>', false)), [1, 0, 0]);
-  // A build to publish is as strict as before: a mark counts only in the span that holds the whole find.
+  // A build to publish takes no drawn mark: the live picture would say "to confirm" to every visitor.
   assert.deepEqual(counts(drawn('<text x="1" y="2"><tspan>900 kitchens</tspan><tspan dy="12">(to confirm)</tspan></text>', false)), [1, 0, 0]);
-  assert.deepEqual(counts(drawn('<text x="1" y="2">900 kitchens (to confirm)</text>', false)), [0, 1, 0]);
-  assert.deepEqual(counts(drawn('<text x="1" y="2"><tspan>900 kitchens (to confirm)</tspan><tspan dy="12">in all</tspan></text>', false)), [0, 1, 0]);
-  // Every span that holds the find must carry the mark there: one marked span does not cover a bare repeat.
+  assert.deepEqual(counts(drawn('<text x="1" y="2">900 kitchens (to confirm)</text>', false)), [1, 0, 0]);
+  assert.deepEqual(counts(drawn('<text x="1" y="2"><tspan>900 kitchens (to confirm)</tspan><tspan dy="12">in all</tspan></text>', false)), [1, 0, 0]);
   assert.deepEqual(counts(drawn('<text x="1" y="2"><tspan>900 kitchens (to confirm)</tspan><tspan dy="12">900 kitchens</tspan></text>', false)), [1, 0, 0]);
   // What may not be shown at all is covered by no span of its own, in a draft either.
   const never = [{ id: 'never', type: 'press', text: 'Closed by the council for a week', may_show: 'no' }];
@@ -1129,4 +1128,64 @@ test('in a drawn picture a mark in a span of its own counts for the text it stan
   assert.deepEqual(drawn('<text><![CDATA[900 kitchens]]></text>', false).stops.length, 1);
   assert.deepEqual(drawn('<desc><![CDATA[Over 900 kitchens fitted]]></desc>', false).stops.length > 0, true);
   assert.deepEqual(drawn('<style><![CDATA[.a{width:900px}]]></style><text>A chart</text>', false).stops.length, 0);
+});
+
+// ---------------------------------------------------------------------------
+// A build to publish counts no mark, whoever typed it.
+// ---------------------------------------------------------------------------
+
+// The words "(to confirm)" typed beside a fact, or an element that says to-confirm, are a draft's
+// mark. In a build to publish they would tell every visitor "to confirm": so the build stops, and
+// says where. The reading of a finished folder still takes them for the mark it is.
+test('a build to publish stops on a waiting fact whose only mark was typed, wherever it stands', () => {
+  const page = (body, head = '') => ({ path: '/', file: 'index.html', html: `<!doctype html><html><head><title>A page</title>${head}</head><body>${body}</body></html>` });
+  const schema = (data) => `<script type="application/ld+json">${JSON.stringify(data)}</script>`;
+  const svg = (inner) => Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg">${inner}</svg>`);
+  const cases = [
+    ['a picture\'s description', { pages: [page('<img src="/a.jpg" alt="Over 900 kitchens fitted (to confirm)">')] }, '"alt" of a <img>'],
+    ['the head\'s description', { pages: [page('<p>x</p>', '<meta name="description" content="We have fitted over 900 kitchens (to confirm).">')] }, 'the description tag'],
+    ['a field of schema data', { pages: [page(`<p>x</p>${schema({ '@context': 'https://schema.org', '@type': 'Organization', description: 'Over 900 kitchens fitted (to confirm)' })}`)] }, 'the schema data, "description"'],
+    ['an element that says to-confirm, typed into the text', { pages: [page('<p>Over 900 kitchens fitted <span class="to-confirm">to confirm</span></p>')] }, 'a <p>'],
+    ['a feed\'s text', { files: { 'feed.xml': '<rss><channel><item><description>Over 900 kitchens fitted (to confirm)</description></item></channel></rss>' } }, '<description>'],
+    ['a feed\'s attribute', { files: { 'atom.xml': '<feed><entry><category term="Over 900 kitchens fitted (to confirm)"/></entry></feed>' } }, '"term" of a <category>'],
+    ['a feed\'s page markup', { files: { 'feed.xml': '<rss><channel><item><description><![CDATA[<p>Over 900 kitchens fitted <span class="to-confirm">to confirm</span></p>]]></description></item></channel></rss>' } }, 'a <p>'],
+    ['a JSON feed', { files: { 'feed.json': JSON.stringify({ title: 'A feed', items: [{ summary: 'Over 900 kitchens fitted (to confirm)' }] }) } }, '"summary"'],
+    ['a line of text', { files: { 'llms.txt': '# Example\n\n> Over 900 kitchens fitted (to confirm)\n' } }, 'llms.txt'],
+    ['a file of words the site ships', { pictures: new Map([['/assets/list.abc12345.txt', Buffer.from('Over 900 kitchens fitted (to confirm)\n')]]) }, '/assets/list.abc12345.txt'],
+    ['a drawn picture', { pictures: new Map([['/assets/chart.abc12345.svg', svg('<text>Over 900 kitchens fitted (to confirm)</text>')]]) }, '<text>'],
+    ['a drawn picture\'s words for a reader', { pictures: new Map([['/assets/chart.abc12345.svg', svg('<g aria-label="Over 900 kitchens fitted (to confirm)"><rect width="9"/></g>')]]) }, '"aria-label" of a <g>'],
+  ];
+  for (const [where, given, place] of cases) {
+    const files = () => ({ pages: (given.pages || []).map((p) => ({ ...p })), files: { ...given.files }, pictures: given.pictures || new Map() });
+    const publish = exitGate({ ...files(), facts: facts(waits), draft: false });
+    assert.ok(publish.stops.length > 0, `a build to publish stops on ${where}`);
+    assert.ok(publish.stops.every((f) => f.place.includes(place) && f.typedMark), `${where}: ${publish.stops.map((f) => f.place).join(' | ')}`);
+    assert.deepEqual(publish.marked, [], where);
+    // A draft takes the same mark, and changes nothing.
+    const one = files();
+    const before = JSON.stringify(one);
+    const draft = exitGate({ ...one, facts: facts(waits), draft: true });
+    assert.deepEqual([draft.stops.length, draft.unmarked.length], [0, 0], where);
+    assert.ok(draft.marked.length > 0, where);
+    assert.equal(JSON.stringify(one), before, `${where}: a draft leaves a typed mark as it stands`);
+    // The reading of a finished folder takes it for the mark, as before.
+    const finished = Object.fromEntries([...(given.pages || []).map((p) => [p.file, p.html]), ...Object.entries(given.files || {}), ...[...(given.pictures || new Map())].map(([n, b]) => [n.replace(/^\/assets\//, ''), b.toString('utf8')])]);
+    assert.deepEqual(readAgain(finished, facts(waits)), [], where);
+  }
+  // A find with no mark still stops, and is not said to carry one.
+  const bare = exitGate({ pages: [page('<img src="/a.jpg" alt="Over 900 kitchens fitted">')], files: {}, facts: facts(waits), draft: false });
+  assert.deepEqual(bare.stops.map((f) => f.typedMark), [false, false]);
+});
+
+test('the sample site with "(to confirm)" typed into a picture\'s description: a build to publish stops and says why; a draft builds', async () => {
+  const dir = copyOf(sample, (edit) => edit(about, (t) => { assert.ok(t.includes('![An assessor with a thermal camera outside a brick commercial building]')); return t.replace('![An assessor with a thermal camera outside a brick commercial building]', '![One of over 400 buildings surveyed (to confirm)]'); }));
+  const message = await stopped(dir);
+  assert.ok(message, 'the build stopped');
+  assert.match(message, /about\/index\.html states what line p7 of the brief's proof holds, which waits to be confirmed: "400"[^\n]*"alt" of a <img>/);
+  assert.match(message, /A build to publish takes no mark for a way out, whoever wrote it/);
+  const draft = await build(dir, { draft: true });
+  assert.ok(draft.manifest.unconfirmed.marked.some((m) => m.file === 'about/index.html' && m.fact === 'p7'));
+  assert.deepEqual(draft.manifest.unconfirmed.not_marked, []);
+  // A build that stops for a find with no mark says nothing of a typed one.
+  assert.doesNotMatch(await stopped(copyOf(sample, (edit) => edit(about, (t) => `${t}\n\nSo far we have surveyed over 400 buildings.\n`))), /takes no mark for a way out/);
 });
