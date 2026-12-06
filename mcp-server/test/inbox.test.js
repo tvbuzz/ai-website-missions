@@ -298,3 +298,25 @@ test('while the studio holds the shared core back, the inbox does not make a bui
   assert.equal(w.store.live().version, 1);
   assert.equal((await w.livePage(w.postPath())).status, 404);
 });
+
+// A site whose changes are paused (src/holds.js: its client's payments stopped) still takes
+// what Yomli hands in, into its draft, and sends nothing: the live site stays as it was. Once
+// the pause is lifted, the client's next publish takes the article out.
+test('while a site\'s changes are paused, an article Yomli sends goes into the draft and is not sent; the live site is untouched', async (t) => {
+  const w = await inboxWorld(t);
+  assert.equal(await w.server.holds.set('north', 'Changes are paused while the payments are settled.'), true);
+  const answer = await w.send([article()]);
+  assert.equal(answer.status, 202, JSON.stringify(answer.body));
+  const job = await jobOf(w.env.DB, answer.body.receipt);
+  assert.equal(job.state, 'done', JSON.stringify(job));
+  assert.match(job.result.note, /paused while its payments are settled, so nothing was sent/);
+  assert.equal(job.result.published, undefined);
+  assert.equal(w.store.head(), 2, 'the article is kept in the draft, as a version of its own');
+  assert.equal(w.store.version(2).tool, 'yomli');
+  assert.equal(w.store.live().version, 1, 'what is live is what was live');
+  assert.equal((await w.livePage(w.postPath())).status, 404);
+  // Lifted: the client publishes, and the article goes out with it.
+  assert.equal(await w.server.holds.clear('north'), true);
+  await goLive({ store: w.store, publisher: w.server.publisher, check: buildOnlyCheck });
+  assert.match((await w.livePage(w.postPath())).text, /What a smart meter cannot tell you/);
+});

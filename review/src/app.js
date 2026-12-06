@@ -141,25 +141,67 @@ export function createReviewStore({ clock = Date.now, log = (line) => console.er
   }
 
   // --- opening a round ----------------------------------------------------------------------
+  // With an Idempotency-Key, a round is opened once for that key. The same key again finds that
+  // round: if nobody has acted in it yet, its links and manage token are made anew and given in
+  // the answer (200, "again"), and the first answer's no longer open anything, since only their
+  // digests were kept and whoever asks again has lost them. A round in which someone has acted
+  // is refused (409): its links are out, and the manage token reads it. A key that opened a
+  // round for another site or round number is refused too.
+  const OPEN_KEY = /^[A-Za-z0-9_-]{16,128}$/;
+  async function openedBefore(env, key, d) {
+    const row = await env.DB.prepare('SELECT id, site, n, state, acts, opened_at, definition FROM rounds WHERE open_key = ?1').bind(key).first();
+    if (!row) return null;
+    if (row.site !== d.site || row.n !== d.n) return refuse(409, 'key_used', `This key opened round ${row.n} of another site or number. Send a new key for a new round.`);
+    const acted = await env.DB.prepare('SELECT COUNT(*) AS n FROM people WHERE round_id = ?1 AND (handed_in_at IS NOT NULL OR last_act_at IS NOT NULL)').bind(row.id).first();
+    if (row.state !== 'open' || row.acts > 0 || acted.n > 0) return refuse(409, 'round_in_use', 'The round this key opened is in use: its links are with its people. Read it with its manage token.', { round: row.id });
+    const def = JSON.parse(row.definition);
+    const manage = randomToken('m');
+    const links = {};
+    const at = now(clock);
+    const statements = [env.DB.prepare('UPDATE rounds SET manage_hash = ?1 WHERE id = ?2').bind(await sha256hex(manage), row.id)];
+    for (const p of def.people) {
+      const token = randomToken('p');
+      links[p.id] = token;
+      statements.push(env.DB.prepare('UPDATE people SET token_hash = ?1 WHERE round_id = ?2 AND id = ?3').bind(await sha256hex(token), row.id, p.id));
+    }
+    statements.push(env.DB.prepare('INSERT INTO history (round_id, by, account, act, body, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)').bind(row.id, 'account', 'admin', 'open-again', JSON.stringify({ site: row.site, n: row.n }), at));
+    await env.DB.batch(statements);
+    log(`review: round ${row.id} of ${row.site}, round ${row.n}, asked for again by its key: new links`);
+    return json(200, { ok: true, again: true, round: row.id, opened_at: iso(row.opened_at), passed_over_at: iso(workingDaysAfter(row.opened_at)), links, manage });
+  }
+
   async function openRound(request, env) {
+    const key = request.headers.get('idempotency-key');
+    if (key != null && !OPEN_KEY.test(key)) return refuse(400, 'bad_key', 'An Idempotency-Key is 16 to 128 letters, digits, "-" or "_".');
     const body = await readJson(request, MAX_DEFINITION);
     if (body.tooLarge) return refuse(413, 'too_large', `A round's definition is at most ${MAX_DEFINITION / 1024} KB.`);
     if (body.broken) return refuse(400, 'bad_request', 'The body is not JSON.');
     const bad = checkDefinition(body.value);
     if (bad.length) return json(422, { ok: false, error: 'invalid', message: bad.join('; ') });
     const d = body.value;
+    if (key != null) {
+      const before = await openedBefore(env, key, d);
+      if (before) return before;
+    }
     const id = randomId('r');
     const manage = randomToken('m');
     const links = {};
     const at = now(clock);
-    const statements = [env.DB.prepare('INSERT INTO rounds (id, site, n, definition, opened_at, manage_hash) VALUES (?1, ?2, ?3, ?4, ?5, ?6)').bind(id, d.site, d.n, JSON.stringify(d), at, await sha256hex(manage))];
+    const statements = [env.DB.prepare('INSERT INTO rounds (id, site, n, definition, opened_at, manage_hash, open_key) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)').bind(id, d.site, d.n, JSON.stringify(d), at, await sha256hex(manage), key ?? null)];
     for (const p of d.people) {
       const token = randomToken('p');
       links[p.id] = token;
       statements.push(env.DB.prepare('INSERT INTO people (round_id, id, role, decider, token_hash, account) VALUES (?1, ?2, ?3, ?4, ?5, ?6)').bind(id, p.id, p.role, p.decider ? 1 : 0, await sha256hex(token), randomId('a')));
     }
     statements.push(env.DB.prepare('INSERT INTO history (round_id, by, account, act, body, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)').bind(id, 'account', 'admin', 'open', JSON.stringify({ site: d.site, n: d.n, versions: d.versions.map((v) => v.id), people: d.people.map((p) => p.id) }), at));
-    await env.DB.batch(statements);
+    try { await env.DB.batch(statements); } catch (e) {
+      // Two asks with one key at the same moment: the second finds the first's round.
+      if (key != null && /UNIQUE|constraint/i.test(String(e?.message || e))) {
+        const before = await openedBefore(env, key, d);
+        if (before) return before;
+      }
+      throw e;
+    }
     log(`review: opened round ${id} of ${d.site}, round ${d.n}`);
     return json(201, { ok: true, round: id, opened_at: iso(at), passed_over_at: iso(workingDaysAfter(at)), links, manage });
   }

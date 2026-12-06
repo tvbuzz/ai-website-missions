@@ -371,9 +371,11 @@ another core; one that a person turns on lasts until a person turns it off.
 Hosted, the setting `CORE_ROLLOUT` is `on`, `hold` or `off` (the default), and
 `CORE_ROLLOUT_MINUTES` how often a pass runs (60). One server runs a pass at a
 time: a lease row in the database (`core_rollout`) says which. That table is
-made by `db.js` at the start, as every table of this base is; once the
-numbered migrations of the hosted database are joined, it needs a numbered
-file of its own.
+made by `db.js` at the start, as every table of this base is; its numbered
+file, with the photo link's and the inbox's tables, is
+`migrations/0004_inbox_uploads_core_rollout.sql`, for when the numbered
+migrations of the hosted database are joined (see "The order of the
+migrations").
 
 What stays as it is: a site never live, a site whose settings make it a draft,
 a site whose live build is on this core, and a site whose client took a
@@ -1748,6 +1750,37 @@ For the previews in particular, on a real account:
 If a Worker with no deployment turns out to answer no version address, the
 way out is to deploy the preview Worker once with an empty build and keep its
 workers.dev address off; the code would need that one step more.
+
+## A site's changes, paused
+
+A site's changes can be paused from outside (`src/holds.js`, `server.holds`): the journey's
+conductor (`../journey/`) pauses them when sign-up says the client may no longer edit, since
+their payments finally failed, and lifts the pause when sign-up says they may again. While a
+site is paused, every tool that is not a read (`edit_page`, `save_post`, `swap_image`,
+`update_settings`, `preview`, `publish`, `release_articles`, `undo`) refuses before it looks at
+its arguments, with the pause's reason in plain words; the reads answer as before, and
+`get_site` says `changes_paused` first thing, for the assistant to tell the client. Articles
+from Yomli go into the draft and are not sent. The live site is not touched. The pause is a
+row of `edit_holds`, one for each site; on this branch `db.js` makes the table, and
+`migrations/0003_edit_holds.sql` is its numbered file for the migrations that the sign-in
+lockout work brings (which claims 0001 and 0002).
+
+### The order of the migrations
+
+On this branch nothing applies `migrations/`: `db.js` makes every table at the start. The
+files are for the numbered migrations that the sign-in lockout work brings, held for the
+owner, and must run in this order:
+
+| Number | What | From |
+| --- | --- | --- |
+| 0001 | the schema of 9ab7017 | the sign-in lockout work |
+| 0002 | `mail_sent.caller` and its index | the sign-in lockout work |
+| 0003 | `edit_holds` | the pause on a site's changes (here) |
+| 0004 | `core_rollout`, `uploads` and its two indexes, the inbox's four tables and their four indexes | the core roll-out, the photo link and the Yomli inbox (here) |
+
+Every statement is `IF NOT EXISTS`, as `db.js` has it, so a database that the start already
+made is left as it is. `../test/pending-migration.test.js` holds 0003 and 0004 to the schema's own
+text, statement by statement, and fails on a table `db.js` makes that no file holds.
 
 ## The Yomli inbox, joined
 

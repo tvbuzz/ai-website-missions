@@ -99,7 +99,7 @@ export function createMcp({ sites, auth, env, serverInfo, allowedOrigins = [], l
       assistant: { name: grant.client_name, client_id: grant.client_id, ...(info ? { says: info } : {}) },
       grant: grant.id,
     });
-    const ctxFor = (info) => ({ store, grant, by: who(info), env });
+    const ctxFor = (info, hold = null) => ({ store, grant, by: who(info), env, hold });
 
     async function runTool(info) {
       const name = params.name;
@@ -111,7 +111,10 @@ export function createMcp({ sites, auth, env, serverInfo, allowedOrigins = [], l
         return { denied: send(403, rpcError(id, E.request, `${description}. The client can allow it by connecting again.`), { 'www-authenticate': auth.challenge({ error: 'insufficient_scope', scope: [...new Set([...grant.scopes, ...needed])].join(' '), description }) }) };
       }
       const started = Date.now();
-      const result = await callTool(name, args, ctxFor(info));
+      // A pause on the site's changes (holds.js), read at each call: the tools that change
+      // the site refuse with its reason, and the reading tools answer as before.
+      const hold = env.holds ? await env.holds.of(store.site.id) : null;
+      const result = await callTool(name, args, ctxFor(info, hold));
       env.log?.({ level: 'info', tool: name, site: store.site.id, grant: grant.id, ms: Date.now() - started, error: result.isError === true });
       return { result };
     }

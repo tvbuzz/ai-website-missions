@@ -24,6 +24,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { Sites, localSites } from './store.js';
 import { Auth } from './auth.js';
+import { siteHolds } from './holds.js';
 import { LocalPublisher } from './publisher.js';
 import { folderMailer } from './mail.js';
 import { createMcp } from './mcp.js';
@@ -341,11 +342,13 @@ export async function startServer({ dataDir, port = 0, host = '127.0.0.1', uploa
     try { await uploads.sweep(); } catch (e) { safeLog({ level: 'error', error: `the sweep of uploads that ran out failed: ${e?.message || e}` }); } finally { sweeping = false; }
   }, uploadSweepMs);
   sweepTimer.unref();
+  // Pauses on sites' changes, set from outside (holds.js): the tools and the inbox read them.
+  const holds = siteHolds(database);
   // heldCore: the refusal, while the core roll-out's hold names the core a build records (rollout.js).
-  const env = { publisher, check, fetchAllowOrigins, limits, log: safeLog, work, previews, uploads, heldCore: (core) => heldCoreRefusal(database, core) };
+  const env = { publisher, check, fetchAllowOrigins, limits, log: safeLog, work, previews, uploads, holds, heldCore: (core) => heldCoreRefusal(database, core) };
   // The Yomli inbox's runner (inbox.js): its jobs are in this database, its
   // hand-overs in this storage, and its builds run in the work process.
-  const yomli = inbox ? startInbox({ sites, db: database, bucket: storage, publisher, work, secret: inbox.secret, log: safeLog }) : null;
+  const yomli = inbox ? startInbox({ sites, db: database, bucket: storage, publisher, work, holds, secret: inbox.secret, log: safeLog }) : null;
   if (yomli) env.inbox = { db: database, wake: () => { yomli.wake(); } };
   const mcp = createMcp({ sites, auth, env, serverInfo: SERVER_INFO, allowedOrigins, limits });
 
@@ -429,7 +432,7 @@ export async function startServer({ dataDir, port = 0, host = '127.0.0.1', uploa
     machineRate: perMinute(L.machinePerMinute),
   };
   return {
-    url, port: actual, mcpUrl: `${url}/mcp`, sites, auth, publisher, env, handle, db: database, bucket: storage, mailer: mail, inbox: yomli, rollout,
+    url, port: actual, mcpUrl: `${url}/mcp`, sites, auth, holds, publisher, env, handle, db: database, bucket: storage, mailer: mail, inbox: yomli, rollout,
     close: async () => { clearInterval(sweepTimer); clearInterval(rolloutTimer); await new Promise((resolve) => { server.closeAllConnections?.(); server.close(() => resolve()); }); gate.close(); if (yomli) await yomli.idle().catch(() => {}); await work.close(); await publisher.close?.(); if (local) local.db.close(); },
     // Takes no new request, lets the answers under way go out, and comes back
     // when the last one has gone, or after graceMs with the rest cut off.

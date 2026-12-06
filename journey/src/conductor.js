@@ -22,7 +22,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { sitesToStart, siteStarted, wentLive } from '../../signup/src/app.js';
+import { sitesToStart, siteStarted, wentLive, standingOf } from '../../signup/src/app.js';
 import { createIntake, exportBriefs } from '../../brief-chat/src/intake.js';
 import { writeSite } from '../../brief-chat/src/site-folder.js';
 import { buildReview } from '../../review/build.js';
@@ -40,6 +40,14 @@ const derived = (prefix, id) => `${prefix}-${crypto.createHash('sha256').update(
 export const siteControlIds = (signupSite, signupAccount) => ({ site: derived('site', signupSite), account: derived('acct', signupAccount) });
 
 const STATES = ['brief', 'words', 'review', 'going_live', 'live'];
+// A day, from sign-up's seconds, as the client reads it: "31 March 2027".
+const day = (seconds) => new Date(seconds * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+// What the client's assistant tells them when a change is refused (site control's tools).
+const pauseReason = (s) => [
+  'Changes to this site are paused, because the payments for it stopped.',
+  s.site_down_at ? `The site stays up as it is until ${day(s.site_down_at)}.` : 'The site stays up as it is.',
+  'Once the payment is settled, changes work again; the account page shows what is due.',
+].join(' ');
 // Sign-up's answers to "this site went live" that need no second asking.
 const FEE_RUNS = new Set(['fee_started', 'fee_already_running']);
 const SETTLED = new Set([...FEE_RUNS, 'subscription_ended', 'not_in_a_trial', 'no_subscription']);
@@ -136,11 +144,17 @@ export function createConductor({
     const out = path.join(siteDir(rec), '..', `${path.basename(siteDir(rec))}-round-${n}`);
     fs.rmSync(out, { recursive: true, force: true });
     const { definition } = await buildReview({ siteDir: rec.site_dir, outDir: out, quiet: true });
-    const r = await review.fetch(new Request(`${review.address}/v1/rounds`, { method: 'POST', headers: { authorization: `Bearer ${review.adminToken}`, 'content-type': 'application/json' }, body: JSON.stringify(definition) }));
+    // The round's key is written down before the store is asked, and sent with each ask for
+    // this round: a tick that stopped after the store opened it, and before the answer was
+    // kept, asks again with the same key and gets that round (with new links, since the first
+    // answer's are lost), not a second one.
+    if (rec.opening?.n !== n) { rec.opening = { n, key: crypto.randomBytes(24).toString('base64url') }; save(rec); }
+    const r = await review.fetch(new Request(`${review.address}/v1/rounds`, { method: 'POST', headers: { authorization: `Bearer ${review.adminToken}`, 'content-type': 'application/json', 'idempotency-key': rec.opening.key }, body: JSON.stringify(definition) }));
     const opened = await r.json();
-    if (r.status !== 201) throw new Error(`The review store did not open round ${n}: ${r.status} ${JSON.stringify(opened)}`);
+    if (r.status !== 201 && !(r.status === 200 && opened?.again === true)) throw new Error(`The review store did not open round ${n}: ${r.status} ${JSON.stringify(opened)}`);
     // The manage token is the account holder's, kept for them by our tooling; it is never mailed.
-    rec.rounds.push({ n, folder: out, manage: opened.manage, people: definition.people, versions: definition.versions.map((v) => v.id) });
+    rec.rounds.push({ n, folder: out, manage: opened.manage, people: definition.people, versions: definition.versions.map((v) => v.id), ...(opened.again ? { asked_again: true } : {}) });
+    delete rec.opening;
     // Every person's own link goes to the account holder, who hands each to its person:
     // the brief holds jobs, not addresses, so nobody else can be written to. The links are
     // saved with the round, in its mail: the store keeps only their digests.
@@ -189,13 +203,13 @@ export function createConductor({
     // once by its id), the site, and its first version from the approved site folder.
     let store;
     if (!rec.site_control) {
-      await server.auth.createAccount({ id: ids.account, name: rec.company || rec.email, email: rec.email });
+      const account = await accountFor(rec, ids);
       try { store = await server.sites.open(ids.site); } catch (error) {
         if (error?.code !== 'no_site') throw error;
-        store = await server.sites.create({ id: ids.site, account: ids.account, name: rec.company || ids.site });
+        store = await server.sites.create({ id: ids.site, account, name: rec.company || ids.site });
       }
-      if (store.head() === 0) await store.importFolder(rec.site_dir, { by: STUDIO(ids.account) });
-      rec.site_control = ids;
+      if (store.head() === 0) await store.importFolder(rec.site_dir, { by: STUDIO(account) });
+      rec.site_control = { site: ids.site, account };
       save(rec);
     } else store = await server.sites.open(ids.site);
     // Already live (a tick that stopped after the switch): the fee is what is left to do.
@@ -216,6 +230,56 @@ export function createConductor({
     step(rec, 'live', { live_address: address, live_version: store.live()?.version ?? null, fee });
     log({ journey: 'live', site: rec.site, fee: fee.result });
     return flush(rec);
+  }
+
+  // The site-control account the site goes under. Site control has one account for each
+  // address, since its sign-in codes go to the address: where the address that paid is
+  // already an account's there (a client with a second site, or one the studio set up), the
+  // new site joins that account, and the client signs in once and picks the site. The address
+  // is the one that paid, so whoever reads its codes is the client. An account that has ended
+  // signs in no more (auth.js), and is not ours to bring back: that stops this client's step,
+  // with the reason, for a person.
+  async function accountFor(rec, ids) {
+    const { server } = siteControl;
+    const holder = rec.email ? await server.auth.accountWithEmail(rec.email) : null;
+    if (holder && holder.id !== ids.account) {
+      if (holder.ended) throw new Error(`The address that paid is that of site control's account ${holder.id}, which has ended, so the site cannot go under it, and no second account can have the address. A person in the studio decides: bring that account back, or give this client another address.`);
+      log({ journey: 'joins the account that has the address', site: rec.site, account: holder.id });
+      return holder.id;
+    }
+    await server.auth.createAccount({ id: ids.account, name: rec.company || rec.email, email: rec.email });
+    return ids.account;
+  }
+
+  // ---- after going live: may the client still change their site? -------------------------
+  // Sign-up's word on it is asked at each tick and written into site control as a pause on
+  // the site's changes (mcp-server/src/holds.js), or no pause. Site control keeps it in its
+  // own database and does not ask sign-up itself: the conductor already holds both and the
+  // tie between their ids (one way only: site control's are hashes of sign-up's), and asks
+  // sign-up at each tick anyway; and a client's tools then answer the same whether or not
+  // sign-up can be reached at that moment. The price is up to one tick between Stripe's last
+  // word and the pause, or its end: the tick runs every few minutes, and Stripe's retries
+  // before payments finally fail take weeks. Sign-up not answering changes nothing: the pause,
+  // or its absence, stays as it was.
+  async function editingDue(rec) {
+    if (!rec.site_control || !siteControl.server.holds) return rec;
+    let s;
+    try { s = await standingOf(signup.env, rec.account); } catch (error) {
+      log({ journey: 'sign-up did not say whether the client may edit', site: rec.site, what: String(error?.message || error).slice(0, 300) });
+      return rec;
+    }
+    if (!s) return rec;
+    const holds = siteControl.server.holds;
+    const paused = s.may_edit === false;
+    if (paused) await holds.set(rec.site_control.site, pauseReason(s));
+    else await holds.clear(rec.site_control.site);
+    const state = paused ? 'paused' : 'open';
+    if (rec.editing?.state !== state) {
+      rec.editing = { state, since: new Date().toISOString(), ...(paused && s.site_down_at ? { site_up_until: day(s.site_down_at) } : {}) };
+      save(rec);
+      log({ journey: paused ? 'changes paused' : 'changes open', site: rec.site });
+    }
+    return rec;
   }
 
   // Sign-up's answer to "this site went live". Settled answers end the asking; the others
@@ -245,7 +309,7 @@ export function createConductor({
       case 'words': return wordsIn(rec);
       case 'review': return outcomeIn(rec);
       case 'going_live': return goLiveNow(rec);
-      case 'live': return feeDue(rec);
+      case 'live': return editingDue(await feeDue(rec));
       default: return rec;
     }
   }
