@@ -228,14 +228,26 @@ Built, to the authorization part of the MCP specification:
   parameter; the issuer is named in the answer, and both reference clients walk
   the whole flow in the tests;
 - an assistant identifies itself by its published identity document, or by
-  dynamic registration for those that still use it;
+  dynamic registration for those that still use it, or by a client ID and
+  secret the studio makes (`bin/token.js client`, also `--hosted`) for those set
+  up by hand (Gemini Enterprise; the Gemini app without registration);
+- at the token endpoint, a public client proves itself by PKCE alone (Claude,
+  the Gemini CLI); one with a secret sends it by HTTP Basic or in the form; one
+  known by its identity document may sign a short assertion with keys the
+  document names (`private_key_jwt`, as ChatGPT may), each assertion taken once
+  (`src/client-auth.js`; tables in `migrations/0005_client_auth.sql`);
+- the authorization server's metadata also answers at the addresses that put
+  `/mcp` in, for clients that look there first;
 - a consent page where the client sees which assistant asks, for which site,
   and can leave "publish" unticked;
 - access tokens of one hour, refresh tokens that are replaced on use (a reused
   one cuts the connection), and revocation; tokens are stored only as hashes.
-  One exception: Google's assistant asks that a refresh token is kept, so for
-  a client whose return addresses are all Google's the token stays and its
-  life is extended instead;
+  Two exceptions: Google asks that a refresh token is kept, so for a client
+  whose return addresses are all Google's (the Gemini app's, Gemini
+  Enterprise's) the token stays and its life is extended instead; and so it is
+  for a client that proves itself at every refresh with a secret or an
+  assertion. What each assistant asks, with its source, is in
+  `../docs/assistant-trial.md`;
 - `bin/token.js list` and `cut-off`: what the client's account page will show.
 
 The client's own login: on the sign-in page the client types their email
