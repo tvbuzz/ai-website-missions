@@ -23,13 +23,14 @@ export const newCode = () => `bc_${crypto.randomBytes(24).toString('base64url')}
 export function openStore(dir) {
   fs.mkdirSync(path.join(dir, 'intakes'), { recursive: true, mode: 0o700 });
   const codesFile = path.join(dir, 'codes.json');
+  const signinFile = path.join(dir, 'signin.json');
   const file = (id) => {
     if (!ID.test(id)) throw new StoreError('bad_id', 'Not an intake id');
     return path.join(dir, 'intakes', `${id}.json`);
   };
   const write = (f, data) => {
     const text = JSON.stringify(data, null, 1);
-    if (f !== codesFile && Buffer.byteLength(text) > MAX_INTAKE_BYTES) throw new StoreError('too_large', 'This intake has grown past what it may hold. Nothing of that request was stored.');
+    if (f !== codesFile && f !== signinFile && Buffer.byteLength(text) > MAX_INTAKE_BYTES) throw new StoreError('too_large', 'This intake has grown past what it may hold. Nothing of that request was stored.');
     const tmp = `${f}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
     fs.writeFileSync(tmp, text, { mode: 0o600 });
     fs.renameSync(tmp, f);
@@ -63,20 +64,42 @@ export function openStore(dir) {
       queues.set(id, run.finally(() => { if (queues.get(id) === run) queues.delete(id); }).catch(() => {}));
       return run;
     },
-    // Invite codes: the digest names the intake and the person.
+    // Codes: the digest names the intake and the person. An invitation works once, at the
+    // sign-in page: there it is spent, and swapped for a code of the person's own (makeCode),
+    // which replaces any earlier one of theirs. A spent invitation is remembered as spent, so
+    // that the page can say so. No code is ever taken as a token: assistants sign in.
     addCode(code, grant) {
       const codes = readCodes();
-      codes[digest(code)] = grant;
+      codes[digest(code)] = { intake: grant.intake, person: grant.person, kind: 'invitation' };
       write(codesFile, codes);
     },
-    grantFor(code) {
-      if (typeof code !== 'string' || code.length > 100 || !/^bc_[A-Za-z0-9_-]{20,64}$/.test(code)) return null;
-      return readCodes()[digest(code)] || null;
+    takeCode(code, makeCode) {
+      if (typeof code !== 'string' || code.length > 100 || !/^bc_[A-Za-z0-9_-]{20,64}$/.test(code)) return {};
+      const codes = readCodes();
+      const d = digest(code);
+      const hit = codes[d];
+      if (!hit) return {};
+      if (hit.kind === 'spent') return { spent: true };
+      const grant = { intake: hit.intake, person: hit.person };
+      if (hit.kind === 'personal') return { grant };
+      const own = makeCode();
+      for (const [k, g] of Object.entries(codes)) if (g.kind === 'personal' && g.intake === hit.intake && g.person === hit.person) delete codes[k];
+      codes[d] = { ...grant, kind: 'spent' };
+      codes[digest(own)] = { ...grant, kind: 'personal' };
+      write(codesFile, codes);
+      return { grant, own };
     },
     withdraw(intakeId, personId) {
       const codes = readCodes();
       for (const [k, g] of Object.entries(codes)) if (g.intake === intakeId && g.person === personId) delete codes[k];
       write(codesFile, codes);
+    },
+    // The sign-in records (signin.js): one document, changed in one step with no wait between
+    // the read and the write. Tokens and codes in it are digests only.
+    signin(change) {
+      const state = fs.existsSync(signinFile) ? JSON.parse(fs.readFileSync(signinFile, 'utf8')) : {};
+      // Written whatever happens: a refusal may have cut a grant off on its way out.
+      try { return change(state); } finally { write(signinFile, state); }
     },
   };
 }

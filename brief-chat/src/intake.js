@@ -1,13 +1,14 @@
 // An intake: one client's brief, from one person or from several, each in their own
 // conversation. It is set up with its decision-maker named, as the merge rules require before
-// anyone answers. The decision-maker may then invite the others. Each person gets a code of
-// their own, which is their sign-in here: it names the intake and the person, and nothing a
-// request says can name another.
+// anyone answers. The decision-maker may then invite the others, and withdraw them. Each person
+// gets an invitation of their own, which they type once on the sign-in page (signin.js); there
+// it is swapped for a code only they have seen. The sign-in names the intake and the person,
+// and nothing a request says can name another.
 import crypto from 'node:crypto';
 import { newInterview, startView, answer, revisit, draft, finish } from './interview.js';
 import { merge } from './merge.js';
 import { WORKING_DAYS, workingDaysBetween, deadline } from './days.js';
-import { clean, slug, InputError, LIMITS } from './text.js';
+import { clean, slug, fold, InputError, LIMITS } from './text.js';
 import { newCode, MAX_PEOPLE, StoreError } from './store.js';
 import { tokenTable } from '../../core/foundation/load.js';
 
@@ -28,7 +29,7 @@ export function createIntake(store, { label, deciderRole, today, testData = fals
 function addPerson(intake, { role, isDecider, today }) {
   if (intake.people.length >= MAX_PEOPLE) throw new InputError(`An intake takes ${MAX_PEOPLE} people at most`);
   const id = `s${intake.people.length + 1}`;
-  intake.people.push({ id, role, is_decider: isDecider, invited_at: today, status: 'invited', interview: newInterview() });
+  intake.people.push({ id, role, invited_as: role, is_decider: isDecider, invited_at: today, status: 'invited', interview: newInterview() });
   return { person: id, code: newCode() };
 }
 
@@ -43,17 +44,41 @@ export async function invite(store, grant, { role }, today) {
   store.addCode(out.code, { intake: grant.intake, person: out.person });
   return {
     invited: { role: r, as: out.person },
-    code: out.code,
-    how: 'Give this code to that person yourself. In their own assistant they connect to this server with it, and answer alone; nobody sees their answers until everyone has answered or five working days have passed. This server sends nothing to anyone.',
+    invitation: out.code,
+    how: 'Give this invitation to that person yourself, outside this chat if you can. When they connect their own assistant to this server, the sign-in page asks for it; it works once, and then they get a code of their own. Do not use it yourself: once used, it is spent, and the board shows each sign-in. They answer alone; nobody sees their answers until everyone has answered or five working days have passed. This server sends nothing to anyone.',
     passed_over_on: deadline(today),
   };
 }
 
 const person = (intake, id) => {
   const p = intake.people.find((x) => x.id === id);
-  if (!p) throw new StoreError('no_person', 'This code no longer names anyone in this intake');
+  if (!p) throw new StoreError('no_person', 'This sign-in no longer names anyone in this intake');
+  if (p.status === 'withdrawn') throw new StoreError('withdrawn', 'The decision-maker has withdrawn this person from the brief. Nothing more is needed from them.');
   return p;
 };
+
+// The decision-maker takes a colleague off the brief: their invitation and code stop working,
+// every assistant they connected is cut off, and nobody waits for them. What they said is
+// kept on record in the intake, and is not merged.
+export async function withdraw(store, grant, { who }, today, signIn) {
+  const w = clean(who, LIMITS.word);
+  if (!w) throw new InputError('Say whom to withdraw, by the job they were invited as.');
+  const out = await store.update(grant.intake, (intake) => {
+    const me = person(intake, grant.person);
+    if (!me.is_decider) throw new InputError('Only the decision-maker can withdraw people from this brief.');
+    const live = intake.people.filter((p) => !p.is_decider && p.status !== 'withdrawn');
+    const hit = live.filter((p) => [p.invited_as, p.role].some((r) => r && fold(r) === fold(w)));
+    if (hit.length !== 1) throw new InputError(hit.length ? `More than one person was invited as ${w}; nobody was withdrawn.` : `Nobody still on this brief was invited as "${w}". They are: ${live.map((p) => p.invited_as || p.role).join(', ') || 'nobody'}.`);
+    const p = hit[0];
+    p.status = 'withdrawn';
+    p.withdrawn_at = today;
+    intake.log.push({ at: today, what: `${me.id} withdrew ${p.id}` });
+    return { id: p.id, role: p.invited_as || p.role };
+  });
+  store.withdraw(grant.intake, out.id);
+  signIn?.revokePerson(grant.intake, out.id);
+  return { withdrawn: out.role, how: 'Their invitation and own code no longer work, and any assistant they connected is cut off. Nobody waits for them now. To ask them again, invite them afresh: they start from the first question.' };
+}
 
 // Time: a person invited and silent for five working days is passed over (never the
 // decision-maker: the work waits for them). A brief that comes after that is a late one.
@@ -88,7 +113,9 @@ export async function interviewStep(store, grant, today, step, input = {}) {
     if (step === 'finish') {
       const made = finish(p.interview, input, ctx);
       p.brief = made.brief;
+      // The job they gave is kept beside the one they were invited as, never in its place.
       p.role = made.brief.stakeholders[0].role;
+      p.invited_as ??= p.role;
       p.lens = made.brief.stakeholders[0].lens;
       p.answered_at = today;
       p.status = p.status === 'passed_over' ? 'answered_late' : 'answered';
@@ -107,13 +134,14 @@ export async function interviewStep(store, grant, today, step, input = {}) {
 
 // ---- the whole intake: who has answered, the board, and the merged brief ----------------------------
 export function mergedOf(intake, today) {
-  const decider = intake.people.find((p) => p.is_decider);
-  const waiting = intake.people.filter((p) => p.status === 'invited');
+  const people = intake.people.filter((p) => p.status !== 'withdrawn');
+  const decider = people.find((p) => p.is_decider);
+  const waiting = people.filter((p) => p.status === 'invited');
   if (!decider || decider.status !== 'answered' || waiting.length) return null;
   // A disagreement exists from the day the last brief it waited for came in, or its writer was
   // passed over: its time limit runs from then, whether or not anyone has looked yet.
-  const since = intake.people.map((p) => (p.status === 'passed_over' ? p.passed_over_at : p.answered_at)).filter(Boolean).sort().pop() || today;
-  return merge({ people: intake.people.map(({ interview, ...p }) => p), decisions: intake.decisions, opened: intake.opened, today, since: since < today ? since : today, intakeId: intake.id, testData: intake.test_data, tokens });
+  const since = people.map((p) => (p.status === 'passed_over' ? p.passed_over_at : p.answered_at)).filter(Boolean).sort().pop() || today;
+  return merge({ people: people.map(({ interview, sign_ins, ...p }) => p), decisions: intake.decisions, opened: intake.opened, today, since: since < today ? since : today, intakeId: intake.id, testData: intake.test_data, tokens });
 }
 
 export async function status(store, grant, today) {
@@ -121,9 +149,11 @@ export async function status(store, grant, today) {
     tick(intake, today);
     const me = person(intake, grant.person);
     const people = intake.people.map((p) => ({
-      who: p.role, ...(p.id === me.id ? { you: true } : {}), approves: p.is_decider,
-      state: { invited: Object.keys(p.interview.answers).length ? `answering: question ${Math.min(p.interview.current, 13)} of 13` : 'not started', answered: 'handed in', passed_over: 'passed over: silent for five working days', answered_late: 'handed in late' }[p.status],
+      who: p.role, ...(p.invited_as && fold(p.invited_as) !== fold(p.role) ? { invited_as: p.invited_as } : {}), ...(p.id === me.id ? { you: true } : {}), approves: p.is_decider,
+      state: { invited: Object.keys(p.interview.answers).length ? `answering: question ${Math.min(p.interview.current, 13)} of 13` : 'not started', answered: 'handed in', passed_over: 'passed over: silent for five working days', answered_late: 'handed in late', withdrawn: 'withdrawn by the decision-maker' }[p.status],
       ...(p.status === 'invited' && !p.is_decider ? { passed_over_on: deadline(p.invited_at) } : {}),
+      // Each sign-in, and through which assistant: an invitation used by someone else shows here.
+      ...(me.is_decider || p.id === me.id ? { signed_in: (p.sign_ins || []).map((x) => `${x.at}, through ${x.through}`) } : {}),
     }));
     const m = mergedOf(intake, today);
     if (!m) {
@@ -135,7 +165,10 @@ export async function status(store, grant, today) {
       people,
       merged: true,
       state: m.brief.status === 'ready' ? 'ready: nothing is left open, and the directions are made' : 'disagreements to settle',
-      board: allIn ? m.board.map(({ key, may_settle, lens_owner, ...card }) => ({ ...card, ...(card.state === 'open' ? { you_may_settle: may_settle.includes(me.id) } : {}) })) : [],
+      board: allIn ? m.board.map(({ key, may_settle, lens_owner, overrulable, ...card }) => ({ ...card, ...(card.state === 'open' || overrulable ? { you_may_settle: may_settle.includes(me.id) } : {}) })) : [],
+      // Rules in words can't be compared by a program: the decision-maker reads them before any
+      // direction is made.
+      ...(me.is_decider && m.rulesInWords.length ? { rules_in_words_to_read: m.rulesInWords } : {}),
       ...(m.brief.directions ? { directions: m.brief.directions.map((d) => ({ name: d.name, role: d.role, idea: d.organising_idea, first_five_seconds: d.first_five_seconds, ...(d.sets_aside ? { sets_aside: d.sets_aside } : {}), ...(d.risks ? { risks: d.risks } : {}) })) } : {}),
       ...(m.notes.length ? { notes: m.notes } : {}),
       how: 'Show each open card as its question, each side with who holds it, how strongly and why, and who settles it. Nobody votes. The person who may settle a card does so with settle_disagreement.',
@@ -152,7 +185,7 @@ export async function settle(store, grant, today, { card, value, reason }) {
     const c = m.board.find((x) => x.card === card);
     if (!c) throw new InputError(`There is no card ${clean(String(card), 10)}. The cards are: ${m.board.map((x) => x.card).join(', ') || 'none'}`);
     if (c.kind === 'pure_taste') throw new InputError('Nobody settles a question of pure taste in words: each direction takes one side, and choosing a direction settles it.');
-    if (c.state !== 'open') throw new InputError(`Card ${card} is settled already.`);
+    if (c.state !== 'open' && !(c.overrulable && c.may_settle.includes(me.id))) throw new InputError(`Card ${card} is settled already.`);
     if (!c.may_settle.includes(me.id)) throw new InputError(c.kind === 'fact' ? 'This is a question of fact: the person whose field it is settles it, or the decision-maker.' : 'Only the decision-maker settles this card.');
     const record = m.brief.conflicts.find((x) => x.id === card);
     const side = record.positions.find((x) => JSON.stringify(x.value) === JSON.stringify(value));

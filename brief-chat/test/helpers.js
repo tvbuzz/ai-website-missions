@@ -1,10 +1,18 @@
-// Test helpers: a server on a temporary folder, a fake assistant that calls it over HTTP the way
-// a real one would, and a runner for the scripted conversations.
+// Test helpers: a server on a temporary folder, a fake assistant that signs in and calls it over
+// HTTP the way a real one would, and a runner for the scripted conversations.
+//
+// An assistant signs in with OAuth (signin.js): it registers, sends the person to the sign-in
+// page, where they type their invitation or own code, and trades the code it gets back for a
+// token. connect() does all of that through the server's own handler. call() and rpc() take
+// either a token or a person's code: given a code (bc_...), they sign in with it once, as that
+// person's assistant would, and use the token from then on. The server itself never takes a
+// code as a token.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { openStore } from '../src/store.js';
-import { createMcp } from '../src/mcp.js';
+import { createApp } from '../src/app.js';
 import { createIntake } from '../src/intake.js';
 
 export function tempDir(prefix = 'brief-chat-') {
@@ -20,19 +28,59 @@ export function fakeClock(day = '2026-12-07') {
   return clock;
 }
 
-export function server({ dir = tempDir(), clock = fakeClock(), callsPerMinute = 1000, ...rest } = {}) {
+export const BASE = 'http://127.0.0.1:8790';
+
+export function server({ dir = tempDir(), clock = fakeClock(), callsPerMinute = 1000, base = BASE, ...rest } = {}) {
   const store = openStore(dir);
-  const handle = createMcp({ store, clock, callsPerMinute, ...rest });
-  return { dir, store, clock, handle };
+  const app = createApp({ store, base, clock, now: () => Date.now(), callsPerMinute, ...rest });
+  return { dir, store, clock, handle: app.handle, app };
 }
 
-const URL_ = 'http://127.0.0.1:8790/mcp';
+const URL_ = `${BASE}/mcp`;
 let nextId = 1;
+
+// Signs in as an assistant would, with a person's code typed on the sign-in page. send is the
+// server's handler, or fetch for a server on a real port. Returns the token, the person's own
+// code if an invitation was swapped for one, and every page on the way, or { refused } with
+// the page that refused.
+export async function connect(send, code, { base = BASE, clientName = 'Test assistant', redirect = 'https://assistant.example/callback' } = {}) {
+  const go = (pathOrUrl, init = {}) => send(new Request(new URL(pathOrUrl, base), { redirect: 'manual', ...init }));
+  const form = (body) => ({ method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(body).toString() });
+  const reg = await (await go('/register', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ client_name: clientName, redirect_uris: [redirect] }) })).json();
+  const verifier = crypto.randomBytes(32).toString('base64url');
+  const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
+  const q = new URLSearchParams({ response_type: 'code', client_id: reg.client_id, redirect_uri: redirect, code_challenge: challenge, code_challenge_method: 'S256', state: 'st', resource: `${base}/mcp`, scope: 'brief' });
+  const first = await (await go(`/authorize?${q}`)).text();
+  const request = /name="request" value="([^"]+)"/.exec(first)?.[1];
+  const second = await go('/authorize/code', form({ request, code }));
+  const page = await second.text();
+  const ticket = /name="ticket" value="([^"]+)"/.exec(page)?.[1];
+  if (!ticket) return { refused: page, status: second.status };
+  const own = /<p class="own">([^<]+)<\/p>/.exec(page)?.[1];
+  const back = await go('/authorize/decision', form({ request, ticket, decision: 'allow' }));
+  const loc = new URL(back.headers.get('location'));
+  const tok = await (await go('/token', form({ grant_type: 'authorization_code', code: loc.searchParams.get('code'), client_id: reg.client_id, redirect_uri: redirect, code_verifier: verifier }))).json();
+  return { token: tok.access_token, refresh: tok.refresh_token, client_id: reg.client_id, own, pages: { first, page }, iss: loc.searchParams.get('iss'), state: loc.searchParams.get('state') };
+}
+
+// A person's code becomes their assistant's token, once per server.
+const connected = new WeakMap();
+export async function tokenFor(handle, code) {
+  if (typeof code !== 'string' || !code.startsWith('bc_')) return code;
+  const mine = connected.get(handle) || connected.set(handle, new Map()).get(handle);
+  if (!mine.has(code)) {
+    const c = await connect(handle, code);
+    mine.set(code, c.token || code);
+    if (c.own) mine.set(c.own, c.token);
+  }
+  return mine.get(code);
+}
 
 // One JSON-RPC request, as a modern client sends it (or a legacy one, with legacy: true).
 export async function rpc(handle, code, method, params = {}, { legacy = false, headers = {} } = {}) {
   const id = nextId++;
-  const h = { 'content-type': 'application/json', ...(code ? { authorization: `Bearer ${code}` } : {}) };
+  const token = await tokenFor(handle, code);
+  const h = { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) };
   let body;
   if (legacy) {
     h['mcp-protocol-version'] = '2025-06-18';
@@ -87,7 +135,7 @@ export async function runScript({ INTAKE, CONVERSATIONS, ONE_DAY_PER_CONVERSATIO
       const r = await call(srv.handle, code, name, input);
       transcript.push({ who: conv.who, tool: name, args: input, result: r.ok ? r.data : { error: r.message } });
       if (!r.ok && !meta.expectError) throw new Error(`${conv.who} ${name} ${JSON.stringify(input).slice(0, 200)}: ${r.message}`);
-      if (meta.as) codes[meta.as] = r.data.code;
+      if (meta.as) codes[meta.as] = r.data.invitation;
       checkExpect(conv.who, name, r, meta.expect);
     }
     if (ONE_DAY_PER_CONVERSATION) srv.clock.set(nextDay(srv.clock.today()));

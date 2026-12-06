@@ -6,14 +6,28 @@ It is a module of its own, beside site control, and touches none of its files.
 
 ```
 node bin/intake.js new --label "<company>" --decider "<the decision-maker's job>"    # prints the decision-maker's code
-node bin/serve.js [--port 8790] [--data .brief-chat-data]                              # the MCP endpoint, on 127.0.0.1 only
+node bin/serve.js [--port 8790] [--data .brief-chat-data] [--base <address>]           # the MCP endpoint and its sign-in, on 127.0.0.1 only
 node bin/intake.js export <intake id> --out <folder>                                   # brief.json, and each person's own brief beside it
 npm test
 ```
 
+`--base` is the address assistants reach the server at; every address the server gives out (the sign-in pages, the metadata, the endpoint) is built from it, never from a request's Host header. Hosting it on a public address is a deploy, and is not done here.
+
 The data folder holds people's answers in their own words. It is ignored by git wherever it lies, and is never to be committed.
 
-## The tools, and why these eight
+## Signing in
+
+An assistant connects with OAuth 2.1, the way remote MCP servers are connected: Claude, ChatGPT and Gemini are each given the server's address and sign in through it (ChatGPT cannot present a fixed key at all). This follows the team's earlier reading of those vendors' pages; their specifications were not read again for this. The design is site control's sign-in, ported here as `src/signin.js`, with the mailed code replaced by the person's brief code:
+
+- Every call without a token is answered 401 with `WWW-Authenticate: Bearer resource_metadata=…`, which leads to the protected-resource metadata (RFC 9728) and the authorization-server metadata (RFC 8414).
+- The assistant registers itself (dynamic client registration), and sends the person to the sign-in page with PKCE (S256 only). There the person types their code once. The page names the brief and the job they were invited as, and asks whether this assistant may take their part of the brief.
+- The token names the brief and the person, and nothing else. It lasts an hour; the refresh token is rotated, and a used one, or a used authorization code, revokes the whole sign-in. Google's assistant asks that refresh tokens not rotate, and is let keep its own.
+- A code is never a token. An invitation works once: on first use it is spent, and the person is shown a code of their own, which signs in their other assistants. Each sign-in, and through which assistant, shows on the decision-maker's board.
+- The decision-maker can withdraw a colleague: every assistant of theirs is cut off, their codes stop working, and nobody waits for them.
+
+Client ID metadata documents are not offered; assistants register. Codes, tokens and sign-in records are stored only as SHA-256 digests.
+
+## The tools, and why these nine
 
 | Tool | What it does |
 |---|---|
@@ -22,11 +36,12 @@ The data folder holds people's answers in their own words. It is ignored by git 
 | `revisit_question` | Goes back to an earlier question to correct it; the interview then carries on from the first question still open. |
 | `show_draft_brief` | The playback ("Here is what I heard"), what they would likely turn down, what was left out and why, and the settings the assistant may offer readings of. |
 | `finish_my_brief` | Hands the brief in, once they agreed, with the readings between the lines they accepted. |
-| `invite_stakeholder` | The decision-maker only: adds a colleague by job, and returns a code for them. Sends nothing to anyone. |
+| `invite_stakeholder` | The decision-maker only: adds a colleague by job, and returns an invitation for them, which works once on the sign-in page. Sends nothing to anyone. |
+| `withdraw_stakeholder` | The decision-maker only: takes a colleague off the brief, by the job they were invited as, and cuts off their sign-ins. |
 | `intake_status` | Who has answered and when the silent will be passed over; once everyone is in, the board of disagreements, and the directions once nothing is open. |
 | `settle_disagreement` | Settles one card, by the person it names. |
 
-Starting and resuming are one call because an assistant cannot know which it is doing: a new chat, the next day, in another app, has nothing but the person's code. Everything else — the current question, each answer and the words it came from, a follow-up still to ask, how many opinion follow-ups are used — is kept here, under the code. An assistant keeps nothing.
+Starting and resuming are one call because an assistant cannot know which it is doing: a new chat, the next day, in another app, has nothing but the person's sign-in. Everything else — the current question, each answer and the words it came from, a follow-up still to ask, how many opinion follow-ups are used — is kept here, under the person. An assistant keeps nothing.
 
 The assistant is the language layer and the server the rules layer. The assistant turns what was typed into a reading with fixed fields and fixed choices; the server checks its shape, refuses a field or a choice it does not list, keeps the person's words beside it, and decides by rule whether to follow up. So every assistant asks the same follow-ups, and none invents its own.
 
@@ -36,11 +51,12 @@ The assistant is the language layer and the server the rules layer. The assistan
 - A question the brief cannot do without (the company and what it does; one buyer and what they want; one thing it sells), when skipped, is asked once more; then it stays skipped and the playback says what is missing.
 - "It's nice" about a liked site is followed up ("What on the screen makes it nice?") at most three times in an interview, so the interview never turns into an interrogation.
 - A line of proof with no word on whether it may be shown is asked about, and stays "confirm first" until it is answered.
-- A reading "between the lines" is offered only at the playback, only for a setting the person did not state, and must quote their own words. One that does not is refused.
+- A reading "between the lines" is offered only at the playback, only for a setting the person did not state, and must quote at least three of their own words, one of which carries meaning. One that does not is refused.
+- A reading holds only what was said. A figure or a name in it that is not in the person's words: on a line of proof, the line is kept as "confirm first", with a note; anywhere else, the reading is refused. This is a check on words, not on meaning: it catches an invented figure or name, not a figure said in other words.
 
 ## Several people
 
-The decision-maker is named when the intake is made, before anyone answers. They invite the others; each gets a code of their own. Nobody sees another's answers until everyone is in. A colleague silent for five working days is passed over and the work goes on; a brief that comes later is kept under `late_views` and reopens nothing unless the decision-maker agrees. The merge then follows the intake's merge rules: what everyone shares stands; a disagreement is a card. A question of fact is settled by the person whose field it is (after five working days of their silence the decision-maker's side stands); a priority by the decision-maker; a question the main buyer can answer comes with a recommendation, and overruling it needs a reason; pure taste is never settled in words: each side is carried into a design direction, and choosing a direction settles it. When nothing is open the brief is `ready` and carries its directions, each at least four of the seven main settings apart from the others, as the core checks.
+The decision-maker is named when the intake is made, before anyone answers. They invite the others; each gets an invitation of their own. The job a person was invited as stays beside the one they give themselves. Nobody sees another's answers until everyone is in. A colleague silent for five working days is passed over and the work goes on; a brief that comes later is kept under `late_views` and reopens nothing unless the decision-maker agrees. The merge then follows the intake's merge rules: what everyone shares stands; a disagreement is a card. A question of fact is settled by the person whose field it is: their own brief answers it at once, and silence afterwards changes nothing; the decision-maker may overrule. Where nobody whose field it is took a side, after five working days the decision-maker's side stands. The same claim in other words is one claim: proof is matched by its kind and its figures, and a shared figure makes one card. A priority is settled by the decision-maker; so is a section one person must have and another must never have, a hard clash when either side is a walk-away; and so is whose key messages come first, when more than the five the site takes were given (every message stays on the card's record); a question the main buyer can answer comes with a recommendation, and overruling it needs a reason; pure taste is never settled in words: each side is carried into a design direction, and choosing a direction settles it. When nothing is open the brief is `ready` and carries its directions, each at least four of the seven main settings apart from the others, as the core checks.
 
 ## Outside text
 

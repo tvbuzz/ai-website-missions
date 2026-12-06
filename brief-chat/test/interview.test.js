@@ -62,7 +62,7 @@ test('a thin answer gets one follow-up, and the answer after it is taken as it i
 test('a bare opinion about a liked site is followed up, at most three times in an interview', async () => {
   const { ask } = fresh();
   await through7(ask);
-  const bare = (q) => ({ question: q, said: 'It is nice.', reading: { sites: [{ name: `Site ${q}`, because: [{ aspect: 'overall_feel', note: 'nice' }] }] } });
+  const bare = (q) => ({ question: q, said: `Site ${q}. It is nice.`, reading: { sites: [{ name: `Site ${q}`, because: [{ aspect: 'overall_feel', note: 'nice' }] }] } });
   const a = await ask('answer', bare(8));
   assert.match(a.data.follow_up.ask, /What on the screen makes it/);
   await ask('answer', bare(8));

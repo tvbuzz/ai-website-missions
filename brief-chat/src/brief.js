@@ -288,7 +288,7 @@ export function checkReadings(readings, iv, givenSettings) {
     if (givenSettings.has(r.setting)) throw new Error(`readings[${i}]: ${r.setting} was answered by a question already`);
     if (!allowed.some((v) => v === r.value)) throw new Error(`readings[${i}].value for ${r.setting} must be one of: ${allowed.join(', ')}`);
     if (typeof r.because !== 'string' || r.because.length > 300) throw new Error(`readings[${i}].because must be their own words, quoted, under 300 characters`);
-    if (!quotes(said, r.because, 2)) throw new Error(`readings[${i}].because must quote what they said, word for word (at least two words); "${r.because.slice(0, 60)}" is not in their answers`);
+    if (!quotes(said, r.because, 3)) throw new Error(`readings[${i}].because must quote what they said, word for word (at least three words, one of them a word that carries meaning); "${r.because.slice(0, 60)}" is not in their answers`);
     return { setting: r.setting, value: r.value, because: r.because.replace(/\s+/g, ' ').trim() };
   });
 }

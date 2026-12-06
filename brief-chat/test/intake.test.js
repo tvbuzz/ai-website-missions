@@ -70,17 +70,26 @@ test('who may settle what', async () => {
   assert.equal(owner.data.how, 'lens_owner');
 });
 
-test('a question of fact left open for five working days: the decision-maker\'s side stands', async () => {
-  const run = await runScript({ ...quillmere, CONVERSATIONS: [md, ac, mk] });
+test('a question of fact whose owner took no side: after five working days of silence the decision-maker\'s side stands', async () => {
+  // The marketing manager would leave the years off; the acoustician, whose field proof is,
+  // said nothing of them. The card waits on the acoustician, then the time limit settles it.
+  const mk2 = structuredClone(mk);
+  const q6 = mk2.turns.find(([t, a]) => t === 'answer' && a.question === 6)[1];
+  q6.said = 'Twelve years in business, but leave it off the site.';
+  q6.reading.proof[0].may_show = 'no';
+  const run = await runScript({ ...quillmere, CONVERSATIONS: [md, ac, mk2] });
   const { srv, codes } = run;
+  let st = await board(srv, codes.md);
+  const years = cardOn(st, 'May "Twelve years in business" be shown?');
+  assert.equal(years.state, 'open', 'it waits on the person whose field it is');
+  assert.equal(exportBriefs(srv.store, run.intake, srv.clock.today()).merged.proof.find((p) => p.text === 'Twelve years in business').may_show, 'no', 'while open, the most careful side stands');
   srv.clock.set('2026-12-14');
-  const st = await board(srv, codes.md);
-  const logo = cardOn(st, 'Is there a logo to use?');
-  assert.equal(logo.state, 'settled');
+  st = await board(srv, codes.md);
+  assert.equal(cardOn(st, 'May "Twelve years in business" be shown?').state, 'settled');
   const out = exportBriefs(srv.store, run.intake, srv.clock.today());
-  const c = out.merged.conflicts.find((x) => x.field === '/content/assets/logo');
+  const c = out.merged.conflicts.find((x) => x.question === 'May "Twelve years in business" be shown?');
   assert.equal(c.resolution.method, 'silence');
-  assert.equal(out.merged.content.assets.logo, 'need');
+  assert.equal(out.merged.proof.find((p) => p.text === 'Twelve years in business').may_show, 'yes');
   // A question of fact the decision-maker owns has no time limit: it waits for them.
   assert.equal(cardOn(st, 'Who is the main buyer the site must win over?').state, 'open');
 });

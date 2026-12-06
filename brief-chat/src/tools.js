@@ -1,6 +1,6 @@
 // The tools an assistant calls, over MCP, to take a brief by conversation.
 //
-// Why these eight, and not more:
+// Why these nine, and not more:
 //  - start_interview is the one call a new conversation needs. It says who the person is,
 //    where they stand, what they have said so far, and the question to ask. Starting and
 //    resuming are the same call, because an assistant cannot know which it is doing.
@@ -9,16 +9,20 @@
 //  - revisit_question goes back to a question, to correct it; the later answers stay.
 //  - show_draft_brief gives the playback ("Here is what I heard") and the brief as it stands.
 //  - finish_my_brief hands the brief in, with the readings the person agreed to.
-//  - invite_stakeholder, intake_status and settle_disagreement are the merge: who else is
-//    asked, the board of disagreements, and the decisions on it. Only the decision-maker may
-//    invite; only the person each card names may settle it; nobody settles pure taste in words.
+//  - invite_stakeholder, withdraw_stakeholder, intake_status and settle_disagreement are the
+//    merge: who else is asked (and who no longer is), the board of disagreements, and the
+//    decisions on it. Only the decision-maker may invite or withdraw; only the person each card
+//    names may settle it; nobody settles pure taste in words.
 // Nothing here fetches a web page, sends a message or publishes anything.
 import Ajv2020 from 'ajv/dist/2020.js';
-import { interviewStep, invite, status, settle } from './intake.js';
+import { interviewStep, invite, withdraw, status, settle } from './intake.js';
 import { InputError } from './text.js';
 import { StoreError } from './store.js';
 import { today as dayOf } from './days.js';
 
+// A settled value is one a side holds: a word, a number, a short list of them, or a small group
+// of fields (a brand-colour policy). Nothing deeper is taken.
+const VALUE_LEAF = { type: ['string', 'number', 'boolean'], maxLength: 400 };
 const READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 const WRITE = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
 
@@ -70,9 +74,15 @@ export const TOOLS = [
   },
   {
     name: 'invite_stakeholder', title: 'Invite a colleague to answer', annotations: WRITE,
-    description: 'The decision-maker only. Adds one colleague, by job, and returns a code for them. Give the code to them yourself: they use it in their own assistant and answer alone. This sends nothing to anyone.',
+    description: 'The decision-maker only. Adds one colleague, by job, and returns an invitation for them. The decision-maker gives it to them: they type it once on the sign-in page when they connect their own assistant, and answer alone. It works once; never use it here. This sends nothing to anyone.',
     inputSchema: { type: 'object', additionalProperties: false, required: ['role'], properties: { role: { type: 'string', maxLength: 200, description: 'Their job, never their name.' } } },
     run: (c, a) => invite(c.store, c.grant, a, c.today),
+  },
+  {
+    name: 'withdraw_stakeholder', title: 'Withdraw a colleague', annotations: { ...WRITE, destructiveHint: true },
+    description: 'The decision-maker only. Takes one colleague off the brief, by the job they were invited as: their invitation and code stop working, any assistant they connected is cut off, and nobody waits for them. What they said is kept on record, not merged. Use it when an invitation went astray or was used by someone else; then invite them afresh.',
+    inputSchema: { type: 'object', additionalProperties: false, required: ['who'], properties: { who: { type: 'string', maxLength: 200, description: 'The job they were invited as.' } } },
+    run: (c, a) => withdraw(c.store, c.grant, a, c.today, c.signIn),
   },
   {
     name: 'intake_status', title: 'See who has answered, and the board', annotations: READ,
@@ -83,7 +93,7 @@ export const TOOLS = [
   {
     name: 'settle_disagreement', title: 'Settle one disagreement', annotations: WRITE,
     description: 'Settle one open card of the board, as the person it names: the decision-maker, or for a question of fact the person whose field it is. The value must be one a side asked for, as the card shows it. Overruling a recommendation needs a reason in their words. Questions of pure taste are not settled here.',
-    inputSchema: { type: 'object', additionalProperties: false, required: ['card', 'value'], properties: { card: { type: 'string', maxLength: 10 }, value: { description: 'One side\'s value, exactly as the card shows it.' }, reason: { type: 'string', maxLength: 600 } } },
+    inputSchema: { type: 'object', additionalProperties: false, required: ['card', 'value'], properties: { card: { type: 'string', maxLength: 10 }, value: { description: 'One side\'s value, exactly as the card shows it.', anyOf: [VALUE_LEAF, { type: 'array', maxItems: 10, items: VALUE_LEAF }, { type: 'object', maxProperties: 4, additionalProperties: { anyOf: [VALUE_LEAF, { type: 'array', maxItems: 10, items: VALUE_LEAF }] } }] }, reason: { type: 'string', maxLength: 600 } } },
     run: (c, a) => settle(c.store, c.grant, c.today, a),
   },
 ];
@@ -92,7 +102,7 @@ export const INSTRUCTIONS = [
   'This server takes a design brief for a company\'s new website by conversation: thirteen questions, one at a time, then a playback for the person to correct.',
   'Call start_interview first, every time: it says who the person is, where they stand and what to ask. Ask only the question it gives, in its words or close to them, and record each answer with answer: their words as "said", your reading as "reading". When the server sends a follow-up, ask it once.',
   'Never open or describe a website the person names, never guess an address, never invent facts about the company, and record people by their job only.',
-  'Each person answers for themself alone. The decision-maker may invite colleagues; each gets a code of their own. Once everyone has answered, intake_status shows the disagreements, and settle_disagreement records a decision by the person a card names.',
+  'Each person answers for themself alone. The decision-maker may invite colleagues; each signs in with an invitation of their own, in their own assistant. Once everyone has answered, intake_status shows the disagreements, and settle_disagreement records a decision by the person a card names.',
 ].join(' ');
 
 const OUTPUT = { type: 'object' };

@@ -7,7 +7,7 @@
 // The merge is a pure function of the people's own briefs, the decisions taken on the cards so
 // far, and today's date. It is run again whenever any of those changes, so a decision is kept
 // under a stable key and applied again, and a card keeps the day it was first opened.
-import { fold } from './text.js';
+import { fold, numbersIn } from './text.js';
 import { MAIN, leaf } from './brief.js';
 import { WORKING_DAYS, workingDaysBetween } from './days.js';
 import { makeDirections } from './directions.js';
@@ -117,8 +117,10 @@ export function merge({ people, decisions = {}, opened = {}, today, since = toda
   };
 
   // ---- the people -----------------------------------------------------------------------------
+  // The job a person gave is shown beside the one they were invited as, when the two differ.
+  const roleOf = (p) => (p.invited_as && fold(p.invited_as) !== fold(p.role || '') ? `${p.role || 'Not given'} (invited as ${p.invited_as})` : p.role || 'Not given');
   const stakeholders = people.map((p) => ({
-    id: p.id, role: p.role || 'Not given', lens: p.lens || 'commercial', is_decider: Boolean(p.is_decider),
+    id: p.id, role: roleOf(p), lens: p.lens || 'commercial', is_decider: Boolean(p.is_decider),
     ...(testData ? { simulated: true } : {}),
     status: p.status,
     ...(p.invited_at ? { invited_at: p.invited_at } : {}),
@@ -143,12 +145,26 @@ export function merge({ people, decisions = {}, opened = {}, today, since = toda
   for (const p of ordered) for (const o of [...B(p).offers].sort((a, b) => (a.priority ?? 9) - (b.priority ?? 9))) {
     if (!offers.some((x) => fold(x.name) === fold(o.name))) offers.push({ id: `o${offers.length + 1}`, name: o.name, one_liner: o.one_liner, priority: offers.length + 1 });
   }
+  // Two people's proof is one claim when it is of one type and says the same thing: the same
+  // words, or a figure in common ("Over 300 classrooms" and "More than 300 classrooms"). So
+  // rewording a figure never gets round a "no" on it. The first wording stands; each other
+  // wording is kept on record in the item's note.
   const proof = [];
-  const proofSays = []; // per merged item: [{ by, may_show }]
+  const proofSays = []; // per merged item: [{ by, may_show, text }]
+  const proofKey = []; // per merged item: a key for its card that does not change with wording
+  const sameClaim = (a, b) => a.type === b.type && (fold(a.text) === fold(b.text) || numbersIn(a.text).some((n) => numbersIn(b.text).includes(n)));
   for (const p of ordered) for (const item of B(p).proof) {
-    let i = proof.findIndex((x) => fold(x.text) === fold(item.text));
-    if (i < 0) { i = proof.length; proof.push({ id: `p${i + 1}`, type: item.type, text: item.text, may_show: item.may_show, ...(item.source_url ? { source_url: item.source_url } : {}), ...(item.note ? { note: item.note } : {}) }); proofSays.push([]); }
-    else if (!proof[i].source_url && item.source_url) proof[i].source_url = item.source_url;
+    let i = proof.findIndex((x, k) => sameClaim(x, item) && !proofSays[k].some((w) => w.by === p.id));
+    if (i < 0) {
+      i = proof.length;
+      proof.push({ id: `p${i + 1}`, type: item.type, text: item.text, may_show: item.may_show, ...(item.source_url ? { source_url: item.source_url } : {}), ...(item.note ? { note: item.note } : {}) });
+      proofSays.push([]);
+      const nums = numbersIn(item.text);
+      proofKey.push(`proof:${item.type}:${nums.length ? nums.join(',') : fold(item.text)}`);
+    } else {
+      if (!proof[i].source_url && item.source_url) proof[i].source_url = item.source_url;
+      if (fold(proof[i].text) !== fold(item.text)) proof[i].note = [proof[i].note, `Also said as "${item.text}" (${p.id}).`].filter(Boolean).join(' ');
+    }
     proofSays[i].push({ by: p.id, may_show: item.may_show });
   }
 
@@ -176,8 +192,8 @@ export function merge({ people, decisions = {}, opened = {}, today, since = toda
   if (keeps.length) merged.references.current_site = { keep: [...new Set(keeps.flatMap((k) => k.keep))], lose: [...new Set(keeps.flatMap((k) => k.lose))] };
 
   // ---- a card: one record of a disagreement --------------------------------------------------
-  const card = ({ key, field, kind, positions, question, impact, recommendation }) => {
-    const c = { key, field, kind, positions, question, impact, recommendation, opened_at: opened[key] ??= since };
+  const card = ({ key, field, kind, positions, question, impact, recommendation, rules }) => {
+    const c = { key, field, kind, positions, question, impact, recommendation, rules, opened_at: opened[key] ??= since };
     cards.push(c);
     return c;
   };
@@ -275,7 +291,7 @@ export function merge({ people, decisions = {}, opened = {}, today, since = toda
     const vals = [...new Set(proofSays[i].map((x) => x.may_show))];
     if (vals.length < 2) return;
     const positions = vals.map((v) => ({ by: proofSays[i].filter((x) => x.may_show === v).map((x) => x.by), value: v }));
-    card({ key: `proof:${fold(item.text)}`, field: `/proof/${i}/may_show`, kind: 'fact', positions, question: `May "${item.text}" be shown?`, impact: 'low' });
+    card({ key: proofKey[i], field: `/proof/${i}/may_show`, kind: 'fact', positions, question: `May "${item.text}" be shown?`, impact: 'low' });
     // While open, the most careful side stands: nothing is shown on a word not yet given.
     item.may_show = vals.includes('no') ? 'no' : 'confirm_first';
   });
@@ -303,24 +319,66 @@ export function merge({ people, decisions = {}, opened = {}, today, since = toda
     for (const r of B(s).must_nots) merged.must_nots.push({ ...structuredClone(r), id: `n${merged.must_nots.length + 1}`, check: r.check || { type: 'human_review' } });
   }
 
+  // ---- one person's must-have section is another's must-not: the decision-maker settles it ---------
+  // A walk-away on either side makes it a hard clash; otherwise it is a priority. Both are the
+  // decision-maker's, before any direction is made.
+  const sectionClash = new Map();
+  for (const r of merged.must_haves) if (r.check?.type === 'section_present') (sectionClash.get(r.check.target) || sectionClash.set(r.check.target, { haves: [], nots: [] }).get(r.check.target)).haves.push(r);
+  for (const r of merged.must_nots) if (r.check?.type === 'section_absent' && sectionClash.has(r.check.target)) sectionClash.get(r.check.target).nots.push(r);
+  for (const [t, { haves, nots }] of sectionClash) {
+    if (!nots.length) continue;
+    const side = (rules, value) => ({ by: [...new Set(rules.flatMap((r) => r.by))], value, strength: rules.some((r) => r.non_negotiable) ? 'must' : 'strong', reason: rules.map((r) => r.text).join(' ') });
+    const positions = [side(haves, 'include'), side(nots, 'leave_out')];
+    card({ key: `section:${t}`, field: '/content/home_sections', kind: positions.some((x) => x.strength === 'must') ? 'hard_clash' : 'priority', positions, question: `Must the home page have a ${t.replace(/_/g, ' ')} section? One person must have it, another must not.`, impact: 'high', rules: { haves, nots, section: t } });
+  }
+  const rulesInWords = [...merged.must_haves.map((r) => ({ rule: `must have: ${r.text}`, by: r.by })), ...merged.must_nots.map((r) => ({ rule: `never: ${r.text}`, by: r.by }))]
+    .filter((x, i) => ![...merged.must_haves, ...merged.must_nots][i].check?.type?.startsWith('section_'))
+    .map((x) => ({ rule: x.rule, who: x.by.map((id) => roleOf(byId[id] || { role: id })) }));
+
   // ---- content ----------------------------------------------------------------------------------
   const sections = new Map();
   for (const s of said) for (const h of B(s).content.home_sections) sections.set(h.type, sections.get(h.type) || Boolean(h.required));
   const avoid = [...new Set(said.flatMap((s) => B(s).content.vocabulary?.avoid || []))];
   const messages = [];
-  for (const s of ordered) for (const m of B(s).content.key_messages) if (!messages.some((x) => fold(x) === fold(m))) messages.push(m);
+  const messagesOf = new Map();
+  for (const s of ordered) for (const m of B(s).content.key_messages) {
+    if (!messages.some((x) => fold(x) === fold(m))) { messages.push(m); messagesOf.set(s.id, [...(messagesOf.get(s.id) || []), m]); }
+  }
+  // The site takes five key messages. With more, which come first is a priority: each person's
+  // own messages are one side, the decision-maker chooses whose lead, and none is lost: every
+  // message stays on the card's record.
+  let messageCard = null;
+  if (messages.length > 5) {
+    messageCard = card({ key: '/content/key_messages', field: '/content/key_messages', kind: 'priority', positions: [...messagesOf].map(([id, list]) => ({ by: [id], value: list })), question: `${messages.length} key messages were given, and the site takes five. Whose come first?`, impact: 'medium' });
+  }
+  const pickMessages = (first) => [...(first || []), ...messages.filter((m) => !(first || []).includes(m))].slice(0, 5);
   merged.content = {
     home_sections: SECTION_ORDER.filter((t) => sections.has(t)).map((t) => ({ type: t, ...(sections.get(t) ? { required: true } : {}) })),
-    key_messages: messages.slice(0, 5),
+    key_messages: pickMessages(messagesOf.get(lead.id)),
     ...(avoid.length ? { vocabulary: { avoid } } : {}),
     assets,
   };
 
   // ---- decisions taken, and the time limits --------------------------------------------------
   const deciderSide = (c) => c.positions.find((x) => x.by.includes(decider?.id));
+  // A question of fact on which the person whose field it is took a side in their own brief is
+  // settled by that answer, at once: their word is the fact, and silence afterwards changes
+  // nothing. The decision-maker may overrule. Among people whose lens covers it, the lens
+  // listed first goes first; if those disagree among themselves, the card stays open.
+  const ownersAnswer = (c) => {
+    if (c.kind !== 'fact') return null;
+    const lenses = LENS_FOR[fieldOf(c.field)] || [];
+    const parties = c.positions.flatMap((x) => x.by.map((id) => ({ id, value: x.value }))).filter((x) => lenses.includes(byId[x.id]?.lens));
+    if (!parties.length) return null;
+    const rank = Math.min(...parties.map((x) => lenses.indexOf(byId[x.id].lens)));
+    const first = parties.filter((x) => lenses.indexOf(byId[x.id].lens) === rank);
+    if (first.some((x) => x.id === decider?.id) || new Set(first.map((x) => JSON.stringify(x.value))).size > 1) return null;
+    return { value: structuredClone(first[0].value), by: first[0].id, method: 'lens_owner', at: c.opened_at, own_brief: true };
+  };
   for (const c of cards) {
     let d = decisions[c.key];
     if (d && !c.positions.some((x) => same(c.field, x.value, d.value)) && d.method !== 'left_off' && d.method !== 'rule') d = null; // the sides changed since
+    if (!d) d = ownersAnswer(c);
     // A question of fact that waits on someone other than the decision-maker: after five working
     // days of silence the decision-maker's side stands; with no side of theirs, the claim is left off.
     if (!d && c.kind === 'fact' && workingDaysBetween(c.opened_at, today) >= WORKING_DAYS) {
@@ -342,7 +400,7 @@ export function merge({ people, decisions = {}, opened = {}, today, since = toda
     const resolution = carried
       ? { state: 'carried_into_directions', method: 'shown_as_directions' }
       : c.decision
-        ? { state: 'settled', method: c.decision.method, value: structuredClone(c.decision.value), settled_by: c.decision.by, settled_at: c.decision.at, ...(c.decision.reason ? { note: c.decision.reason } : {}) }
+        ? { state: 'settled', method: c.decision.method, value: structuredClone(c.decision.value), settled_by: c.decision.by, settled_at: c.decision.at, ...(c.decision.reason ? { note: c.decision.reason } : c.decision.own_brief ? { note: 'Their own brief answers it, as the person whose field it is. The decision-maker may overrule.' } : {}) }
         : { state: 'open' };
     conflicts.push({ id, field: c.field, kind: c.kind, impact: c.impact, question: c.question, positions: c.positions, ...(c.recommendation ? { recommendation: c.recommendation } : {}), resolution, opened_at: c.opened_at });
     if (c.field.startsWith('/taste/')) {
@@ -356,6 +414,17 @@ export function merge({ people, decisions = {}, opened = {}, today, since = toda
       else if (c.field.startsWith('/proof/')) merged.proof[Number(c.field.split('/')[2])].may_show = c.decision.value;
       else if (c.field.startsWith('/content/assets/')) merged.content.assets[c.field.split('/').pop()] = c.decision.value;
       else if (c.field.startsWith('/integrations/')) merged.integrations[c.field.split('/').pop()] = c.decision.value;
+      else if (c.field === '/content/key_messages') merged.content.key_messages = pickMessages(c.decision.value);
+      else if (c.field === '/content/home_sections' && c.rules) {
+        // The side that lost stays on this card's record; its rules leave the brief's lists.
+        const { haves, nots, section } = c.rules;
+        const lost = new Set((c.decision.value === 'include' ? nots : haves).map((r) => r.id));
+        merged.must_haves = merged.must_haves.filter((r) => !lost.has(r.id));
+        merged.must_nots = merged.must_nots.filter((r) => !lost.has(r.id));
+        const has = merged.content.home_sections.some((x) => x.type === section);
+        if (c.decision.value === 'leave_out') merged.content.home_sections = merged.content.home_sections.filter((x) => x.type !== section);
+        else if (!has) merged.content.home_sections = SECTION_ORDER.filter((x) => x === section || merged.content.home_sections.some((h) => h.type === x)).map((x) => merged.content.home_sections.find((h) => h.type === x) || { type: x, required: true });
+      }
     }
   });
   merged.conflicts = conflicts;
@@ -384,24 +453,27 @@ export function merge({ people, decisions = {}, opened = {}, today, since = toda
 
   // ---- the board, as people see it ----------------------------------------------------------------
   const board = cards.map((c) => {
-    const owners = c.kind === 'fact' ? lensOwners(c.field) : [];
-    const settles = c.kind === 'pure_taste' ? 'nobody: each direction takes one side, and choosing a direction settles it'
+    const auto = Boolean(c.decision?.own_brief);
+    const owners = c.kind === 'fact' ? (auto ? [byId[c.decision.by]] : lensOwners(c.field)) : [];
+    const settles = auto ? `${roleOf(byId[c.decision.by])}, whose field it is, answered it in their own brief; the decision-maker may overrule`
+      : c.kind === 'pure_taste' ? 'nobody: each direction takes one side, and choosing a direction settles it'
       : c.kind === 'fact' && owners.length && owners[0].id !== decider?.id ? `${byId[owners[0].id].role}, whose field it is; the decision-maker may overrule. After five working days of silence the decision-maker's side stands`
         : 'the decision-maker';
     return {
       card: c.id,
       question: c.question,
       kind: c.kind,
-      sides: c.positions.map((x) => ({ value: x.value, who: x.by.map((id) => byId[id]?.role || id), how_strongly: x.strength, ...(x.reason ? { reason: x.reason } : {}) })),
+      sides: c.positions.map((x) => ({ value: x.value, who: x.by.map((id) => (byId[id] ? roleOf(byId[id]) : id)), how_strongly: x.strength, ...(x.reason ? { reason: x.reason } : {}) })),
       ...(c.recommendation ? { recommended: c.recommendation } : {}),
       who_settles: settles,
       state: conflicts.find((x) => x.id === c.id).resolution.state,
       may_settle: c.kind === 'pure_taste' ? [] : c.kind === 'fact' ? [...new Set([...(owners.length ? [owners[0].id] : []), decider?.id].filter(Boolean))] : [decider?.id].filter(Boolean),
+      ...(auto ? { overrulable: true } : {}),
       key: c.key,
       ...(owners.length ? { lens_owner: owners[0].id } : {}),
     };
   });
-  return { brief: merged, board, opened, notes, packages: pk };
+  return { brief: merged, board, opened, notes, packages: pk, rulesInWords };
 }
 
 const QUESTION = {

@@ -7,8 +7,8 @@
 // another app, calls start_interview and is told where the person stands, what they have said
 // so far, and the question to ask next.
 import { QUESTIONS, byNumber } from './questions.js';
-import { cleanSaid, InputError, LIMITS } from './text.js';
-import { individualBrief, playback, briefProblems, checkReadings, checkKeyMessages } from './brief.js';
+import { cleanSaid, unsaid, fold, InputError, LIMITS } from './text.js';
+import { individualBrief, playback, briefProblems, checkReadings, checkKeyMessages, allSaid } from './brief.js';
 
 export const MAX_OPINION_FOLLOW_UPS = 3;
 const LAST = QUESTIONS.length;
@@ -86,6 +86,7 @@ export function answer(iv, input, ctx) {
   if (saidList.join('\n').length > LIMITS.saidTotal) throw new InputError('That is more than an answer to one question can hold. Pass a shorter "said".');
 
   let followUp = null;
+  let notice = null;
   if (input.skipped) {
     if (input.reading != null) throw new InputError('A skipped question takes no reading');
     // A question the brief can't do without is asked once more, in other words; then it stays skipped.
@@ -93,7 +94,9 @@ export function answer(iv, input, ctx) {
     iv.answers[n] = { skipped: true, said: saidList, at: ctx.now };
   } else {
     const value = q.read(input.reading ?? {});
+    const flagged = holdUnsaid(value, [allSaidBut(iv, n), ...saidList].join('\n'), n);
     iv.answers[n] = { value, said: saidList, at: ctx.now };
+    if (flagged.length) notice = { not_in_their_words: flagged, so: 'Each is kept as "confirm first": it will not be shown until they confirm it. Next time, use their own words for figures and names.' };
     if (!iv.pending) {
       followUp = q.thin(value, { opinionsLeft: MAX_OPINION_FOLLOW_UPS - iv.opinions_asked, ...ctx });
       if (followUp?.opinion) iv.opinions_asked += 1;
@@ -101,14 +104,50 @@ export function answer(iv, input, ctx) {
   }
   if (followUp) {
     iv.pending = { about: followUp.about, ask: followUp.ask };
-    return { recorded: true, follow_up: questionView(iv, ctx, { followUp: iv.pending }) };
+    return { recorded: true, ...(notice ? { notice } : {}), follow_up: questionView(iv, ctx, { followUp: iv.pending }) };
   }
   iv.pending = null;
   // On to the first question not yet answered: after a revisit, that may be the playback.
   iv.current = nextOpen(iv, iv.revisiting ? 1 : n + 1);
   iv.revisiting = false;
-  if (iv.current > LAST) return { recorded: true, next_step: NEXT_STEP_PLAYBACK };
-  return { recorded: true, question: questionView(iv, ctx) };
+  if (iv.current > LAST) return { recorded: true, ...(notice ? { notice } : {}), next_step: NEXT_STEP_PLAYBACK };
+  return { recorded: true, ...(notice ? { notice } : {}), question: questionView(iv, ctx) };
+}
+
+// Everything the person said, but this question's earlier answer, which this one replaces.
+const allSaidBut = (iv, n) => allSaid({ answers: Object.fromEntries(Object.entries(iv.answers).filter(([k]) => Number(k) !== n)) });
+
+// A reading holds only what the person said. A figure or a name in it that is not in their
+// words: on a piece of proof, the item is kept as "confirm first", with a note, so it is never
+// shown on the assistant's word; anywhere else, the reading is refused. Web addresses and
+// colour codes are checked elsewhere, and are not looked at here.
+const NAMED_PROOF = new Set(['client_name', 'partner', 'award', 'press', 'publication', 'certification']);
+const NOT_WORDS = new Set(['url', 'source_url', 'current_site', 'site_not_an_address', 'colours', 'walk_away', 'fight_for']);
+function holdUnsaid(value, said, n) {
+  const flagged = [];
+  if (n === 6) {
+    for (const p of value.proof || []) {
+      // On proof every capital word counts, and on a named kind (a client, a partner, an award,
+      // a paper, a certificate) a name of several capital words must be in their words whole.
+      const missing = unsaid(p.text, said, { strict: true });
+      if (NAMED_PROOF.has(p.type) && !missing.length) for (const run of String(p.text).match(/\p{Lu}[\p{L}\p{N}'&-]*(?:\s+\p{Lu}[\p{L}\p{N}'&-]*)+/gu) || []) if (!` ${fold(said)} `.includes(` ${fold(run)} `)) missing.push(`"${run}" as a whole`);
+      if (!missing.length) continue;
+      if (p.may_show !== 'no') p.may_show = 'confirm_first'; // never less careful than they were
+      p.note = [p.note, `Not in their own words: ${missing.join(', ')}. Confirm with them before it is shown.`].filter(Boolean).join(' ');
+      flagged.push(`"${p.text}": ${missing.join(', ')}`);
+    }
+    return flagged;
+  }
+  const missing = [];
+  const walk = (v, key) => {
+    if (NOT_WORDS.has(key)) return;
+    if (typeof v === 'string') missing.push(...unsaid(v, said));
+    else if (Array.isArray(v)) v.forEach((x) => walk(x, key));
+    else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) walk(x, k);
+  };
+  walk(value, '');
+  if (missing.length) throw new InputError(`The reading holds what they did not say: ${[...new Set(missing)].slice(0, 6).join(', ')}. Use only figures and names that are in their own words, as they said them; nothing was recorded.`);
+  return flagged;
 }
 
 function nextOpen(iv, from) {

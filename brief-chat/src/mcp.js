@@ -3,8 +3,10 @@
 // specification (server/discover, no session) and the older handshake (initialize), and keeps
 // no state between requests: all state is the intake's, on disk.
 //
-// Every request needs a person's invite code, as a bearer token. The code names the intake and
-// the person; nothing in a request's body can name another.
+// Every request needs an access token from this server's own sign-in (signin.js), as a bearer
+// token. A 401 names where to sign in, so an assistant can start the sign-in by itself. The
+// token names the intake and the person; nothing in a request's body can name another. An
+// invitation code is never a token: it is typed once, on the sign-in page.
 import { toolList, callTool, hasTool, INSTRUCTIONS } from './tools.js';
 
 export const MODERN = ['2026-07-28'];
@@ -16,7 +18,7 @@ export const MAX_BODY = 256 * 1024;
 const TTL_MS = 5 * 60 * 1000;
 const clean = (s, max = 80) => (typeof s === 'string' ? s.replace(/[^\x20-\x7E]/g, '').trim().slice(0, max) : '');
 
-export function createMcp({ store, serverInfo = { name: 'brief-chat', version: '0.1.0' }, allowedOrigins = [], callsPerMinute = 60, clock = () => new Date(), log }) {
+export function createMcp({ store, signIn, serverInfo = { name: 'brief-chat', version: '0.1.0' }, allowedOrigins = [], callsPerMinute = 60, clock = () => new Date(), log }) {
   const windows = new Map();
   const overLimit = (key) => {
     const now = Date.now();
@@ -36,8 +38,9 @@ export function createMcp({ store, serverInfo = { name: 'brief-chat', version: '
     if (request.method !== 'POST') return send(405, rpcError(null, E.request, 'Send a POST with one JSON-RPC message'), { allow: 'POST' });
 
     const token = /^Bearer\s+(\S{1,200})$/i.exec(request.headers.get('authorization') || '')?.[1];
-    const grant = token ? store.grantFor(token) : null;
-    if (!grant) return send(401, rpcError(null, E.request, token ? 'This code is not valid' : 'Connect with the code you were given'), { 'www-authenticate': 'Bearer realm="brief-chat"' });
+    if (!token) return send(401, rpcError(null, E.request, 'Sign in to use this server'), { 'www-authenticate': signIn.challenge() });
+    const grant = signIn.verify(token);
+    if (!grant) return send(401, rpcError(null, E.request, 'The sign-in is not valid, or has expired'), { 'www-authenticate': signIn.challenge({ error: 'invalid_token' }) });
     if (overLimit(`${grant.intake}/${grant.person}`)) return send(429, rpcError(null, E.request, 'Too many requests; slow down'), { 'retry-after': '20' });
 
     // The body is read in pieces and stopped at the limit: a long body is not held whole.
@@ -70,7 +73,7 @@ export function createMcp({ store, serverInfo = { name: 'brief-chat', version: '
     const today = clock().toISOString().slice(0, 10);
     const run = async () => {
       const started = Date.now();
-      const r = await callTool(params.name, params.arguments ?? {}, { store, grant, today, log });
+      const r = await callTool(params.name, params.arguments ?? {}, { store, grant, today, log, signIn });
       log?.({ level: 'info', tool: params.name, intake: grant.intake, person: grant.person, ms: Date.now() - started, error: r.isError === true });
       return r;
     };

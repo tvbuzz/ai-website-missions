@@ -77,14 +77,50 @@ export function fold(s) {
   return String(s ?? '').normalize('NFKD').replace(MARKS, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 }
 
-// True when the quote is in what the person said, as words, and long enough to be a quote.
-export function quotes(said, quote, minWords = 2) {
+// True when the quote is in what the person said, as words, and long enough to be a quote:
+// enough words, and one of them a word that carries meaning ("at the" quotes nothing).
+const SMALL = new Set(['that', 'this', 'with', 'from', 'have', 'they', 'them', 'their', 'there', 'what', 'when', 'were', 'will', 'would', 'about', 'into', 'than', 'then', 'just', 'like', 'some', 'very', 'been', 'your', 'ours', 'over']);
+export function quotes(said, quote, minWords = 3) {
   const q = fold(quote);
   if (!q || q.split(' ').length < minWords) return false;
+  if (!q.split(' ').some((w) => w.length >= 4 && !SMALL.has(w))) return false;
   return ` ${fold(said)} `.includes(` ${q} `);
 }
 
 // An id-like slug for the brief's id: letters and digits, joined by hyphens.
 export function slug(s, max = 40) {
   return fold(s).replace(/ /g, '-').slice(0, max).replace(/-+$/, '') || 'x';
+}
+
+// The figures in a text, as plain digits: "1,200" and "1200" are one figure, "97%" is 97, and
+// the words one to twenty, thirty to ninety, are their figures too. Used to tell one claim from
+// another however it is worded, and to check that a figure was said at all.
+const NUMBER_WORDS = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19, twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90, hundred: 100, thousand: 1000 };
+export function numbersIn(text) {
+  const s = String(text ?? '');
+  const out = (s.match(/\d+(?:[.,]\d+)*/g) || []).map((n) => (/^\d{1,3}(,\d{3})+$/.test(n) ? n.replace(/,/g, '') : n.replace(',', '.')).replace(/\.0+$/, ''));
+  for (const w of fold(s).split(' ')) if (NUMBER_WORDS[w]) out.push(String(NUMBER_WORDS[w]));
+  return [...new Set(out)];
+}
+
+// The names in a text: words with a capital letter that do not open a sentence (with
+// firstToo, those that do as well), and words that mix letters and digits. "I" is no name.
+export function namesIn(text, { firstToo = false } = {}) {
+  const out = [];
+  for (const sentence of String(text ?? '').split(/(?<=[.!?:;])\s+|\n+/)) {
+    const words = sentence.split(/\s+/).map((w) => w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')).filter(Boolean);
+    words.forEach((w, i) => {
+      if (w.length < 2 || /^\d+$/.test(w)) return;
+      if (((i > 0 || firstToo) && /^\p{Lu}/u.test(w)) || /\p{L}/u.test(w.slice(1)) && /\p{Lu}/u.test(w.slice(1)) || (/\p{L}/u.test(w) && /\d/.test(w))) out.push(w);
+    });
+  }
+  return [...new Set(out)];
+}
+
+// What in a reading's text the person never said: its figures and its names, each looked for
+// in their own words. strict also looks at a capital word that opens a sentence.
+export function unsaid(text, said, { strict = false } = {}) {
+  const heard = new Set(numbersIn(said));
+  const words = ` ${fold(said)} `;
+  return [...numbersIn(text).filter((n) => !heard.has(n) && !heard.has(n.replace(/\.\d+$/, ''))), ...namesIn(text, { firstToo: strict }).filter((w) => !words.includes(` ${fold(w)} `))];
 }
