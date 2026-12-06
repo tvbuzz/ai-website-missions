@@ -73,7 +73,7 @@ import { MAX_FILES, SPECIAL_FILES } from './cloudflare-rules.js';
 import { CloudflareError } from './cloudflare-client.js';
 import { scrub } from './redact.js';
 import { assertSameWorker, firstWorker, sameWorkerAgain, certainlyNotDone, NotThisSitesWorker } from './worker.js';
-import { carriesDraftStrip, draftGate, draftWordOf, headersUnread, isPage, readingOf, readXmlFile, refuseDraftSwitch, unreadWords } from './draft.js';
+import { draftGate, draftWordOf, headersUnread, isPage, readingOf, readPage, readXmlFile, refuseDraftSwitch, unreadWords } from './draft.js';
 import { contentTypeOf } from './mime.js';
 
 const VERIFY_AGENT = 'ai-website-publisher/0.1 (checks that a site serves the files of its build)';
@@ -353,7 +353,11 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
     try {
       const files = (await record.readBuild(version.number)).files;
       pages = files.filter((file) => isPage(file.path));
-      for (const file of pages) if (carriesDraftStrip(await record.readBlob(file.sha256))) marked.push(file.path);
+      for (const file of pages) {
+        const read = readPage(await record.readBlob(file.sha256));
+        if (read.strip) marked.push(file.path);
+        else if (read.why) unread.push({ path: file.path, why: read.why });
+      }
       // The other files a browser reads as a page, by the type each was sent with.
       for (const file of files) {
         if (isPage(file.path) || readingOf(file.contentType ?? contentTypeOf(file.path)) !== 'xml') continue;

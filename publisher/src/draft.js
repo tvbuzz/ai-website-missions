@@ -22,6 +22,10 @@
 //                A file that a browser reads as XML, like a drawing or a
 //                feed, counts as a page when it holds one (readXmlFile).
 //
+// A page or a drawing that holds a frame with a page of its own in it, written
+// into the frame or built from its address, is one the check cannot vouch
+// for, and nothing goes up (framedWhy, below).
+//
 // Why both: build.json is one small file outside the folder that is sent. It
 // can be lost when the folder is copied, be left over from another build, or
 // be changed by hand. The pages are what a visitor would get, and they cannot
@@ -444,7 +448,19 @@ export function readTags(text, onTag) {
 // character there can spell "<!" or "--" with no empty byte between them, so
 // that the reading without empty bytes takes the start of a comment where a
 // browser sees two characters of text.
-const holdsDraftElement = (text) => readTags(text, (found) => !found.closing && found.attributes.some(([name]) => name === DRAFT_ATTRIBUTE));
+//
+// What else a page is read for: a frame that holds a page the check does not
+// read (framedWhy). Answers { strip, why }, as readXmlText does for XML.
+function readHtmlText(text) {
+  let why = null;
+  const strip = readTags(text, (found) => {
+    if (found.closing) return false;
+    if (found.attributes.some(([name]) => name === DRAFT_ATTRIBUTE)) return true;
+    why ??= framedWhy(found.tag, found.attributes);
+    return false;
+  });
+  return { strip, why };
+}
 
 // The text of a page that starts with a UTF-16 byte-order mark, or null.
 function utf16Of(bytes) {
@@ -476,16 +492,99 @@ function iso2022jpOf(bytes) {
   }
 }
 
-export function carriesDraftStrip(bytes) {
+// A page: { strip, why }. strip: it carries the draft strip, in any text a
+// browser could read its bytes as. why: what makes it a page the check cannot
+// vouch for, in any of them, or null.
+export function readPage(bytes) {
   const text = textOf(bytes);
-  if (holdsDraftElement(text)) return true;
-  const wide = utf16Of(bytes);
-  if (wide !== null && holdsDraftElement(wide)) return true;
-  if (text.includes('\0') && holdsDraftElement(text.replaceAll('\0', ''))) return true;
+  const texts = [() => text, () => utf16Of(bytes), () => (text.includes('\0') ? text.replaceAll('\0', '') : null)];
   // A page with escape bytes that this Node cannot decode counts as one that
   // carries the strip: what a browser shows of it is not known.
   const jis = iso2022jpOf(bytes);
-  return jis === undefined || (jis !== null && holdsDraftElement(jis));
+  if (jis === undefined) return { strip: true, why: null };
+  texts.push(() => jis);
+  let why = null;
+  for (const each of texts) {
+    const one = each();
+    if (one === null) continue;
+    const read = readHtmlText(one);
+    why ??= read.why;
+    if (read.strip) return { strip: true, why };
+  }
+  return { strip: false, why };
+}
+
+export const carriesDraftStrip = (bytes) => readPage(bytes).strip;
+
+// --- A page inside a page.
+//
+// A frame can hold a page of its own that is no file of the build: one
+// written into the frame (<iframe srcdoc>), or one that a browser builds from
+// the frame's address itself: a data: address (in plain text, percent-encoded
+// or base64; of HTML, XHTML or a drawing) or a javascript: address, whose
+// page is what running it answers. Chromium 158 shows a strip from each, in
+// <iframe>, <frame>, <object> and <embed>, in pages and in drawings
+// (publisher/test/draft-frames.test.js, and the test at the top of the
+// repository that opens each case in Chromium).
+//
+// The check refuses such a frame, and does not read the page inside it. To
+// read it, it would have to decode a value as a browser does (every named
+// character reference of HTML, with and without its semicolon; percent and
+// base64 encodings; the charset the address names), tell from the address's
+// type which rules to read it by, and follow frames inside frames; and the
+// page of a javascript: address is known only by running it. Each of those is
+// a place where the check and a browser could part, and the generator writes
+// no frame at all, so refusing costs no real build anything. A frame whose
+// address is a web address (http: or https:) or one of the site's own, with
+// no scheme, is let through: a page of the site is read as a file of the
+// build, and another site's page is no draft of this one.
+//
+// The address is taken as a browser's URL reader takes it: tabs and line
+// breaks anywhere are dropped, and blanks and control characters at either
+// end. A character reference before the first ":", "/", "?", "#" or "\" can
+// spell a scheme ("&#100;ata:", "data&colon;"), so a value with "&" there is
+// refused too, also in XML, where an entity can. Names count without regard
+// to case or namespace prefix: "SRCDOC" and "h:iframe" are taken as written in
+// lower case, though XML reads them otherwise.
+const FRAME_ADDRESS = new Map([
+  ['iframe', ['src']],
+  ['frame', ['src']],
+  ['object', ['data']],
+  ['embed', ['src']],
+  // Chromium 158 builds a frame from an <object>'s <param name="src">, though
+  // with a data: address in it, no page; refused all the same.
+  ['param', ['value']],
+]);
+const localName = (name) => name.slice(name.lastIndexOf(':') + 1).toLowerCase();
+
+// What makes a frame's address one that a browser could build a page from:
+// words that end a sentence after "holds a frame (<iframe>) whose address ",
+// or null.
+function addressWhy(value) {
+  const plain = value.replace(/[\t\n\r]/g, '').replace(/^[\0- ]+|[\0- ]+$/g, '');
+  const stop = plain.search(/[:/?#\\]/);
+  const head = stop === -1 ? plain : plain.slice(0, stop);
+  if (head.includes('&')) return 'is spelled with a character reference or an entity before its first ":" or "/", which can spell a data: or javascript: address';
+  if (stop === -1 || plain[stop] !== ':' || /^https?$/i.test(head)) return null;
+  const scheme = head.slice(0, 20).replace(/[^\w.+-]/g, '?');
+  return `is a "${scheme}:" address and not a web address or one of the site's own: a browser can build a page from the address itself (as from data: and javascript:), and the check does not read it`;
+}
+
+// One element, as { tag, attributes } like readTags hands it: why it holds a
+// page the check does not read, as words that end a sentence after a file's
+// path, or null.
+function framedWhy(tag, attributes) {
+  const element = localName(tag);
+  const named = FRAME_ADDRESS.get(element) ?? [];
+  for (const [name, value] of attributes) {
+    const attribute = localName(name);
+    if (attribute === 'srcdoc') return `holds a frame with a page written into it (<${element} srcdoc>), which a browser shows inside this one and the check does not read`;
+    if (named.includes(attribute)) {
+      const why = addressWhy(value);
+      if (why) return `holds a frame (<${element} ${attribute}>) whose address ${why}`;
+    }
+  }
+  return null;
 }
 
 // Which rules a browser reads a file by, from the content type it is served
@@ -535,6 +634,9 @@ export function readingOf(contentType) {
 //   no longer does; other browsers do. Which kind it asks for turns on how
 //   each browser reads the instruction's pseudo-attributes, so none is let
 //   through: the generator writes none.
+//
+//   a frame with a page of its own in it, written into it or built from its
+//   address, as in a page (framedWhy): an <iframe> inside a foreignObject.
 //
 // An entity of plain text, as drawing programs write them for namespaces, and
 // a doctype that names an outside DTD (no browser loads it) are read through.
@@ -696,6 +798,8 @@ function readXmlText(text) {
       continue;
     }
     while (here < end && !isSpace(text.charCodeAt(here)) && text[here] !== '/' && text[here] !== '>') here += 1;
+    const tag = text.slice(open + 1, here);
+    const attributes = [];
     while (here < end && text[here] !== '>') {
       if (isSpace(text.charCodeAt(here)) || text[here] === '/') {
         here += 1;
@@ -703,20 +807,29 @@ function readXmlText(text) {
       }
       let nameEnd = here + 1;
       while (nameEnd < end && !isSpace(text.charCodeAt(nameEnd)) && text[nameEnd] !== '=' && text[nameEnd] !== '/' && text[nameEnd] !== '>') nameEnd += 1;
-      if (isDraftName(text.slice(here, nameEnd))) return { strip: true, why };
+      const name = text.slice(here, nameEnd);
+      if (isDraftName(name)) return { strip: true, why };
       here = nameEnd;
       while (here < end && isSpace(text.charCodeAt(here))) here += 1;
-      if (text[here] !== '=') continue;
+      if (text[here] !== '=') {
+        attributes.push([name, '']);
+        continue;
+      }
       here += 1;
       while (here < end && isSpace(text.charCodeAt(here))) here += 1;
       if (text[here] === '"' || text[here] === "'") {
         const close = text.indexOf(text[here], here + 1);
         if (close === -1) return { strip: false, why };
+        attributes.push([name, text.slice(here + 1, close)]);
         here = close + 1;
       } else {
+        const start = here;
         while (here < end && !isSpace(text.charCodeAt(here)) && text[here] !== '>') here += 1;
+        attributes.push([name, text.slice(start, here)]);
       }
     }
+    // A frame inside a drawing or an XHTML page (framedWhy).
+    why ??= framedWhy(tag, attributes);
     at = here + 1;
   }
   return { strip: false, why };
@@ -942,7 +1055,7 @@ export function draftGate(word, { site, asked, happened, leadStore = null }) {
     throw new DraftRefused(
       `Whether this build of site "${site}" is a draft cannot be told, so ${happened}: ${unreadWords(word.unread)}. ` +
         'A browser could build a draft strip from what is named there that the check cannot see. ' +
-        'The generator writes no such file and no such header. Take what is named out of the build, or build the site again with the generator.' +
+        'The generator writes no such file, no such header and no frame of that kind. Take what is named out of the build, or build the site again with the generator.' +
         (word.buildJson === 'unreadable' ? ` And ${BUILD_JSON} beside the folder ${word.buildJsonWhy} (${word.buildJsonPath}): build the site again, or move that file away if it is not the generator's.` : ''),
       { unknown: true },
     );
