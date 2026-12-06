@@ -8,6 +8,7 @@
 import { completePalette, bandPalette, contrast, luminance } from './colour.js';
 import { structureOf } from './structure.js';
 import { BuildError } from '../foundation/util.js';
+import { versionOf, defaultVersion } from './versions.js';
 
 // Six digits, as the brief's format asks: the contrast sum reads six.
 const HEX = /^#[0-9a-f]{6}$/i;
@@ -55,13 +56,13 @@ export function directionsDistinct(brief, table) {
   return problems;
 }
 
+// The direction to build, with the changes of the approval's rounds that worked on it: the one
+// asked for, by a direction's id ("d1") or a version's ("d1-r2"); else the approved version;
+// else the newest version of the chosen direction; else none (versions.js).
 export function pickDirection(brief, wanted) {
-  const all = brief.directions || [];
-  const id = wanted ?? brief.approval?.chosen_direction ?? null;
-  if (id == null) return null;
-  const d = all.find((x) => x.id === id);
-  if (!d) throw new Error(`The brief has no direction "${id}" (it has: ${all.map((x) => x.id).join(', ') || 'none'})`);
-  return d;
+  const name = wanted ?? defaultVersion(brief);
+  if (name == null) return null;
+  return versionOf(brief, name).direction;
 }
 
 export function resolveTheme(brief, table, directionId) {
@@ -140,7 +141,7 @@ export function resolveTheme(brief, table, directionId) {
 
   const order = direction?.section_order ?? brief.content.home_sections.map((s) => s.type);
   return {
-    direction: direction ? { id: direction.id, name: direction.name } : null,
+    direction: direction ? { id: direction.id, name: direction.name, ...(direction.version ? { version: direction.version } : {}) } : null,
     settings, vars, palette, scheme, band: Boolean(band),
     templates: { hero: templates.hero, grid: templates.grid, header: templates.nav },
     structure,

@@ -34,6 +34,18 @@ A site's form options are written once, in its own settings, and the go-live mod
 - The build's notes no longer tell a site to say its path, cookie or way with campaign tags again in the go-live settings.
 - A site published before gets a new version at its next publish, with the same files: the options are part of what a version is.
 
+### The review of versions (the design line)
+
+The generator builds a version that a round of the client's review made, and says which (the design line).
+
+- A direction can be built as a version of it: `d1-r2` is direction `d1` with the changes of the approval's rounds 1 and 2 that worked on it, in order (`approval.rounds`, whose `version` names it). `--direction d1-r2` builds it, and `d1` alone is still the direction as the brief gives it. With no direction named, the build takes the approved version; else the newest version of the chosen direction; else the chosen direction, as before. The brief's format is not touched: the rounds and their changes are in it already.
+- A change that names a setting is made: a taste setting the brief has, or the order of the home page's sections (`/section_order`). It must say what it changes from, and that must be what the version has at that point, or the build stops and names the round and the change: a change made on top of something else than what the person saw is not the change they asked for. A change to a setting the brief has locked stops the build too, since that reopens a settled point, which is done in the brief itself. A change that names no setting (new words, a picture) is a record, and changes nothing the build makes.
+- A draft of a version says it on the line at its lower edge: `Draft · Direction 1 of 3: Measured · Version d1-r1`. A draft of a direction as the brief gives it says what it said. `build.json` names the version beside the direction (`theme.direction.version`).
+- The sample's brief is approved as version `d1-r1`, whose one change is a record: a build with no direction named makes the same pages as before, and its draft names the version.
+- The review of versions that these changes come from is its own part, `review/`, outside the core (its read-me).
+
+A minor version: something added. No site's folder has to change to build again, bar a brief whose approval's rounds name a change that cannot be made, which stops the build and names it.
+
 ## 0.10.0
 
 The third round of work, built apart from 0.9.0, is one core here: the go-live line's offers held to the lead store's list, and the forms line's list of what "Not you?" keeps in the browser, named on the privacy page. Outside the core, the go-live module's refusal of a page that holds a page inside a frame, the owner's command that changes a site's settings at the lead store (`store-admin change-site`), the check's consent gate holding back the form's own address (under 0.9.0, where its look found it) and the scorecard's reading of a feed came with them. Each line's entry stands below, under a heading that says which line wrote it.

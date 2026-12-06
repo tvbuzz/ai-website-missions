@@ -17,7 +17,7 @@ npm test             # 845 tests: the core, the lead form's function, the lead s
                      # Counted with the two end-to-end ones left out, each as one test skipped; run, the first of them adds its own steps. They need Cloudflare's local runtime first: see "The lead form"
 ```
 
-The go-live module, which puts a built site on Cloudflare and takes it back, is in `publisher/`, with [a read-me](publisher/README.md) and tests of its own. One command runs every part's tests in turn, and stops at the first part that fails: this folder's, which bring the lead store's with them, then the publisher's. Each test runs once: this folder's run brings in every test file of the lead store, the same files that the lead store's own `npm test` runs, so the command leaves that one out, and a test holds it to that. (Here they run together in one process, there each file in its own.)
+The go-live module, which puts a built site on Cloudflare and takes it back, is in `publisher/`, with [a read-me](publisher/README.md) and tests of its own. One command runs every part's tests in turn, and stops at the first part that fails: this folder's, which bring the lead store's with them, then the publisher's, then the review's. Each test runs once: this folder's run brings in every test file of the lead store, the same files that the lead store's own `npm test` runs, so the command leaves that one out, and a test holds it to that. (Here they run together in one process, there each file in its own.)
 
 ```
 npm run test:all
@@ -33,9 +33,11 @@ node bin/format-lock.js [--write | --compare <folder>]
 node bin/yomli.js import <site folder> <file.json | -> [--no-build-check] [--no-images]
 node bin/yomli.js release <site folder> <Yomli id>
 node bin/yomli.js list <site folder>
+node bin/review.js <site folder> [--out <folder>] [--as-of-round <n>] [--no-browser]
+node bin/next-round.js <site folder> --outcome <file> [--write]
 ```
 
-- `--direction` builds one of the brief's design directions. Without it the build takes the one the brief's approval names.
+- `--direction` builds one of the brief's design directions, or a version of one (`d1-r1`: direction `d1` with the changes of the approval's round 1). Without it the build takes the version the brief's approval names, else the chosen direction's newest. See "The client's review".
 - `--draft` (or `"draft": true` in `site.json`) builds a draft: see "A draft build".
 - `bin/handover.js` makes a draft to hand over as files: every direction of the brief (or the ones named), each built as a draft, in one folder that opens from a disk, `dist/<site>-handover` unless `--out` names another. See "A draft to hand over".
 - `--reference` is the one option that reaches outside this machine. It loads one live page, once, scores it with the same scorer and prints it beside the built site: `node bin/check.js sites/sample --reference https://<a live site>/`. It is off unless you type it; no script in `package.json` passes it, and a test keeps it so. If the network refuses the page, the check says so and goes on.
@@ -183,6 +185,15 @@ dist/<site>-handover/
 
 Each page is a draft build's own page, so it carries the draft strip, the line that names its direction, and "to confirm" on every unconfirmed fact. Three things are changed, and no word: addresses lead from file to file; a form's button is switched off and the form says so; the form's script, the script that asks before counting visits and the script that keeps a visitor's campaign tags are left out, so nothing is sent, no visit is counted and no tag is kept. The schema data keeps the site's real addresses. The cover is read by the rule on unconfirmed facts like any page: a waiting fact in a direction's name or line is marked there, and one that may not be shown stops the hand-over. The folder is written whole or not at all, and only where a build may write: it is written new beside the folder asked for and takes its place at the end, so a run that fails leaves an earlier folder as it was. A direction's id names its folder, so the brief's ids are plain names (letters, digits, `-` and `_`, like `d1`), and a build stops on any other before it writes.
 
+### The client's review
+
+The generator makes several versions; `review/` is where the client's people choose one. Each person opens a link of their own and sees the versions side by side (one at a time on a phone), scores each, and clicks any part of a page to mark it keep, change or drop, with which way where the build can make it (calmer colours, higher on the page). The one person the brief names as the decision-maker chooses a version, answers the list of changes the marks add up to, and sends it, or approves a version from their own link once they saw it at a desktop's and a phone's width and every rule and fact is clear. The store keeps every act; the outcome goes into the brief's approval in its own format, and the next build reads it: `node bin/build.js <site> --direction d1-r1` builds direction `d1` with round 1's changes. Nothing there is deployed. See [its read-me](review/README.md).
+
+```
+npm run review          # round 1 of the sample, as it stood before its directions were chosen
+npm run review:serve    # that round on this machine, with the store on the stand-in; prints each person's link
+```
+
 ## Articles from Yomli
 
 Yomli writes an expert's weekly long-form article from their best LinkedIn post. A client's site takes those articles as its own: each becomes an article file of the site, and from there the page, its schema data (BlogPosting with its author, FAQPage with its questions, the breadcrumb), both feeds, the sitemap, `llms.txt`, the list, the topic page and further reading are the core's, as for any article. The site then goes out as every site does: built, and published with the go-live module.
@@ -212,7 +223,7 @@ Each expert is a Yomli account and who that is on this site: a person of `site.j
 
 **Social images.** Where Playwright is on the machine, the import draws each new or changed article's social image (`node bin/render-assets.js <site folder> --articles <slug>` draws those alone); elsewhere it says how. Without one the page shares the site's image, and the check fails, as for any article.
 
-**With no person: the inbox.** Yomli can hand an article over in one signed request, and it is received, written into the site, built and made live through the go-live module with no command run: [inbox/README.md](inbox/README.md). It is proven in tests against stand-ins for Cloudflare, and is not joined to site control yet.
+**With no person: the inbox.** Yomli can hand an article over in one signed request, and it is received, written into the site, built and made live through the go-live module with no command run: [inbox/README.md](inbox/README.md). It is joined to site control (its read-me, "The Yomli inbox, joined"), and proven in tests against stand-ins for Cloudflare.
 
 ## The lead form
 

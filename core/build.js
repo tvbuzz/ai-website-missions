@@ -460,7 +460,9 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
   // Which draft this is: a client who has three open sees on every screen which one they are in.
   const all = brief.directions || [];
   const nth = theme.direction ? all.findIndex((d) => d.id === theme.direction.id) + 1 : 0;
-  const draftMark = !draft ? '' : nth && all.length > 1 ? `${S.draftMark} · ${S.direction} ${nth} ${S.of} ${all.length}: ${theme.direction.name}` : S.draftMark;
+  // A version made by a round of the approval says which, so that two drafts of one direction are told apart.
+  const version = theme.direction?.version ? ` · ${S.version} ${theme.direction.version}` : '';
+  const draftMark = !draft ? '' : nth && all.length > 1 ? `${S.draftMark} · ${S.direction} ${nth} ${S.of} ${all.length}: ${theme.direction.name}${version}` : `${S.draftMark}${version}`;
   // The words the home page uses in this direction: an inside page falls back on some of them.
   const homeCopy = copyFor(input.home, theme.direction);
 
@@ -656,7 +658,7 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
   };
   write('build.json', `${JSON.stringify(manifest, null, 2)}\n`, out);
   if (!quiet) {
-    console.log(`Built ${pages.length} pages for ${site.name} with core ${core.version}${theme.direction ? `, direction "${theme.direction.id}"` : ''} -> ${path.relative(process.cwd(), out) || out}`);
+    console.log(`Built ${pages.length} pages for ${site.name} with core ${core.version}${theme.direction ? `, direction "${theme.direction.id}"${theme.direction.version ? ` as version "${theme.direction.version}"` : ''}` : ''} -> ${path.relative(process.cwd(), out) || out}`);
     for (const w of warnings) console.log(`  note: ${w}`);
   }
   return { out, pub, site, theme, pages, articles, manifest, rules, warnings, draft, draftNotice, waiting: waiting.facts };
