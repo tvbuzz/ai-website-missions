@@ -53,7 +53,7 @@ test('a notice refused for good puts its lead on a list that the client and we c
   await s.tick();
   const lines = s.logs.filter((l) => /reached nobody yet/.test(l));
   assert.equal(lines.length, 2);
-  assert.match(lines[0], /^1 enquiry has reached nobody yet: harbour-lane \(1\)\. Read them at \/v1\/admin\/sites\/\{id\}\/leads\/unannounced$/);
+  assert.match(lines[0], /^1 enquiry has reached nobody yet: harbour-lane \(1\)\. Read them with: publisher store-admin unannounced \{id\} \(on Cloudflare\), or at \/v1\/admin\/sites\/\{id\}\/leads\/unannounced \(a store on one's own machine\)$/);
   noPerson(s.logs.join('\n'));
 
   // Nobody else reads it: not the site's own write token, not another site, not a stranger.

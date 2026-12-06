@@ -73,15 +73,19 @@ async function storeStatements() {
   return statements;
 }
 
+// The store's database, found and reached: ready() finds it, run() sends one
+// statement to it, and direct holds the store's own statements once ready()
+// has answered. For the step below and for the owner's command for the
+// store's other admin jobs (lead-store-jobs.js), so that both find the
+// database the same way and send their statements the same way.
 // client: the Cloudflare client of the run (cloudflare-client.js).
 // storeWorker: the name of the lead store's Worker, as the site's settings
-// name it. makeToken: for the tests, the store's own rule otherwise.
-export function createLeadStoreDatabase({ client, accountId, storeWorker, clock = () => new Date(), makeToken }) {
+// name it.
+export function openStoreDatabase({ client, accountId, storeWorker }) {
   let database = null;
   let mark = null;
   let direct = null;
   let notes = [];
-  const now = () => Math.floor(clock().getTime() / 1000);
 
   // One statement. A refusal comes back as the store's client gives one, with
   // its status, and with no short word of the store's: Cloudflare answered,
@@ -160,16 +164,38 @@ export function createLeadStoreDatabase({ client, accountId, storeWorker, clock 
   }
 
   return {
+    ready,
+    run,
+    get mark() {
+      return mark;
+    },
+    get notes() {
+      return [...notes];
+    },
+    // The store's own statements (lead-store/src/direct.js); null until ready().
+    get direct() {
+      return direct;
+    },
+  };
+}
+
+// makeToken: for the tests, the store's own rule otherwise.
+export function createLeadStoreDatabase({ client, accountId, storeWorker, clock = () => new Date(), makeToken }) {
+  const db = openStoreDatabase({ client, accountId, storeWorker });
+  const { ready, run } = db;
+  const now = () => Math.floor(clock().getTime() / 1000);
+
+  return {
     // A mark of which store a note was made at: the account and the
     // database, from which neither can be had. Null until ready().
     get mark() {
-      return mark;
+      return db.mark;
     },
 
     // What the step should say of the store it found, once ready() has
     // answered: today only that its admin interface is armed.
     get notes() {
-      return [...notes];
+      return db.notes;
     },
 
     ready,
@@ -177,7 +203,7 @@ export function createLeadStoreDatabase({ client, accountId, storeWorker, clock 
     // Whether the store knows the site.
     async getSite(site) {
       await ready();
-      const rows = await run(direct.siteThere(site), 'look the site up at the lead store');
+      const rows = await run(db.direct.siteThere(site), 'look the site up at the lead store');
       return rows.length > 0 ? { there: true } : null;
     },
 
@@ -189,12 +215,23 @@ export function createLeadStoreDatabase({ client, accountId, storeWorker, clock 
     async putSite(site, settings) {
       await ready();
       const step = 'add the site to the lead store';
-      const statement = direct.addSite(site, settings, now());
+      const statement = db.direct.addSite(site, settings, now());
       if (!statement.ok) {
         throw new LeadStoreError(`The lead store would refuse the site's settings, so nothing was sent: ${Object.values(statement.errors).join(' ')}`, { status: 422, step });
       }
       const rows = await run(statement, step);
-      return { added: rows.length > 0 };
+      if (rows.length > 0) return { added: true };
+      // No row: the site is there, or a deletion of a site of this id was
+      // cut off and left its leads behind, which the statement will not
+      // hand to a new site.
+      const there = await run(db.direct.siteThere(site), 'look the site up at the lead store');
+      if (there.length === 0) {
+        throw new LeadStoreError(
+          `The lead store still holds leads, notices or tokens of a site "${site}" that was being deleted, so the site was not added: they would become the new site's. Finish the deletion first ("publisher store-admin delete-site ${site} --confirm ${site}"), or give the new site another id.`,
+          { status: 409, step },
+        );
+      }
+      return { added: false };
     },
 
     // A site's tokens, as the admin interface lists them. An empty list for a
@@ -202,7 +239,7 @@ export function createLeadStoreDatabase({ client, accountId, storeWorker, clock 
     async listTokens(site) {
       await ready();
       const step = "list the site's tokens at the lead store";
-      const rows = await run(direct.listTokens(site), step);
+      const rows = await run(db.direct.listTokens(site), step);
       return rows.map((row) => {
         if (!TOKEN_ID.test(String(row?.id ?? ''))) throw new LeadStoreError("The lead store's list of tokens holds an entry with no id", { step });
         return { id: row.id, scope: String(row.scope ?? ''), label: String(row.label ?? ''), revoked: row.revoked_at !== null && row.revoked_at !== undefined };
@@ -220,11 +257,11 @@ export function createLeadStoreDatabase({ client, accountId, storeWorker, clock 
     async mintWriteToken(site, label) {
       await ready();
       const step = 'have the lead store make a write token';
-      const made = await direct.newWriteToken(site, label, now(), makeToken ? { makeToken } : {});
+      const made = await db.direct.newWriteToken(site, label, now(), makeToken ? { makeToken } : {});
       const notThere = async (answer) => {
         let listed;
         try {
-          listed = await run(direct.listTokens(site), "list the site's tokens at the lead store");
+          listed = await run(db.direct.listTokens(site), "list the site's tokens at the lead store");
         } catch (error) {
           if (error instanceof LeadStoreError) throw new LeadStoreError(`${answer}, and the store's list of tokens could not be read to see that the token is not there, so what was done is not known: ${error.message}`, { step });
           throw error;
@@ -255,7 +292,7 @@ export function createLeadStoreDatabase({ client, accountId, storeWorker, clock 
       await ready();
       const step = 'withdraw a token at the lead store';
       if (!TOKEN_ID.test(String(tokenId))) throw new LeadStoreError('A token is withdrawn by its id, twelve hexadecimal characters', { step });
-      const rows = await run(direct.withdrawToken(site, tokenId, now()), step);
+      const rows = await run(db.direct.withdrawToken(site, tokenId, now()), step);
       return rows.length > 0;
     },
   };

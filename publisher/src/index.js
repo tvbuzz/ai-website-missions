@@ -6,6 +6,7 @@ import { secretsOf } from './redact.js';
 import { createStoreTokenStep } from './store-token.js';
 import { createLeadStoreAdmin } from './lead-store-admin.js';
 import { createLeadStoreDatabase } from './lead-store-database.js';
+import { createStoreJobs } from './lead-store-jobs.js';
 
 export { createPublisher, servedPath } from './publisher.js';
 export { createCloudflareClient, createFetchTransport, CloudflareError, REAL_API_BASE, keyMayGoTo } from './cloudflare-client.js';
@@ -17,7 +18,8 @@ export { TOKEN_VARIABLE } from './redact.js';
 export { DraftRefused, DRAFT_PREVIEW_FLAG, carriesDraftStrip, readBuildJson, draftWordOf } from './draft.js';
 export { createStoreTokenStep, checkStoreSite } from './store-token.js';
 export { createLeadStoreAdmin, LeadStoreError, ADMIN_TOKEN_VARIABLE, adminMayGoTo } from './lead-store-admin.js';
-export { createLeadStoreDatabase, DATABASE_BINDING, ADMIN_SECRET } from './lead-store-database.js';
+export { createLeadStoreDatabase, openStoreDatabase, DATABASE_BINDING, ADMIN_SECRET } from './lead-store-database.js';
+export { createStoreJobs } from './lead-store-jobs.js';
 
 // A publisher wired to Cloudflare's real interface, or to another address that
 // speaks the same calls (the tests' local fake). The key is read from env at
@@ -47,4 +49,14 @@ export function connectStoreToken({ settings, stateDir, apiBase = REAL_API_BASE,
       ? createLeadStoreDatabase({ client, accountId: settings.accountId, storeWorker: settings.leadStore?.service, ...(clock ? { clock } : {}), makeToken })
       : createLeadStoreAdmin({ baseUrl: storeUrl, env, fetch, notAt: [apiBase] });
   return createStoreTokenStep({ settings, stateDir, client, store, log, clock, newRun });
+}
+
+// The lead store's other admin jobs on Cloudflare (lead-store-jobs.js), wired
+// as the step above is with no storeUrl: through the store's own database,
+// with Cloudflare's key and no other. A store on one's own machine has its
+// admin interface for these jobs, and is not reached here.
+export function connectStoreJobs({ settings, apiBase = REAL_API_BASE, env = process.env, fetch = globalThis.fetch, clock, sleep }) {
+  const transport = createFetchTransport({ env, fetch, sleep });
+  const client = createCloudflareClient({ accountId: settings.accountId, apiBase, transport });
+  return createStoreJobs({ client, accountId: settings.accountId, storeWorker: settings.leadStore?.service, ...(clock ? { clock } : {}) });
 }

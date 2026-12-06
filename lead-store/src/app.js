@@ -22,7 +22,7 @@
 import { json, refuse, ownHeaders, now, sha256hex, sameText, randomToken, readJson, isEmail, tidyEmail, safeReason, iso } from './util.js';
 import { checkLead, checkSite, SITE_ID, LEAD_ID, DEFAULT_LIMITS } from './validate.js';
 import { SiteLeads } from './site-leads.js';
-import { deliver, maintain, retryFailed, mailNotReady, siteFromRow, unannouncedBySite, OLDEST } from './deliveries.js';
+import { deliver, maintain, retryFailed, mailNotReady, siteFromRow, unannouncedBySite, healthReading } from './deliveries.js';
 import { crmRegistry } from './crm.js';
 import { cleanLabel } from './direct.js';
 
@@ -202,15 +202,18 @@ export function createLeadStore({ mailer = null, crm = [], clock = Date.now, log
     const { method } = request;
     const at = now(clock);
     if (path === '/health' && method === 'GET') {
-      const counts = await db.prepare('SELECT status, count(*) AS n FROM deliveries GROUP BY status').all();
-      // The line is kept for each site as two, the ordinary rows and the long notices
-      // (deliveries.js): the head of each is one look into the index, two for each site,
-      // where a question over all rows would read every waiting row.
-      const oldest = await db.prepare(OLDEST).first('t');
+      // The statements are the store's own, shared with the overview that runs them through
+      // Cloudflare's interface (direct.js). The line is kept for each site as two, the
+      // ordinary rows and the long notices (deliveries.js): the head of each is one look
+      // into the index, two for each site, where a question over all rows would read every
+      // waiting row.
+      const read = healthReading(db);
+      const counts = await read.deliveries.all();
+      const oldest = await read.oldest.first('t');
       return json(200, {
         ok: true,
-        sites: await db.prepare('SELECT count(*) AS n FROM sites').first('n'),
-        leads: await db.prepare('SELECT count(*) AS n FROM leads').first('n'),
+        sites: await read.sites.first('n'),
+        leads: await read.leads.first('n'),
         deliveries: Object.fromEntries(counts.results.map((r) => [r.status, r.n])),
         // Leads nobody has been told of, over all sites. Which sites: GET /v1/admin/unannounced.
         unannounced: (await unannouncedBySite(env, { clock })).total,

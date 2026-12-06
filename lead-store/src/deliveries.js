@@ -115,11 +115,18 @@ export function fair(lines) {
 //   SITES: the sites whose head of one kind is due, the head's time beside each, those
 //   whose heads have waited longest first. Each site is one look into the index, at the
 //   head of its own line of that kind, so it costs by the number of sites, which are our
-//   clients, and not by what a stranger sends. A row always belongs to a site that exists:
-//   a site leaves in one step with every row of it (site-leads.js).
+//   clients, and not by what a stranger sends. A row of a site that is not there is never
+//   read: the Worker deletes a site in one step with every row of it, and a deletion through
+//   Cloudflare's interface that was cut off leaves rows that LEFTOVERS, below, names.
 //   HEAD: the head of one site's line of one kind, read by the index in its order.
 export const SITES = "SELECT id, first FROM (SELECT s.id AS id, (SELECT min(d.next_try_at) FROM deliveries AS d WHERE d.status = 'waiting' AND d.long = ?2 AND d.site_id = s.id) AS first FROM sites AS s) WHERE first <= ?1 ORDER BY first, id LIMIT ?3";
 export const HEAD = "SELECT d.site_id, d.lead_id, d.kind, d.target, d.attempts, d.letters, d.long, d.next_try_at FROM deliveries AS d WHERE d.status = 'waiting' AND d.long = ?2 AND d.site_id = ?3 AND d.next_try_at <= ?1 ORDER BY d.next_try_at, d.lead_id, d.kind, d.target LIMIT ?4";
+// For the overview: the site ids that still have leads, rows of what was to go out, or
+// tokens, and no site. Only a deletion through Cloudflare's interface that was cut off
+// leaves such rows (site-leads.js, removingEverything); running it again takes them. Reads
+// site ids alone, by each table's index that starts with the site, so it costs by the rows
+// the store holds; a daily read of a small store's tables is within any plan.
+export const LEFTOVERS = "SELECT site_id FROM (SELECT DISTINCT site_id FROM leads UNION SELECT DISTINCT site_id FROM deliveries UNION SELECT DISTINCT site_id FROM tokens) WHERE site_id NOT IN (SELECT id FROM sites) ORDER BY site_id LIMIT 100";
 // For the overview: when the oldest waiting row was due, of either kind and any site. Two
 // looks into the index for each site.
 export const OLDEST = "SELECT min(t) AS t FROM (SELECT (SELECT min(d.next_try_at) FROM deliveries AS d WHERE d.status = 'waiting' AND d.long = 0 AND d.site_id = s.id) AS t FROM sites AS s UNION ALL SELECT (SELECT min(d.next_try_at) FROM deliveries AS d WHERE d.status = 'waiting' AND d.long = 1 AND d.site_id = s.id) FROM sites AS s)";
@@ -364,11 +371,15 @@ export async function deliver(env, { mailer, crm, clock, log, only = null, limit
 // What was given up is put back in line, for one site or for all: after a mail provider was
 // down for longer than the tries last, or after a sender's address was mended.
 export async function retryFailed(env, { clock, site = null }) {
-  const at = now(clock);
-  const done = site
-    ? await env.DB.prepare("UPDATE deliveries SET status = 'waiting', attempts = 0, next_try_at = ?1, done_at = NULL WHERE status = 'failed' AND site_id = ?2").bind(at, site).run()
-    : await env.DB.prepare("UPDATE deliveries SET status = 'waiting', attempts = 0, next_try_at = ?1, done_at = NULL WHERE status = 'failed'").bind(at).run();
-  return done.meta.changes;
+  return (await retryingFailed(env.DB, { at: now(clock), site }).run()).meta.changes;
+}
+
+// The statement of retryFailed(), for a caller that runs it itself (direct.js). Run again,
+// it finds nothing more to put back.
+export function retryingFailed(db, { at, site = null }) {
+  return site
+    ? db.prepare("UPDATE deliveries SET status = 'waiting', attempts = 0, next_try_at = ?1, done_at = NULL WHERE status = 'failed' AND site_id = ?2").bind(at, site)
+    : db.prepare("UPDATE deliveries SET status = 'waiting', attempts = 0, next_try_at = ?1, done_at = NULL WHERE status = 'failed'").bind(at);
 }
 
 // Old leads go, with what was to be sent for them; so do the counts of who sent how often.
@@ -391,10 +402,29 @@ export async function expire(env, { clock }) {
 // The leads nobody has been told of, counted for each site that has any: for our own
 // backend's overview and the timer's log line. Counts and times only, nothing of a person.
 export async function unannouncedBySite(env, { clock }) {
-  const rows = await env.DB.prepare(`SELECT site_id, count(*) AS n, min(received_at) AS oldest FROM leads INDEXED BY leads_unannounced WHERE ${untold(1)} GROUP BY site_id ORDER BY site_id LIMIT 1000`)
-    .bind(now(clock) - NOTICE_GRACE).all();
-  const sites = rows.results.map((r) => ({ id: r.site_id, count: r.n, oldest: new Date(r.oldest * 1000).toISOString() }));
+  return unannouncedBySiteShape(await unannouncedBySiteReading(env.DB, now(clock)).all());
+}
+
+// Its statement and the form of its answer, for a caller that runs it itself (direct.js).
+export function unannouncedBySiteReading(db, at) {
+  return db.prepare(`SELECT site_id, count(*) AS n, min(received_at) AS oldest FROM leads INDEXED BY leads_unannounced WHERE ${untold(1)} GROUP BY site_id ORDER BY site_id LIMIT 1000`)
+    .bind(at - NOTICE_GRACE);
+}
+export function unannouncedBySiteShape(answer) {
+  const sites = answer.results.map((r) => ({ id: r.site_id, count: r.n, oldest: new Date(r.oldest * 1000).toISOString() }));
   return { total: sites.reduce((sum, s) => sum + s.count, 0), sites };
+}
+
+// The counts of the admin interface's health answer, as statements: what waits and what was
+// given up, the head of the line, how many sites and leads. For the admin interface and for
+// a caller that runs them itself (direct.js). Counts and times only.
+export function healthReading(db) {
+  return {
+    deliveries: db.prepare('SELECT status, count(*) AS n FROM deliveries GROUP BY status'),
+    oldest: db.prepare(OLDEST),
+    sites: db.prepare('SELECT count(*) AS n FROM sites'),
+    leads: db.prepare('SELECT count(*) AS n FROM leads'),
+  };
 }
 
 export async function maintain(env, deps) {
@@ -407,7 +437,7 @@ export async function maintain(env, deps) {
   const unannounced = await unannouncedBySite(env, deps);
   if (unannounced.total) {
     const shown = unannounced.sites.slice(0, 20).map((s) => `${s.id} (${s.count})`).join(', ');
-    deps.log(`${unannounced.total} ${unannounced.total === 1 ? 'enquiry has' : 'enquiries have'} reached nobody yet: ${shown}${unannounced.sites.length > 20 ? ', and more' : ''}. Read them at /v1/admin/sites/{id}/leads/unannounced`);
+    deps.log(`${unannounced.total} ${unannounced.total === 1 ? 'enquiry has' : 'enquiries have'} reached nobody yet: ${shown}${unannounced.sites.length > 20 ? ', and more' : ''}. Read them with: publisher store-admin unannounced {id} (on Cloudflare), or at /v1/admin/sites/{id}/leads/unannounced (a store on one's own machine)`);
   }
   return { expired, delivered, unannounced: unannounced.total };
 }
