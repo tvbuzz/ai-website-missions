@@ -363,6 +363,9 @@ test('a site that is still a draft keeps the article in its source and is not se
   const job = await jobOf(s.db, answer.body.receipt);
   assert.equal(job.state, 'done');
   assert.match(job.result.note, /still a draft/);
+  // The receipt says the article waits, not that it is live.
+  assert.deepEqual(job.result.articles.map((a) => [a.id, a.state]), [['9001', 'held']], JSON.stringify(job.result));
+  assert.match(job.result.articles[0].why, /^not live yet: the site is still a draft, so it was not sent/);
   assert.deepEqual(s.calls, []);
   assert.ok(fs.existsSync(path.join(s.sitesRoot, s.site, 'content', 'articles', `${SLUG}.md`)));
 });

@@ -27,7 +27,7 @@ import { InputError } from '../src/input-error.js';
 import { connectYomli, storePrepare, storeGoLive, INBOX_BY } from '../src/inbox.js';
 import { setHold, probeCore } from '../src/rollout.js';
 import { siteSecret } from '../../inbox/src/sign.js';
-import { handOver } from '../../inbox/src/send.js';
+import { handOver, receiptOf } from '../../inbox/src/send.js';
 import { jobOf, sendState, addImport, newReceipt } from '../../inbox/src/queue.js';
 import { createRunner } from '../../inbox/src/runner.js';
 import { describeJob } from '../../inbox/src/receive.js';
@@ -148,6 +148,39 @@ test('a draft with changes the client has not published is never sent for them: 
   assert.equal(w.store.live().version, 3);
   assert.match((await w.livePage(w.postPath())).text, /What a smart meter cannot tell you/);
   assert.match((await w.livePage('/about/')).text, /Not yet for visitors/);
+});
+
+// What Yomli reads back, through the front's signed door, for an article the
+// inbox wrote into the client's draft and did not send: held, with why, never
+// live. Before, the receipt listed it as live though visitors could not see it.
+test('an article that waits in the client\'s draft is held on Yomli\'s receipt, with why, not live: a draft with unpublished changes, and a site whose changes are paused', async (t) => {
+  const w = await inboxWorld(t);
+  const askReceipt = async (receipt) => {
+    const r = await receiptOf({ url: w.front.url, site: 'north', keyId: 'k1', secret: w.yomliSecret, receipt });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    return r.body;
+  };
+  // The client's draft holds a change they have not published.
+  assert.equal((await w.call('edit_page', { path: '/about/', eyebrow: 'Not yet for visitors' })).isError, undefined);
+  const first = await askReceipt((await w.send([article()])).body.receipt);
+  assert.equal(first.state, 'done', JSON.stringify(first));
+  assert.equal(first.published, undefined);
+  assert.deepEqual(first.articles.map((a) => [a.id, a.state]), [['9001', 'held']], JSON.stringify(first));
+  assert.match(first.articles[0].why, /^not live yet: the site's draft holds changes that its client has not published, so nothing was sent; .*go live with the client's next publish/);
+  assert.equal(first.send_again, undefined, 'the article is kept in the draft: Yomli need not send it again');
+  assert.equal((await w.livePage(w.postPath())).status, 404, 'and indeed it is not live');
+  // The client publishes; the article is live with their publish. Then the
+  // site's changes are paused, and a second article waits in the draft too.
+  await goLive({ store: w.store, publisher: w.server.publisher, check: buildOnlyCheck });
+  assert.equal((await w.livePage(w.postPath())).status, 200);
+  assert.equal(await w.server.holds.set('north', 'Changes are paused while the payments are settled.'), true);
+  const second = await askReceipt((await w.send([article({ id: '9002', title: 'A second article from Yomli', slug: 'a-second-article-from-yomli' })])).body.receipt);
+  assert.equal(second.state, 'done', JSON.stringify(second));
+  assert.equal(second.published, undefined);
+  assert.deepEqual(second.articles.map((a) => [a.id, a.state]), [['9002', 'held']], JSON.stringify(second));
+  assert.match(second.articles[0].why, /^not live yet: the site's changes are paused while its payments are settled, so nothing was sent/);
+  // Nothing in what Yomli reads names a folder of the container.
+  assert.doesNotMatch(JSON.stringify([first, second]), /\/(tmp|home|root|var)\//);
 });
 
 // The client takes a version back while the inbox's own version is going up:

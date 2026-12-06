@@ -109,7 +109,11 @@ export function createRunner({ db, files, goLive, prepare, now = () => Math.floo
       if (wentLive.length && !site.hold) await markPending(db, job.site, now());
       await site.save();
     }
+    // Held: the articles are written into the client's draft, and nothing is
+    // sent. The receipt says so for each one, so that Yomli does not count as
+    // live an article that waits for the client's publish.
     if (site.hold) {
+      heldInDraft(result, site.hold);
       result.note = short(noPaths(site.hold));
       return result;
     }
@@ -120,6 +124,7 @@ export function createRunner({ db, files, goLive, prepare, now = () => Math.floo
     }
     if (site.buildError || !site.built) throw new Error(site.buildError || 'the site was not built after the import');
     if (site.built.draft) {
+      heldInDraft(result, 'the site is still a draft, so it was not sent; it is in the site\'s source, and goes live with its first publish');
       result.note = 'the site is still a draft, so it was not sent; the articles are in its source for its first publish';
       return result;
     }
@@ -169,14 +174,20 @@ export function createRunner({ db, files, goLive, prepare, now = () => Math.floo
       result.note = 'what is live changed while the articles were being sent: its client published a version that holds them, so they are live with it';
       return result;
     }
+    heldInDraft(result, 'its client changed what is live (a publish or a take-back) while it was being sent; it is in the client\'s draft, and goes live with their next publish');
+    result.note = short(`what is live changed while the articles were being sent (its client published or took a version back), so the inbox did not make its version ${version} live over that; the articles are in the client's draft${kept.put != null ? ` (put back into it as version ${kept.put})` : ''}, and go live with the client's next publish`);
+    return result;
+  }
+
+  // An article written in to go live, that this job did not send: the receipt
+  // marks it held, with why, in place of live or updated.
+  function heldInDraft(result, why) {
     for (const a of result.articles) {
       if (WENT_LIVE.has(a.state)) {
         a.state = 'held';
-        a.why = 'not live yet: its client changed what is live (a publish or a take-back) while it was being sent; it is in the client\'s draft, and goes live with their next publish';
+        a.why = short(noPaths(`not live yet: ${why}`));
       }
     }
-    result.note = short(`what is live changed while the articles were being sent (its client published or took a version back), so the inbox did not make its version ${version} live over that; the articles are in the client's draft${kept.put != null ? ` (put back into it as version ${kept.put})` : ''}, and go live with the client's next publish`);
-    return result;
   }
 
   // Plainly, for Yomli: these articles are not kept anywhere they would go
