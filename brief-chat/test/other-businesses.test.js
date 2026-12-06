@@ -13,8 +13,9 @@ import { untraced } from './pastes/audit.js';
 import { createIntake, exportBriefs, interviewStep } from '../src/intake.js';
 import { allSaid } from '../src/brief.js';
 import { stem } from '../src/merge.js';
-import { validate } from '../../core/foundation/load.js';
+import { validate, tokenTable } from '../../core/foundation/load.js';
 import { buildSite } from '../../core/build.js';
+import { directionsDistinct, tasteLeaves, structureApart } from '../../core/theme/resolve.js';
 import * as fennick from './pastes/fennick.js';
 import * as wrenfield from './pastes/wrenfield.js';
 import * as rotaquill from './pastes/rotaquill.js';
@@ -95,7 +96,23 @@ test('a restaurant and bakery: bread ordering against "never online ordering" is
   assert.deepEqual(untraced(b, words), []);
   // Each offer once, in its first wording: "Private dining" is the owner's private dining for up to 14.
   assert.deepEqual(names(b), ['Dinner, Wednesday to Saturday', 'Weekend brunch', 'The bakery counter', 'Private dining for up to 14 people', 'Sourdough and rye loaves', 'Pastries', 'Celebration cakes to order', 'The tasting menu on Fridays']);
-  const [home] = await builds(fennick, b);
+  // Everyone wanted the food first, and the same density: the first screen is agreed, and no two
+  // directions can differ on four of the seven main settings. Two are still made: the second keeps
+  // what was agreed, takes the other side of each carried look, and is put together differently.
+  assert.equal(b.directions.length, 2, 'two versions, though everyone agreed on the first screen');
+  const [d1, d2] = b.directions;
+  for (const [p, n] of Object.entries(tasteLeaves(b.taste))) if (n.locked) for (const d of b.directions) assert.deepEqual(d.settings[p] ?? n.value, n.value, `${d.id} keeps ${p}`);
+  assert.equal(d2.settings['/taste/layout/hero'], d1.settings['/taste/layout/hero']);
+  assert.deepEqual(directionsDistinct(b, tokenTable()), []);
+  assert.ok(structureApart(b, tokenTable(), d1, d2).distance >= 3);
+  assert.deepEqual([d1.name, d2.name], ['The Showcase, side by side', 'The Showcase, stacked']);
+  assert.notEqual(d2.organising_idea, d1.organising_idea);
+  const homes = await builds(fennick, b);
+  const first = (h) => h.match(/class="hero hero--[a-z-]+ fs-([a-z-]+)/)[1];
+  assert.deepEqual(homes.map(first), ['split', 'stacked']);
+  const sections = (h) => [...h.matchAll(/data-section="([a-z_]+)"/g)].map((m) => m[1]);
+  assert.notDeepEqual(sections(homes[1]), sections(homes[0]), 'the home pages take their sections in another order');
+  const [home] = homes;
   const org = business(home);
   assert.equal(org['@type'], 'Restaurant');
   assert.equal(org.openingHoursSpecification.length, 3);

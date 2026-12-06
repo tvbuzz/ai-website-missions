@@ -6,7 +6,7 @@
 // This is the JavaScript twin of reports/intake/compile_tokens.py and reads the
 // same table, core/schema/taste-tokens.json.
 import { completePalette, bandPalette, contrast, luminance } from './colour.js';
-import { structureOf } from './structure.js';
+import { structureOf, ARRANGED } from './structure.js';
 import { BuildError } from '../foundation/util.js';
 import { versionOf, defaultVersion } from './versions.js';
 import { directionsBuilt } from './samples.js';
@@ -43,17 +43,75 @@ const differs = (p, a, b) => {
   return JSON.stringify(a) !== JSON.stringify(b);
 };
 
+// Whether the brief's people agreed on so much that no two directions can keep the dials rule
+// without changing a locked setting: the hero is locked, or too few of the dials are free. Two
+// directions are then held to the token table's rule for an agreed brief (when_agreed) instead.
+export function agreedTooMuch(brief, table) {
+  const dials = table.primary_dials;
+  if (!dials.when_agreed) return false;
+  const leaves = tasteLeaves(brief?.taste || {});
+  const free = dials.dials.filter((p) => leaves[p] && !leaves[p].locked);
+  return dials.must_differ.some((p) => leaves[p]?.locked) || free.length < dials.min_different;
+}
+
+// The limits a direction's settings give (the token table's 'limits'), as resolveTheme reads
+// them: the structure needs one, how many pictures a page may carry.
+function limitsOf(settings, table) {
+  const limits = {};
+  for (const [p, v] of Object.entries(settings)) {
+    if (v === null || typeof v === 'object') continue;
+    const hit = table.settings[p]?.values;
+    if (hit && Object.hasOwn(hit, String(v))) Object.assign(limits, hit[String(v)].limits || {});
+  }
+  return limits;
+}
+
+// How a direction's pages are put together, by the names of the token table's rule for an
+// agreed brief: each arrangement the theme draws from its settings, and the order of the home
+// page's sections.
+export function arrangementsOf(brief, table, d) {
+  const { settings } = effectiveSettings(brief, d);
+  const s = structureOf(settings, limitsOf(settings, table));
+  return { ...Object.fromEntries(Object.entries(ARRANGED).map(([k, f]) => [k, f(s)])), section_order: d.section_order ?? (brief.content?.home_sections || []).map((x) => x.type) };
+}
+
+// Where two directions' pages are put together differently, by those names, and how far apart
+// that puts them, as the rule for an agreed brief weighs it: one for each arrangement they differ
+// in, and two for the first screen where the two can never show the same one. Where one may fall
+// back to the other's (a sentence set to the left shows no drawing when the words name none, and
+// is then a sentence alone, as a centred one is), the first screen counts once. A list's
+// arrangement counts only where the home page shows that list: a site with no case studies on
+// its home page is not put together differently by how it would set them out.
+const LISTED = { offers: 'offers', case_studies: 'case_studies', method: 'method', insights: 'insights', proof_bar: 'proof_bar' };
+export function structureApart(brief, table, a, b) {
+  const rule = table.primary_dials.when_agreed || {};
+  const [x, y] = [arrangementsOf(brief, table, a), arrangementsOf(brief, table, b)];
+  const shown = (k) => !LISTED[k] || x.section_order.includes(LISTED[k]) || y.section_order.includes(LISTED[k]);
+  const on = (rule.arrangements || []).filter((k) => k in x && shown(k) && JSON.stringify(x[k]) !== JSON.stringify(y[k]));
+  const never = (k) => [].concat(x[k]).every((v) => ![].concat(y[k]).includes(v));
+  return { on, distance: on.length + on.filter((k) => (rule.counts_twice || []).includes(k) && never(k)).length };
+}
+
 // Two directions shown together must look like different sites. A direction the round of
-// sample first screens set aside is not shown (samples.js).
+// sample first screens set aside is not shown (samples.js). Where the brief's people agreed on
+// too much for the dials rule, two directions may share what they agreed, the first screen
+// among it, and must be put together differently instead.
 export function directionsDistinct(brief, table) {
   const problems = [];
   const dials = table.primary_dials;
-  const ds = directionsBuilt(brief).map((d) => [d.id, effectiveSettings(brief, d).settings]);
+  const agreed = agreedTooMuch(brief, table);
+  const built = directionsBuilt(brief);
+  const ds = built.map((d) => [d.id, effectiveSettings(brief, d).settings]);
   for (let i = 0; i < ds.length; i++) for (let j = i + 1; j < ds.length; j++) {
     const diff = dials.dials.filter((p) => differs(p, ds[i][1][p], ds[j][1][p]));
-    if (diff.length < dials.min_different || dials.must_differ.some((p) => !diff.includes(p))) {
-      problems.push(`Directions "${ds[i][0]}" and "${ds[j][0]}" are too alike: they differ only on ${diff.join(', ') || 'nothing'}`);
+    if (diff.length >= dials.min_different && dials.must_differ.every((p) => diff.includes(p))) continue;
+    if (agreed) {
+      const apart = structureApart(brief, table, built[i], built[j]);
+      if (apart.distance >= dials.when_agreed.min_different) continue;
+      problems.push(`Directions "${ds[i][0]}" and "${ds[j][0]}" are too alike: the brief's people agreed on too much for them to differ on ${dials.min_different} of the ${dials.dials.length} main settings, and ${apart.on.length ? `they are put together differently only in ${apart.on.join(', ')}` : 'they are put together alike'} (${apart.distance} of the ${dials.when_agreed.min_different} needed, a wholly different first screen counting twice)`);
+      continue;
     }
+    problems.push(`Directions "${ds[i][0]}" and "${ds[j][0]}" are too alike: they differ only on ${diff.join(', ') || 'nothing'}`);
   }
   return problems;
 }

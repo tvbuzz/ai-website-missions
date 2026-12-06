@@ -13,7 +13,7 @@ npm install          # four small libraries, see "Dependencies"
 npm run build        # sites/sample  ->  dist/sample
 npm run serve        # http://127.0.0.1:8080, with the lead form working against a store kept in memory
 npm run check        # build, serve, score in Chromium, print tables, exit 1 on any miss. Asks no host but this machine
-npm test             # 958 tests: the core (with the kinds of business and their opening hours, what a buyer asks first, the brief's named person and the next step on each page), the lead form's function, the lead store, a published site's form, a draft held to the go-live module, the places where these parts meet, Yomli's articles and the inbox, the check, the scorecard and the assistant test's parts.
+npm test             # 963 tests: the core (with the kinds of business and their opening hours, what a buyer asks first, the brief's named person, the next step on each page, and two versions when a brief's people agree), the lead form's function, the lead store, a published site's form, a draft held to the go-live module, the places where these parts meet, Yomli's articles and the inbox, the check, the scorecard and the assistant test's parts.
                      # Counted with the two end-to-end ones left out, each as one test skipped; run, the first of them adds its own steps. They need Cloudflare's local runtime first: see "The lead form"
 ```
 
@@ -397,11 +397,13 @@ The intake design decided that directions differ in structure, not one layout in
 |---|---|
 | First screen (`/taste/layout/hero`) | The family: statement, showcase, figures, journal or evidence. With it the first screen, the layout of every inside page, whether the header is a masthead, and how a heading's stressed words are set (upright in the main colour in a statement site, in italics in the second colour elsewhere) |
 | Grid (`/taste/layout/grid`) | How lists are shaped: cards, ruled columns with numbers, rows, or the first entry large |
-| Density, alignment, menu | Which of a family's first screens; the method as a timeline; the smallest header |
+| Density, alignment, menu | Which of a family's first screens (centred words put a showcase's picture and a figures site's figures under them, and stand a statement's sentence alone); the method as a timeline; whether a statement or a journal sets its lists out by the grid (centred) or in its own way (set left); the smallest header |
 | Amount of imagery | How many pictures a page may carry beside its words |
 | Heading case | Whether the small labels are in capitals |
 
 The brief's own rule makes any two directions shown together differ in their first-screen setting, so they are of two families, and differ in first screen, inside pages and lists.
+
+Where the brief's people agreed on too much for that (the first screen locked, or fewer than four of the seven main settings free), two directions may share everything agreed, the first screen among it, and are of one family. The token table's rule for an agreed brief (`primary_dials.when_agreed`) then asks them to be put together differently: on at least three of the first screen, the header, the offers, the case studies, the method, the articles, the inside pages and the order of the home page, a list counting only where the home page shows it, and a first screen counting twice where the two can never show the same one. The core's check (`directionsDistinct`) holds every pair to it, and the brief by chat makes the second direction by moving only what nobody fixed: the first screen where it is free, the grid, the alignment and the density, and the order of the home page. Where nothing free changes enough, one direction is made and the brief says why; such a brief still cannot take a round's outcome, since the format asks two directions of a brief whose version was chosen.
 
 - **Eleven first screens.** Statement: one sentence, with a drawing beside it when the copy has one. Showcase: the picture beside the words, or under them. Figures: in a panel beside the words, or in a band under them. Journal: a front page (the newest article large, three more listed), or the lead article in a panel. Evidence: one case's figures, else a customer's words, else names. One the content cannot fill gives way to the next, and the build's record says which was drawn.
 - **Three headers:** the full one, the smallest (logo and button), and a journal's masthead.
