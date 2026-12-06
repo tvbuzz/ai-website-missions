@@ -88,8 +88,8 @@ npm test        # three tests, about fifteen seconds: the whole journey, the sam
 - **Mail.** Every mail to the client goes through a function the host gives; no mail service
   is chosen. Sign-up has its own stand-in mailer, and site control its own.
 - **The site's words.** Nothing writes them from the brief; the studio does.
-- **The client's own logo and photos.** The site folder takes the generator's test fixture's
-  pictures, as the brief interview's tests do.
+- **The client's own photos.** The site folder has none. Their logo comes through the brief
+  (`send_logo`); without one the site shows its name with a mark drawn from it.
 - **Several people on the brief.** The test has one. Nothing in the seams assumes one, but
   only one was run.
 - **Hosting the conductor.** It runs in one process here, beside stand-ins of every part.

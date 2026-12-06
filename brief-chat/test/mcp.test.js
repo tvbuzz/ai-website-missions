@@ -101,7 +101,7 @@ test('the current protocol: discover, list and call, with its headers', async ()
   assert.ok(d.body.result.supportedVersions.includes('2026-07-28'));
   assert.match(d.body.result.instructions, /start_interview first/);
   const l = await rpc(srv.handle, made.code, 'tools/list');
-  assert.deepEqual(l.body.result.tools.map((t) => t.name), ['start_interview', 'answer', 'revisit_question', 'show_draft_brief', 'finish_my_brief', 'paste_my_brief', 'invite_stakeholder', 'withdraw_stakeholder', 'intake_status', 'settle_disagreement']);
+  assert.deepEqual(l.body.result.tools.map((t) => t.name), ['start_interview', 'answer', 'revisit_question', 'show_draft_brief', 'finish_my_brief', 'paste_my_brief', 'send_logo', 'invite_stakeholder', 'withdraw_stakeholder', 'intake_status', 'settle_disagreement']);
   for (const t of l.body.result.tools) assert.equal(typeof t.annotations.readOnlyHint, 'boolean');
   const wrongName = await rpc(srv.handle, made.code, 'tools/call', { name: 'start_interview', arguments: {} }, { headers: { 'mcp-name': 'answer' } });
   assert.equal(wrongName.status, 400);
@@ -114,7 +114,7 @@ test('the older protocol: initialize, then list and call', async () => {
   const i = await rpc(srv.handle, made.code, 'initialize', { protocolVersion: '2025-06-18' }, { legacy: true });
   assert.equal(i.body.result.protocolVersion, '2025-06-18');
   const l = await rpc(srv.handle, made.code, 'tools/list', {}, { legacy: true });
-  assert.equal(l.body.result.tools.length, 10);
+  assert.equal(l.body.result.tools.length, 11);
   const c = await call(srv.handle, made.code, 'start_interview', {}, { legacy: true });
   assert.equal(c.data.state, 'new');
   const unknown = await rpc(srv.handle, made.code, 'tools/call', { name: 'delete_everything' }, { legacy: true });

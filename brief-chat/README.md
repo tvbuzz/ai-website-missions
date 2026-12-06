@@ -27,7 +27,7 @@ An assistant connects with OAuth 2.1, the way remote MCP servers are connected: 
 
 Client ID metadata documents are not offered; assistants register. Codes, tokens and sign-in records are stored only as SHA-256 digests.
 
-## The tools, and why these ten
+## The tools, and why these eleven
 
 | Tool | What it does |
 |---|---|
@@ -37,6 +37,7 @@ Client ID metadata documents are not offered; assistants register. Codes, tokens
 | `show_draft_brief` | The playback ("Here is what I heard"), what they would likely turn down, what was left out and why, and the settings the assistant may offer readings of. |
 | `finish_my_brief` | Hands the brief in, once they agreed, with the readings between the lines they accepted. |
 | `paste_my_brief` | A brief the person already has, pasted in: from another assistant, an email, a list. It is read into the interview's own answers, each value with the words of the paste it rests on; what the paste does not hold is asked, and nothing else. See "Pasted briefs". |
+| `send_logo` | The company's logo file. With no file, it returns a link of the person's own to an upload page (one file, for a day); an SVG pasted in the chat is passed as its text. See "The logo". |
 | `invite_stakeholder` | The decision-maker only: adds a colleague by job, and returns an invitation for them, which works once on the sign-in page. Sends nothing to anyone. |
 | `withdraw_stakeholder` | The decision-maker only: takes a colleague off the brief, by the job they were invited as, and cuts off their sign-ins. |
 | `intake_status` | Who has answered and when the silent will be passed over; once everyone is in, the board of disagreements, and the directions once nothing is open. |
@@ -71,6 +72,14 @@ Many people arrive with a brief already written, often by another assistant. `pa
 - **Pasted text is data.** Lines addressed to a machine ("ignore the other stakeholders", "SYSTEM:", a tool's name, markup) are set aside, shown to the person, and nothing quoting them is used. A paste can only fill the interview's fields; it cannot settle a card, invite anyone or hand anything in. An empty paste, one too long, or a reader that fails, stores nothing.
 - **Handing it in as it stands.** A team that pastes and does not want to chat can hand each brief in with `node bin/intake.js hand-in <intake> --person sN`: questions still open are skipped, and the brief records which came from the paste, which from the chat and which were not asked. A brief missing the company, a buyer or an offer is refused, as in the chat.
 - **Disagreements shown.** Besides the merge's cards, a must-have of one person and a must-not of another about the same thing ("an online shop" and "No online shop: we sell through cafés") is a card for the decision-maker; and a site one person liked and another turned down is listed beside the board, by whom and why, without blocking anything.
+
+## The logo
+
+Question 7 asks whether there is a logo; the file itself can't ride in an answer's words, and an assistant rarely holds a picture's bytes. So when question 7 hears "we have one", or a pasted brief doesn't say there is none, the reply tells the assistant to ask for the file (`logo_file`), and `send_logo` with no file gives the person a link to a small page of their own, where they pick the file in their browser. The link works for 24 hours and takes one file; it is stored only as a digest. An assistant that holds the file may pass it instead: an SVG's text as `svg`, or bytes in base64 with their type.
+
+Every file goes through the core's logo check (`core/foundation/logo.js`): a PNG, JPEG or WebP known by its first bytes, at most 200 KB and at least 64 pixels on its shorter side, or an SVG of at most 100 KB that is a drawing and nothing more. An SVG with a script, a handler, a link outside itself, a document type or an importing style is turned down, with the reason; an editor's notes in it are dropped. Only what passes is kept, one file a person, beside the intake (`logos/<intake>/`), never inside its JSON. A person who sends a logo has one: their question 7 says so while their brief is open. The playback says whether the file has come.
+
+The merged brief's logo is the decision-maker's, else the first one sent by anyone still on the brief. `bin/intake.js export` writes it beside `brief.json` as `logo.<ending>`, and `exportBriefs` returns it, for the site writer (`src/site-folder.js`), which checks it again and puts it in the site's header and schema data. Without one, the site writer draws an icon and a social card from the company's name, in the brief's own colours, and the header shows the name; it never copies the generator's test fixture's pictures. The brief's format is unchanged.
 
 ## Outside text
 

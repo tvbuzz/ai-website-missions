@@ -4,6 +4,21 @@ Every site records the core version it was built with, in its `build.json` and i
 
 How versions move: a patch for a fix that changes no page's meaning; a minor version for something added to every site (a schema type, a head tag, a check); a major version when a site's folder must change to build again.
 
+## 0.14.0
+
+### The client's logo, and a site's own mark without one (the logo line)
+
+Built on the seventh join's 0.13.0. No step of the brief asked for the company's logo, so the intake's site writer gave every site the generator's test fixture's logo, icons and social card: another business's name and mark. Now the logo is asked for, checked, and worn; and where there is none, the site wears its own name.
+
+- A logo is a stranger's file, so the core checks it before anything keeps it (`core/foundation/logo.js`, `checkLogo`): a PNG, JPEG or WebP known by its first bytes, at most 200 KB and at least 64 pixels on its shorter side; or an SVG of at most 100 KB that is a drawing and nothing more. An SVG is read element by element against lists of what a drawing uses and written out again from what was read: a script, a handler, a link to anything outside the file, a document type or entity, a style that imports or links, or an element that is no part of a drawing is refused, with the reason in words; what an editor leaves (its notes, comments, metadata) is dropped.
+- The build refuses an SVG in a site's assets, under any name, that this check refuses: it is served from the site's own address, where a script in it would run as the site's own.
+- Without a logo, the header's brand is a wordmark: the name in the site's heading type, with the site's icon before it, decorative, so it says nothing twice (`brand--wordmark`). The schema data then names the icon's 192-pixel picture as the organisation's logo, so a site without a logo keeps the logo's 4 schema points with a mark of its own. With a logo, nothing changes.
+- A mark drawn from the company's name (`core/foundation/mark.js`): one or two initials in an even line with round ends, from the core's own small alphabet of strokes and arcs, on a rounded square in the site's button colours; as an SVG and as PNGs, with no browser and no font, so it draws the same everywhere. A name whose initials the alphabet cannot draw (an accent, another script) gets a ring, never a wrong letter. The same alphabet sets the name on a default social card, or leaves it off when it can't draw all of it.
+
+A minor version. A site with a logo builds as before, bar the core's version and digest. A site without one shows its icon beside its name and states the icon as its logo.
+
+Outside the core: the brief by chat asks for the file after question 7 and after a pasted brief that doesn't say there is none, and its new tool `send_logo` gives the person an upload page of their own (one file, for a day) or takes an SVG's text; the merged brief's logo is the decision-maker's, else the first sent; the export writes it beside `brief.json`; the site writer puts it in the site, checked again, and draws the icon and the social card from the name, in the brief's own colours, in place of the test fixture's pictures. The brief's format is unchanged.
+
 ## 0.13.0
 
 The seventh round of work, built apart, is one core here: what a buyer asks first (the buying line), the company's profiles and its named person (the schema-points line), the kind of business (the business line), and a next step that fits each page (the funnel line, continued). Each line's entry stands below, under a heading that says which line wrote it. On their own branches the buying line numbered itself 0.12.0 and the schema-points line 0.13.0, while the other two rode on 0.12.0 with no number; the seventh join gives all four this one version, and leaves 0.12.0 as the sixth join wrote it.

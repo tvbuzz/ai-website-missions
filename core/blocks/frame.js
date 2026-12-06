@@ -25,7 +25,12 @@ export function header(ctx, { minimal = ctx.theme.structure.header === 'minimal'
   const said = (t) => String(t).trim().toLowerCase();
   const nav = site.navigation.filter((n) => n.children?.length || said(n.label) !== said(actions.primary.label));
   const flat = nav.flatMap((n) => [n, ...(n.children || [])]);
-  const brand = html`<a class="brand" href="/">${site.logoFile ? img(site.logoFile, { alt: site.name, eager: true }) : html`<span class="brand__name">${site.name}</span>`}</a>`;
+  // With no logo, the name is the wordmark, set in the site's own heading type, with the site's
+  // icon before it; the icon says nothing the name does not, so it has no words of its own.
+  const mark = site.icons?.svg;
+  const brand = site.logoFile
+    ? html`<a class="brand" href="/">${img(site.logoFile, { alt: site.name, eager: true })}</a>`
+    : html`<a class="brand brand--wordmark" href="/">${mark ? html`<img${attrs({ class: 'brand__mark', src: mark.url, width: mark.width, height: mark.height, alt: '', decoding: 'async' })}>` : ''}<span class="brand__name">${site.name}</span></a>`;
   const menu = minimal ? '' : html`<nav class="nav" aria-label="${S.primaryNav}"><ul role="list">${nav.map((n) => html`<li>${a(n, page)}${n.children?.length ? html`<ul class="nav__sub" role="list">${n.children.map((c) => html`<li>${a(c, page)}</li>`)}</ul>` : ''}</li>`)}</ul></nav>`;
   const folded = minimal ? '' : html`<details class="nav-m"><summary>${S.menu}</summary><nav aria-label="${S.primaryNav} (${S.menu})"><ul role="list">${flat.map((n) => html`<li>${a(n, page)}</li>`)}</ul></nav></details>`;
   const cta = btn(actions.primary, 'btn--sm site-header__cta');

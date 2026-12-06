@@ -24,18 +24,20 @@ export function openStore(dir) {
   fs.mkdirSync(path.join(dir, 'intakes'), { recursive: true, mode: 0o700 });
   const codesFile = path.join(dir, 'codes.json');
   const signinFile = path.join(dir, 'signin.json');
+  const linksFile = path.join(dir, 'logo-links.json');
   const file = (id) => {
     if (!ID.test(id)) throw new StoreError('bad_id', 'Not an intake id');
     return path.join(dir, 'intakes', `${id}.json`);
   };
   const write = (f, data) => {
     const text = JSON.stringify(data, null, 1);
-    if (f !== codesFile && f !== signinFile && Buffer.byteLength(text) > MAX_INTAKE_BYTES) throw new StoreError('too_large', 'This intake has grown past what it may hold. Nothing of that request was stored.');
+    if (f !== codesFile && f !== signinFile && f !== linksFile && Buffer.byteLength(text) > MAX_INTAKE_BYTES) throw new StoreError('too_large', 'This intake has grown past what it may hold. Nothing of that request was stored.');
     const tmp = `${f}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
     fs.writeFileSync(tmp, text, { mode: 0o600 });
     fs.renameSync(tmp, f);
   };
   const readCodes = () => (fs.existsSync(codesFile) ? JSON.parse(fs.readFileSync(codesFile, 'utf8')) : {});
+  const readLinks = () => (fs.existsSync(linksFile) ? JSON.parse(fs.readFileSync(linksFile, 'utf8')) : {});
   const queues = new Map();
 
   return {
@@ -93,6 +95,45 @@ export function openStore(dir) {
       const codes = readCodes();
       for (const [k, g] of Object.entries(codes)) if (g.intake === intakeId && g.person === personId) delete codes[k];
       write(codesFile, codes);
+    },
+    // A person's logo: one file each, beside the intake, never inside its JSON (a picture
+    // would crowd out the answers). A new one replaces theirs. The name is made here, from
+    // ids this store checked and an ending the logo check gave, never from what was sent.
+    saveLogo(intakeId, personId, ext, bytes) {
+      file(intakeId);
+      if (!/^s[0-9]{1,2}$/.test(personId) || !['svg', 'png', 'jpg', 'webp'].includes(ext)) throw new StoreError('bad_id', 'Not a logo of this intake');
+      const folder = path.join(dir, 'logos', intakeId);
+      fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+      for (const f of fs.readdirSync(folder)) if (f.startsWith(`${personId}.`)) fs.rmSync(path.join(folder, f));
+      const name = `${personId}.${ext}`;
+      const tmp = path.join(folder, `${name}.${crypto.randomBytes(4).toString('hex')}.tmp`);
+      fs.writeFileSync(tmp, bytes, { mode: 0o600 });
+      fs.renameSync(tmp, path.join(folder, name));
+      return name;
+    },
+    logoPath(intakeId, name) {
+      file(intakeId);
+      if (!/^s[0-9]{1,2}\.(svg|png|jpg|webp)$/.test(String(name))) throw new StoreError('bad_id', 'Not a logo of this intake');
+      return path.join(dir, 'logos', intakeId, name);
+    },
+    // Upload links for a logo: kept as digests, each naming one person of one intake, until it
+    // is used or its time is up.
+    addLogoLink(code, grant, expires) {
+      const links = readLinks();
+      const now = Date.now();
+      for (const [k, v] of Object.entries(links)) if (v.expires < now) delete links[k];
+      links[digest(code)] = { intake: grant.intake, person: grant.person, expires };
+      write(linksFile, links);
+    },
+    logoLink(code, now = Date.now()) {
+      if (typeof code !== 'string' || !/^lg_[A-Za-z0-9_-]{20,64}$/.test(code)) return null;
+      const hit = readLinks()[digest(code)];
+      return hit && hit.expires >= now ? { intake: hit.intake, person: hit.person, expires: hit.expires } : null;
+    },
+    spendLogoLink(code) {
+      const links = readLinks();
+      delete links[digest(code)];
+      write(linksFile, links);
     },
     // The sign-in records (signin.js): one document, changed in one step with no wait between
     // the read and the write. Tokens and codes in it are digests only.

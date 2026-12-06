@@ -5,7 +5,8 @@
 //       Prints the decision-maker's code. Give it to them yourself; this sends nothing.
 //   node bin/intake.js export <intake id> --out <folder> [--data <folder>]
 //       Writes brief.json (the merged brief, once everyone has answered) and each person's own
-//       brief beside it as <brief id>.json, which the merge check reads.
+//       brief beside it as <brief id>.json, which the merge check reads, and the logo the site
+//       will wear, if anyone sent one, as logo.<ending>.
 //   node bin/intake.js paste <intake id> --file <brief.txt> (--person <s1..> | --as "<their job>") [--reading <reading.json>] [--data <folder>]
 //       Hands in a brief that came pasted (by email, or from a document): read by the server's
 //       reader (BRIEF_READER_KEY and BRIEF_READER_MODEL), or from --reading, a reading made
@@ -32,10 +33,12 @@ if (cmd === 'new') {
 } else if (cmd === 'export') {
   const id = rest[0];
   const out = path.resolve(arg('--out', '.'));
-  const { merged, own, notes, sitesBothWays } = exportBriefs(store, id, today());
+  const { merged, own, notes, sitesBothWays, logo } = exportBriefs(store, id, today());
   fs.mkdirSync(out, { recursive: true });
   for (const b of own) fs.writeFileSync(path.join(out, `${b.brief_id}.json`), `${JSON.stringify(b, null, 2)}\n`);
   if (merged) fs.writeFileSync(path.join(out, 'brief.json'), `${JSON.stringify(merged, null, 2)}\n`);
+  // The logo the site will wear, as the client sent it (checked when it came): logo.<ending>.
+  if (logo) { fs.copyFileSync(logo.path, path.join(out, `logo.${logo.ext}`)); console.log(`logo.${logo.ext}: ${logo.width} by ${logo.height}, from the ${logo.from}`); }
   console.log(merged ? `brief.json: ${merged.status}, ${merged.conflicts.length} cards, ${merged.directions?.length || 0} directions` : 'Not merged yet: not everyone has answered.');
   for (const n of notes) console.log(`note: ${n}`);
   for (const x of sitesBothWays) console.log(`liked by the ${x.liked_by}, turned down by the ${x.turned_down_by}: ${x.site}`);
