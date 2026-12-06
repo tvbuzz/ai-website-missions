@@ -25,7 +25,7 @@ it uses as it is.
 | The door for text (no markup, no script) | `src/text.js` | Built, with the generator's own escaping as a second lock. |
 | A photo by web address | `src/images.js` | Built. An upload link is missing (see below). |
 | MCP over HTTP, specification 2026-07-28, and the older handshake | `src/mcp.js` | Built; proven with both reference clients. |
-| Sign-in for a remote server | `src/auth.js`, `src/mail.js` | Built. The client logs in with a code mailed to their address; the mail service is the owner's to choose. |
+| Sign-in for a remote server | `src/auth.js`, `src/oauth.js`, `src/mail.js` | Built. The client logs in with a code mailed to their address; the mail service is the owner's to choose. What it shares with the brief interview's sign-in (`../brief-chat/`) is one module, `src/oauth.js`, which both import. |
 | Preview, publish, take back | `src/publisher.js`, `src/golive.js` | Built. On one machine it copies folders; hosted, the go-live module publishes each site as a Worker of its own. |
 | One server process | `src/server.js`, `bin/` | Built, for one machine and in a hosted form: a front, the server's container and a check service (`front/`, `src/hosted.js`, `src/checker.js`). Not deployed. |
 | A process of its own for every reading of a text and every build, with a memory, a stack and a time limit | `src/work.js`, `src/work-process.js`, `src/jobs.js`, `src/limits.js` | Built (see "After the third review"). |

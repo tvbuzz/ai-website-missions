@@ -36,6 +36,13 @@ import crypto from 'node:crypto';
 import { guardedFetch } from './images.js';
 import { allLimits } from './limits.js';
 import { isConflict } from './db.js';
+// What this sign-in has in common with the brief interview's (../../brief-chat/src/signin.js).
+import {
+  TTL as BASE_TTL, UNUSED_FOR, REDIRECTS_MOST, STATE_MOST, TRIES, FORM_MOST,
+  sha, random, esc, label, canonical, same, OAuthError, formSource, validRedirect, redirectMatches, keepsRefreshToken,
+  readText, readForm, oauthAnswer, jsonReply, tokenAnswer, resourceMetadata, serverMetadata, bearerChallenge,
+  checkRegistration, registrationAnswer, readTokenRequest, checkCode, signInPage, failPage, backTo,
+} from './oauth.js';
 
 export const ALL_SCOPES = ['site:read', 'site:write', 'site:publish'];
 const SCOPE_WORDS = {
@@ -43,69 +50,18 @@ const SCOPE_WORDS = {
   'site:write': 'Change the draft of your site (nothing public changes)',
   'site:publish': 'Publish: make a checked draft public, and take a publish back',
 };
-const TTL = { access: 3600, refresh: 30 * 24 * 3600, code: 300, pending: 600, mailed: 600, clientDoc: 3600 };
+// The shared spans (oauth.js), and a mailed code's and a client document's.
 // An assistant that registered, or whose identity document was read, and that
-// holds no grant a day later never finished connecting: its record goes.
-const UNUSED_FOR = 86400;
-// The callback addresses of one assistant, all together, in characters.
-const REDIRECTS_MOST = 2000;
-// What an assistant may ask to have handed back unchanged, in characters.
-const STATE_MOST = 512;
-// Tries of a mailed code on one sign-in, and codes asked for on one sign-in.
-const TRIES = 5;
+// holds no grant a day later (UNUSED_FOR) never finished connecting: its record
+// goes. TRIES wrong tries of a mailed code end a sign-in; SENDS codes may be
+// asked for on one.
+const TTL = { ...BASE_TTL, mailed: 600, clientDoc: 3600 };
 const SENDS = 3;
 
-const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
-const random = (prefix) => `${prefix}_${crypto.randomBytes(32).toString('base64url')}`;
-// The source a page's form-action names for an assistant's return address:
-// its origin for a web address, its scheme for an app's own (cursor:), and
-// nothing for anything else.
-function formSource(uri) {
-  try {
-    const u = new URL(uri);
-    const source = ['http:', 'https:'].includes(u.protocol) ? u.origin : u.protocol;
-    return /^[a-z][a-z0-9+.-]*:(\/\/[a-z0-9.[\]:-]+)?$/i.test(source) ? source : null;
-  } catch { return null; }
-}
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-// A name to show, from text only: anything else (a list a thousand deep, say,
-// whose String() needs the stack) is no name.
-const label = (s, max = 100) => (typeof s === 'string' ? s : '').replace(/[\u0000-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]/g, '').trim().slice(0, max);
-const canonical = (u) => { try { const x = new URL(u); x.hash = ''; return x.href.replace(/\/$/, ''); } catch { return null; } };
-const LOOPBACK = /^(localhost|127\.0\.0\.1|\[::1\])$/;
 // An address as it is kept and compared: no spaces at the ends, lower case.
 export const normalEmail = (s) => (typeof s === 'string' ? s.trim().toLowerCase() : '');
 const EMAIL = /^[^\s@<>()[\]\\,;:"]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)+$/;
 export const validEmail = (s) => s.length <= 254 && EMAIL.test(s);
-const same = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length === b.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
-
-function validRedirect(uri) {
-  let u;
-  try { u = new URL(uri); } catch { return false; }
-  if (u.hash || u.username || u.password) return false;
-  if (u.protocol === 'https:') return true;
-  return u.protocol === 'http:' && LOOPBACK.test(u.hostname);
-}
-
-// A registered redirect address must match exactly. One exception, from the
-// rules for apps on the user's own machine: on a loopback address the port may
-// differ, because such an app listens on whatever port is free.
-function redirectMatches(registered, given) {
-  if (registered === given) return true;
-  try {
-    const a = new URL(registered), b = new URL(given);
-    if (a.protocol !== 'http:' || b.protocol !== 'http:' || !LOOPBACK.test(a.hostname) || !LOOPBACK.test(b.hostname)) return false;
-    return a.hostname === b.hostname && a.pathname === b.pathname && a.search === b.search && !b.hash;
-  } catch { return false; }
-}
-
-// Google's assistant asks that a refresh token is not replaced when it is
-// used; the others expect it to be. So the rule goes by client.
-const keepsRefreshToken = (client) => client.redirect_uris.length > 0 && client.redirect_uris.every((r) => { try { return /^oauth-redirect(-sandbox|-test)?\.googleusercontent\.com$/.test(new URL(r).hostname); } catch { return false; } });
-
-class OAuthError extends Error {
-  constructor(code, description, status = 400) { super(description); this.code = code; this.status = status; }
-}
 
 const grantOf = (row) => row && ({ id: row.id, account: row.account, site: row.site, scopes: JSON.parse(row.scopes), client_id: row.client_id, client_name: row.client_name, resource: row.resource, created: row.created, revoked: row.revoked });
 const clientOf = (row) => row && ({ client_id: row.client_id, kind: row.kind, client_name: row.client_name, redirect_uris: JSON.parse(row.redirect_uris), created: row.created, fetched: row.fetched });
@@ -256,64 +212,33 @@ export class Auth {
   }
 
   async register(body) {
-    if (!body || typeof body !== 'object' || Array.isArray(body)) throw new OAuthError('invalid_client_metadata', 'The registration must be a JSON object');
-    const uris = body.redirect_uris;
-    if (!Array.isArray(uris) || !uris.length || uris.length > 10 || !uris.every((r) => typeof r === 'string' && r.length < 500)) throw new OAuthError('invalid_redirect_uri', 'redirect_uris must be a list of 1 to 10 addresses');
-    if (uris.join('').length > REDIRECTS_MOST) throw new OAuthError('invalid_redirect_uri', `The redirect addresses come to more than ${REDIRECTS_MOST} characters together`);
-    if (!uris.every(validRedirect)) throw new OAuthError('invalid_redirect_uri', 'Each redirect address must be https, or http on localhost, without a fragment');
-    if (body.grant_types !== undefined && (!Array.isArray(body.grant_types) || !body.grant_types.every((g) => typeof g === 'string') || !body.grant_types.includes('authorization_code'))) throw new OAuthError('invalid_client_metadata', 'Only the authorization_code grant (with refresh_token) is offered');
+    const client = checkRegistration(body);
     const t = this.#seconds();
     // Assistants register afresh on each new connection. Registrations that
     // never led to a grant are bounded by #trimClients.
     await this.#trimClients();
-    const client = { client_id: `client_${crypto.randomBytes(12).toString('base64url')}`, client_name: label(body.client_name) || 'An assistant', redirect_uris: uris };
-    await this.#q("INSERT INTO clients (client_id, kind, client_name, redirect_uris, created) VALUES (?, 'registered', ?, ?, ?)", client.client_id, client.client_name, JSON.stringify(uris), t).run();
-    return { client_id: client.client_id, client_id_issued_at: t, client_name: client.client_name, redirect_uris: uris, token_endpoint_auth_method: 'none', grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'] };
+    await this.#q("INSERT INTO clients (client_id, kind, client_name, redirect_uris, created) VALUES (?, 'registered', ?, ?, ?)", client.client_id, client.client_name, JSON.stringify(client.redirect_uris), t).run();
+    return registrationAnswer(client, t);
   }
 
   // ---- metadata -----------------------------------------------------------------
 
   protectedResourceMetadata() {
-    return { resource: this.resource, authorization_servers: [this.issuer], scopes_supported: ALL_SCOPES, bearer_methods_supported: ['header'], resource_name: 'Website control' };
+    return resourceMetadata({ resource: this.resource, issuer: this.issuer, scopes: ALL_SCOPES, name: 'Website control' });
   }
   authorizationServerMetadata() {
-    const i = this.issuer;
-    return {
-      issuer: i, authorization_endpoint: `${i}/authorize`, token_endpoint: `${i}/token`, registration_endpoint: `${i}/register`, revocation_endpoint: `${i}/revoke`,
-      response_types_supported: ['code'], response_modes_supported: ['query'], grant_types_supported: ['authorization_code', 'refresh_token'],
-      code_challenge_methods_supported: ['S256'], token_endpoint_auth_methods_supported: ['none'], revocation_endpoint_auth_methods_supported: ['none'],
-      scopes_supported: [...ALL_SCOPES, 'offline_access'],
-      client_id_metadata_document_supported: true, authorization_response_iss_parameter_supported: true,
-    };
+    return serverMetadata({ issuer: this.issuer, scopes: ALL_SCOPES, clientDocuments: true });
   }
   challenge({ error, scope, description } = {}) {
-    const parts = [`resource_metadata="${this.issuer}/.well-known/oauth-protected-resource/mcp"`];
-    if (error) parts.unshift(`error="${error}"`);
-    parts.push(`scope="${scope || ALL_SCOPES.join(' ')}"`);
-    if (description) parts.push(`error_description="${description.replace(/["\\]/g, '')}"`);
-    return `Bearer ${parts.join(', ')}`;
+    return bearerChallenge({ issuer: this.issuer, error, scope: scope || ALL_SCOPES.join(' '), description });
   }
 
   // ---- the browser steps -----------------------------------------------------------
 
-  // formTo: where a form on the page may lead besides this server. The consent
-  // page's answer is sent on to the assistant's address, and a browser holds
-  // a form to its page's form-action through a redirect, too.
-  #page(title, inner, status = 200, extra = {}, formTo = null) {
-    const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${esc(title)}</title><style>body{font:16px/1.5 system-ui,sans-serif;margin:0;background:#f4f4f1;color:#1c1c1a}main{max-width:30rem;margin:8vh auto;padding:2rem;background:#fff;border:1px solid #d9d9d2;border-radius:10px}h1{font-size:1.35rem;margin:0 0 1rem}label{display:block;margin:.6rem 0}input[type=text],input[type=email]{font:inherit;width:100%;box-sizing:border-box;padding:.6rem;border:1px solid #888;border-radius:6px}button{font:inherit;padding:.6rem 1.1rem;border-radius:6px;border:1px solid #1c1c1a;background:#1c1c1a;color:#fff;margin:.8rem .5rem 0 0;cursor:pointer}button.quiet{background:#fff;color:#1c1c1a}.note{color:#555;font-size:.9rem}.err{color:#a40000}code{background:#eee;padding:0 .25rem;border-radius:3px}</style></head><body><main>${inner}</main></body></html>`;
-    return new Response(html, { status, headers: {
-      'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff',
-      // No script, no outside files, and no other site may show this page inside its own.
-      'content-security-policy': `default-src 'none'; style-src 'unsafe-inline'; form-action 'self'${formTo ? ` ${formTo}` : ''}; frame-ancestors 'none'; base-uri 'none'`, 'x-frame-options': 'DENY',
-      ...extra,
-    } });
-  }
-  #fail(message, status = 400, retryAfter) { return this.#page('This connection cannot be made', `<h1>This connection cannot be made</h1><p>${esc(message)}</p><p class="note">Nothing was changed. Close this window and start again from your assistant.</p>`, status, retryAfter ? { 'retry-after': String(retryAfter) } : {}); }
-  #back(pending, params) {
-    const u = new URL(pending.redirect_uri);
-    for (const [k, v] of Object.entries({ ...params, state: pending.state, iss: this.issuer })) if (v != null) u.searchParams.set(k, v);
-    return new Response(null, { status: 303, headers: { location: u.href, 'cache-control': 'no-store' } });
-  }
+  // The pages' frame, and the way back to the assistant, are the shared ones (oauth.js).
+  #page(title, inner, status = 200, extra = {}, formTo = null) { return signInPage(title, inner, { status, extra, formTo }); }
+  #fail(message, status = 400, retryAfter) { return failPage(message, status, retryAfter); }
+  #back(pending, params) { return backTo(pending, params, this.issuer); }
   async #pending(id) {
     if (typeof id !== 'string' || !id || id.length > 100) return null;
     const p = await this.#q('SELECT * FROM pending WHERE key = ?', sha(id)).first();
@@ -478,12 +403,10 @@ ${rights.map((s) => `<label><input type="checkbox" name="scope" value="${esc(s)}
   // ---- the token endpoint -------------------------------------------------------------
 
   async token(request) {
-    const reply = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', pragma: 'no-cache' } });
+    const reply = (status, body) => jsonReply(status, body, tokenAnswer);
     try {
-      if (!/^application\/x-www-form-urlencoded\b/i.test(request.headers.get('content-type') || '')) throw new OAuthError('invalid_request', 'The token endpoint takes a form-encoded body');
-      const f = await readForm(request);
+      const f = await readTokenRequest(request, this.resource);
       await this.#sweep();
-      if (f.resource && canonical(f.resource) !== this.resource) throw new OAuthError('invalid_target', 'This server issues tokens for itself only');
       if (f.grant_type === 'authorization_code') {
         const h = sha(f.code || '');
         const rec = await this.#q('SELECT * FROM codes WHERE hash = ?', h).first();
@@ -493,10 +416,7 @@ ${rights.map((s) => `<label><input type="checkbox" name="scope" value="${esc(s)}
           if (rec.grant_id) await this.revokeGrant(rec.grant_id);
           throw new OAuthError('invalid_grant', 'The code was already used');
         }
-        if (rec.expires < this.#seconds()) throw new OAuthError('invalid_grant', 'The code has expired');
-        if (rec.client_id !== f.client_id) throw new OAuthError('invalid_grant', 'The code was issued to another client');
-        if (rec.redirect_uri !== f.redirect_uri) throw new OAuthError('invalid_grant', 'redirect_uri does not match');
-        if (!f.code_verifier || !/^[A-Za-z0-9._~-]{43,128}$/.test(f.code_verifier) || crypto.createHash('sha256').update(f.code_verifier).digest('base64url') !== rec.code_challenge) throw new OAuthError('invalid_grant', 'The PKCE verifier does not match');
+        checkCode(rec, f, this.#seconds());
         const { grant, statement } = await this.#grantStatements({ account: rec.account, site: rec.site, scopes: JSON.parse(rec.scopes), client: { client_id: rec.client_id, client_name: rec.client_name } });
         const { out, statements } = this.#tokenStatements(grant);
         // The code is used in the same step as the grant is made: of two
@@ -534,28 +454,20 @@ ${rights.map((s) => `<label><input type="checkbox" name="scope" value="${esc(s)}
         return reply(200, out);
       }
       throw new OAuthError('unsupported_grant_type', 'Only authorization_code and refresh_token are offered');
-    } catch (e) {
-      if (e instanceof OAuthError) return reply(e.status, { error: e.code, error_description: e.message });
-      throw e;
-    }
+    } catch (e) { return oauthAnswer(e, tokenAnswer); }
   }
 
   async registration(request) {
-    const reply = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
     try {
-      const text = await readText(request, 16 * 1024);
       let body;
-      try { body = JSON.parse(text); } catch { throw new OAuthError('invalid_client_metadata', 'The registration must be JSON'); }
-      return reply(201, await this.register(body));
-    } catch (e) {
-      if (e instanceof OAuthError) return reply(e.status, { error: e.code, error_description: e.message });
-      throw e;
-    }
+      try { body = JSON.parse(await readText(request, FORM_MOST)); } catch (e) { if (e instanceof OAuthError) throw e; throw new OAuthError('invalid_client_metadata', 'The registration must be JSON'); }
+      return jsonReply(201, await this.register(body));
+    } catch (e) { return oauthAnswer(e); }
   }
 
   async revocation(request) {
     let f;
-    try { f = await readForm(request); } catch (e) { if (e instanceof OAuthError) return new Response(JSON.stringify({ error: e.code, error_description: e.message }), { status: e.status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } }); throw e; }
+    try { f = await readForm(request); } catch (e) { return oauthAnswer(e); }
     const h = sha(f.token || '');
     const refresh = await this.#q('SELECT grant_id FROM refresh WHERE hash = ?', h).first();
     if (refresh) await this.revokeGrant(refresh.grant_id);
@@ -564,14 +476,3 @@ ${rights.map((s) => `<label><input type="checkbox" name="scope" value="${esc(s)}
   }
 }
 
-async function readText(request, max) {
-  const buf = Buffer.from(await request.arrayBuffer());
-  if (buf.length > max) throw new OAuthError('invalid_request', 'The request is too large', 413);
-  return buf.toString('utf8');
-}
-async function readForm(request, { multi = [] } = {}) {
-  const params = new URLSearchParams(await readText(request, 16 * 1024));
-  const out = {};
-  for (const [k, v] of params) { if (multi.includes(k)) (out[k] ||= []).push(v); else out[k] = v; }
-  return out;
-}
