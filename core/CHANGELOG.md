@@ -6,7 +6,7 @@ How versions move: a patch for a fix that changes no page's meaning; a minor ver
 
 ## 0.9.0
 
-The second round of work, built apart from 0.8.0, is one core here: the generator's rules for figures in sentences, dates and what may never be shown; the hand-over kept to its own folder; the forms line's visitor's no and the page's side of the cookie that recognises a returning visitor; the lead store's stricter addresses. Outside the core, the go-live module's form options, its store token and draft reader, the lead store's admin jobs and the scorecard came with them. No line numbered its own work this time; each line's entry stands below, under a heading that says which line wrote it. The forms line also amended its own entry under 0.7.0 in place, where it describes the build's record, the form function's reading of a page's address and the way of a site that keeps tags unasked: those bullets say what this version does.
+The second round of work, built apart from 0.8.0, is one core here: the generator's rules for figures in sentences, dates and what may never be shown, and named authors; the hand-over kept to its own folder; the forms line's visitor's no and the page's side of the cookie that recognises a returning visitor; the lead store's stricter addresses. Outside the core, the go-live module's form options, its store token and draft reader, the lead store's admin jobs and the scorecard came with them. No line numbered its own work this time; each line's entry stands below, under a heading that says which line wrote it. The forms line also amended its own entry under 0.7.0 in place, where it describes the build's record, the form function's reading of a page's address and the way of a site that keeps tags unasked: those bullets say what this version does.
 
 What the join changed, where the lines met:
 
@@ -28,6 +28,10 @@ A minor version, as each part below is one. No site's folder has to change to bu
 - Draft: both feeds open their title with "Draft · ". The check's row and `bin/read-again.js` let a waiting date through where a program reads it only in a file whose own title says so, and say how many; in any other file it is a find.
 - A tab title that carries the build's own mark, the words "(to confirm)", is read as marked by the check and by `bin/read-again.js`. Before, both reported it as unmarked, since a title can hold no element.
 - A picture drawn in SVG: a `text` element is read as one line, across its spans, so a fact drawn in several spans is found, and a mark in a span of its own counts for that element. A CDATA section in a picture is read as text. A build to publish takes neither a title's words nor such a span for a mark: it stops where it stopped before.
+
+### Named authors (the generator line)
+
+- An article's `author` line, and now a case study's, can write out a person in the page's own front matter (`name`, and optionally `job_title`, `url` and `same_as`), as an expert's article from outside the site arrives, beside a person of `site.json` by id and `team`. The schema data names that Person as the author under one id for the same name on every page (`#person-<name>`), with the profiles of every page that names them and the title and page the newest gives, and a note in the build where two disagree. A written-out name that is a person of `site.json` is that person. The page's byline says "Written by" the name, linked to their page, with the job title; the JSON Feed gives the author's page. With no author line, or `team`, nothing changes, and the build never adds a name. The sample's articles and case studies now name their invented people, so its pages and schema data change.
 
 ### The hand-over keeps to its folder
 
