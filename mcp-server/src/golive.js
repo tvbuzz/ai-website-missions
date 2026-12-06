@@ -130,6 +130,7 @@ export class GoLivePublisher {
   //   emptied at start;
   // accountId, apiBase, env, fetch: as the go-live module takes them. The key
   //   is read from env (CLOUDFLARE_API_TOKEN) at each call, by the module;
+  // siteFetch: the fetch that reads a site as visitors get it (verifyLive);
   // subdomain: the account's workers.dev subdomain, for the live address;
   // name: this server's, the same at each of its starts and another for
   //   every other server: a lease held under it when recover() runs was left
@@ -139,12 +140,12 @@ export class GoLivePublisher {
   //   null for sites whose form keeps nothing yet. With it, every build that
   //   goes up to a site's live Worker is linked to the store, and the first
   //   publish of a site sets its token for the store (#storeToken).
-  constructor({ sites, db, bucket, dataDir, accountId, subdomain, apiBase, env = process.env, fetch = globalThis.fetch, compatibilityDate = '2026-12-01', plan = 'paid', log = () => {}, clock, sleep, leaseSeconds = LEASE_SECONDS, name = `site-control-${crypto.randomBytes(8).toString('hex')}`, leadStore = null }) {
+  constructor({ sites, db, bucket, dataDir, accountId, subdomain, apiBase, env = process.env, fetch = globalThis.fetch, siteFetch = globalThis.fetch, compatibilityDate = '2026-12-01', plan = 'paid', log = () => {}, clock, sleep, leaseSeconds = LEASE_SECONDS, name = `site-control-${crypto.randomBytes(8).toString('hex')}`, leadStore = null }) {
     if (!/^[a-z0-9-]{1,40}$/.test(name)) throw new Error('GoLivePublisher\'s name is lower-case letters, digits and "-"');
     if (!sites || !db || !bucket || !dataDir) throw new Error('GoLivePublisher needs the sites, the database, the file storage and a folder');
     if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(subdomain || '')) throw new Error('GoLivePublisher needs the account\'s workers.dev subdomain');
     if (leadStore !== null && !/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(String(leadStore))) throw new Error('GoLivePublisher\'s leadStore is the name of the lead store\'s Worker: lower-case letters, digits and "-"');
-    Object.assign(this, { sites, db, bucket, accountId, subdomain, apiBase, env, fetch, compatibilityDate, plan, log, clock, sleep, leaseSeconds, name, leadStore });
+    Object.assign(this, { sites, db, bucket, accountId, subdomain, apiBase, env, fetch, siteFetch, compatibilityDate, plan, log, clock, sleep, leaseSeconds, name, leadStore });
     this.root = path.join(path.resolve(dataDir), 'golive');
     fs.rmSync(this.root, { recursive: true, force: true });
     for (const kind of ['live', PREVIEWS]) fs.mkdirSync(path.join(this.root, kind), { recursive: true });
@@ -259,6 +260,24 @@ export class GoLivePublisher {
   // Writes the files of the version that is live into an empty folder, from
   // the go-live module's own record: what visitors get, byte for byte.
   async exportLive(siteId, dir) { return this.exportVersion(siteId, null, dir); }
+  // The site as the host serves it: every file of the live build fetched
+  // from the live Worker's address (with siteFetch) and its bytes compared
+  // with the build, by the go-live module's own verify. A fresh switch may
+  // take a moment to reach every edge, so a mismatch is looked at twice
+  // more, after a wait. Answers { ok, version, checked, mismatches: [paths] }.
+  async verifyLive(siteId, { tries = 3, waitMs = 10000 } = {}) {
+    for (let i = 1; ; i += 1) {
+      const out = await this.#act(siteId, async (hosting) => {
+        const kept = hosting.versions[hosting.live];
+        if (hosting.live == null || !kept || kept.n == null) return { ok: false, version: hosting.live ?? null, checked: 0, mismatches: ['(no build is live)'] };
+        const publisher = await this.#publisher(siteId, hosting, 'live', null);
+        const seen = await publisher.verify(kept.n, { baseUrl: this.liveAddress(hosting), fetch: this.siteFetch });
+        return { ok: seen.ok, version: hosting.live, checked: seen.checked, mismatches: seen.mismatches.map((m) => m.path) };
+      }, { readOnly: true });
+      if (out.ok || i >= tries) return out;
+      await (this.sleep ? this.sleep(waitMs * i) : new Promise((r) => { setTimeout(r, waitMs * i); }));
+    }
+  }
   // The kept build of any version, as its preview address serves it; null for
   // the live one, as the live Worker serves it. Null back if there is no such
   // build.

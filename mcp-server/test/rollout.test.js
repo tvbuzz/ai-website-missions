@@ -49,7 +49,7 @@ async function threeLiveSites({ rollout }) {
   const dataDir = tmp('rollout-');
   const server = await startServer({
     dataDir, check: buildOnlyCheck, mailer: memoryMailer(), rollout,
-    publisher: ({ sites, db, bucket, dataDir: d, log }) => new GoLivePublisher({ sites, db, bucket, dataDir: d, log, accountId: ACCOUNT, subdomain: fake.subdomain, apiBase: fake.apiBase, env: { CLOUDFLARE_API_TOKEN: key }, fetch: localOnlyFetch, sleep: noWait }),
+    publisher: ({ sites, db, bucket, dataDir: d, log }) => new GoLivePublisher({ sites, db, bucket, dataDir: d, log, accountId: ACCOUNT, subdomain: fake.subdomain, apiBase: fake.apiBase, env: { CLOUDFLARE_API_TOKEN: key }, fetch: localOnlyFetch, siteFetch: fake.siteFetch, sleep: noWait }),
   });
   const noPhone = siteWithNoTelephone(SAMPLE);
   for (const [id, from] of [['alder', SAMPLE], ['birch', SAMPLE], ['cedar', noPhone]]) {

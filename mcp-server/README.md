@@ -300,35 +300,52 @@ is what builds the sites that nobody touches. A pass, for each live site:
    waits for the client, one that may never be shown, a broken schema graph.
    The new build must record the core being rolled out, by its digest;
 2. compares it with the build the host serves, file by file. A change only
-   programs read (schema data, the head's tags for search engines and share
-   cards, feeds, the sitemap, robots, llms.txt, the header rules) goes on. A
-   change a visitor would see is held back for the client's own next publish,
-   after their preview. Where a browser is at hand, the scorecard reads both
-   builds (schema, feeds, links, page basics; `src/score-process.js`), and a
-   build that scores lower on any of them stays out;
-3. puts the build up and makes it live through the same publisher, so the
-   host's own refusals (the store's token, the offers, a draft) stop it as they
-   stop any publish;
-4. writes it into the site's history: a version of its own by "core roll-out",
-   with the content of the live version unchanged, and a live entry. A draft
-   that was ahead of the live site is put back on top as the next version,
-   exactly as it was. `get_history` shows both, and `undo` takes the step back.
+   programs read (schema data, the head's tags for feed readers and share
+   cards, feeds, the sitemap, llms.txt) goes on. A change a visitor would see is
+   held back for the client's own next publish, after their preview, and so is
+   a change to the header rules, `_redirects`, robots.txt or a page's robots
+   tag: they decide whether the site can be found and how its pages load.
+   Where a browser is at hand, the scorecard reads both builds (schema, feeds,
+   links, page basics; `src/score-process.js`), and a build that scores lower
+   on any of them stays out;
+3. writes it into the site's history: a version of its own by "core roll-out",
+   with the content of the live version unchanged. A draft that was ahead of
+   the live site is put back on top as the next version, exactly as it was.
+   The version is written before its build goes up: the store gives a number
+   out once over all servers, so a client's preview on another server can never
+   be replaced by this build under the same number;
+4. puts the build up under that version and makes it live through the same
+   publisher, so the host's own refusals (the store's token, the offers, a
+   draft) stop it as they stop any publish, and writes a live entry.
+   `get_history` shows the step, and `undo` takes it back. If the host refuses,
+   a further version says in the history that the update did not go live.
 
 A site that fails any of it stays on its last good version; the run, in the
 database, names it with the reason, and `rolloutReport` writes it out. Sites
 go in waves (one, then up to a quarter, then the rest), and after each wave
-every site moved is read back from the host. Three failures, more than a
+every site moved is looked at as the host serves it: with the go-live module,
+every file is fetched from the site's live address and its bytes compared with
+the build (the module's `verify`; a mismatch is looked at twice more, after a
+wait). One that does not hold is taken back. Three failures, more than a
 quarter of four or more tried, or a first wave that failed whole, stop the run
 and turn the hold on.
 
-The hold is the one switch. While it is on, no site moves, and every site a
+The hold is the one switch. While it is on, no site moves; every site a
 roll-out moved to the core under suspicion is taken back to the build it
-served before. A run reads it before every site. A hold that a run turned on
-by itself lapses when the server builds with another core; one that a person
-turns on lasts until a person turns it off. Hosted, the setting
-`CORE_ROLLOUT` is `on`, `hold` or `off` (the default), and
+served before; and nothing built on that core goes live: a client's `publish`,
+an `undo` with make_live to such a build, and the studio's first go-live of a
+new site are refused, with the draft kept (`heldCoreRefusal`). A site that went
+live on that core by a publish of its own before the hold is not taken back,
+since that would undo the client's own change without their word: the hold
+names it (`stayed`), and the studio decides. A run reads the hold before every
+site. A hold that a run turned on by itself lapses when the server builds with
+another core; one that a person turns on lasts until a person turns it off.
+Hosted, the setting `CORE_ROLLOUT` is `on`, `hold` or `off` (the default), and
 `CORE_ROLLOUT_MINUTES` how often a pass runs (60). One server runs a pass at a
-time: a lease row in the database (`core_rollout`) says which.
+time: a lease row in the database (`core_rollout`) says which. That table is
+made by `db.js` at the start, as every table of this base is; once the
+numbered migrations of the hosted database are joined, it needs a numbered
+file of its own.
 
 What stays as it is: a site never live, a site whose settings make it a draft,
 a site whose live build is on this core, and a site whose client took a
@@ -343,6 +360,10 @@ three sites live through the go-live module against its stand-in for
 Cloudflare, with a copy of the core that adds one schema property and one
 stricter rule (`test/next-core.js`): once with the build alone and once with
 the generator's full check in a browser and the scorecard.
+`test/rollout-mends.test.js` holds the cases a separate check found open in
+the first form: the hold against a client's publish, a client's preview on
+another server, the look at the host, header rules and robots, and a host's
+refusal in the history.
 
 ## The measure
 

@@ -31,7 +31,7 @@ import { runCheck } from './build.js';
 import { createWork } from './work.js';
 import { allLimits } from './limits.js';
 import { callerOf, perMinute } from './rate.js';
-import { coreRollout, scoreBuilds } from './rollout.js';
+import { coreRollout, scoreBuilds, heldCoreRefusal } from './rollout.js';
 import { inSiteLine } from './tools.js';
 
 export const SERVER_INFO = { name: 'ai-website-site-control', title: 'Website control', version: '0.1.0' };
@@ -291,7 +291,8 @@ export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check
   const auth = new Auth({ db: database, issuer: url, resource: `${url}/mcp`, sites, mailer: mail, allowOrigins: clientDocumentOrigins, fetchDocument, limits: L, log: safeLog });
   const work = createWork({ root: path.join(dataDir, 'work'), limits, log: safeLog });
   const previews = { held: 0 };
-  const env = { publisher, check, fetchAllowOrigins, limits, log: safeLog, work, previews };
+  // heldCore: the refusal, while the core roll-out's hold names the core a build records (rollout.js).
+  const env = { publisher, check, fetchAllowOrigins, limits, log: safeLog, work, previews, heldCore: (core) => heldCoreRefusal(database, core) };
   const mcp = createMcp({ sites, auth, env, serverInfo: SERVER_INFO, allowedOrigins, limits });
 
   const json = (body, status = 200, extra = {}) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...extra } });

@@ -12,30 +12,40 @@
 //   2. compares the new build with the build that is live, file by file. A
 //      change a visitor would see is not rolled out: what the client signed
 //      off stays as it is until the client's own next publish (allowVisible
-//      lifts that for one roll-out). Where a browser is at hand, the
+//      lifts that for one roll-out). The host's header rules, robots.txt
+//      and a page's robots tag count as seen: they decide whether the site
+//      can be found and how its pages load. Where a browser is at hand, the
 //      scorecard reads both builds, and a site whose schema, feeds, links or
 //      page basics would score lower stays as it is;
-//   3. puts the build up and makes it live through the same publisher, so
-//      the host's own refusals (the store's token, the site's offers, a
-//      draft) stop it as they stop any publish;
-//   4. writes the step into the site's version log: a version of its own,
-//      by "core roll-out", with the content of the live version unchanged,
-//      and an entry in the live log. A draft that was ahead of the live site
-//      is put back on top as the next version, so the client's draft is
-//      exactly what it was. The client, or their assistant, sees the step in
-//      get_history and takes it back with undo.
+//   3. writes the step into the site's version log: a version of its own,
+//      by "core roll-out", with the content of the live version unchanged.
+//      A draft that was ahead of the live site is put back on top as the
+//      next version, so the client's draft is exactly what it was;
+//   4. puts the build up under that version and makes it live through the
+//      same publisher, so the host's own refusals (the store's token, the
+//      site's offers, a draft) stop it as they stop any publish, and writes
+//      the entry in the live log. The client, or their assistant, sees the
+//      step in get_history and takes it back with undo. If the host refuses,
+//      a further version says in the history that the update did not go live.
 //
 // A site that fails any of it stays on its last good version, and the run's
 // report names it with the reason.
 //
 // Not all at once: sites go in waves (one site first, then up to a quarter,
 // then the rest), and after each wave every site it moved is looked at once
-// more as the host serves it. A site that fails that look is taken back. Too
-// many failures stop the run, and stopping turns the hold on.
+// more as the host serves it: with the go-live module, every file is fetched
+// from the site's live address and compared with the build. A site that fails
+// that look is taken back. Too many failures stop the run, and stopping turns
+// the hold on.
 //
 // The hold is the one switch. While it is on, no site is moved to a new
-// core, and every site that a roll-out moved to the core under suspicion is
-// taken back to the build it served before: the last good core. The switch
+// core; every site that a roll-out moved to the core under suspicion is
+// taken back to the build it served before, the last good core; and nothing
+// built on that core goes live, not a client's publish, not an undo to such
+// a build, not a new site's first go-live (heldCoreRefusal, which tools.js
+// and admin.js ask). A site that went live on that core by a publish of its
+// own before the hold is not taken back, since that would undo the client's
+// own words without their say: the hold names it (stayed). The switch
 // is one row in the database, read before every site a run moves and at
 // every pass of the runner, so every server obeys it. Only a person, or a
 // command, turns it off again (release); a release starts the roll-out
@@ -62,6 +72,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { childEnv } from './childenv.js';
 import { PublishError } from './publisher.js';
+import { StoreError } from './store.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(here, '..', '..');
@@ -139,16 +150,24 @@ export function filesOf(dir) {
   return out;
 }
 
-// Files that only programs read: feeds, the sitemap, robots, llms.txt, the
-// host's header rules, data files. A change in them is the foundation's.
-const MACHINE = /(^|\/)(_headers|robots\.txt|llms\.txt)$|\.(xml|json|txt)$/i;
+// Files that decide who gets the site and how, though no visitor reads them:
+// the host's header rules (what a browser may load, what search engines may
+// keep), its redirects, and robots.txt. A core change to them could hide every
+// site from search or break its pages, so it goes out only with the client's
+// own publish, as a change a visitor sees does.
+const DECIDES = /(^|\/)(_headers|_redirects|robots\.txt)$/i;
+// Files that only programs read: feeds, the sitemap, llms.txt, data files.
+// A change in them is the foundation's.
+const MACHINE = /(^|\/)llms\.txt$|\.(xml|json|txt)$/i;
 // What a visitor does not see of a page: the schema data, the head's
-// statements for search engines, feed readers and share cards, and the hints
-// that only change how fast it loads. Everything else of the page (its
-// title, its style, its body, the scripts and pictures it names) is seen.
+// statements for feed readers and share cards, and the hints that only
+// change how fast it loads. Everything else of the page (its title, its
+// style, its body, the scripts and pictures it names) is seen, and so are
+// the tags that tell search engines whether to keep it (robots, googlebot,
+// bingbot), for the reason above.
 const UNSEEN_IN_PAGE = [
   /<script type="application\/ld\+json">[\s\S]*?<\/script>/gi,
-  /<meta\s(?![^>]*\b(?:charset|http-equiv)\b)(?![^>]*\bname="(?:viewport|theme-color|color-scheme)")[^>]*>/gi,
+  /<meta\s(?![^>]*\b(?:charset|http-equiv)\b)(?![^>]*\bname="(?:viewport|theme-color|color-scheme|robots|googlebot|bingbot)")[^>]*>/gi,
   /<link\s[^>]*\brel="(?:canonical|alternate|license|me|author|sitemap|preconnect|dns-prefetch|preload|prefetch|modulepreload)"[^>]*>/gi,
 ];
 export const seenPart = (html) => UNSEEN_IN_PAGE.reduce((t, re) => t.replace(re, ''), String(html)).replace(/\s+/g, ' ').trim();
@@ -158,13 +177,16 @@ export const seenPart = (html) => UNSEEN_IN_PAGE.reduce((t, re) => t.replace(re,
 //   same        true when every file is the same
 //   foundation  files that differ only where a visitor does not look
 //   visible     files that differ where a visitor looks (a page's body or
-//               style, a picture, a script, a page added or gone, a redirect)
+//               style, a picture, a script, a page added or gone, a redirect),
+//               or in what decides who gets the site (header rules,
+//               robots.txt, a page's robots tag)
 export function compareBuilds(oldDir, newDir) {
   const a = filesOf(oldDir), b = filesOf(newDir);
   const all = [...new Set([...Object.keys(a), ...Object.keys(b)])].sort();
   const foundation = [], visible = [];
   for (const p of all) {
     if (a[p] === b[p]) continue;
+    if (DECIDES.test(p)) { visible.push(p); continue; }
     if (MACHINE.test(p)) { foundation.push(p); continue; }
     if (/\.html?$/i.test(p) && a[p] && b[p]) {
       const seenA = seenPart(fs.readFileSync(path.join(oldDir, p), 'utf8'));
@@ -241,6 +263,18 @@ export async function setHold(db, { on, why = null, by = 'a person', core = null
   return value;
 }
 export const readRun = (db) => get(db, 'run');
+
+// While the hold is on and names a core, nothing built on that core goes
+// live: not a client's publish, not an undo that puts such a build back, not
+// a new site's first go-live. Answers the words of the refusal, or null.
+// core: the core a build records (a preview's record has it), or null for
+// one that records none, which is not refused.
+export async function heldCoreRefusal(db, core) {
+  if (!core?.digest) return null;
+  const hold = await readHold(db);
+  if (!hold?.on || !hold.core?.digest || hold.core.digest !== core.digest) return null;
+  return `The studio has held back the shared core this version was built on (${hold.core.version}), so nothing built on it goes live until the studio lifts the hold. Nothing was changed; the draft is kept. Tell the client the change is saved and waits for the studio, and try again later`;
+}
 
 // One server runs the roll-out at a time: a pass holds the 'lease' row, and
 // renews it while it runs. A lease that ran out (its server stopped) is
@@ -371,6 +405,16 @@ export function coreRollout({ sites, db, publisher, check, core = () => probeCor
   // In the site's line: the version, the draft put back on top, the upload,
   // the switch, and the log. Nothing is written if the hold went on or the
   // site moved since the check began.
+  //
+  // The version is written before its build goes up. The store gives a
+  // version number out once, over all servers, so once it is written that
+  // number is this step's alone: a client's edit on another server meanwhile
+  // becomes the next number, or finds that the site moved on. Had the build
+  // gone up first, under a number the store had not given out yet, it could
+  // replace a client's preview of that same number made meanwhile on another
+  // server, and the client's publish would then serve this build in place of
+  // their words. If the build then does not go live, a version after it says
+  // so in the history.
   function goLive(id, { r, t, live, fromCore, diff }) {
     return inSiteLine(id, async () => {
       if ((await readHold(db))?.on) return { outcome: 'stopped', reason: 'the hold went on before it went live' };
@@ -378,32 +422,57 @@ export function coreRollout({ sites, db, publisher, check, core = () => probeCor
       const now = store.live();
       if (!now || now.version !== live.entry.version || now.at !== live.entry.at) return { outcome: 'skipped', reason: 'its live site changed while it was being checked; the next pass looks again' };
       const head = store.head();
-      const n = head + 1;
-      // The upload first, under the number the version will have: a refusal
-      // of the host's leaves the site's history as it was.
-      const { url } = await publisher.preview(id, n, r.outDir);
       const details = { core: t, from_core: fromCore ?? null, foundation_files_changed: diff.foundation.length };
-      const rolled = await store.commit({ base: head, tree: store.tree(live.content), by: ROLLOUT_BY, tool: ROLLOUT_TOOL, restores: live.content, details, summary: `Rebuilt on the shared core ${t.version} by the studio's core update. The content is that of version ${live.content}, unchanged.` });
-      let draft = null;
-      if (!store.same(head, live.content)) {
-        draft = await store.commit({ base: rolled.version, tree: store.tree(head), by: ROLLOUT_BY, tool: ROLLOUT_TOOL, restores: head, details: { core: t, draft_put_back: true }, summary: `The draft as it stood before the core update (the content of version ${head}), put back on top. Nothing of the draft changed; it is not live.` });
+      let rolled;
+      try {
+        rolled = await store.commit({ base: head, tree: store.tree(live.content), by: ROLLOUT_BY, tool: ROLLOUT_TOOL, restores: live.content, details, summary: `Rebuilt on the shared core ${t.version} by the studio's core update. The content is that of version ${live.content}, unchanged.` });
+      } catch (e) {
+        if (e instanceof StoreError && e.code === 'conflict') return { outcome: 'skipped', reason: 'its client changed the site while it was being checked, so nothing was written; the client\'s next publish builds on this core' };
+        throw e;
       }
-      await store.recordPreview(rolled.version, { by: ROLLOUT_BY, preview_address: url, core: r.manifest.core, check: { ran: true, passed: true, kind: r.kind, summary: r.summary, problems: [], seconds: r.seconds ?? null }, pages: r.manifest.pages.map((p) => ({ path: p.path, sha: p.sha })) });
-      await publisher.makeLive(id, rolled.version);
+      let draft = null, madeLive = false;
+      try {
+        if (!store.same(head, live.content)) {
+          draft = await store.commit({ base: rolled.version, tree: store.tree(head), by: ROLLOUT_BY, tool: ROLLOUT_TOOL, restores: head, details: { core: t, draft_put_back: true }, summary: `The draft as it stood before the core update (the content of version ${head}), put back on top. Nothing of the draft changed; it is not live.` });
+        }
+        const { url } = await publisher.preview(id, rolled.version, r.outDir);
+        await store.recordPreview(rolled.version, { by: ROLLOUT_BY, preview_address: url, core: r.manifest.core, check: { ran: true, passed: true, kind: r.kind, summary: r.summary, problems: [], seconds: r.seconds ?? null }, pages: r.manifest.pages.map((p) => ({ path: p.path, sha: p.sha })) });
+        await publisher.makeLive(id, rolled.version);
+        madeLive = true;
+      } catch (e) {
+        if (!madeLive) await noteNotLive(store, { rolled, live, t, why: e instanceof PublishError ? `the host refused it (${plain(e)})` : 'the server stopped it' }).catch((f) => log({ level: 'error', site: id, rollout: `the note that version ${rolled.version} did not go live could not be written: ${plain(f)}` }));
+        throw e;
+      }
       await store.setLive(rolled.version, { by: ROLLOUT_BY, how: HOW.rolled });
       await store.event({ kind: 'core_rollout', outcome: 'live', core: t, version: rolled.version, from_version: live.content, ...(draft ? { draft_put_back_as: draft.version } : {}) });
       return { version: rolled.version };
     });
   }
 
+  // A version after one that did not go live, with the same content as the
+  // newest, so that the client's history does not end on a step that never
+  // happened. Not written if the publisher has that version live after all.
+  async function noteNotLive(store, { rolled, live, t, why }) {
+    if ((await publisher.liveVersion(store.site.id)) === rolled.version) return null;
+    const head = store.head();
+    return store.commit({ base: head, tree: store.tree(head), by: ROLLOUT_BY, tool: ROLLOUT_TOOL, restores: head, details: { core: t, not_live: rolled.version }, summary: `The core update of version ${rolled.version} did not go live: ${why}. The live site is still version ${live.content}, as it was, and the draft is unchanged.` });
+  }
+
   // Takes one site back from a roll-out step to the build it served before.
   // Only a step of this module's is taken back, and only to the core under
-  // suspicion (or any, with core null).
+  // suspicion (or any, with core null). A site its client published on the
+  // core under suspicion is not taken back: that would undo the client's own
+  // words without their say. It is named instead ({ stayed: true }); while
+  // the hold is on, no publish built on that core goes live (heldCoreRefusal).
   function takeBack(id, { why, core: suspect = null }) {
     return inSiteLine(id, async () => {
       const store = await sites.open(id);
       const logEntries = store.liveLog();
       const entry = logEntries.at(-1);
+      if (entry && entry.how !== HOW.rolled && entry.how !== HOW.back && suspect) {
+        const servedCore = store.preview(entry.serves_build_of ?? entry.version)?.core;
+        return servedCore?.digest === suspect.digest ? { site: id, stayed: true, version: entry.version, how: entry.how } : null;
+      }
       if (entry?.how !== HOW.rolled) return null;
       const rolledCore = store.preview(entry.serves_build_of ?? entry.version)?.core;
       if (suspect && rolledCore?.digest !== suspect.digest) return null;
@@ -418,15 +487,21 @@ export function coreRollout({ sites, db, publisher, check, core = () => probeCor
   }
 
   // Every site that a roll-out moved to the core under suspicion goes back.
+  // Those whose client published on that core stay, and are named (stayed).
   async function holdAll(hold) {
-    const back = [], failed = [];
+    const back = [], failed = [], stayed = [];
     for (const id of await sites.ids()) {
-      try { const b = await takeBack(id, { why: hold.why || 'the hold is on', core: hold.core ?? null }); if (b) back.push(b); } catch (e) {
+      try {
+        const b = await takeBack(id, { why: hold.why || 'the hold is on', core: hold.core ?? null });
+        if (b?.stayed) stayed.push({ site: b.site, version: b.version, why: `version ${b.version} went live on the held core by ${b.how === 'take_back' ? 'an undo' : 'a publish'}, not by the roll-out; taking it back would undo that, so it stays, and nothing more built on that core goes live while the hold is on` });
+        else if (b) back.push(b);
+      } catch (e) {
         failed.push({ site: id, reason: plain(e) });
         log({ level: 'error', site: id, rollout: `the hold could not take it back: ${plain(e)}` });
       }
     }
-    return { back, failed };
+    if (stayed.length) log({ level: 'info', rollout: `the hold leaves ${stayed.length} site${stayed.length === 1 ? '' : 's'} live on core ${hold.core?.version} by a publish of their own: ${stayed.map((x) => x.site).join(', ')}` });
+    return { back, failed, stayed };
   }
 
   // ---- waves ----
@@ -470,7 +545,7 @@ export function coreRollout({ sites, db, publisher, check, core = () => probeCor
     const hold = await setHold(db, { on: true, why: `the roll-out stopped itself: ${why}`, by: STOPPED_ITSELF, core: run.core, at: stamp() });
     log({ level: 'error', rollout: `the roll-out of core ${run.core.version} stopped: ${why}; the hold is on` });
     const held = await holdAll(hold);
-    run.hold = { at: stamp(), back: held.back.map((b) => b.site), failed: held.failed };
+    run.hold = { at: stamp(), back: held.back.map((b) => b.site), failed: held.failed, stayed: held.stayed };
     await put(db, 'run', run);
     return held;
   }
@@ -581,8 +656,11 @@ export async function exportBuild(publisher, siteId, version, dir) {
   return Boolean(written) && fs.existsSync(path.join(dir, 'index.html'));
 }
 
-// The publisher has the version live, and what it serves is the build that
-// was checked, file for file.
+// The publisher has the version live, its record of what is live is the
+// build that was checked, file for file, and, with the go-live module, the
+// host serves that build: every file is fetched from the site's live address
+// and its bytes compared (the module's own verify). With the stand-in
+// publisher, its folder is what it serves.
 export async function liveServesChecked({ id, version, files, publisher }) {
   const live = await publisher.liveVersion(id);
   if (live !== version) return { ok: false, why: `the publisher has version ${live} live, not ${version}` };
@@ -595,6 +673,10 @@ export async function liveServesChecked({ id, version, files, publisher }) {
     const missing = Object.keys(files).filter((p) => served[p] !== files[p]);
     const extra = Object.keys(served).filter((p) => !(p in files));
     if (missing.length || extra.length) return { ok: false, why: `${missing.length} files differ from the build that was checked and ${extra.length} are not in it (${[...missing, ...extra].slice(0, 3).join(', ')})` };
+    if (typeof publisher.verifyLive === 'function') {
+      const seen = await publisher.verifyLive(id);
+      if (!seen.ok) return { ok: false, why: `the host serves ${seen.mismatches.length} of the ${seen.checked} files otherwise than the build that went live (${seen.mismatches.slice(0, 3).join(', ')})` };
+    }
     return { ok: true };
   } finally { rm(dir); }
 }
@@ -612,7 +694,7 @@ export function summaryLine(run) {
 export function rolloutReport({ run, hold }) {
   const lines = [];
   lines.push(`# Core roll-out${run ? `: core ${run.core.version} (${run.core.digest})` : ''}`, '');
-  if (hold?.on) lines.push(`**The hold is on** since ${hold.at}, by ${hold.by}${hold.why ? `: ${hold.why}` : ''}. No site moves to a new core, and every site the roll-out moved${hold.core ? ` to core ${hold.core.version}` : ''} serves its last good build.`, '');
+  if (hold?.on) lines.push(`**The hold is on** since ${hold.at}, by ${hold.by}${hold.why ? `: ${hold.why}` : ''}. No site moves to a new core, and every site the roll-out moved${hold.core ? ` to core ${hold.core.version}` : ''} serves its last good build${hold.core ? `. Nothing built on core ${hold.core.version} goes live while it is on; a site that went live on it by a publish of its own stays as published` : ''}.`, '');
   if (!run) { lines.push('No roll-out has run.'); return `${lines.join('\n')}\n`; }
   lines.push(`Started ${run.started}${run.finished ? `, finished ${run.finished}` : ''}${run.stopped ? `, stopped ${run.stopped.at}: ${run.stopped.why}` : ''}. ${run.total} live sites to rebuild, in ${run.waves.length} wave${run.waves.length === 1 ? '' : 's'} so far.`, '');
   const order = ['failed', 'taken_back', 'held', 'live', 'skipped'];

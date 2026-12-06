@@ -307,6 +307,9 @@ async function publish(ctx, args) {
     if (live && version < live.version) await refuse('older_than_live', `Version ${version} is older than the live version, ${live.version}. To return the site to an earlier state, use undo.`);
     const limit = env.limits?.publishesPerHour ?? 20;
     if (publishesLastHour(store) >= limit) await refuse('too_many', `The site has been published ${limit} times within the last hour, which is the limit. Try again later.`);
+    // While the studio holds back the shared core this version was built on (rollout.js), it does not go live.
+    const held = await env.heldCore?.(rec.core);
+    if (held) await refuse('core_held', `${held}.`);
     let out;
     try { out = await env.publisher.makeLive(store.site.id, version); } catch (e) { if (e instanceof PublishError) await refuse('publisher', `The site could not be made live: ${e.message}. Call preview again, then publish.`); throw e; }
     const from = live?.version ?? 0;
@@ -346,6 +349,8 @@ async function undo(ctx, args) {
       build = entry.serves_build_of ?? entry.version;
       const limit = env.limits?.publishesPerHour ?? 20;
       if (publishesLastHour(store) >= limit) throw new InputError(`The live site has been changed ${limit} times within the last hour, which is the limit. Try again later.`);
+      const held = await env.heldCore?.(store.preview(build)?.core);
+      if (held) throw new InputError(`Version ${to} cannot be put straight back live just now. ${held}.`);
     }
     const undone = [];
     for (let n = head; n > to && undone.length < 20; n--) undone.push(summaryLine(store.version(n)));
