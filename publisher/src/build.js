@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto';
 import { contentTypeOf } from './mime.js';
 import { assetHash, MAX_FILE_BYTES, MAX_RULE_FILE_BYTES, SPECIAL_FILES } from './cloudflare-rules.js';
 import { sha256Hex } from './record.js';
-import { carriesDraftStrip, headersUnread, isPage, readingOf, readXmlFile } from './draft.js';
+import { headersUnread, isPage, readingOf, readPage, readXmlFile } from './draft.js';
 import { formDigestLine, postTargetsOf } from './form-options.js';
 
 // A path segment the publisher accepts. Cloudflare's page on the upload calls
@@ -144,7 +144,11 @@ export async function readBuild(dir, { maxFiles = Infinity, tooMany = 'that is m
       }
       if (isPage(path)) {
         pageCount += 1;
-        if (carriesDraftStrip(bytes)) draftPages.push(path);
+        // A page with the strip is a draft; one with a frame whose page the
+        // check does not read cannot be vouched for (draft.js, framedWhy).
+        const read = readPage(bytes);
+        if (read.strip) draftPages.push(path);
+        else if (read.why) unread.push({ path, why: read.why });
         const found = postTargetsOf(bytes, path, htmlHandling);
         for (const target of found.paths) {
           if (!posts.has(target)) posts.set(target, []);
