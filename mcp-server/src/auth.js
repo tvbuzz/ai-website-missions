@@ -11,7 +11,10 @@
 //   - the authorization server: metadata (RFC 8414), the authorization-code
 //     flow with PKCE (S256 only), refresh tokens, client registration two ways
 //     (a client's published identity document, and dynamic registration, which
-//     the specification keeps for older clients), and revocation.
+//     the specification keeps for older clients), clients that hold a secret
+//     or sign an assertion besides PKCE (client-auth.js: Gemini Enterprise,
+//     the Gemini app with a client ID and secret typed in, ChatGPT by its
+//     identity document), and revocation.
 // What the specification asks of a server, as this file takes it, rests on
 // memory: its site was out of reach when this was written (see the read-me).
 //
@@ -43,8 +46,11 @@ import {
   readText, readForm, oauthAnswer, jsonReply, tokenAnswer, resourceMetadata, serverMetadata, bearerChallenge,
   checkRegistration, registrationAnswer, readTokenRequest, checkCode, signInPage, failPage, backTo,
 } from './oauth.js';
+import { presented, checkSecret, checkAssertion, documentKeys, AUTH_METHODS, SECRET_METHODS, ASSERTION_ALGS } from './client-auth.js';
 
 export const ALL_SCOPES = ['site:read', 'site:write', 'site:publish'];
+// Scopes that ask how to sign in, not for a right on the site (see authorize).
+const SIGN_IN_SCOPES = ['offline_access', 'openid', 'email', 'profile'];
 const SCOPE_WORDS = {
   'site:read': 'Read your site: pages, posts, pictures, settings and history',
   'site:write': 'Change the draft of your site (nothing public changes)',
@@ -55,7 +61,10 @@ const SCOPE_WORDS = {
 // holds no grant a day later (UNUSED_FOR) never finished connecting: its record
 // goes. TRIES wrong tries of a mailed code end a sign-in; SENDS codes may be
 // asked for on one.
-const TTL = { ...BASE_TTL, mailed: 600, clientDoc: 3600 };
+// The keys an identity document names are read again after keys, or, when an
+// assertion does not match them, after keysRetry (the client may have changed
+// its key).
+const TTL = { ...BASE_TTL, mailed: 600, clientDoc: 3600, keys: 3600, keysRetry: 300 };
 const SENDS = 3;
 
 // An address as it is kept and compared: no spaces at the ends, lower case.
@@ -103,6 +112,8 @@ export class Auth {
       this.#q('DELETE FROM access WHERE expires < ?', t),
       this.#q('DELETE FROM refresh WHERE expires < ?', t),
       this.#q('DELETE FROM mail_sent WHERE at < ?', t - 3600),
+      this.#q('DELETE FROM assertions WHERE expires < ?', t),
+      this.#q('DELETE FROM client_auth WHERE client_id NOT IN (SELECT client_id FROM clients)'),
     ]);
   }
 
@@ -191,9 +202,10 @@ export class Auth {
   // needs its record between registering and the start of its sign-in, a
   // matter of seconds, so a caller that registers without end pushes out only
   // its own. Called before a record is added.
+  // A client the studio made (kind 'static') waits for its first sign-in as long as it takes.
   async #trimClients() {
     const t = this.#seconds();
-    const unused = 'client_id NOT IN (SELECT client_id FROM grants)';
+    const unused = "kind != 'static' AND client_id NOT IN (SELECT client_id FROM grants)";
     await this.#q(`DELETE FROM clients WHERE COALESCE(created, fetched, 0) < ? AND ${unused}`, t - UNUSED_FOR).run();
     const n = (await this.#q(`SELECT COUNT(*) AS n FROM clients WHERE ${unused}`).first()).n;
     if (n >= this.limits.clientsUnused) await this.#q(`DELETE FROM clients WHERE client_id IN (SELECT client_id FROM clients WHERE ${unused} ORDER BY COALESCE(created, fetched, 0) LIMIT ?)`, n - this.limits.clientsUnused + 1).run();
@@ -210,22 +222,101 @@ export class Auth {
     try { doc = await this.fetchDocument(clientId); } catch { return null; }
     if (!doc || typeof doc !== 'object' || doc.client_id !== clientId) return null;
     if (!Array.isArray(doc.redirect_uris) || !doc.redirect_uris.length || doc.redirect_uris.length > 20 || !doc.redirect_uris.every((r) => typeof r === 'string' && r.length < 500 && validRedirect(r)) || doc.redirect_uris.join('').length > REDIRECTS_MOST) return null;
-    if (doc.token_endpoint_auth_method && doc.token_endpoint_auth_method !== 'none') return null; // only public clients with PKCE
+    // A public client with PKCE (none, the default), or one that signs an
+    // assertion with keys the document names (private_key_jwt, as ChatGPT may).
+    // A secret cannot be published, so no secret method is taken here.
+    const method = doc.token_endpoint_auth_method ?? 'none';
+    let keys = null;
+    if (method === 'private_key_jwt') { keys = documentKeys(doc); if (!keys) return null; } else if (method !== 'none') return null;
     const client = { client_id: clientId, kind: 'document', client_name: label(doc.client_name) || new URL(clientId).hostname, redirect_uris: doc.redirect_uris, fetched: this.#seconds(), created: known?.created ?? this.#seconds() };
     if (!known) await this.#trimClients();
-    await this.#q(`INSERT INTO clients (client_id, kind, client_name, redirect_uris, created, fetched) VALUES (?, 'document', ?, ?, ?, ?)
-      ON CONFLICT (client_id) DO UPDATE SET client_name = excluded.client_name, redirect_uris = excluded.redirect_uris, fetched = excluded.fetched`, clientId, client.client_name, JSON.stringify(client.redirect_uris), client.created, client.fetched).run();
+    await this.db.batch([
+      this.#q(`INSERT INTO clients (client_id, kind, client_name, redirect_uris, created, fetched) VALUES (?, 'document', ?, ?, ?, ?)
+      ON CONFLICT (client_id) DO UPDATE SET client_name = excluded.client_name, redirect_uris = excluded.redirect_uris, fetched = excluded.fetched`, clientId, client.client_name, JSON.stringify(client.redirect_uris), client.created, client.fetched),
+      keys
+        ? this.#q(`INSERT INTO client_auth (client_id, method, jwks_uri, jwks, keys_fetched) VALUES (?, 'private_key_jwt', ?, ?, ?)
+      ON CONFLICT (client_id) DO UPDATE SET method = excluded.method, jwks_uri = excluded.jwks_uri, jwks = excluded.jwks, keys_fetched = excluded.keys_fetched`, clientId, keys.jwks_uri, keys.jwks ? JSON.stringify(keys.jwks) : null, keys.jwks ? this.#seconds() : null)
+        : this.#q('DELETE FROM client_auth WHERE client_id = ?', clientId),
+    ]);
     return client;
   }
 
   async register(body) {
-    const client = checkRegistration(body);
+    const client = checkRegistration(body, { secretMethods: SECRET_METHODS });
     const t = this.#seconds();
     // Assistants register afresh on each new connection. Registrations that
     // never led to a grant are bounded by #trimClients.
     await this.#trimClients();
-    await this.#q("INSERT INTO clients (client_id, kind, client_name, redirect_uris, created) VALUES (?, 'registered', ?, ?, ?)", client.client_id, client.client_name, JSON.stringify(client.redirect_uris), t).run();
-    return registrationAnswer(client, t);
+    const secret = client.token_endpoint_auth_method === 'none' ? null : random('cs');
+    await this.db.batch([
+      this.#q("INSERT INTO clients (client_id, kind, client_name, redirect_uris, created) VALUES (?, 'registered', ?, ?, ?)", client.client_id, client.client_name, JSON.stringify(client.redirect_uris), t),
+      ...(secret ? [this.#q('INSERT INTO client_auth (client_id, method, secret_hash) VALUES (?, ?, ?)', client.client_id, client.token_endpoint_auth_method, sha(secret))] : []),
+    ]);
+    return registrationAnswer(client, t, secret);
+  }
+
+  // A client the studio makes by hand, for an assistant that cannot register
+  // itself or that is set up with a client ID and secret typed in: Gemini
+  // Enterprise's custom MCP server, the Gemini app's "Advanced features",
+  // ChatGPT's predefined client. Its secret is shown here once and kept only
+  // as a hash. It is not let go for want of a grant (#trimClients). Its
+  // secret may be sent either way (client-auth.js), whichever is named here.
+  async registerStatic({ name, redirect_uris: uris, method = 'client_secret_basic' }) {
+    if (!SECRET_METHODS.includes(method)) throw new Error(`The method is one of ${SECRET_METHODS.join(', ')}`);
+    const client = checkRegistration({ client_name: name, redirect_uris: uris, token_endpoint_auth_method: method }, { secretMethods: SECRET_METHODS });
+    const secret = random('cs');
+    const t = this.#seconds();
+    await this.db.batch([
+      this.#q("INSERT INTO clients (client_id, kind, client_name, redirect_uris, created) VALUES (?, 'static', ?, ?, ?)", client.client_id, client.client_name, JSON.stringify(client.redirect_uris), t),
+      this.#q('INSERT INTO client_auth (client_id, method, secret_hash) VALUES (?, ?, ?)', client.client_id, method, sha(secret)),
+    ]);
+    return registrationAnswer(client, t, secret);
+  }
+
+  // The client a token request is from, proven as its records ask: a secret
+  // (Basic or in the form), a signed assertion, or, for a public client,
+  // its id alone (PKCE, checked with the code, proves the rest). Throws
+  // invalid_client (401) when the proof is missing or wrong.
+  async #authenticate(request, f) {
+    const p = presented(request, f);
+    if (typeof p.clientId !== 'string' || !p.clientId) throw new OAuthError('invalid_request', 'The request names no client');
+    const how = await this.#q('SELECT * FROM client_auth WHERE client_id = ?', p.clientId).first();
+    // A public client: whatever else it sent is not needed, and is not read.
+    if (!how) return p.clientId;
+    if (SECRET_METHODS.includes(how.method)) {
+      if (p.assertion) throw new OAuthError('invalid_client', 'This client proves itself with its secret', 401);
+      checkSecret(p.secret, how.secret_hash, p.via);
+      return p.clientId;
+    }
+    if (how.method === 'private_key_jwt') {
+      const t = this.#seconds();
+      const audiences = [`${this.issuer}/token`, this.issuer];
+      const check = (jwks) => checkAssertion({ assertion: p.assertion, assertionType: p.assertionType, clientId: p.clientId, jwks, audiences, nowSeconds: t });
+      let keys = how.jwks ? JSON.parse(how.jwks) : null;
+      const stale = !keys || (how.jwks_uri && (how.keys_fetched || 0) < t - TTL.keys);
+      if (stale) keys = await this.#fetchKeys(how) ?? keys;
+      let ok;
+      try { ok = check(keys); } catch (e) {
+        // The client may have changed its key: its published set is read again, at most every few minutes.
+        if (!e.keys || !how.jwks_uri || stale || (how.keys_fetched || 0) >= t - TTL.keysRetry) throw e;
+        ok = check(await this.#fetchKeys(how));
+      }
+      // Each assertion is taken once: one shown again was copied.
+      const spent = await this.#q('INSERT INTO assertions (key, expires) VALUES (?, ?) ON CONFLICT (key) DO NOTHING', sha(`${p.clientId}\n${ok.jti}`), ok.expires).run();
+      if (spent.meta.changes !== 1) throw new OAuthError('invalid_client', 'The client assertion was already used', 401);
+      return p.clientId;
+    }
+    throw new OAuthError('invalid_client', 'The client could not be authenticated', 401);
+  }
+
+  // The key set at a client's jwks_uri, kept for TTL.keys; null if it cannot be read.
+  async #fetchKeys(how) {
+    if (!how.jwks_uri) return null;
+    let jwks;
+    try { jwks = await this.fetchDocument(how.jwks_uri); } catch { return null; }
+    if (!jwks || !Array.isArray(jwks.keys) || JSON.stringify(jwks).length > 16 * 1024) return null;
+    await this.#q('UPDATE client_auth SET jwks = ?, keys_fetched = ? WHERE client_id = ?', JSON.stringify(jwks), this.#seconds(), how.client_id).run();
+    return jwks;
   }
 
   // ---- metadata -----------------------------------------------------------------
@@ -234,7 +325,7 @@ export class Auth {
     return resourceMetadata({ resource: this.resource, issuer: this.issuer, scopes: ALL_SCOPES, name: 'Website control' });
   }
   authorizationServerMetadata() {
-    return serverMetadata({ issuer: this.issuer, scopes: ALL_SCOPES, clientDocuments: true });
+    return serverMetadata({ issuer: this.issuer, scopes: ALL_SCOPES, clientDocuments: true, authMethods: AUTH_METHODS, assertionAlgs: ASSERTION_ALGS });
   }
   challenge({ error, scope, description } = {}) {
     return bearerChallenge({ issuer: this.issuer, error, scope: scope || ALL_SCOPES.join(' '), description });
@@ -274,8 +365,16 @@ export class Auth {
     if (q.response_type !== 'code') return this.#back(pending, { error: 'unsupported_response_type' });
     if (!q.code_challenge || q.code_challenge_method !== 'S256' || !/^[A-Za-z0-9_-]{43,128}$/.test(q.code_challenge)) return this.#back(pending, { error: 'invalid_request', error_description: 'PKCE with S256 is required' });
     if (q.resource && canonical(q.resource) !== this.resource) return this.#back(pending, { error: 'invalid_target', error_description: 'This server issues tokens for itself only' });
+    // The rights asked for; a scope this server does not know is passed over.
+    // Asking only for scopes that say how to sign in, not what to do, is the
+    // same as asking for none: offline_access (Gemini Enterprise's way to ask
+    // for a refresh token, which is given anyway), or openid, email and
+    // profile, which ChatGPT asks for where they are offered. Every right is
+    // then offered on the consent page, where the client chooses. Only
+    // unknown rights and no known one is refused.
     const asked = String(q.scope || '').split(/\s+/).filter(Boolean);
-    const scopes = asked.length ? ALL_SCOPES.filter((s) => asked.includes(s)) : [...ALL_SCOPES];
+    const known = ALL_SCOPES.filter((s) => asked.includes(s));
+    const scopes = known.length || asked.every((s) => SIGN_IN_SCOPES.includes(s)) ? (known.length ? known : [...ALL_SCOPES]) : [];
     if (!scopes.length) return this.#back(pending, { error: 'invalid_scope' });
     const id = crypto.randomBytes(24).toString('base64url');
     await this.#q('INSERT INTO pending (key, caller, client_id, client_name, redirect_uri, state, code_challenge, scopes, expires) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -414,6 +513,9 @@ ${rights.map((s) => `<label><input type="checkbox" name="scope" value="${esc(s)}
     try {
       const f = await readTokenRequest(request, this.resource);
       await this.#sweep();
+      if (!['authorization_code', 'refresh_token'].includes(f.grant_type)) throw new OAuthError('unsupported_grant_type', 'Only authorization_code and refresh_token are offered');
+      // From here on, the client is the one its proof names.
+      f.client_id = await this.#authenticate(request, f);
       if (f.grant_type === 'authorization_code') {
         const h = sha(f.code || '');
         const rec = await this.#q('SELECT * FROM codes WHERE hash = ?', h).first();
@@ -450,7 +552,12 @@ ${rights.map((s) => `<label><input type="checkbox" name="scope" value="${esc(s)}
         const acct = await this.account(grant.account);
         if (!acct || acct.ended || !(await this.sites.owns(grant.account, grant.site))) { await this.revokeGrant(grant.id); throw new OAuthError('invalid_grant', 'The grant no longer holds'); }
         const client = clientOf(await this.#q('SELECT * FROM clients WHERE client_id = ?', grant.client_id).first()) || { redirect_uris: [] };
-        if (keepsRefreshToken(client)) {
+        // Kept, not replaced: for Google's return addresses (oauth.js), and for a
+        // client that proves itself at every refresh, whose refresh token is
+        // worth nothing without that proof (the specification asks for a new
+        // one each time of a public client only).
+        const proves = Boolean(await this.#q('SELECT 1 AS yes FROM client_auth WHERE client_id = ?', grant.client_id).first());
+        if (keepsRefreshToken(client) || proves) {
           const { out, statements } = this.#tokenStatements(grant, { keepRefresh: f.refresh_token });
           await this.db.batch([this.#q('UPDATE refresh SET expires = ? WHERE hash = ?', this.#seconds() + TTL.refresh, h), ...statements]);
           return reply(200, out);
@@ -461,7 +568,7 @@ ${rights.map((s) => `<label><input type="checkbox" name="scope" value="${esc(s)}
         return reply(200, out);
       }
       throw new OAuthError('unsupported_grant_type', 'Only authorization_code and refresh_token are offered');
-    } catch (e) { return oauthAnswer(e, tokenAnswer); }
+    } catch (e) { return oauthAnswer(e, { ...tokenAnswer, ...(e?.challenge ? { 'www-authenticate': e.challenge } : {}) }); }
   }
 
   async registration(request) {

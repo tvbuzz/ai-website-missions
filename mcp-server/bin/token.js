@@ -12,6 +12,12 @@
 //       ends one connection at once
 //   node bin/token.js end-account --data <folder> --account <id>
 //       an account that has ended: it signs in no more, and its connections stop
+//   node bin/token.js client --data <folder> --name "Gemini Enterprise" --redirect <address> [--redirect <address>] [--method client_secret_post]
+//       a client ID and secret for an assistant that is set up with them typed
+//       in (Gemini Enterprise; the Gemini app without registration; ChatGPT's
+//       predefined client). The secret is shown once; keep it where the
+//       assistant's settings ask for it. --method client_secret_basic (the
+//       default) or client_secret_post; the server takes the secret either way.
 //
 // A client signs in with the address of their account and a code mailed to
 // it. On one machine the server writes each mail into <data>/mail, where the
@@ -24,9 +30,10 @@ import { openData } from '../src/admin.js';
 const { values, positionals } = parseArgs({ allowPositionals: true, options: {
   data: { type: 'string' }, account: { type: 'string' }, site: { type: 'string' }, rights: { type: 'string', default: 'read,write,publish' },
   name: { type: 'string', default: 'command line' }, grant: { type: 'string' }, url: { type: 'string', default: 'http://localhost:8787' }, email: { type: 'string' },
+  redirect: { type: 'string', multiple: true }, method: { type: 'string', default: 'client_secret_basic' },
 } });
 const command = positionals[0];
-if (!values.data || !['account', 'direct', 'list', 'cut-off', 'end-account'].includes(command)) { console.error('Usage: node bin/token.js account|direct|list|cut-off|end-account --data <folder> ...  (see the top of this file)'); process.exit(2); }
+if (!values.data || !['account', 'direct', 'list', 'cut-off', 'end-account', 'client'].includes(command)) { console.error('Usage: node bin/token.js account|direct|list|cut-off|end-account|client --data <folder> ...  (see the top of this file)'); process.exit(2); }
 const data = await openData(values.data, values.url);
 const { auth } = data;
 try {
@@ -40,4 +47,12 @@ try {
   if (command === 'list') console.log(JSON.stringify(await auth.listGrants(values.account), null, 1));
   if (command === 'cut-off') console.log((await auth.revokeGrant(values.grant)) ? 'Cut off.' : 'No such live connection.');
   if (command === 'end-account') { await auth.endAccount(values.account); console.log('Ended.'); }
+  if (command === 'client') {
+    if (values.name === 'command line' || !values.redirect?.length) { console.error('A client needs --name and at least one --redirect'); process.exitCode = 2; }
+    else {
+      const made = await auth.registerStatic({ name: values.name, redirect_uris: values.redirect, method: values.method });
+      console.log(JSON.stringify({ client_id: made.client_id, client_secret: made.client_secret, token_endpoint_auth_method: made.token_endpoint_auth_method, redirect_uris: made.redirect_uris }, null, 1));
+      console.error(`Authorization URL ${values.url.replace(/\/$/, '')}/authorize, token URL ${values.url.replace(/\/$/, '')}/token. The secret is not kept anywhere but here: copy it now.`);
+    }
+  }
 } finally { data.close(); }

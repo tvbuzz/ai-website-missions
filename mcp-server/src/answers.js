@@ -17,7 +17,7 @@ export class DatabaseError extends Error {}
 // them with the binding, and the runner in the container through this route.
 // uploads is the photo link's (uploads.js), core_rollout the core roll-out's (rollout.js),
 // edit_holds the pause on a site's changes (holds.js).
-export const TABLES = ['sites', 'versions', 'previews', 'live_log', 'events', 'publish_locks', 'core_rollout', 'edit_holds', 'accounts', 'clients', 'pending', 'mail_sent', 'codes', 'grants', 'access', 'refresh', 'uploads', 'inbox_sites', 'inbox_nonces', 'inbox_jobs', 'inbox_sent'];
+export const TABLES = ['sites', 'versions', 'previews', 'live_log', 'events', 'publish_locks', 'core_rollout', 'edit_holds', 'accounts', 'clients', 'pending', 'mail_sent', 'codes', 'grants', 'access', 'refresh', 'client_auth', 'assertions', 'uploads', 'inbox_sites', 'inbox_nonces', 'inbox_jobs', 'inbox_sent'];
 
 // One statement of the kinds the server sends: a SELECT, INSERT, UPDATE or
 // DELETE on its own tables, or the schema's own CREATE ... IF NOT EXISTS. No

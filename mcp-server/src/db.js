@@ -65,6 +65,10 @@ CREATE TABLE IF NOT EXISTS access (hash TEXT PRIMARY KEY, grant_id TEXT NOT NULL
 CREATE INDEX IF NOT EXISTS access_by_grant ON access(grant_id);
 CREATE TABLE IF NOT EXISTS refresh (hash TEXT PRIMARY KEY, grant_id TEXT NOT NULL, expires INTEGER NOT NULL, used INTEGER);
 CREATE INDEX IF NOT EXISTS refresh_by_grant ON refresh(grant_id);
+CREATE TABLE IF NOT EXISTS client_auth (
+  client_id TEXT PRIMARY KEY, method TEXT NOT NULL, secret_hash TEXT, jwks_uri TEXT, jwks TEXT, keys_fetched INTEGER);
+CREATE TABLE IF NOT EXISTS assertions (key TEXT PRIMARY KEY, expires INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS assertions_by_expiry ON assertions(expires);
 
 CREATE TABLE IF NOT EXISTS uploads (
   id TEXT PRIMARY KEY, site TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, what TEXT, state TEXT NOT NULL,

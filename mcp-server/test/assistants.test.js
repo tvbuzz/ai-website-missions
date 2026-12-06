@@ -1,0 +1,410 @@
+// Each assistant's way in, played by a scripted client on this machine:
+// ChatGPT (by its published identity document with a signed assertion, and by
+// registering), the Gemini app (by registering, and with a client ID and secret
+// typed in), Gemini Enterprise (a client ID and secret, HTTP Basic), and the
+// Gemini CLI (registering, a return address on a free local port). Each one
+// finds the sign-in from the server's address, signs in with the mailed code,
+// gets a token, calls a tool, refreshes its token, and calls again.
+//
+// What each client sends is as its maker's documentation describes it (see
+// docs/assistant-trial.md, "What each assistant asks of the server"). Where
+// that documentation is silent (what ChatGPT's identity document holds, what
+// the Gemini app sends when it registers), the test takes the form the
+// standards give, and says so. Where the official MCP client library can
+// play the client, it does: its sign-in code (auth), and its client and
+// transport for the tool calls.
+//
+// Claude's way in is in auth.test.js and is unchanged.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import { auth as referenceAuth, Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { createPrivateKeyJwtAuth } from '@modelcontextprotocol/sdk/client/auth-extensions.js';
+import { Client as OlderClient } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport as OlderTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { world, tool, pkce } from './helpers.js';
+import { ASSERTION_TYPE } from '../src/client-auth.js';
+
+const CHATGPT_RETURN = 'https://chatgpt.com/connector_platform_oauth_redirect';
+const CHATGPT_DOCUMENT = 'https://chatgpt.com/oauth/client.json';
+const CHATGPT_KEYS = 'https://chatgpt.com/oauth/jwks.json';
+const GEMINI_APP_RETURN = 'https://oauth-redirect.googleusercontent.com/r/site-control-trial';
+const GEMINI_ENTERPRISE_RETURN = 'https://vertexaisearch.cloud.google.com/oauth-redirect';
+
+const form = (url, fields, headers = {}) => fetch(url, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded', ...headers }, body: fields instanceof URLSearchParams ? fields : new URLSearchParams(fields) });
+const field = (html, name) => new RegExp(`name="${name}" value="([^"]*)"`).exec(html)?.[1] ?? null;
+const basic = (id, secret) => ({ authorization: `Basic ${Buffer.from(`${encodeURIComponent(id)}:${encodeURIComponent(secret)}`).toString('base64')}` });
+const later = (w, seconds) => { const real = w.server.auth.now; w.server.auth.now = () => real() + seconds * 1000; return () => { w.server.auth.now = real; }; };
+
+// The person's part, in the browser the assistant opened: the address of their
+// account, the code from the mail, their site, Allow. Returns where the browser
+// is sent back to, and the consent page.
+async function inBrowser(w, url, { site = 'north', scopes = ['site:write', 'site:publish'] } = {}) {
+  const first = await fetch(url, { redirect: 'manual' });
+  assert.equal(first.status, 200, `the sign-in page did not open: ${first.status} ${await first.clone().text()}`);
+  const request = field(await first.text(), 'request');
+  const email = 'north@example.test';
+  assert.equal((await form(`${w.server.url}/authorize/email`, { request, email })).status, 200);
+  const consent = await (await form(`${w.server.url}/authorize/code`, { request, code: w.mailer.lastCode(email) })).text();
+  const ticket = field(consent, 'ticket');
+  assert.ok(ticket, 'the mailed code did not lead to the consent page');
+  const body = new URLSearchParams({ request, ticket, site, decision: 'allow' });
+  for (const s of scopes) body.append('scope', s);
+  const back = await form(`${w.server.url}/authorize/decision`, body);
+  assert.equal(back.status, 303);
+  return { location: new URL(back.headers.get('location')), consent };
+}
+
+// What an assistant keeps between steps, for the library's sign-in code.
+function keeper({ redirect, metadata, documentUrl, information, addClientAuthentication }) {
+  const kept = { client: information };
+  return {
+    kept,
+    get redirectUrl() { return redirect; },
+    get clientMetadata() { return metadata; },
+    ...(documentUrl ? { clientMetadataUrl: documentUrl } : {}),
+    ...(addClientAuthentication ? { addClientAuthentication } : {}),
+    state: () => 'assistant-state',
+    clientInformation: () => kept.client,
+    saveClientInformation: (c) => { kept.client = c; },
+    tokens: () => kept.tokens,
+    saveTokens: (t) => { kept.tokens = t; },
+    redirectToAuthorization: (u) => { kept.authorizeUrl = u; },
+    saveCodeVerifier: (v) => { kept.verifier = v; },
+    codeVerifier: () => kept.verifier,
+    saveDiscoveryState: (d) => { kept.discovery = d; },
+    discoveryState: () => kept.discovery,
+  };
+}
+
+// The library's whole sign-in: discovery, the client's way of being known,
+// the browser, the exchange. Returns the authorize address it asked for.
+async function signIn(w, provider, browserOptions) {
+  assert.equal(await referenceAuth(provider, { serverUrl: w.server.mcpUrl }), 'REDIRECT');
+  const asked = new URL(provider.kept.authorizeUrl);
+  const { location, consent } = await inBrowser(w, asked, browserOptions);
+  assert.equal(location.searchParams.get('iss'), w.server.url);
+  assert.equal(location.searchParams.get('state'), 'assistant-state');
+  assert.equal(await referenceAuth(provider, { serverUrl: w.server.mcpUrl, authorizationCode: location.searchParams.get('code'), iss: location.searchParams.get('iss') }), 'AUTHORIZED');
+  assert.ok(provider.kept.tokens.access_token && provider.kept.tokens.refresh_token);
+  return { asked, location, consent };
+}
+
+// A tool call through the library's current client, signed in by `provider`.
+async function call(w, provider, name, args = {}) {
+  const client = new Client({ name: 'assistant', version: '1.0.0' }, { versionNegotiation: { mode: 'auto' } });
+  await client.connect(new StreamableHTTPClientTransport(new URL(w.server.mcpUrl), { authProvider: provider }));
+  try { return await client.callTool({ name, arguments: args }); } finally { await client.close(); }
+}
+
+// A tool call as the Gemini products make it: Streamable HTTP, the protocol of
+// 2025 (initialize), no newer than 2025-11-25, a bearer token in a header.
+async function call2025(w, token, name, args = {}) {
+  const client = new OlderClient({ name: 'Google', version: '1.0.0' });
+  const transport = new OlderTransport(new URL(w.server.mcpUrl), { requestInit: { headers: { authorization: `Bearer ${token}`, 'user-agent': 'Google' } } });
+  await client.connect(transport);
+  try {
+    assert.equal(transport.protocolVersion, '2025-11-25', 'the newest version Google takes');
+    return await client.callTool({ name, arguments: args });
+  } finally { await client.close(); }
+}
+
+const exchange = async (w, fields, headers) => { const r = await form(`${w.server.url}/token`, fields, headers); return { status: r.status, json: await r.json(), headers: r.headers }; };
+
+// ---- ChatGPT --------------------------------------------------------------------------
+
+// OpenAI's page on authentication for apps: ChatGPT prefers to be known by its
+// identity document, https://chatgpt.com/oauth/client.json, and proves itself
+// with none (PKCE alone) or private_key_jwt, its keys at /oauth/jwks.json. The
+// document itself could not be read from here, so its contents below are the
+// standard's form with the addresses OpenAI's page gives, made up for the test;
+// the key is the test's own.
+function chatgptDocuments({ alg = 'ES256' } = {}) {
+  const pair = alg === 'ES256' ? crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' }) : crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const jwk = { ...pair.publicKey.export({ format: 'jwk' }), kid: 'chatgpt-test-1', use: 'sig', alg };
+  const documents = {
+    [CHATGPT_DOCUMENT]: { client_id: CHATGPT_DOCUMENT, client_name: 'ChatGPT', redirect_uris: [CHATGPT_RETURN], grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'private_key_jwt', jwks_uri: CHATGPT_KEYS },
+    [CHATGPT_KEYS]: { keys: [jwk] },
+  };
+  const fetched = [];
+  const fetchDocument = async (url) => { fetched.push(url); if (!documents[url]) throw new Error('not found'); return structuredClone(documents[url]); };
+  return { documents, fetched, fetchDocument, privateKey: pair.privateKey.export({ format: 'pem', type: 'pkcs8' }), pair, jwk };
+}
+
+// An assertion made by hand, for the refusals: claims and signing key as given.
+function assertion({ privateKey, alg = 'ES256', kid = 'chatgpt-test-1', claims }) {
+  const enc = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  const data = `${enc({ alg, typ: 'JWT', kid })}.${enc(claims)}`;
+  const sig = crypto.sign('sha256', Buffer.from(data), alg === 'ES256' ? { key: privateKey, dsaEncoding: 'ieee-p1363' } : privateKey);
+  return `${data}.${sig.toString('base64url')}`;
+}
+
+test('ChatGPT, known by its identity document, proves itself with a signed assertion: sign in, call, refresh, call', async () => {
+  const docs = chatgptDocuments();
+  const w = await world({ fetchDocument: docs.fetchDocument });
+  try {
+    const meta = await (await fetch(`${w.server.url}/.well-known/oauth-authorization-server`)).json();
+    assert.equal(meta.client_id_metadata_document_supported, true);
+    assert.ok(meta.token_endpoint_auth_methods_supported.includes('private_key_jwt'));
+    assert.ok(meta.token_endpoint_auth_signing_alg_values_supported.includes('ES256'));
+    assert.equal(meta.authorization_response_iss_parameter_supported, true, 'so ChatGPT returns to its fixed address');
+
+    const provider = keeper({
+      redirect: CHATGPT_RETURN, documentUrl: CHATGPT_DOCUMENT,
+      metadata: { client_name: 'ChatGPT', redirect_uris: [CHATGPT_RETURN], grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'private_key_jwt' },
+      addClientAuthentication: createPrivateKeyJwtAuth({ issuer: CHATGPT_DOCUMENT, subject: CHATGPT_DOCUMENT, privateKey: docs.privateKey, alg: 'ES256' }),
+    });
+    const { asked, consent } = await signIn(w, provider);
+    assert.equal(asked.searchParams.get('client_id'), CHATGPT_DOCUMENT, 'no registration: the document is its identity');
+    assert.equal(asked.searchParams.get('resource'), w.server.mcpUrl);
+    assert.match(consent, /Allow ChatGPT to work on your website\?/);
+    assert.deepEqual(docs.fetched, [CHATGPT_DOCUMENT, CHATGPT_KEYS], 'the document at sign-in, its keys at the exchange');
+
+    const site = await call(w, provider, 'get_site');
+    assert.equal(site.structuredContent.name, 'Larkfield Energy Audits');
+    const edit = await call(w, provider, 'edit_page', { path: '/about/', eyebrow: 'Changed from ChatGPT' });
+    assert.equal(edit.structuredContent.draft_version, 2);
+    assert.equal(w.stores.north.version(2).by.assistant.client_id, CHATGPT_DOCUMENT);
+
+    // The access token has gone (the server's clock is left alone here: the
+    // library signs its assertion by the real one). Told "sign in again", the
+    // library refreshes, proving itself again with a new assertion.
+    const first = provider.kept.tokens;
+    await w.server.db.prepare('DELETE FROM access').run();
+    const again = await call(w, provider, 'get_site');
+    assert.equal(again.structuredContent.name, 'Larkfield Energy Audits');
+    assert.notEqual(provider.kept.tokens.access_token, first.access_token);
+    assert.equal(provider.kept.tokens.refresh_token, first.refresh_token, 'a client that proves itself keeps its refresh token');
+  } finally { await w.close(); }
+});
+
+test('ChatGPT\'s assertion is refused when it is missing, copied, made out to another server, too long-lived or signed by another key', async () => {
+  const docs = chatgptDocuments();
+  const w = await world({ fetchDocument: docs.fetchDocument });
+  try {
+    const { verifier, challenge } = pkce();
+    const u = new URL(`${w.server.url}/authorize`);
+    for (const [k, v] of Object.entries({ response_type: 'code', client_id: CHATGPT_DOCUMENT, redirect_uri: CHATGPT_RETURN, state: 's', code_challenge: challenge, code_challenge_method: 'S256', resource: w.server.mcpUrl, scope: 'site:read site:write' })) u.searchParams.set(k, v);
+    const { location } = await inBrowser(w, u);
+    const code = location.searchParams.get('code');
+    const now = Math.floor(Date.now() / 1000);
+    const claims = (over = {}) => ({ iss: CHATGPT_DOCUMENT, sub: CHATGPT_DOCUMENT, aud: `${w.server.url}/token`, iat: now, exp: now + 300, jti: crypto.randomUUID(), ...over });
+    const base = { grant_type: 'authorization_code', code, client_id: CHATGPT_DOCUMENT, redirect_uri: CHATGPT_RETURN, code_verifier: verifier, resource: w.server.mcpUrl };
+    const tryWith = (extra) => exchange(w, { ...base, ...extra });
+    const signed = (c, key = docs.privateKey) => ({ client_assertion_type: ASSERTION_TYPE, client_assertion: assertion({ privateKey: key, claims: c }) });
+    const other = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey;
+    for (const [what, extra] of [
+      ['no assertion', {}],
+      ['the wrong type', { ...signed(claims()), client_assertion_type: 'urn:other' }],
+      ['another server', signed(claims({ aud: 'https://other.example/token' }))],
+      ['from another client', signed(claims({ iss: 'https://evil.example/client.json', sub: 'https://evil.example/client.json' }))],
+      ['run out', signed(claims({ exp: now - 600 }))],
+      ['a day long', signed(claims({ exp: now + 86400 }))],
+      ['no jti', signed(claims({ jti: undefined }))],
+      ['another key', signed(claims(), other)],
+      ['a secret instead', { client_secret: 'guess' }],
+    ]) {
+      const r = await tryWith(extra);
+      assert.deepEqual([r.status, r.json.error], [401, 'invalid_client'], what);
+    }
+    // An unsigned token ("alg": "none") is no assertion.
+    const enc = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+    const none = await tryWith({ client_assertion_type: ASSERTION_TYPE, client_assertion: `${enc({ alg: 'none' })}.${enc(claims())}.` });
+    assert.deepEqual([none.status, none.json.error], [401, 'invalid_client']);
+    // The code still holds after those refusals: the right assertion gets the tokens.
+    const right = signed(claims());
+    const ok = await tryWith(right);
+    assert.equal(ok.status, 200, JSON.stringify(ok.json));
+    // The same assertion shown again is refused, whatever it comes with.
+    const copied = await exchange(w, { grant_type: 'refresh_token', refresh_token: ok.json.refresh_token, client_id: CHATGPT_DOCUMENT, ...right });
+    assert.deepEqual([copied.status, copied.json.error], [401, 'invalid_client']);
+    // A refresh without the assertion is refused; with a fresh one it works.
+    assert.equal((await exchange(w, { grant_type: 'refresh_token', refresh_token: ok.json.refresh_token, client_id: CHATGPT_DOCUMENT })).status, 401);
+    const fresh = await exchange(w, { grant_type: 'refresh_token', refresh_token: ok.json.refresh_token, ...signed(claims()) });
+    assert.equal(fresh.status, 200, 'the client named by the assertion alone');
+    assert.equal((await tool(w.server, fresh.json.access_token, 'get_site')).status, 200);
+  } finally { await w.close(); }
+});
+
+test('ChatGPT\'s new key is read when an assertion no longer matches the one kept', async () => {
+  const docs = chatgptDocuments({ alg: 'RS256' });
+  const w = await world({ fetchDocument: docs.fetchDocument });
+  try {
+    const provider = keeper({ redirect: CHATGPT_RETURN, documentUrl: CHATGPT_DOCUMENT, metadata: { client_name: 'ChatGPT', redirect_uris: [CHATGPT_RETURN] }, addClientAuthentication: createPrivateKeyJwtAuth({ issuer: CHATGPT_DOCUMENT, subject: CHATGPT_DOCUMENT, privateKey: docs.privateKey, alg: 'RS256' }) });
+    await signIn(w, provider);
+    // ChatGPT changes its key. Ten minutes on, its next refresh is signed by the new one.
+    const next = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+    docs.documents[CHATGPT_KEYS] = { keys: [{ ...next.publicKey.export({ format: 'jwk' }), kid: 'chatgpt-test-2', use: 'sig', alg: 'RS256' }] };
+    const back = later(w, 600);
+    const r = await exchange(w, { grant_type: 'refresh_token', refresh_token: provider.kept.tokens.refresh_token, client_id: CHATGPT_DOCUMENT, client_assertion_type: ASSERTION_TYPE, client_assertion: assertion({ privateKey: next.privateKey, alg: 'RS256', kid: 'chatgpt-test-2', claims: { iss: CHATGPT_DOCUMENT, sub: CHATGPT_DOCUMENT, aud: w.server.url, exp: Math.floor(w.server.auth.now() / 1000) + 120, jti: 'k2-1' } }) });
+    back();
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    assert.equal(docs.fetched.filter((u) => u === CHATGPT_KEYS).length, 2);
+  } finally { await w.close(); }
+});
+
+test('ChatGPT by registration, the other way its builder may choose: a public client, its refresh token replaced each time', async () => {
+  const w = await world();
+  try {
+    const provider = keeper({ redirect: CHATGPT_RETURN, metadata: { client_name: 'ChatGPT', redirect_uris: [CHATGPT_RETURN], grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'none' } });
+    // ChatGPT asks for the OpenID scopes a server offers; this one offers none,
+    // and a client that asks for them alone is offered every right.
+    const { asked, consent } = await signIn(w, provider);
+    assert.match(provider.kept.client.client_id, /^client_/);
+    assert.equal(provider.kept.client.client_secret, undefined);
+    assert.equal(asked.searchParams.get('code_challenge_method'), 'S256');
+    assert.match(consent, /Publish: make a checked draft public/);
+    assert.equal((await call(w, provider, 'get_site')).structuredContent.name, 'Larkfield Energy Audits');
+    const first = provider.kept.tokens;
+    const back = later(w, 3660);
+    await call(w, provider, 'get_site');
+    back();
+    assert.notEqual(provider.kept.tokens.refresh_token, first.refresh_token, 'a public client\'s refresh token is replaced, as the specification asks');
+    // OpenID scopes alone are taken as no scope; a made-up right alone is not.
+    const { challenge } = pkce();
+    const page = (scope) => { const u = new URL(`${w.server.url}/authorize`); for (const [k, v] of Object.entries({ response_type: 'code', client_id: provider.kept.client.client_id, redirect_uri: CHATGPT_RETURN, code_challenge: challenge, code_challenge_method: 'S256', scope })) u.searchParams.set(k, v); return fetch(u, { redirect: 'manual' }); };
+    assert.equal((await page('openid email profile')).status, 200);
+    const refused = await page('admin');
+    assert.equal(refused.status, 303);
+    assert.equal(new URL(refused.headers.get('location')).searchParams.get('error'), 'invalid_scope');
+  } finally { await w.close(); }
+});
+
+// ---- the Gemini app (connected apps) ------------------------------------------------------
+
+test('the Gemini app finds the sign-in by every address Google tries, registers, and keeps its refresh token', async () => {
+  const w = await world();
+  try {
+    // Google's guide: it tries the authorization server's metadata at
+    // /.well-known/oauth-authorization-server, then openid-configuration,
+    // with path variants, and takes the first that answers at all.
+    const meta = await (await fetch(`${w.server.url}/.well-known/oauth-authorization-server`)).json();
+    for (const p of ['/.well-known/oauth-authorization-server/mcp', '/.well-known/openid-configuration/mcp', '/mcp/.well-known/openid-configuration', '/.well-known/openid-configuration']) {
+      const r = await fetch(`${w.server.url}${p}`);
+      assert.equal(r.status, 200, p);
+      assert.deepEqual(await r.json(), meta, p);
+    }
+    assert.deepEqual(meta.response_types_supported, ['code']);
+    assert.ok(meta.registration_endpoint && meta.authorization_endpoint && meta.token_endpoint && meta.revocation_endpoint);
+    const prm = await (await fetch(`${w.server.url}/.well-known/oauth-protected-resource`)).json();
+    assert.equal(prm.resource, w.server.mcpUrl, 'the token\'s audience is the exact address');
+
+    // What the Gemini app sends when it registers is not documented; this is
+    // the standard's form, asking for a secret, as a server-side client may.
+    const provider = keeper({ redirect: GEMINI_APP_RETURN, metadata: { client_name: 'Gemini', redirect_uris: [GEMINI_APP_RETURN], grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'client_secret_basic' } });
+    await signIn(w, provider);
+    assert.match(provider.kept.client.client_secret, /^cs_/);
+    assert.equal(provider.kept.client.token_endpoint_auth_method, 'client_secret_basic');
+    const first = provider.kept.tokens;
+    const site = await call2025(w, first.access_token, 'get_site');
+    assert.equal(site.structuredContent.name, 'Larkfield Energy Audits');
+
+    // Google: "avoid rotating the Refresh Token". The same one comes back, twice, with a later end.
+    const refresh = () => exchange(w, { grant_type: 'refresh_token', refresh_token: first.refresh_token }, basic(provider.kept.client.client_id, provider.kept.client.client_secret));
+    const one = await refresh();
+    const two = await refresh();
+    assert.deepEqual([one.status, two.status], [200, 200]);
+    assert.equal(one.json.refresh_token, first.refresh_token);
+    assert.equal(two.json.refresh_token, first.refresh_token);
+    assert.equal((await call2025(w, two.json.access_token, 'get_history')).isError ?? false, false);
+    // The secret is needed: without it, or with another, no token.
+    const without = await exchange(w, { grant_type: 'refresh_token', refresh_token: first.refresh_token, client_id: provider.kept.client.client_id });
+    assert.deepEqual([without.status, without.json.error], [401, 'invalid_client']);
+    const wrong = await exchange(w, { grant_type: 'refresh_token', refresh_token: first.refresh_token }, basic(provider.kept.client.client_id, 'cs_wrong'));
+    assert.deepEqual([wrong.status, wrong.json.error], [401, 'invalid_client']);
+    assert.match(wrong.headers.get('www-authenticate'), /^Basic/);
+
+    // Disconnecting in the app calls the revocation endpoint.
+    assert.equal((await form(`${w.server.url}/revoke`, { token: first.refresh_token }, basic(provider.kept.client.client_id, provider.kept.client.client_secret))).status, 200);
+    assert.equal((await tool(w.server, two.json.access_token, 'get_site')).status, 401);
+  } finally { await w.close(); }
+});
+
+test('the Gemini app with a client ID and secret typed in, from a client the studio made', async () => {
+  const w = await world();
+  try {
+    const made = await w.server.auth.registerStatic({ name: 'Gemini', redirect_uris: [GEMINI_APP_RETURN, 'https://oauth-redirect.googleusercontent.com/a/site-control-trial'], method: 'client_secret_post' });
+    assert.match(made.client_secret, /^cs_/);
+    // No registration: the library uses the ID and secret it was given, and the
+    // method the server lists first for a client with a secret (Basic); the
+    // server takes the secret either way.
+    const provider = keeper({ redirect: GEMINI_APP_RETURN, metadata: { client_name: 'Gemini', redirect_uris: [GEMINI_APP_RETURN] }, information: { client_id: made.client_id, client_secret: made.client_secret } });
+    await signIn(w, provider);
+    assert.equal(provider.kept.client.client_id, made.client_id);
+    assert.equal((await call2025(w, provider.kept.tokens.access_token, 'get_site')).structuredContent.name, 'Larkfield Energy Audits');
+    const r = await exchange(w, { grant_type: 'refresh_token', refresh_token: provider.kept.tokens.refresh_token, client_id: made.client_id, client_secret: made.client_secret });
+    assert.equal(r.status, 200);
+    assert.equal(r.json.refresh_token, provider.kept.tokens.refresh_token);
+    // A day on, the studio's client is still there though it was used once only.
+    const back = later(w, 2 * 86400);
+    await w.server.auth.register({ client_name: 'Someone else', redirect_uris: ['https://claude.ai/api/mcp/auth_callback'] });
+    assert.ok(await w.server.auth.client(made.client_id));
+    back();
+  } finally { await w.close(); }
+});
+
+// ---- Gemini Enterprise ---------------------------------------------------------------------
+
+test('Gemini Enterprise: a client ID and secret by HTTP Basic, PKCE ticked, offline_access, its own return address', async () => {
+  const w = await world();
+  try {
+    const made = await w.server.auth.registerStatic({ name: 'Gemini Enterprise', redirect_uris: [GEMINI_ENTERPRISE_RETURN] });
+    // Google's set-up page: the scopes are typed in, space-separated; a refresh
+    // token is asked for by offline_access, or access_type=offline&prompt=consent.
+    const { verifier, challenge } = pkce();
+    const u = new URL(`${w.server.url}/authorize`);
+    for (const [k, v] of Object.entries({ response_type: 'code', client_id: made.client_id, redirect_uri: GEMINI_ENTERPRISE_RETURN, state: 'ge-1', scope: 'site:read site:write site:publish offline_access', access_type: 'offline', prompt: 'consent', code_challenge: challenge, code_challenge_method: 'S256' })) u.searchParams.set(k, v);
+    const { location, consent } = await inBrowser(w, u);
+    assert.match(consent, /Allow Gemini Enterprise to work on your website\?/);
+    assert.equal(`${location.origin}${location.pathname}`, GEMINI_ENTERPRISE_RETURN);
+    const code = location.searchParams.get('code');
+    const fields = { grant_type: 'authorization_code', code, redirect_uri: GEMINI_ENTERPRISE_RETURN, code_verifier: verifier };
+    const wrong = await exchange(w, fields, basic(made.client_id, 'cs_not-it'));
+    assert.deepEqual([wrong.status, wrong.json.error], [401, 'invalid_client']);
+    const ok = await exchange(w, fields, basic(made.client_id, made.client_secret));
+    assert.equal(ok.status, 200, JSON.stringify(ok.json));
+    assert.equal(ok.json.scope, 'site:read site:write site:publish');
+    assert.ok(ok.json.refresh_token);
+    assert.equal((await call2025(w, ok.json.access_token, 'get_site')).structuredContent.name, 'Larkfield Energy Audits');
+    const back = later(w, 3660);
+    assert.equal((await tool(w.server, ok.json.access_token, 'get_site')).status, 401, 'run out');
+    const renewed = await exchange(w, { grant_type: 'refresh_token', refresh_token: ok.json.refresh_token }, basic(made.client_id, made.client_secret));
+    back();
+    assert.equal(renewed.status, 200);
+    assert.equal(renewed.json.refresh_token, ok.json.refresh_token, 'Google\'s return address: kept');
+    assert.equal((await call2025(w, renewed.json.access_token, 'get_history')).isError ?? false, false);
+    // Basic and the form together, or the id named two ways, is not one client.
+    assert.equal((await exchange(w, { grant_type: 'refresh_token', refresh_token: ok.json.refresh_token, client_secret: made.client_secret }, basic(made.client_id, made.client_secret))).status, 400);
+    assert.equal((await exchange(w, { grant_type: 'refresh_token', refresh_token: ok.json.refresh_token, client_id: 'client_other' }, basic(made.client_id, made.client_secret))).status, 400);
+  } finally { await w.close(); }
+});
+
+// ---- the Gemini CLI ---------------------------------------------------------------------------
+
+test('the Gemini CLI: discovery from the refusal, registration as a public client, a free local port, refresh', async () => {
+  const w = await world();
+  try {
+    // Its code reads resource_metadata from the 401, holds the resource to the
+    // server's address exactly, and the endpoints to the issuer's origin.
+    const refused = await fetch(w.server.mcpUrl, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'gemini-cli', version: '1' } } }) });
+    assert.equal(refused.status, 401);
+    const prm = await (await fetch(/resource_metadata="([^"]+)"/.exec(refused.headers.get('www-authenticate'))[1])).json();
+    assert.equal(prm.resource, w.server.mcpUrl);
+    const meta = await (await fetch(`${prm.authorization_servers[0]}/.well-known/oauth-authorization-server`)).json();
+    for (const k of ['authorization_endpoint', 'token_endpoint', 'registration_endpoint']) assert.equal(new URL(meta[k]).origin, new URL(meta.issuer).origin, k);
+
+    const port = 40000 + crypto.randomInt(20000);
+    const redirect = `http://localhost:${port}/oauth/callback`;
+    const provider = keeper({ redirect, metadata: { client_name: 'Gemini CLI MCP Client', redirect_uris: [redirect], grant_types: ['authorization_code', 'refresh_token'], token_endpoint_auth_method: 'none' } });
+    const { asked } = await signIn(w, provider);
+    assert.equal(asked.searchParams.get('redirect_uri'), redirect);
+    assert.equal(asked.searchParams.get('resource'), w.server.mcpUrl);
+    assert.equal(provider.kept.client.client_secret, undefined);
+    assert.equal((await call(w, provider, 'get_site')).structuredContent.name, 'Larkfield Energy Audits');
+    const first = provider.kept.tokens;
+    const back = later(w, 3660);
+    await call(w, provider, 'get_site');
+    back();
+    assert.notEqual(provider.kept.tokens.access_token, first.access_token);
+  } finally { await w.close(); }
+});

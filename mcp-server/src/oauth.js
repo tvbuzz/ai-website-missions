@@ -14,6 +14,9 @@
 //     in time, for the client and the address it was issued to, and PKCE with
 //     S256 only);
 //   - which assistant keeps its refresh token when it uses it (Google's);
+//   - how a client may prove itself at the token endpoint, where a server
+//     takes more than PKCE alone (site control does: a secret, or a signed
+//     assertion; the brief interview takes PKCE alone);
 //   - the sign-in pages' frame: no script, no outside file, never inside
 //     another site's page, and a form that leads only here or to the
 //     assistant's own address;
@@ -79,9 +82,16 @@ export function redirectMatches(registered, given) {
   } catch { return false; }
 }
 
-// Google's assistant asks that a refresh token is not replaced when it is
-// used; the others expect it to be. So the rule goes by client.
-export const keepsRefreshToken = (client) => client.redirect_uris.length > 0 && client.redirect_uris.every((r) => { try { return /^oauth-redirect(-sandbox|-test)?\.googleusercontent\.com$/.test(new URL(r).hostname); } catch { return false; } });
+// Google asks that a refresh token is not replaced when it is used: its
+// guide for connected apps in the Gemini app says to "avoid rotating the
+// Refresh Token" and to return the same one with a later expiry. Those apps
+// come back through oauth-redirect(-sandbox, -test).googleusercontent.com.
+// Gemini Enterprise comes back through vertexaisearch.cloud.google.com, and
+// its page says nothing on rotation; it is held to Google's rule too, as the
+// safer reading. The others expect a new one each time. So the rule goes by
+// the client's return addresses.
+const GOOGLE_RETURN = (u) => /^oauth-redirect(-sandbox|-test)?\.googleusercontent\.com$/.test(u.hostname) || (u.hostname === 'vertexaisearch.cloud.google.com' && u.pathname === '/oauth-redirect');
+export const keepsRefreshToken = (client) => client.redirect_uris.length > 0 && client.redirect_uris.every((r) => { try { const u = new URL(r); return u.protocol === 'https:' && GOOGLE_RETURN(u); } catch { return false; } });
 
 // ---- reading a request ---------------------------------------------------------
 
@@ -121,11 +131,15 @@ export function oauthAnswer(e, extra = {}) {
 
 export const resourceMetadata = ({ resource, issuer, scopes, name }) => ({ resource, authorization_servers: [issuer], scopes_supported: scopes, bearer_methods_supported: ['header'], resource_name: name });
 
-export function serverMetadata({ issuer: i, scopes, clientDocuments = false }) {
+// authMethods: how a client may prove itself at the token endpoint ('none' is
+// PKCE alone); assertionAlgs: the signatures taken on a client's assertion,
+// where 'private_key_jwt' is among the methods.
+export function serverMetadata({ issuer: i, scopes, clientDocuments = false, authMethods = ['none'], assertionAlgs = [] }) {
   return {
     issuer: i, authorization_endpoint: `${i}/authorize`, token_endpoint: `${i}/token`, registration_endpoint: `${i}/register`, revocation_endpoint: `${i}/revoke`,
     response_types_supported: ['code'], response_modes_supported: ['query'], grant_types_supported: ['authorization_code', 'refresh_token'],
-    code_challenge_methods_supported: ['S256'], token_endpoint_auth_methods_supported: ['none'], revocation_endpoint_auth_methods_supported: ['none'],
+    code_challenge_methods_supported: ['S256'], token_endpoint_auth_methods_supported: authMethods, revocation_endpoint_auth_methods_supported: ['none'],
+    ...(authMethods.includes('private_key_jwt') && assertionAlgs.length ? { token_endpoint_auth_signing_alg_values_supported: assertionAlgs } : {}),
     scopes_supported: [...scopes, 'offline_access'],
     ...(clientDocuments ? { client_id_metadata_document_supported: true } : {}),
     authorization_response_iss_parameter_supported: true,
@@ -144,14 +158,20 @@ export function bearerChallenge({ issuer, scope, error, description }) {
 // ---- registration --------------------------------------------------------------------
 
 // The fields of a registration that are kept, or the OAuthError that says what is wrong.
-export function checkRegistration(body) {
+// secretMethods: the ways of proving itself with a secret that a registering
+// client may ask for and be given (site control: client_secret_basic and
+// client_secret_post). A client that asks for one gets it, and a secret; any
+// other ask gets 'none' (PKCE alone), which the standard for registration lets
+// a server answer in place of what was asked.
+export function checkRegistration(body, { secretMethods = [] } = {}) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new OAuthError('invalid_client_metadata', 'The registration must be a JSON object');
   const uris = body.redirect_uris;
   if (!Array.isArray(uris) || !uris.length || uris.length > 10 || !uris.every((r) => typeof r === 'string' && r.length < 500)) throw new OAuthError('invalid_redirect_uri', 'redirect_uris must be a list of 1 to 10 addresses');
   if (uris.join('').length > REDIRECTS_MOST) throw new OAuthError('invalid_redirect_uri', `The redirect addresses come to more than ${REDIRECTS_MOST} characters together`);
   if (!uris.every(validRedirect)) throw new OAuthError('invalid_redirect_uri', 'Each redirect address must be https, or http on localhost, without a fragment');
   if (body.grant_types !== undefined && (!Array.isArray(body.grant_types) || !body.grant_types.every((g) => typeof g === 'string') || !body.grant_types.includes('authorization_code'))) throw new OAuthError('invalid_client_metadata', 'Only the authorization_code grant (with refresh_token) is offered');
-  return { client_id: `client_${crypto.randomBytes(12).toString('base64url')}`, client_name: label(body.client_name) || 'An assistant', redirect_uris: uris };
+  const method = secretMethods.includes(body.token_endpoint_auth_method) ? body.token_endpoint_auth_method : 'none';
+  return { client_id: `client_${crypto.randomBytes(12).toString('base64url')}`, client_name: label(body.client_name) || 'An assistant', redirect_uris: uris, token_endpoint_auth_method: method };
 }
 
 export async function readRegistration(request) {
@@ -160,7 +180,8 @@ export async function readRegistration(request) {
   return checkRegistration(body);
 }
 
-export const registrationAnswer = (client, issuedAt) => ({ client_id: client.client_id, client_id_issued_at: issuedAt, client_name: client.client_name, redirect_uris: client.redirect_uris, token_endpoint_auth_method: 'none', grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'] });
+// `secret`: the client's secret, shown in this answer once and kept only as a hash.
+export const registrationAnswer = (client, issuedAt, secret) => ({ client_id: client.client_id, client_id_issued_at: issuedAt, ...(secret ? { client_secret: secret, client_secret_expires_at: 0 } : {}), client_name: client.client_name, redirect_uris: client.redirect_uris, token_endpoint_auth_method: secret ? client.token_endpoint_auth_method : 'none', grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'] });
 
 // ---- the token endpoint -------------------------------------------------------------------
 
