@@ -22,8 +22,16 @@ import { auth as referenceAuth, Client, StreamableHTTPClientTransport } from '@m
 import { createPrivateKeyJwtAuth } from '@modelcontextprotocol/sdk/client/auth-extensions.js';
 import { Client as OlderClient } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport as OlderTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { world, tool, pkce } from './helpers.js';
 import { ASSERTION_TYPE } from '../src/client-auth.js';
+import { localDatabase, remoteDatabase, answerDatabaseCall, migrate } from '../src/db.js';
+import { folderBucket } from '../src/bucket.js';
 
 const CHATGPT_RETURN = 'https://chatgpt.com/connector_platform_oauth_redirect';
 const CHATGPT_DOCUMENT = 'https://chatgpt.com/oauth/client.json';
@@ -407,4 +415,62 @@ test('the Gemini CLI: discovery from the refusal, registration as a public clien
     back();
     assert.notEqual(provider.kept.tokens.access_token, first.access_token);
   } finally { await w.close(); }
+});
+
+// ---- on the hosted database -------------------------------------------------------------------
+
+// Where site control is hosted, every statement goes to D1 through the front's
+// database route, which takes only the server's own kinds of statement. Here
+// a stand-in front answers that route on this machine. The studio makes Gemini
+// Enterprise's client with the command line, as on the host; Gemini Enterprise
+// and ChatGPT then sign in, and every statement of theirs passes the route.
+test('on the hosted database: the studio\'s client by the command line, then Gemini Enterprise and ChatGPT sign in', async () => {
+  const local = await localDatabase(':memory:');
+  const secret = 'f'.repeat(48);
+  const refused = [];
+  const front = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    if (req.url !== '/_internal/db' || req.headers.authorization !== `Bearer ${secret}`) { res.writeHead(404).end(); return; }
+    const call = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    try { res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, results: await answerDatabaseCall(local, call) })); } catch (e) { refused.push(String(e.message)); res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: false, error: String(e.message) })); }
+  });
+  await new Promise((r) => front.listen(0, '127.0.0.1', r));
+  const frontUrl = `http://127.0.0.1:${front.address().port}`;
+  const db = remoteDatabase({ url: frontUrl, secret });
+  await migrate(db);
+  const docs = chatgptDocuments();
+  const bucketDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hosted-db-'));
+  const w = await world({ db, bucket: folderBucket(bucketDir), fetchDocument: docs.fetchDocument });
+  try {
+    const bin = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'token.js');
+    const out = await new Promise((resolve, reject) => execFile(process.execPath, [bin, 'client', '--hosted', '--url', 'https://site-control.example', '--name', 'Gemini Enterprise', '--redirect', GEMINI_ENTERPRISE_RETURN], { env: { ...process.env, INTERNAL_URL: frontUrl, INTERNAL_SECRET: secret } }, (e, stdout, stderr) => (e ? reject(new Error(stderr || e.message)) : resolve(stdout))));
+    const made = JSON.parse(out);
+    assert.match(made.client_secret, /^cs_/);
+
+    const { verifier, challenge } = pkce();
+    const u = new URL(`${w.server.url}/authorize`);
+    for (const [k, v] of Object.entries({ response_type: 'code', client_id: made.client_id, redirect_uri: GEMINI_ENTERPRISE_RETURN, state: 'ge', scope: 'site:read site:write offline_access', code_challenge: challenge, code_challenge_method: 'S256' })) u.searchParams.set(k, v);
+    const { location } = await inBrowser(w, u);
+    const ok = await exchange(w, { grant_type: 'authorization_code', code: location.searchParams.get('code'), redirect_uri: GEMINI_ENTERPRISE_RETURN, code_verifier: verifier }, basic(made.client_id, made.client_secret));
+    assert.equal(ok.status, 200, JSON.stringify(ok.json));
+    assert.equal((await call2025(w, ok.json.access_token, 'get_site')).structuredContent.name, 'Larkfield Energy Audits');
+    const renewed = await exchange(w, { grant_type: 'refresh_token', refresh_token: ok.json.refresh_token }, basic(made.client_id, made.client_secret));
+    assert.equal(renewed.json.refresh_token, ok.json.refresh_token);
+
+    const provider = keeper({ redirect: CHATGPT_RETURN, documentUrl: CHATGPT_DOCUMENT, metadata: { client_name: 'ChatGPT', redirect_uris: [CHATGPT_RETURN] }, addClientAuthentication: createPrivateKeyJwtAuth({ issuer: CHATGPT_DOCUMENT, subject: CHATGPT_DOCUMENT, privateKey: docs.privateKey, alg: 'ES256' }) });
+    await signIn(w, provider);
+    assert.equal((await call(w, provider, 'get_site')).structuredContent.name, 'Larkfield Energy Audits');
+    await w.server.db.prepare('DELETE FROM access').run();
+    assert.equal((await call(w, provider, 'get_history')).isError ?? false, false);
+    // The sweep of spent assertions and orphaned client records runs on the route too.
+    const back = later(w, 2 * 86400);
+    await w.server.auth.register({ client_name: 'Someone else', redirect_uris: ['https://claude.ai/api/mcp/auth_callback'] });
+    const { challenge: c2 } = pkce();
+    const u2 = new URL(`${w.server.url}/authorize`);
+    for (const [k, v] of Object.entries({ response_type: 'code', client_id: made.client_id, redirect_uri: GEMINI_ENTERPRISE_RETURN, code_challenge: c2, code_challenge_method: 'S256' })) u2.searchParams.set(k, v);
+    assert.equal((await fetch(u2, { redirect: 'manual' })).status, 200);
+    back();
+    assert.deepEqual(refused, [], 'every statement passed the front\'s route');
+  } finally { await w.close(); await new Promise((r) => front.close(r)); fs.rmSync(bucketDir, { recursive: true, force: true }); }
 });
