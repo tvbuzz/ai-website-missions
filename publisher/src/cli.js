@@ -62,6 +62,21 @@ const HELP = `publisher: puts a built static site on Cloudflare, as a Worker wit
                                          site the leads that nobody was told
                                          of; no word of a lead
         site <id>                        a site's settings
+        change-site <id> --changes <file> [--notices-follow]
+                                         change a site's settings: the file
+                                         holds the fields to change, as the
+                                         store keeps them (name, origin,
+                                         notify_to, offers, retention_days,
+                                         limits, crm); the others keep their
+                                         values. Notices that wait follow
+                                         new addresses, and the leads already
+                                         kept get a new keeping time, as the
+                                         admin interface does. Stopped on the
+                                         way, the same command finishes it.
+                                         --notices-follow puts in line the
+                                         notices of leads that nobody was
+                                         told of and that have none, where
+                                         the answer counts such leads
         leads <id> [--limit <n>] [--before <cursor>]
                                          a site's leads, newest first, with
                                          what people wrote: printed here,
@@ -106,11 +121,11 @@ taken, since the key must go to Cloudflare's interface or nowhere.
 A publish stops at a Worker of the settings' name that this site's record did
 not create. "adoptWorker": true in the settings says that it is this site's.`;
 
-const FLAGS_WITH_VALUE = new Set(['--settings', '--state', '--message', '--to', '--url', '--api-base', '--store-url', '--store-site', '--site', '--limit', '--email', '--confirm', '--before']);
+const FLAGS_WITH_VALUE = new Set(['--settings', '--state', '--message', '--to', '--url', '--api-base', '--store-url', '--store-site', '--site', '--limit', '--email', '--confirm', '--before', '--changes']);
 // The words of the store's admin jobs, which no other command takes.
-const JOB_OPTIONS = ['site', 'limit', 'email', 'confirm', 'before'];
-const JOBS = ['overview', 'site', 'leads', 'unannounced', 'seen', 'retry-failed', 'tokens', 'withdraw-token', 'erase', 'delete-site'];
-const FLAGS = new Set(['--real', '--json', '--force', '--help', '--form-without-token', DRAFT_PREVIEW_FLAG]);
+const JOB_OPTIONS = ['site', 'limit', 'email', 'confirm', 'before', 'changes', 'notices-follow'];
+const JOBS = ['overview', 'site', 'change-site', 'leads', 'unannounced', 'seen', 'retry-failed', 'tokens', 'withdraw-token', 'erase', 'delete-site'];
+const FLAGS = new Set(['--real', '--json', '--force', '--help', '--form-without-token', '--notices-follow', DRAFT_PREVIEW_FLAG]);
 const DRAFT_PREVIEW = DRAFT_PREVIEW_FLAG.slice(2);
 
 function parse(argv) {
@@ -211,13 +226,22 @@ export async function run(argv, { env = process.env, out = (text) => process.std
         if (!words[0]) throw new Error(`store-admin ${job} needs the site's id`);
         return words[0];
       };
-      const allowed = { 'retry-failed': ['site'], leads: ['limit', 'before'], unannounced: ['limit'], erase: ['email'], 'delete-site': ['confirm'] }[job] ?? [];
+      const allowed = { 'retry-failed': ['site'], 'change-site': ['changes', 'notices-follow'], leads: ['limit', 'before'], unannounced: ['limit'], erase: ['email'], 'delete-site': ['confirm'] }[job] ?? [];
       for (const name of JOB_OPTIONS) {
         if (options[name] !== undefined && !allowed.includes(name)) throw new Error(`--${name} does not go with "store-admin ${job}".`);
       }
-      const most = { overview: 0, 'retry-failed': 0, site: 1, leads: 1, unannounced: 1, tokens: 1, erase: 1, 'delete-site': 1, 'withdraw-token': 2, seen: 501 }[job];
+      const most = { overview: 0, 'retry-failed': 0, site: 1, 'change-site': 1, leads: 1, unannounced: 1, tokens: 1, erase: 1, 'delete-site': 1, 'withdraw-token': 2, seen: 501 }[job];
       if (words.length > most) throw new Error(`store-admin ${job} takes ${most === 0 ? 'no word' : 'fewer words'} after it: "${words.slice(most).join(' ')}" is one too many.`);
       if (options.limit !== undefined && (!/^[1-9]\d{0,2}$/.test(options.limit) || Number(options.limit) > 500)) throw new Error('--limit is a whole number from 1 to 500');
+      let changes = null;
+      if (job === 'change-site') {
+        if (options.changes === undefined) throw new Error('store-admin change-site needs --changes <file>: the fields of the site\'s settings to change, as one JSON object. Nothing was sent.');
+        try {
+          changes = JSON.parse(await readFile(resolve(options.changes), 'utf8'));
+        } catch (error) {
+          throw new Error(`Could not read the settings to change "${options.changes}" as JSON, so nothing was sent: ${error.message}`);
+        }
+      }
       const apiBase = apiBaseFor(options);
       secrets.push(env[TOKEN_VARIABLE]);
       const key = readKey(env);
@@ -230,6 +254,7 @@ export async function run(argv, { env = process.env, out = (text) => process.std
       const answer = await {
         overview: () => jobs.overview(),
         site: () => jobs.site(id()),
+        'change-site': () => jobs.changeSite(id(), changes, { noticesFollow: Boolean(options['notices-follow']) }),
         leads: () => jobs.leads(id(), { limit: options.limit === undefined ? 50 : Number(options.limit), before: options.before ?? '' }),
         unannounced: () => jobs.unannounced(id(), { limit: options.limit === undefined ? 50 : Number(options.limit) }),
         seen: () => {
