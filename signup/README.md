@@ -354,10 +354,12 @@ await wentLive(env, siteId);          // the site is live: the recurring fee sta
 await standingOf(env, accountId);     // { state, may_edit, site_up, content_kept, site_down_at, … }
 await needsAPerson(env);              // what waits for a person: [{ id, kind, what, ref, detail, since }]
 await dealtWith(env, noteId);         // a person has dealt with it: true the first time
+await sitesToStart(env);              // paid sites no work has started on: [{ site_id, account_id, email, company, tier }]
+await siteStarted(env, siteId);       // work has started: the account page says "In progress"
 ```
 
-Nothing here calls `wentLive` yet: the link between publishing a site and this module is
-a later piece of work.
+The journey (`../journey/`) calls these: it opens a client's brief from `sitesToStart`,
+and calls `wentLive` the moment site control has put the approved site live.
 
 ## Files
 

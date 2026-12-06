@@ -639,6 +639,20 @@ export async function needsAPerson(env, options = {}) {
 export async function dealtWith(env, noteId, options = {}) {
   return closeNote(makeContext(env, null, options), noteId);
 }
+// For the module that carries a paid client on to their brief: the sites that no work has
+// started on yet, each with what the brief needs to open (the company, and the address that
+// paid, which is where the client is written to), and "work on this site has started".
+// A site that has started is shown to its client as "In progress".
+export async function sitesToStart(env, { limit = 25 } = {}) {
+  const rows = await env.DB.prepare(`SELECT sites.id AS site_id, accounts.id AS account_id, accounts.email, accounts.company, accounts.tier, accounts.created_at
+      FROM sites JOIN accounts ON accounts.id = sites.account_id
+      WHERE sites.state = 'empty' AND accounts.ended_at IS NULL ORDER BY sites.created_at, sites.id LIMIT ?`).bind(limit).all();
+  return rows.results;
+}
+export async function siteStarted(env, siteId) {
+  const done = await env.DB.prepare("UPDATE sites SET state = 'in_progress' WHERE id = ? AND state = 'empty'").bind(siteId).run();
+  return done.meta.changes === 1;
+}
 export async function standingOf(env, accountId, options = {}) {
   const ctx = makeContext(env, null, options);
   const who = await ctx.db.prepare('SELECT * FROM accounts WHERE id = ?').bind(accountId).first();

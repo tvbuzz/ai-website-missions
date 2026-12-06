@@ -17,7 +17,7 @@ npm test             # 892 tests: the core, the lead form's function, the lead s
                      # Counted with the two end-to-end ones left out, each as one test skipped; run, the first of them adds its own steps. They need Cloudflare's local runtime first: see "The lead form"
 ```
 
-The go-live module, which puts a built site on Cloudflare and takes it back, is in `publisher/`, with [a read-me](publisher/README.md) and tests of its own. The brief by chat, which asks the intake's questions through tools any assistant can call over MCP and merges several people's answers into one brief, is in `brief-chat/`, with [a read-me](brief-chat/README.md) and tests of its own. One command runs every part's tests in turn, and stops at the first part that fails: this folder's, which bring the lead store's with them, then the publisher's, then site control's (`mcp-server/`), then the client's review (`review/`), then the brief by chat's. Each test runs once: this folder's run brings in every test file of the lead store, the same files that the lead store's own `npm test` runs, so the command leaves that one out, and a test holds it to that. (Here they run together in one process, there each file in its own.)
+The go-live module, which puts a built site on Cloudflare and takes it back, is in `publisher/`, with [a read-me](publisher/README.md) and tests of its own. The brief by chat, which asks the intake's questions through tools any assistant can call over MCP and merges several people's answers into one brief, is in `brief-chat/`, with [a read-me](brief-chat/README.md) and tests of its own. One command runs every part's tests in turn, and stops at the first part that fails: this folder's, which bring the lead store's with them, then the publisher's, then site control's (`mcp-server/`), then the client's review (`review/`), then the brief by chat's, then sign-up's (`signup/`, which needs Cloudflare's local runtime from its own `npm ci`), then the journey's (`journey/`), which carries one invented client through all of them. Each test runs once: this folder's run brings in every test file of the lead store, the same files that the lead store's own `npm test` runs, so the command leaves that one out, and a test holds it to that. (Here they run together in one process, there each file in its own.)
 
 ```
 npm run test:all
@@ -193,6 +193,10 @@ The generator makes several versions; `review/` is where the client's people cho
 npm run review          # round 1 of the sample, as it stood before its directions were chosen
 npm run review:serve    # that round on this machine, with the store on the stand-in; prints each person's link
 ```
+
+### One client, from sign-up to a live site
+
+`journey/` joins the parts for one client: a paid sign-up opens a brief, a ready brief and the studio's words become a site folder and round 1 of the review, each round's outcome goes into the brief and opens the next round or, on approval, puts the site live through site control and the go-live module, and going live starts the monthly fee in sign-up. Its conductor does whatever is due on a timer, so nobody types a command between the parts. Its test takes one invented client through all of it on stand-ins for Stripe and Cloudflare, ending in a first change made by conversation. See [its read-me](journey/README.md).
 
 ## Articles from Yomli
 
