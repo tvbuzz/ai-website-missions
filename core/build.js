@@ -238,12 +238,15 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
   const { site, actions } = siteModel(input, assets, input.pages, warnings, { look, draft });
   if (theme.scheme === 'dark' && input.settings.organization.logo_on_dark) site.logoFile = input.settings.organization.logo_on_dark;
   const origin = site.origin;
-  // Who wrote each article and case study: a person of site.json, one written out in the page's own lines, or the business.
-  const authorOf = authorsOf([...input.articles, ...input.pages.filter((p) => p.template === 'case_study')], input.settings.people || [], site.people, warnings);
-
   // Proof is shown only if the brief says it may be. "Confirm first" appears in a draft build, marked.
   const proof = brief.proof.filter((p) => p.may_show === 'yes' || (draft && p.may_show === 'confirm_first'));
   const withheld = brief.proof.filter((p) => !proof.includes(p)).map((p) => ({ id: p.id, may_show: p.may_show }));
+  // A case study that stands on a line of proof this build may not show is left out of it (below).
+  const caseShown = (src) => { const item = src.proof == null ? null : brief.proof.find((x) => x.id === src.proof); return !item || proof.includes(item); };
+
+  // Who wrote each article and case study: a person of site.json, one written out in the page's own lines, or the business.
+  // Only the sources this build shows speak for a person: a case study left out gives no page, title or profile to any page.
+  const authorOf = authorsOf([...input.articles, ...input.pages.filter((p) => p.template === 'case_study' && caseShown(wordsFor(p, theme.direction)))], input.settings.people || [], site.people, warnings);
 
   // Page models.
   const make = (kind, pagePathname, src, extra = {}) => {

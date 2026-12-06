@@ -132,3 +132,45 @@ test('a person\'s id is their name in small letters, the same however it is capi
   assert.match(personId('李明'), /^p-[0-9a-f]{10}$/);
   assert.equal(personId('李明'), personId('李明'));
 });
+
+test('a case study that a build leaves out speaks for nobody: its author\'s page and profiles reach no page of that build', async () => {
+  // An invented guest writes one article, and also the case study that waits for its client's yes.
+  const guest = (more) => ['author:', '  name: Maren Holt', ...more].join('\n');
+  const dir = copyOf(sample, (edit) => {
+    edit('content/articles/half-hourly-meter-data.md', (t) => withAuthor(t, guest([])));
+    edit('content/pages/case-studies/print-works-roof.md', (t) => withAuthor(t, guest(['  url: https://maren-holt.example/', '  same_as:', '    - https://profiles.example/maren-holt'])));
+  });
+  const all = (b) => fs.readdirSync(b.pub, { recursive: true }).filter((f) => /\.(html|xml|json|txt)$/.test(f)).map((f) => fs.readFileSync(path.join(b.pub, f), 'utf8')).join('\n');
+  const pub = await build(dir);
+  assert.ok(!pub.manifest.pages.some((p) => p.path === '/case-studies/print-works-roof/'), 'the case study waits, so it is left out');
+  const file = fileOf(pub, 'article', 'half-hourly-meter-data');
+  const person = graphOf(pub, file).find((n) => n['@id'] === 'https://larkfield.example/#person-maren-holt');
+  assert.equal(person.name, 'Maren Holt');
+  assert.deepEqual([person.url, person.sameAs], [undefined, undefined], 'only what the article itself says of her');
+  assert.doesNotMatch(all(pub), /maren-holt\.example|profiles\.example\/maren-holt/);
+  // A draft shows the waiting case study, marked, and with it what it says of her.
+  const draft = await build(dir, { draft: true });
+  const drafted = graphOf(draft, fileOf(draft, 'article', 'half-hourly-meter-data')).find((n) => n['@id'] === 'https://larkfield.example/#person-maren-holt');
+  assert.equal(drafted.url, 'https://maren-holt.example/');
+});
+
+test('two people whose names share only a title, in Latin letters, are two people with two ids', async () => {
+  for (const [one, two] of [['Dr. 李明', 'Dr. 王芳'], ['Иван Петров, PhD', 'Анна Смирнова, PhD']]) {
+    assert.notEqual(personId(one), personId(two));
+    assert.match(personId(one), /^[a-z]+-[0-9a-f]{10}$/);
+  }
+  // The same name written with other spacing or stops is still one person.
+  assert.equal(personId('Dr. 李明'), personId('dr 李明'));
+  // Two articles of the sample, one by each.
+  const dir = copyOf(sample, (edit) => {
+    edit('content/articles/half-hourly-meter-data.md', (t) => withAuthor(t, 'author:\n  name: Dr. 李明'));
+    edit('content/articles/heat-pumps-for-small-offices.md', (t) => withAuthor(t, 'author:\n  name: Dr. 王芳'));
+  });
+  const b = await build(dir);
+  const byOf = (slug) => { const g = graphOf(b, fileOf(b, 'article', slug)); return g.find((n) => n['@id'] === articleNode(g).author['@id']); };
+  const [li, wang] = [byOf('half-hourly-meter-data'), byOf('heat-pumps-for-small-offices')];
+  assert.deepEqual([li.name, wang.name], ['Dr. 李明', 'Dr. 王芳']);
+  assert.notEqual(li['@id'], wang['@id']);
+  assert.match(read(b, fileOf(b, 'article', 'heat-pumps-for-small-offices')), /Written by <strong>Dr\. 王芳<\/strong>/);
+  assert.ok(!b.warnings.some((w) => /take one id/.test(w)), b.warnings.join(' | '));
+});

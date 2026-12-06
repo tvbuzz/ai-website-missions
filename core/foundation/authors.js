@@ -19,11 +19,19 @@ import { BuildError, toDate } from './util.js';
 // A name compared as a reader would: without capitals, accents or extra spaces.
 const fold = (s) => String(s).normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
 
-// The id a written-out person takes: their name in small letters and hyphens. A name with no
-// Latin letter or digit in it takes a short digest of the name instead, the same every build.
+// The letters, marks and digits of a name, in every script, as a reader compares them.
+const letters = (s) => fold(s).replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
+
+// The id a written-out person takes: their name in small letters and hyphens. Where that drops
+// a letter of the name (one outside a to z, as in "Dr. 李明"), a short digest of all its letters
+// follows, so that two names that differ only in such letters take two ids; a name with no
+// Latin letter or digit at all takes the digest alone. The same every build.
 export function personId(name) {
   const slug = fold(name).replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
-  return slug || `p-${crypto.createHash('sha256').update(fold(name)).digest('hex').slice(0, 10)}`;
+  const all = letters(name);
+  if (slug && slug.replace(/-/g, '') === all.replace(/ /g, '')) return slug;
+  const digest = crypto.createHash('sha256').update(all).digest('hex').slice(0, 10);
+  return slug ? `${slug}-${digest}` : `p-${digest}`;
 }
 
 const when = (src) => { try { return toDate(src.date || src.updated).getTime(); } catch { return 0; } };
