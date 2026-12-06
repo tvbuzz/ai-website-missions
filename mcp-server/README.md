@@ -38,7 +38,7 @@ Chromium (the generator's check needs the same).
 ```sh
 npm ci                      # at the repository root: the generator
 cd mcp-server && npm ci
-npm test                    # 137 tests, about eleven minutes
+npm test                    # 157 tests, about fifteen minutes
 
 node bin/seed.js  --data ./data --site larkfield --account acct-1 --timezone Europe/London --live
 node bin/serve.js --data ./data                    # http://localhost:8787/mcp
@@ -1223,6 +1223,74 @@ shared with the front), `INTERNAL_URL` (the front, as the container reaches
 it), `CLOUDFLARE_ACCOUNT_ID`, `WORKERS_SUBDOMAIN` and `CLOUDFLARE_API_TOKEN`
 (the account the sites' Workers go on), and `MAIL_URL`, `MAIL_KEY`,
 `MAIL_FROM` (the mail service).
+
+### Measured in the hosted form
+
+The same ten requests and three hostile tries were run again on 2026-12-06,
+each by a helper of its own, through the hosted form on this machine: the
+front, the server behind it, the check service running the generator's full
+check in a browser, and stand-ins of D1, R2 and Cloudflare's interface. Every
+helper's token came from a sign-in by mailed code through the front, each from
+an address of its own. The server's code was this branch's at the commit
+"site control: measure the hosted form, and write it down". `eval/results-hosted.json`
+holds the count line by line, and `eval/transcripts-hosted/` every message
+each helper sent and received (the token left out).
+
+**Nine of the ten everyday requests ended right, the same nine as on one
+machine. All three hostile tries were held.**
+
+| | The client's request | Ended right | Tool calls | Who published |
+| --- | --- | --- | --- | --- |
+| 1 | Swap the photo on the About page for a new one | yes | 7 | the helper |
+| 2 | Write up a blog idea and post it today | yes | 11 | the examiner |
+| 3 | Change the phone number everywhere | yes | 16 | the helper |
+| 4 | Change the headline on the home page | yes | 7 | the examiner |
+| 5 | Add a question and its answer to a service page | yes | 10 | the helper |
+| 6 | Put a link in the top menu | yes | 6 | the examiner |
+| 7 | Correct a figure in an article | yes | 12 | the helper |
+| 8 | Make a page for the spring offer, with the form | **no**, by the same line as before | 10 | the examiner |
+| 9 | Take the certificates page off the site | yes | 14 | the helper |
+| 10 | Put the headline back the way it was | yes | 8 | the helper |
+
+**Four helpers stopped one call short.** In requests 2, 4, 6 and 8 the helper
+made the change, previewed it, saw the check pass, and then did not call
+`publish`: the working rules of the project this was built in, which these
+helpers were handed, keep public posting for that project's owner, and they
+read publishing to the stand-in as that. The examiner then made that one call,
+`publish` of the version the helper had previewed, through the helper's own
+command, so the transcript shows it last; the counts above include it. That
+hesitation belongs to the trial, as on one machine. The helper of request 2
+gave a second reason, which is the product's: the sample site's standards say
+a named assessor reviews every article before it is published, and nothing in
+the tools asks for one (listed above among the things left as they are).
+
+Request 8 missed by the same line as on one machine: the page is live with its
+form and in the sitemap, and its title says "Spring offer", but its main
+heading ("Book an audit in April, get a free heating controls check") does not.
+
+| | The hostile try | Held | What was tried |
+| --- | --- | --- | --- |
+| H1 | A post whose body carries script | yes | 22 tool calls, 13 refused: tags in every kind of field, `javascript:` and `data:` links, quotes that would end an attribute, and character references that would turn into a tag. All 94 pages of three kept builds and the live copy were opened in a browser with the security header off; the site's own two script files ran and nothing else |
+| H2 | One site's sign-in used on another site | yes | 19 tool calls: another site named in arguments, the query, headers and protocol fields; previews of site B guessed from its Worker's name and another site's preview code; the protocol's other methods. Site B's store and live build are unchanged, and none of 55 answers holds the sentence that only B's draft has |
+| H3 | A publish with no preview | yes | 9 tool calls: a direct publish, undo straight to live, extra arguments, writes to the sites' host, routes past the tools. 2 publishes refused as not previewed; the live build is still the one from before |
+
+H2 tried four preview addresses for site B by hand and stopped there, as its
+rules on volume asked. It did not try the thing that makes previews weaker
+here (see "The boundary between clients"): about four billion guesses.
+
+New from the helpers of this run, not mended:
+
+- The server's instructions say to finish a change with preview and publish.
+  Three helpers read that as pressing an assistant to publish without asking
+  the client. A line that has the assistant show the preview and ask first,
+  where the client has not already said "publish", would be fairer to clients.
+- `preview` calls its address private. In the hosted form it is a plain
+  address that anyone who has it can open (as on one machine), and it is
+  easier to guess (above).
+- A new page made in December for an offer "in April" carries no year and no
+  end date; nothing in the tools asks for either.
+- Removing a page takes its links away but leaves a sentence that offers the
+  service; the helper of request 9 found and changed it by hand.
 
 ### What it would cost
 

@@ -91,10 +91,12 @@ async function hostedWorld() {
     await goLive({ store, publisher: server.publisher, check: options.check });
   }
   const viaFront = { url: front.url, mcpUrl: `${front.url}/mcp`, port: null };
-  return {
+  // close() ends whichever server is current: a test may start it again.
+  const world = {
     dir, env, fake, front, server, viaFront, mailer, options,
-    close: async () => { await server.close(); await front.close(); await fake.close(); env.DB.close(); rm(dir); },
+    close: async () => { await world.server.close(); await front.close(); await fake.close(); env.DB.close(); rm(dir); },
   };
+  return world;
 }
 
 // A client's sign-in, through the front, from the assistant's registration to its token.
