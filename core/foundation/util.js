@@ -52,12 +52,35 @@ export function slugify(s) {
 }
 
 // Dates. Content files carry plain days (2026-11-03) or full timestamps; both are read as UTC.
+// JavaScript's own reading moves a day that does not exist into the next month without a
+// word (30 February becomes 2 March), and reads a date in words by the clock of the machine
+// that builds. So only these forms are taken, and the day each names must be on the calendar.
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const leap = (y) => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+export const daysInMonth = (y, m) => (m === 2 ? (leap(y) ? 29 : 28) : [4, 6, 9, 11].includes(m) ? 30 : 31);
+// What is wrong with the day a text names, in words an author can act on, or null if it is a real day.
+export function dayProblem(s) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(s).trim());
+  if (!m) return null;
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  if (mo < 1 || mo > 12) return `${m[0]} names month ${m[2]}, and a year has months 01 to 12`;
+  const last = daysInMonth(y, mo);
+  if (d < 1 || d > last) return `${m[0]} is not a day on the calendar: ${MONTHS[mo - 1]} ${y} has days 01 to ${last}`;
+  return null;
+}
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const LOCAL = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/;
+const ZONED = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/i;
 export function toDate(v, what = 'date') {
+  if (v instanceof Date) {
+    if (Number.isNaN(v.getTime())) throw new Error(`Not a date (${what}): an invalid date`);
+    return v;
+  }
   const s = String(v).trim();
-  const d = v instanceof Date ? v
-    : /^\d{4}-\d{2}-\d{2}$/.test(s) ? new Date(`${s}T00:00:00Z`)
-    : /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(s) ? new Date(`${s.replace(' ', 'T')}Z`)
-    : new Date(s);
+  if (!DAY.test(s) && !LOCAL.test(s) && !ZONED.test(s)) throw new Error(`Not a date (${what}): ${v}; write the day as 2026-11-03, or a time as 2026-11-03T09:30:00Z`);
+  const wrong = dayProblem(s);
+  if (wrong) throw new Error(`Not a date (${what}): ${wrong}`);
+  const d = DAY.test(s) ? new Date(`${s}T00:00:00Z`) : LOCAL.test(s) ? new Date(`${s.replace(' ', 'T')}Z`) : new Date(s);
   if (Number.isNaN(d.getTime())) throw new Error(`Not a date (${what}): ${v}`);
   return d;
 }
