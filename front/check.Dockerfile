@@ -11,6 +11,12 @@ COPY package.json package-lock.json ./
 COPY core ./core
 COPY bin ./bin
 COPY mcp-server ./mcp-server
+# What the check service imports beyond its own folder, by path: the check's
+# own pages server and scores (bin/check.js), and the article inbox (the
+# work process's jobs). test/containers.test.js holds this list to what the
+# entry point reaches.
+COPY check ./check
+COPY inbox ./inbox
 RUN npm ci --omit=dev && cd mcp-server && npm ci --omit=dev
 USER pwuser
 EXPOSE 8788

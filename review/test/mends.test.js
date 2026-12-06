@@ -117,6 +117,53 @@ test('a decision-maker named by the account holder after five working days decid
   assert.throws(() => applyOutcome(fresh, { ...outcome, decision: { ...outcome.decision, moves: [handed] } }), /s3 decided from a link given with a naming, but the decision did not come to them that way/);
 });
 
+// The fourth join's check: right after the decision-maker hands over, the account holder named
+// someone else a minute later, since the receiver's silence was counted from an old act, and
+// approved with the named link. A hand-over (or a naming) is the receiver's act too, so their
+// five working days start there; and the next build refuses a naming whose silence began
+// before the move that came before it.
+test('the account holder cannot name a decider a minute after a hand-over: the receiver\'s silence starts at the move, and the next build checks it', async () => {
+  const s = await makeStore();
+  const opened = await s.open();
+  const holder = s.manage(opened.manage);
+  const [md, office] = [s.as(opened.links.s1), s.as(opened.links.s3)];
+  await scoreAll(office, all);
+  await office.post('hand-in');
+  s.time.ms = Date.parse('2026-03-11T10:00:00Z');
+  await scoreAll(md, all);
+  await md.post('hand-in');
+  assert.equal((await md.post('hand-over', { to: 's3' })).status, 200);
+  s.time.ms += 60000;
+  const named = await holder.post('decider', { to: 's2' });
+  assert.equal(named.status, 409, named.text);
+  assert.equal(named.data.error, 'not_silent');
+  assert.equal(named.data.link, undefined);
+  assert.match(named.data.message, /from 2026-03-18/);
+  // After five working days of the new decision-maker's silence, the naming is taken.
+  s.time.ms = Date.parse('2026-03-18T10:00:00Z');
+  const later = await holder.post('decider', { to: 's2' });
+  assert.equal(later.status, 200, later.text);
+  // ... and the person named is silent from the naming: naming someone else at once is refused too.
+  s.time.ms += 60000;
+  assert.equal((await holder.post('decider', { to: 's1' })).status, 409);
+
+  // The person named decides; the outcome's naming counts silence from the hand-over, and applies.
+  const decide = s.as(later.data.link);
+  await scoreAll(decide, all);
+  await decide.post('hand-in');
+  const statement = await approveReady(decide);
+  assert.equal((await decide.post('approve', { version: 'd1', statement })).status, 200);
+  const outcome = (await holder.get('outcome')).data;
+  assert.deepEqual(outcome.decision.moves.map((m) => [m.how, m.from, m.to, m.silent_since ?? null]), [['hand_over', 's1', 's3', null], ['named', 's3', 's2', '2026-03-11T10:00:00.000Z']]);
+  const brief = briefAsOf(readBrief(sample), 1);
+  assert.equal(applyOutcome(brief, outcome).brief.approval.approved_by, 's2');
+  // The outcome the fault made (named a minute after the hand-over, silent since the round's
+  // first day) is refused by the next build.
+  const [handed, naming] = outcome.decision.moves;
+  const early = { ...naming, silent_since: '2026-03-02T09:00:00.000Z', at: '2026-03-11T10:01:00.000Z' };
+  assert.throws(() => applyOutcome(brief, { ...outcome, decision: { ...outcome.decision, moves: [handed, early] } }), /s2 was named to decide while s3 had held the decision only since 2026-03-11T10:00:00.000Z/);
+});
+
 test('what a person handed in is kept as they gave it: no mark, score or set taken changes after, so the outcome carries only words the decision-maker saw', async () => {
   const s = await makeStore();
   const { links, manage } = await s.open();

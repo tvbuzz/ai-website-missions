@@ -29,7 +29,7 @@
 // for a site is the studio's (connectYomli, below; bin/yomli-keys.js).
 import fs from 'node:fs';
 import path from 'node:path';
-import { createRunner, Lasting } from '../../inbox/src/runner.js';
+import { createRunner, Lasting, LiveMoved } from '../../inbox/src/runner.js';
 import { createWakeHandler } from '../../inbox/src/server.js';
 import { setSiteKeys, siteKeys } from '../../inbox/src/queue.js';
 import { KEY_ID } from '../../inbox/src/sign.js';
@@ -56,6 +56,11 @@ function onlyInboxSinceLive(store, base) {
   return false;
 }
 
+// What is live, as a mark that changes each time it does: the live log only
+// grows, and each entry has its time. The hold check below reads it, and the
+// switch (storeGoLive.makeLive) refuses if it is no longer the same.
+const liveMark = (store) => { const log = store.liveLog(); return `${log.length}:${log.at(-1)?.at ?? ''}`; };
+
 // The runner's prepare (see runner.js): the site's newest version, the
 // articles written in and the site built, in a work process.
 export function storePrepare({ sites, work }) {
@@ -77,7 +82,11 @@ export function storePrepare({ sites, work }) {
     }
     const dir = a.dir;
     if (a.lasting) { rm(dir); throw new Lasting(a.lasting); }
-    const built = a.built ? { out: path.join(dir, 'out'), pub: path.join(dir, 'out', 'public'), draft: a.built.draft, version: base } : null;
+    // The hold check, and what was live when it was made: the client may
+    // publish or take a version back while the build goes up, and then the
+    // switch is not the inbox's to make (storeGoLive.makeLive).
+    const liveSeen = liveMark(store);
+    const built = a.built ? { out: path.join(dir, 'out'), pub: path.join(dir, 'out', 'public'), draft: a.built.draft, version: base, liveSeen } : null;
     const hold = onlyInboxSinceLive(store, base) ? null
       : !store.live() ? 'the site has not gone live yet, so nothing was sent; the articles are in its draft, and go live with its first publish'
         : 'the site\'s draft holds changes that its client has not published, so nothing was sent; the articles are in the draft, and go live with the client\'s next publish';
@@ -128,11 +137,18 @@ export function storeGoLive({ sites, publisher }) {
         return { version, previewUrl: url };
       });
     },
-    async makeLive(site, version) {
+    // seen: what was live at the job's hold check (built.liveSeen). If the
+    // client has published or taken a version back since, what is live is
+    // their choice, and the inbox does not put its own version over it: it
+    // refuses, and its articles wait in its version for a publish of theirs.
+    async makeLive(site, version, { seen } = {}) {
       const store = await sites.open(site);
       return inLine(`${site}:live`, async () => {
         const live = store.live();
         if (live && store.same(live.serves_build_of ?? live.version, version)) return null;
+        if (seen != null && liveMark(store) !== seen) {
+          throw new LiveMoved(`what is live on the site changed while the articles were being sent (its client published or took a version back: version ${live?.version ?? 'none'} is live now), so the inbox did not make its version ${version} live over that; the articles are in version ${version}, and go live when the client publishes a version that holds them`);
+        }
         const out = await publisher.makeLive(site, version);
         await store.setLive(version, { by: INBOX_BY, how: 'yomli' });
         return out;

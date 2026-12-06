@@ -27,7 +27,7 @@ import { InputError } from '../src/input-error.js';
 import { connectYomli, storePrepare, INBOX_BY } from '../src/inbox.js';
 import { siteSecret } from '../../inbox/src/sign.js';
 import { handOver } from '../../inbox/src/send.js';
-import { jobOf } from '../../inbox/src/queue.js';
+import { jobOf, sendState } from '../../inbox/src/queue.js';
 import { startFakeCloudflare } from '../../publisher/test/fake-cloudflare.js';
 import { madeUpKey, localOnlyFetch, noWait } from '../../publisher/test/helpers.js';
 import { tmp, rm, SAMPLE } from './helpers.js';
@@ -145,6 +145,54 @@ test('a draft with changes the client has not published is never sent for them: 
   assert.equal(w.store.live().version, 3);
   assert.match((await w.livePage(w.postPath())).text, /What a smart meter cannot tell you/);
   assert.match((await w.livePage('/about/')).text, /Not yet for visitors/);
+});
+
+// The client takes a version back while the inbox's own version is going up:
+// what is live has changed since the inbox's hold check, so the inbox does not
+// make its version live over the client's choice. Its articles stay in its own
+// version, and go live only with a version the client publishes that holds them.
+test('a take-back the client makes while the inbox uploads stands: the inbox does not make its version live over it', async (t) => {
+  const w = await inboxWorld(t);
+  const edited = await w.call('edit_page', { path: '/about/', eyebrow: 'A line the client later regrets' });
+  assert.equal(edited.isError, undefined, JSON.stringify(edited));
+  await goLive({ store: w.store, publisher: w.server.publisher, check: buildOnlyCheck });
+  assert.equal(w.store.live().version, 2);
+  // While the inbox's version is being put up, the client takes 2 back to 1.
+  const pub = w.server.publisher;
+  const realPreview = pub.preview.bind(pub);
+  let undoCall = null;
+  pub.preview = async (site, version, dir) => {
+    if (w.store.version(version)?.tool === 'yomli' && !undoCall) {
+      undoCall = w.call('undo', { to_version: 1, make_live: true });
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    return realPreview(site, version, dir);
+  };
+  const answer = await w.send([article()]);
+  const undone = await undoCall;
+  assert.ok(undoCall, 'the client\'s take-back ran during the upload');
+  assert.equal(undone.isError, undefined, JSON.stringify(undone));
+  assert.match(undone.content[0].text, /back to the content of version 1/);
+  const job = await jobOf(w.env.DB, answer.body.receipt);
+  assert.equal(job.state, 'done', JSON.stringify(job));
+  assert.equal(job.result.published, undefined, JSON.stringify(job.result));
+  assert.match(job.result.note, /changed while the articles were being sent/);
+  assert.match(job.result.note, /version 3/);
+  // What is live is the client's take-back, not the inbox's version.
+  const live = w.store.live();
+  assert.notEqual(live.how, 'yomli', JSON.stringify(live));
+  assert.equal(w.store.version(3).tool, 'yomli');
+  assert.notEqual(live.version, 3);
+  assert.doesNotMatch((await w.livePage('/about/')).text, /A line the client later regrets/);
+  // Nothing is left for a later hand-over to send on the client's behalf.
+  assert.equal((await sendState(w.env.DB, 'north')).pending, false);
+  // A newer hand-over goes live on top of what the client chose, and keeps their take-back.
+  const next = await w.send([article({ id: '9002', title: 'A second note', slug: 'a-second-note' })]);
+  const later = await jobOf(w.env.DB, next.body.receipt);
+  assert.equal(later.state, 'done', JSON.stringify(later));
+  assert.ok(later.result.published, JSON.stringify(later.result));
+  assert.equal(w.store.live().how, 'yomli');
+  assert.doesNotMatch((await w.livePage('/about/')).text, /A line the client later regrets/);
 });
 
 test('an article that waits for the client\'s yes is listed by get_site and goes live on release_articles, through the database route that refuses the word "release" in a statement', async (t) => {
