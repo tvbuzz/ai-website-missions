@@ -321,6 +321,16 @@ A target is a site folder (built first, into a temporary folder), a build of thi
 
 The scoring functions are pure and tested on made-up inputs (`test/scorecard.test.js`); the end-to-end tests score a site built here twice and check that schema, feeds and links give the same parts each time. How each part is measured, and where its weight is a judgement, is written beside it in `check/scorecard.js` and at the foot of every report.
 
+## The assistant test
+
+The scorecard measures what a machine can read. The assistant test measures what an assistant then answers: a real assistant, allowed to read one site and no other host, is asked a fixed set of buyer questions, and each answer is graded right, partly, wrong or made up, three runs to a site. A copy of the site with its facts stripped out shows that the score comes from the site.
+
+```
+node bin/assistant-test.js sites/sample --questions check/assistant/questions/sample.json
+```
+
+It calls a real assistant, so it costs money and is in no `npm` script; its parts are tested without one (`test/assistant-test.test.js`). How it works, what it can reach and its limits: `check/assistant/README.md`.
+
 ## Dependencies
 
 Four, all without native code, all used only at build time:
