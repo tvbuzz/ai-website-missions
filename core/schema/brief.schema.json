@@ -1295,6 +1295,294 @@
         "$ref": "#/$defs/direction"
       }
     },
+    "sample_round": {
+      "type": "object",
+      "description": "Merged brief: the round of sample first screens, held after the directions are proposed and before any version is built. Each of one to four people saw small first screens drawn from the directions, and a few that change one thing of a direction (its type, its colours, its spacing or its pictures), and marked each one liked or disliked, with a reason if they had one. Written once, when the round's outcome is applied: what was shown, who reacted and how, and what that changed. A direction set aside here is not built for the first look or the hand-over; the changes are already in the directions' settings.",
+      "required": [
+        "opened_at",
+        "closed_at",
+        "closed_by",
+        "shown",
+        "people",
+        "reactions",
+        "outcome"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "opened_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "closed_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "closed_by": {
+          "enum": [
+            "everyone_in",
+            "window"
+          ],
+          "description": "everyone_in: every person handed in. window: five working days passed, and the account holder closed the round; whoever was silent was passed over."
+        },
+        "shown": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 12,
+          "description": "The samples, as they were shown. A sample is one direction's first screen (the top of its home page: header, first screen and the section after it), built as a draft by the generator from the brief and the site's own words, with the changes listed applied on top of the direction as it then stood.",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "label",
+              "direction",
+              "changes"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$"
+              },
+              "label": {
+                "type": "string",
+                "description": "What people saw it called, such as \"Sample C\"."
+              },
+              "direction": {
+                "type": "string",
+                "description": "The direction's id."
+              },
+              "contrast": {
+                "enum": [
+                  "type",
+                  "colour",
+                  "density",
+                  "imagery"
+                ],
+                "description": "Absent for a direction as it stands. Otherwise the one thing this sample changes of its direction."
+              },
+              "changes": {
+                "type": "object",
+                "propertyNames": {
+                  "pattern": "^/taste/"
+                },
+                "description": "The settings this sample changes of its direction, keyed by JSON pointer into taste. Empty for a direction as it stands."
+              },
+              "describe": {
+                "type": "string",
+                "description": "The look in plain words, as a screen reader heard it."
+              }
+            }
+          }
+        },
+        "people": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "state"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "Stakeholder id."
+              },
+              "state": {
+                "enum": [
+                  "reacted",
+                  "reacted_late",
+                  "passed_over"
+                ],
+                "description": "reacted: handed in within five working days of the round's opening. reacted_late: handed in after that, before the round closed; counted. passed_over: had not handed in when the round closed; nothing of theirs counts."
+              },
+              "handed_in_at": {
+                "type": "string",
+                "format": "date-time"
+              }
+            }
+          }
+        },
+        "reactions": {
+          "type": "array",
+          "description": "Every counted reaction: those of people who handed in.",
+          "items": {
+            "type": "object",
+            "required": [
+              "by",
+              "sample",
+              "verdict"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "by": {
+                "type": "string"
+              },
+              "sample": {
+                "type": "string"
+              },
+              "verdict": {
+                "enum": [
+                  "like",
+                  "dislike"
+                ]
+              },
+              "reason": {
+                "type": "string",
+                "maxLength": 200,
+                "description": "The person's own words, if they gave any. Never printed on a page of the site."
+              },
+              "at": {
+                "type": "string",
+                "format": "date-time"
+              }
+            }
+          }
+        },
+        "outcome": {
+          "type": "object",
+          "required": [
+            "built",
+            "set_aside",
+            "changes",
+            "held",
+            "disagreements",
+            "none_liked"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "built": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "The directions built for the first look, in the brief's order."
+            },
+            "set_aside": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "direction",
+                  "why"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "direction": {
+                    "type": "string"
+                  },
+                  "why": {
+                    "type": "string"
+                  },
+                  "disliked_by": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            },
+            "changes": {
+              "type": "array",
+              "description": "Each setting a sample changed in its direction: the direction's settings already hold the new value.",
+              "items": {
+                "type": "object",
+                "required": [
+                  "direction",
+                  "setting",
+                  "to",
+                  "sample",
+                  "by"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "direction": {
+                    "type": "string"
+                  },
+                  "setting": {
+                    "type": "string",
+                    "pattern": "^/taste/"
+                  },
+                  "from": {},
+                  "to": {},
+                  "sample": {
+                    "type": "string"
+                  },
+                  "by": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Who liked the sample."
+                  }
+                }
+              }
+            },
+            "held": {
+              "type": "array",
+              "description": "A sample that was liked more than its direction as it stands, and that changed nothing, with why.",
+              "items": {
+                "type": "object",
+                "required": [
+                  "direction",
+                  "sample",
+                  "why"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "direction": {
+                    "type": "string"
+                  },
+                  "sample": {
+                    "type": "string"
+                  },
+                  "why": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "disagreements": {
+              "type": "array",
+              "description": "Each sample that one person liked and another disliked, never averaged away.",
+              "items": {
+                "type": "object",
+                "required": [
+                  "sample",
+                  "liked_by",
+                  "disliked_by"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "sample": {
+                    "type": "string"
+                  },
+                  "liked_by": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "disliked_by": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            },
+            "none_liked": {
+              "type": "boolean",
+              "description": "True when nobody liked any sample of any direction: then nothing is set aside, and the brief's reading of taste needs another look before the directions are built."
+            }
+          }
+        }
+      }
+    },
     "approval": {
       "$ref": "#/$defs/approval"
     },

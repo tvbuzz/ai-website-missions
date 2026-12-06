@@ -33,6 +33,7 @@ import { S } from './foundation/strings.js';
 import { pagePath, fileFor } from './foundation/urls.js';
 import { BuildError, esc, raw, hash, sha256b64, isoFull, longDate, wordCount, readingMinutes, toDate, xmlSafe } from './foundation/util.js';
 import { resolveTheme, themeCss, directionsDistinct } from './theme/resolve.js';
+import { directionsBuilt } from './theme/samples.js';
 import { header, footer } from './blocks/frame.js';
 import { home, copyFor, wordsFor } from './blocks/pages/home.js';
 import * as simple from './blocks/pages/simple.js';
@@ -458,7 +459,10 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
   if (clashes.length) throw new BuildError(clashes);
   const draftNotice = draft ? settings.draft_notice || S.draftNotice : '';
   // Which draft this is: a client who has three open sees on every screen which one they are in.
-  const all = brief.directions || [];
+  // They are numbered among the directions that are built (a round of sample first screens can
+  // set one aside), unless this build is of one set aside, which is then numbered among them all.
+  const built = directionsBuilt(brief);
+  const all = theme.direction && !built.some((d) => d.id === theme.direction.id) ? (brief.directions || []) : built;
   const nth = theme.direction ? all.findIndex((d) => d.id === theme.direction.id) + 1 : 0;
   // A version made by a round of the approval says which, so that two drafts of one direction are told apart.
   const version = theme.direction?.version ? ` · ${S.version} ${theme.direction.version}` : '';

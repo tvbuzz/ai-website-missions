@@ -18,6 +18,7 @@ import { loadSite } from './foundation/load.js';
 import { exitGate, sayFinds, WAYS_OUT } from './foundation/unconfirmed.js';
 import { html, raw, BuildError } from './foundation/util.js';
 import { S } from './foundation/strings.js';
+import { directionsBuilt } from './theme/samples.js';
 
 // Files a host reads and a folder on a disk has no use for.
 const FOR_A_HOST = new Set(['_headers', '_redirects']);
@@ -114,11 +115,12 @@ function swapIn(out, fill) {
 // Build every direction of a site as a draft, into one folder that opens from a disk.
 //   siteDir     the site's folder
 //   outDir      the folder to hand over: new, empty, or one an earlier run wrote
-//   directions  the ids to build; all of the brief's by default
+//   directions  the ids to build; by default every direction of the brief that its round of
+//               sample first screens did not set aside (theme/samples.js)
 export async function handOver({ siteDir, outDir, directions: wanted, quiet = false } = {}) {
   const input = loadSite(siteDir, { allowDraft: true });
   const all = input.brief.directions || [];
-  const ids = [...new Set(wanted?.length ? wanted : all.map((d) => d.id))];
+  const ids = [...new Set(wanted?.length ? wanted : directionsBuilt(input.brief).map((d) => d.id))];
   for (const id of ids) if (!all.some((d) => d.id === id)) throw new BuildError(`The brief has no direction "${id}" (it has: ${all.map((d) => d.id).join(', ') || 'none'})`);
   if (!ids.length) throw new BuildError('The brief names no direction to hand over');
   const out = claimOutput(outDir, input.dir);
@@ -130,11 +132,14 @@ export async function handOver({ siteDir, outDir, directions: wanted, quiet = fa
     // The cover: the company's name and each direction's own words, read by the rule on
     // unconfirmed facts like any page. In a draft a find is marked; what may not be shown at all stops.
     const first = built[0];
+    // Directions are numbered among those that are built, unless one set aside is named.
+    const shown = directionsBuilt(input.brief);
+    const numbered = ids.every((id) => shown.some((d) => d.id === id)) ? shown : all;
     const cover = [{ file: 'index.html', html: coverPage({
       company: first.site.name, lang: first.site.language, notice: first.draftNotice,
       directions: built.map((b) => {
         const d = all.find((x) => x.id === b.theme.direction.id);
-        return { id: d.id, nth: all.indexOf(d) + 1, name: d.name, idea: d.organising_idea, pages: b.pages.length, marked: b.manifest.unconfirmed.marked.reduce((n, m) => n + m.places, 0) };
+        return { id: d.id, nth: numbered.indexOf(d) + 1, name: d.name, idea: d.organising_idea, pages: b.pages.length, marked: b.manifest.unconfirmed.marked.reduce((n, m) => n + m.places, 0) };
       }),
     }) }];
     const gate = exitGate({ pages: cover, files: {}, facts: first.waiting, draft: true });
