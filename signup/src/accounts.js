@@ -140,6 +140,12 @@ export async function settleSession(ctx, sessionId, hint = null) {
 
   const made = await ctx.db.prepare('SELECT * FROM accounts WHERE stripe_session_id = ?').bind(session.id).first();
   if (made) {
+    // The same payment settled once more: a notice sent again, the other notice of a
+    // bank payment, or the page the client lands on. The call that made the account may
+    // have been cut off before it closed the other pages, so they are closed now too,
+    // and not only by the timer minutes later. Nothing open, nothing is asked of Stripe.
+    const mine = signupId ? await ctx.db.prepare('SELECT * FROM signups WHERE id = ?').bind(signupId).first() : null;
+    await closeAfterPayment(ctx, made.email, mine, session.id, { again: true });
     await sendWelcome(ctx, made);
     return { result: 'already', account: made };
   }
@@ -177,17 +183,21 @@ export async function settleSession(ctx, sessionId, hint = null) {
     return { result: 'unusable' };
   }
 
+  const signup = signupId ? await ctx.db.prepare('SELECT * FROM signups WHERE id = ?').bind(signupId).first() : null;
+
   // A client who already has an account has paid a second time. No second account, no
   // second site and no mail: a person decides what happens to the money. The note names
   // the second subscription, which would otherwise start to bill beside the first.
-  const sameClient = await ctx.db.prepare('SELECT id FROM accounts WHERE email = ? OR stripe_customer_id = ?').bind(email, customer).first();
+  // The client is known by the address that paid and by the one typed on this sign-up,
+  // and an account by its own address and by the address typed on the sign-up it was
+  // paid from: where the two differ, either may be the one that comes back.
+  const sameClient = await findClient(ctx, [email, signup?.email], customer);
   if (sameClient) {
     await attention(ctx, 'second_payment', session.id, { account: sameClient.id, amount_cents: session.amount_total ?? null, subscription, customer });
     await markSignup(ctx, session.id, 'paid');
     return { result: 'second_payment' };
   }
 
-  const signup = signupId ? await ctx.db.prepare('SELECT * FROM signups WHERE id = ?').bind(signupId).first() : null;
   const quote = signup ? safeJson(signup.quote) : null;
   const tier = cleanLine(session.metadata.tier || signup?.tier || '', 40);
   const billing = session.metadata.billing === 'yearly' ? 'yearly' : 'monthly';
@@ -225,7 +235,7 @@ export async function settleSession(ctx, sessionId, hint = null) {
     // two pages at once. Read what is there now and answer from that.
     const winner = await ctx.db.prepare('SELECT * FROM accounts WHERE stripe_session_id = ?').bind(session.id).first();
     if (winner) return { result: 'already', account: winner };
-    const other = await ctx.db.prepare('SELECT id FROM accounts WHERE email = ? OR stripe_customer_id = ?').bind(email, customer).first();
+    const other = await findClient(ctx, [email, signup?.email], customer);
     if (other) {
       await attention(ctx, 'second_payment', session.id, { account: other.id, amount_cents: paid, subscription, customer });
       return { result: 'second_payment' };
@@ -234,17 +244,7 @@ export async function settleSession(ctx, sessionId, hint = null) {
   }
 
   if (!signup) await attention(ctx, 'paid_without_signup', session.id, { account: account.id });
-  // The sign-up holds another page than the one that was paid: this one was made by a
-  // request that lost its turn and could not close it. The page the sign-up holds is
-  // closed now, so that the client cannot pay a second time on it.
-  if (signup && signup.state === 'open' && signup.stripe_session_id && signup.stripe_session_id !== session.id) {
-    await closePage(ctx, signup.stripe_session_id, { signupId: signup.id, why: 'another page of this sign-up was paid' });
-  }
-  // The address now has an account, so no other page of it may still be paid. The case:
-  // a bank payment given up after two weeks arrives after all, while the client has
-  // opened a new page. A page that Stripe will not close any more was paid before we got
-  // here: it is settled like any other, and a person is told of the second payment.
-  await closeOtherPages(ctx, [email, signup?.email], session.id);
+  await closeAfterPayment(ctx, email, signup, session.id);
   if (quote && paid < quote.due_today_cents) {
     await attention(ctx, 'paid_less_than_quoted', session.id, { account: account.id, paid_cents: paid, quoted_cents: quote.due_today_cents });
   }
@@ -253,6 +253,40 @@ export async function settleSession(ctx, sessionId, hint = null) {
   const fresh = await ctx.db.prepare('SELECT * FROM accounts WHERE id = ?').bind(account.id).first();
   await sendWelcome(ctx, fresh);
   return { result: 'made', account: fresh };
+}
+
+// The account of a client known by any of these addresses, or by this Stripe customer:
+// an account of the address, or one paid from a sign-up on which the address was typed.
+// A second payment's sign-up is marked paid too, but holds no account, so it names none.
+function findClient(ctx, emails, customer) {
+  const addresses = [...new Set(emails.filter(Boolean))];
+  const marks = addresses.map(() => '?').join(', ');
+  return ctx.db.prepare(`SELECT id FROM accounts WHERE email IN (${marks}) OR stripe_customer_id = ?
+      OR id IN (SELECT account_id FROM signups WHERE email IN (${marks}) AND state = 'paid' AND account_id IS NOT NULL)
+      ORDER BY created_at LIMIT 1`).bind(...addresses, customer, ...addresses).first();
+}
+
+// What a payment that made an account closes, so that it cannot be paid a second time:
+// - the page its sign-up holds, where that is another than the one paid: it was made by
+//   a request that lost its turn and could not close it;
+// - every other open page of the address that paid and of the one typed on the sign-up.
+//   The case: a bank payment given up after two weeks arrives after all, while the
+//   client has opened a new page. A page that Stripe will not close any more was paid
+//   before we got here: it is settled like any other, and a person is told of it.
+// Called where the account is made, and `again` whenever the same payment is settled
+// once more. By then the sign-up is marked paid, so the page it holds is read from
+// Stripe first and closed only while it is open; if Stripe cannot be read, closing it is
+// tried, and written down for the timer if that fails too.
+async function closeAfterPayment(ctx, email, signup, paidSessionId, { again = false } = {}) {
+  const held = signup?.stripe_session_id && signup.stripe_session_id !== paidSessionId ? signup.stripe_session_id : null;
+  if (held && signup.state === (again ? 'paid' : 'open')) {
+    let open = true;
+    if (again) {
+      try { open = (await ctx.stripe.getCheckoutSession(held))?.status === 'open'; } catch { open = true; }
+    }
+    if (open) await closePage(ctx, held, { signupId: signup.id, why: 'another page of this sign-up was paid' });
+  }
+  await closeOtherPages(ctx, [email, signup?.email], paidSessionId);
 }
 
 // Has a payment for this address arrived: an account of that address, or a paid sign-up
@@ -265,7 +299,9 @@ export const addressPaid = (ctx, email) => ctx.db.prepare("SELECT 1 AS yes FROM 
 // opened is not here yet: that request asks after both itself, once its page is recorded
 // (see startPayment), so one of the two always sees the other. That holds on one database
 // that every read goes to, as here; read replicas would need another look.
-// If this call is cut off before it gets here, the timer closes such a page (reconcile).
+// If the call is cut off before it gets here, the same payment settled again closes such
+// a page (a notice sent again, or the page the client lands on); failing that, the timer
+// does (reconcile).
 async function closeOtherPages(ctx, emails, paidSessionId) {
   const addresses = [...new Set(emails.filter(Boolean))];
   const open = await ctx.db.prepare(`SELECT id, stripe_session_id FROM signups WHERE email IN (${addresses.map(() => '?').join(', ')})

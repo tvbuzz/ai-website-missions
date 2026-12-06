@@ -47,7 +47,7 @@ Needs Node 22.13 or later. Nothing else: the local runtime comes with `npm ci`.
 ```
 cd signup
 npm ci
-npm test          # 236 tests, about half a minute
+npm test          # 261 tests, about half a minute
 npm run local     # the whole thing on http://127.0.0.1:8787, to click through by hand
 npm run walk      # the same way in a real browser, with a picture of each step
                   # (needs Playwright and its Chromium, which this module does not install)
@@ -130,7 +130,7 @@ account existed, and says in the log, on every round, how many things wait for a
 | A forged or stale signature | refused before anything is read or written; a signed event for the other mode (live or test) is refused too |
 | A payment with no account | the event, the landing page and a timer every five minutes each settle a paid page by themselves; a failed reading answers 500, so Stripe sends the event again |
 | An account with no payment | an account is made only from a page that Stripe reports complete **and** paid; a bank debit waits for the money |
-| A client who pays twice | a client with an account, or whose address was typed on a sign-up that was paid, gets a sign-in link, not a payment page; a second click within 30 seconds opens no second page; an old payment page is closed at Stripe before a new one opens; when one page of a sign-up is paid, its other page is closed at once; when a payment makes an account, every other open page of that address is closed too (by the timer, if that call was cut off), and its back page and its "Back to the payment page" button say that a payment has arrived; a second payment that still gets through makes no second account and is listed for a person, with the second subscription, **which a person must cancel at Stripe**: nothing here cancels or refunds |
+| A client who pays twice | a client with an account, or whose address was typed on a sign-up that was paid, gets a sign-in link, not a payment page; a second click within 30 seconds opens no second page; an old payment page is closed at Stripe before a new one opens; when one page of a sign-up is paid, its other page is closed at once; when a payment makes an account, every other open page of that address, and of the address typed on its sign-up, is closed too (if that call was cut off: by the same payment settled again, a notice sent again or the page the client lands on, or else by the timer), and its back page and its "Back to the payment page" button say that a payment has arrived; no other client's page is closed; a second payment that still gets through makes no second account and is listed for a person, also when it was paid from another address than the one typed on its sign-up, or the first was, with the second subscription, **which a person must cancel at Stripe**: nothing here cancels or refunds |
 | Two requests take over one half-made sign-up at the same moment | each must change the sign-up's turn number in one UPDATE that names the number it read: one wins, the others are answered "already in progress" and ask Stripe for nothing. A request that was slow and lost its turn meanwhile cannot record its page, and closes it. The 30 seconds count from when Stripe answered, not from when the request arrived |
 | Two tabs change the plan at the same moment | both ask Stripe to close the old page, and Stripe lets one of them. The other reads the page before it does anything else. Closed: it goes on like a tab whose page ran out, the line that allows one open sign-up for an address lets one of the two open the new page, and the other is told "one moment". Paid meanwhile: it is sent to the thank-you page, and no second page opens. Still open, or Stripe cannot be read: no new page, and only then "payment cannot be opened just now" |
 | A payment page that should be closed, and Stripe does not answer | it is written down (`pages_to_close`) and the timer closes it; if Stripe refuses because the page was paid meanwhile, it is settled like any paid page |
@@ -336,7 +336,10 @@ Sandbox mode still has no real mailer: the sign-in link is read from the `outbox
   address can sign up again. If the money then arrives, the account is still made, and a
   page that the client opened meanwhile is closed. A page that is already paid at Stripe,
   or completed with a bank payment of its own, cannot be closed: its money is a second
-  payment, noted for a person.
+  payment, noted for a person. The client is known by the address that paid and by the
+  one typed on the sign-up, so this holds also where the two differ. Whether Stripe's
+  page lets a client change the typed address at all is untried here (it is expected not
+  to); the stand-in can be made to.
 - The local runtime that the tests use (`miniflare`) brings packages that `npm audit`
   flags. No version of it is free of them today. They are used by the tests only, and
   nothing of them is deployed.
