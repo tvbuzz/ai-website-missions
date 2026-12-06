@@ -76,29 +76,73 @@ export function textOf(bytes) {
 
 // Where a script's text ends: at the first "</script" that a browser takes
 // for its end. A script may hold "<!--", and a "<script" after that opens a
-// stretch in which "</script" does not end it; "-->" closes both. Answers the
-// place of the end tag, or -1 when the script runs to the end of the page.
-function endOfScript(text, from) {
+// stretch in which "</script" does not end it; "-->" closes both. Answers a
+// function of the place where a script's text starts, which answers the place
+// of the end tag, or -1 when the script runs to the end of the page.
+//
+// What follows a mark depends on the mark and on the stretch it is read in
+// alone, so each answer is kept for each mark and stretch it passed through.
+// A page of many scripts with no end among them, read where the rules are not
+// sure and every <script> is followed, is so read in one pass and not once for
+// each script: "<math>" and then "<script>a" 40,000 times took 35 seconds
+// before.
+const MARK_OPEN = 0;
+const MARK_CLOSE = 1;
+const MARK_START = 2;
+const MARK_END = 3;
+function scriptEnds(text) {
   const mark = /<!--|-->|<(\/?)script(?=[\t\n\f\r />])/gi;
-  mark.lastIndex = from;
-  let state = 0;
-  for (;;) {
+  // The first mark at or after a place: { index, kind, then }, then being
+  // where the search for the next one starts, or null for none.
+  const firstFrom = new Map();
+  const markFrom = (from) => {
+    if (firstFrom.has(from)) return firstFrom.get(from);
+    mark.lastIndex = from;
     const found = mark.exec(text);
-    if (!found) return -1;
-    if (found[0] === '<!--') {
-      if (state === 0) state = 1;
-      // Its two dashes can be the start of the "-->" that closes it.
-      mark.lastIndex = found.index + 2;
-    } else if (found[0] === '-->') {
-      state = 0;
-    } else if (found[1] === '') {
-      if (state === 1) state = 2;
-    } else if (state === 2) {
-      state = 1;
-    } else {
-      return found.index;
+    let answer = null;
+    if (found) {
+      const kind = found[0] === '<!--' ? MARK_OPEN : found[0] === '-->' ? MARK_CLOSE : found[1] === '' ? MARK_START : MARK_END;
+      // The two dashes of "<!--" can be the start of the "-->" that closes it.
+      answer = { index: found.index, kind, then: kind === MARK_OPEN ? found.index + 2 : found.index + found[0].length };
     }
-  }
+    firstFrom.set(from, answer);
+    return answer;
+  };
+  // Stretch 0: plain script text; 1: after "<!--"; 2: after "<!--" and "<script".
+  const ends = new Map();
+  return (from) => {
+    const passed = [];
+    let found = markFrom(from);
+    let state = 0;
+    let end;
+    for (;;) {
+      if (!found) {
+        end = -1;
+        break;
+      }
+      const key = found.index * 3 + state;
+      if (ends.has(key)) {
+        end = ends.get(key);
+        break;
+      }
+      passed.push(key);
+      if (found.kind === MARK_OPEN) {
+        if (state === 0) state = 1;
+      } else if (found.kind === MARK_CLOSE) {
+        state = 0;
+      } else if (found.kind === MARK_START) {
+        if (state === 1) state = 2;
+      } else if (state === 2) {
+        state = 1;
+      } else {
+        end = found.index;
+        break;
+      }
+      found = markFrom(found.then);
+    }
+    for (const key of passed) ends.set(key, end);
+    return end;
+  };
 }
 
 // How sure the reading is of the rules a browser reads the next tag by.
@@ -114,8 +158,9 @@ function endOfScript(text, from) {
 //            old and new read the same. </select> ends it.
 //   UNSURE   Anything else that such a place can hold, and everything after
 //            it: <math>, <frameset>, an <svg> or <select> with other things
-//            inside. Whether a browser is then reading HTML or not depends
-//            on which elements it holds open, and that takes a whole browser
+//            inside, and a part of a table after a <template> (see
+//            TABLE_PART). Whether a browser is then reading HTML or not
+//            depends on which elements it holds open, and that takes a whole browser
 //            to know: an end tag can be passed over, a <p> can close an
 //            <svg>. So from there on both readings are followed wherever
 //            they part, and a strip that either of them finds counts.
@@ -140,14 +185,25 @@ const TEXT_IN_DRAWING = new Set(['title', 'desc', 'style']);
 // No drawing is nested deeper than this; a page that is, is read as UNSURE.
 const MAX_DRAWING_DEPTH = 64;
 const OPTIONS = new Set(['option', 'optgroup', 'hr']);
+// Parts of a table. Inside a <template>, a <col> that comes before any other
+// element puts a browser in the mode of a column group, and there it passes
+// over every other tag until the </template>: a <style>, <script>, <title>,
+// <textarea>, <svg> or <select> opens nothing, so what follows it is read as
+// tags. "<template><col><style></template><aside data-draft>" shows the strip
+// in Chromium 158. Which mode a template is in turns on what came first in
+// it, so after a <template> any part of a table makes the reading UNSURE. The
+// other parts do not do this in Chromium 158; they are here to err on the
+// careful side, at no cost to a page with no <template>.
+const TABLE_PART = new Set(['col', 'colgroup', 'caption', 'tbody', 'thead', 'tfoot', 'tr', 'td', 'th']);
 
 // Reads a page tag by tag, by the rules described above, and hands each tag
 // to onTag: { at, tag, closing, attributes, cutOff }. attributes is a list of
 // [name, value] in the order written, names in lower case, values as written
 // (no character reference decoded), "" for an attribute with no value. A tag
 // that the page's end cuts off is handed on with what it held up to there
-// (cutOff: true). Where two readings are followed, a tag can be handed on
-// once for each. onTag answers true to stop: readTags then answers true.
+// (cutOff: true). A tag is closed by itself (as "<svg/>" is) only where the
+// slash stands right before the ">": "<svg / >" is an <svg> left open. Where
+// two readings are followed, a tag can be handed on once for each. onTag answers true to stop: readTags then answers true.
 export function readTags(text, onTag) {
   const end = text.length;
   // The next place of something, from a place on. A search that was made
@@ -172,6 +228,7 @@ export function readTags(text, onTag) {
     found.set(what, answer);
     return answer;
   };
+  const endOfScript = scriptEnds(text);
   const closeOf = (tag, from) => next(`</${tag}`, new RegExp(`</${tag}(?=[\\t\\n\\f\\r />])`, 'gi'), from).index;
 
   // The readings still to follow: a place, and how sure the reading is
@@ -179,9 +236,11 @@ export function readTags(text, onTag) {
   // browser and elements to another. UNSURE adds one wherever HTML and
   // non-HTML rules part. Two readings that arrive at the same tag, both as
   // HTML or both unsure, are one from there on (seen), so their number stays
-  // small. A reading inside a drawing or a <select> is not merged: it carries
+  // small; an HTML reading that has passed a <template> meets only another
+  // such (no page is known where this matters; it keeps a reading that
+  // passed one from being stopped by one that did not). A reading inside a drawing or a <select> is not merged: it carries
   // more than its place.
-  const readings = [{ at: 0, state: HTML, drawing: null }];
+  const readings = [{ at: 0, state: HTML, drawing: null, template: false }];
   let seen = null;
   const first = (place, bit) => {
     if (!seen) return true;
@@ -189,17 +248,17 @@ export function readTags(text, onTag) {
     seen[place] |= bit;
     return true;
   };
-  const alsoFrom = (at, state) => {
+  const alsoFrom = (at, state, template = false) => {
     if (!seen) seen = new Uint8Array(end + 1);
-    readings.push({ at, state, drawing: null });
+    readings.push({ at, state, drawing: null, template });
   };
 
   while (readings.length > 0) {
-    let { at, state, drawing } = readings.pop();
+    let { at, state, drawing, template } = readings.pop();
     while (at < end) {
       const open = text.indexOf('<', at);
       if (open === -1) break;
-      if ((state === HTML || state === UNSURE) && !first(open, state === HTML ? 1 : 2)) break;
+      if ((state === HTML || state === UNSURE) && !first(open, state === UNSURE ? 2 : template ? 4 : 1)) break;
       const after = text[open + 1];
       if (after === '!' && text.startsWith('--', open + 2)) {
         // A comment. "<!-->" and "<!--->" are whole, empty comments; any other
@@ -252,7 +311,9 @@ export function readTags(text, onTag) {
           continue;
         }
         if (text[here] === '/') {
-          slash = true;
+          // Only "/>" closes a tag by itself; a slash before anything else,
+          // a blank too, parts attributes like a space.
+          slash = text[here + 1] === '>';
           here += 1;
           continue;
         }
@@ -325,6 +386,8 @@ export function readTags(text, onTag) {
           continue;
         }
         if (tag === 'math' || tag === 'frameset') state = UNSURE;
+        else if (tag === 'template') template = true;
+        else if (template && TABLE_PART.has(tag)) state = UNSURE;
       }
       if (closing) continue;
 
@@ -336,10 +399,10 @@ export function readTags(text, onTag) {
         if (state === HTML) break;
       } else if (tag === 'script') {
         if (state === HTML) {
-          at = endOfScript(text, at);
+          at = endOfScript(at);
           if (at === -1) break;
         } else if (closeOf('script', at) !== -1) {
-          const close = endOfScript(text, at);
+          const close = endOfScript(at);
           if (close !== -1) alsoFrom(close, UNSURE);
         }
       } else if (tag === 'noscript') {
@@ -348,7 +411,7 @@ export function readTags(text, onTag) {
         // followed: on from the tag that closes it, and on from here, tag by
         // tag. One that is never closed is read on as elements.
         const close = closeOf('noscript', at);
-        if (close !== -1) alsoFrom(close, state);
+        if (close !== -1) alsoFrom(close, state, template);
       } else if (TEXT_ONLY.has(tag)) {
         // Up to the tag that closes it; with none, the rest of the page is its text.
         const close = closeOf(tag, at);
@@ -373,12 +436,32 @@ export function readTags(text, onTag) {
 // the page's end cuts off counts, and so does a strip inside <noscript>.
 //
 // A page with empty bytes in it is read a second time without them: a page
-// saved two bytes to a character has one between any two letters.
+// saved two bytes to a character has one between any two letters. A page
+// that starts with the byte-order mark of UTF-16 is read once more, as UTF-16:
+// a browser reads it so whatever the server says, and two bytes of one
+// character there can spell "<!" or "--" with no empty byte between them, so
+// that the reading without empty bytes takes the start of a comment where a
+// browser sees two characters of text.
 const holdsDraftElement = (text) => readTags(text, (found) => !found.closing && found.attributes.some(([name]) => name === DRAFT_ATTRIBUTE));
+
+// The text of a page that starts with a UTF-16 byte-order mark, or null.
+function utf16Of(bytes) {
+  if (typeof bytes === 'string') return null;
+  const buffer = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (buffer.length < 2) return null;
+  const little = buffer[0] === 0xff && buffer[1] === 0xfe;
+  const big = buffer[0] === 0xfe && buffer[1] === 0xff;
+  if (!little && !big) return null;
+  const body = Buffer.from(buffer.subarray(2, buffer.length - (buffer.length % 2)));
+  if (big) body.swap16();
+  return body.toString('utf16le');
+}
 
 export function carriesDraftStrip(bytes) {
   const text = textOf(bytes);
   if (holdsDraftElement(text)) return true;
+  const wide = utf16Of(bytes);
+  if (wide !== null && holdsDraftElement(wide)) return true;
   return text.includes('\0') && holdsDraftElement(text.replaceAll('\0', ''));
 }
 
