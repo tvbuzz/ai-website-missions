@@ -32,7 +32,7 @@ test('the list of tools: sixteen, each marked, none of them takes a site', () =>
   assert.deepEqual([marks.swap_image.readOnlyHint, marks.swap_image.destructiveHint, marks.swap_image.openWorldHint], [false, false, true], 'swap_image reaches out to an address');
   for (const goesLive of ['publish', 'release_articles', 'undo']) assert.deepEqual([marks[goesLive].readOnlyHint, marks[goesLive].destructiveHint, marks[goesLive].openWorldHint], [false, true, true], goesLive);
   assert.ok(JSON.stringify(list).length < 40000, 'the whole list stays small enough to read at the start of every chat');
-  assert.equal(TOOLS.length, 15);
+  assert.equal(TOOLS.length, 16);
 });
 
 // The words an assistant reads lead it to preview, show the client, and
