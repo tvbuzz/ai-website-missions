@@ -72,7 +72,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { connectPublisher, connectStoreToken, connectStoreJobs, checkSettings, createCloudflareClient, createFetchTransport, REAL_API_BASE, CloudflareError, DraftRefused, FormRefused, FormOptionsRefused, OffersRefused } from '../../publisher/src/index.js';
-import { PublishError } from './publisher.js';
+import { PublishError, LiveMoved } from './publisher.js';
 import { KEY } from './bucket.js';
 
 const SITE = /^[a-z0-9][a-z0-9-]{0,62}$/;
@@ -187,18 +187,25 @@ export class GoLivePublisher {
     });
   }
 
-  async makeLive(siteId, version) {
+  // onlyIfLive: the switch is made only while that version is the one live,
+  // as read inside this act, under the site's lease over all servers; else it
+  // throws LiveMoved and changes nothing. afterSwitch: run under the same
+  // lease once the switch is made, so that what the caller writes of it (the
+  // site's log) lands before any other server's switch can follow.
+  async makeLive(siteId, version, { onlyIfLive, afterSwitch } = {}) {
     this.#site(siteId);
     return this.#act(siteId, async (hosting) => {
       const kept = hosting.versions[version];
       if (kept?.draft === true) throw new PublishError('This build is marked as a draft, and a draft is never made live');
       if (!kept || kept.n == null) throw new PublishError(`There is no kept build of version ${version}`);
+      if (onlyIfLive !== undefined && !sameLive(hosting, onlyIfLive)) throw new LiveMoved(`Version ${hosting.live ?? 'none'} is live now, not version ${onlyIfLive}`, hosting.live ?? null);
       this.#sameBuild(siteId, version, kept);
       const publisher = await this.#publisher(siteId, hosting, 'live', null);
       await this.#storeToken(siteId, hosting, version, kept);
       await this.#asking(siteId, hosting, version, kept);
       await this.#call(siteId, 'make live', () => publisher.makeLive(kept.n, { message: `Version ${version} made live` }));
       await this.#storeWords(siteId, kept);
+      if (afterSwitch) await afterSwitch();
       return { url: this.liveAddress(hosting), version };
     });
   }
@@ -655,6 +662,14 @@ export class GoLivePublisher {
     if (record) { await this.bucket.put(record.key, fs.readFileSync(record.file)); known.add(record.key); }
     this.remote.set(tag, known);
   }
+}
+
+// Whether `expected` is what is live: the same version, or one that shares its
+// kept build (two versions with the same content can share one).
+function sameLive(hosting, expected) {
+  if (hosting.live === expected) return true;
+  const a = hosting.versions[hosting.live]?.n, b = hosting.versions[expected]?.n;
+  return hosting.live != null && expected != null && a != null && a === b;
 }
 
 function sha256(bytes) { return crypto.createHash('sha256').update(bytes).digest('hex'); }

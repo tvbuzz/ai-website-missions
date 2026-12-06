@@ -140,7 +140,7 @@ async function signInToSiteControl(server, mailer, email, wantSite = null) {
 // - heldAtGoLive: the studio holds back the shared core this server builds with (the core
 //   roll-out's switch) when the approved site is about to go live. It waits, its fee does not
 //   start, and it goes live once the hold is lifted.
-async function journey(t, { stripeDownAtGoLive = false, mailDownAtFirstTick = false, paymentsLapse = false, brandColour = null, answerLostAtRound1 = false, moneyBack = null, addressHasSiteControlAccount = false, heldAtGoLive = false } = {}) {
+async function journey(t, { stripeDownAtGoLive = false, mailDownAtFirstTick = false, paymentsLapse = false, brandColour = null, answerLostAtRound1 = false, moneyBack = null, addressHasSiteControlAccount = false, heldAtGoLive = false, signupCompany = CLIENT.company } = {}) {
   const stop = [];
   try {
     // ---- the world: every outside service is a stand-in on this machine ---------------------
@@ -214,7 +214,7 @@ async function journey(t, { stripeDownAtGoLive = false, mailDownAtFirstTick = fa
     const client = browserFor(signup.origin);
     const formPage = await client.get(`/sign-up?tier=${CLIENT.tier}&billing=monthly`);
     assert.equal(formPage.status, 200);
-    const started = await client.post('/sign-up', { email: CLIENT.email, company: CLIENT.company, ...hiddenFields(formPage.text, '/sign-up') });
+    const started = await client.post('/sign-up', { email: CLIENT.email, company: signupCompany, ...hiddenFields(formPage.text, '/sign-up') });
     assert.equal(started.status, 303, started.text.slice(0, 300));
     assert.ok(started.location.startsWith(stripeOrigin), 'the client is sent to the payment page, which is the stand-in\'s');
     const paid = await client.post(started.location, { email: '', pays_by: 'card' });
@@ -224,7 +224,7 @@ async function journey(t, { stripeDownAtGoLive = false, mailDownAtFirstTick = fa
 
     const account = await signupDb.prepare('SELECT * FROM accounts WHERE email = ?').bind(CLIENT.email).first();
     assert.ok(account, 'paying made an account');
-    assert.equal(account.company, CLIENT.company);
+    assert.equal(account.company, signupCompany);
     const signupSite = await signupDb.prepare('SELECT * FROM sites WHERE account_id = ?').bind(account.id).first();
     assert.equal(signupSite.state, 'empty');
     // The setup fee was taken; the monthly fee waits in a trial until the site goes live.
@@ -567,3 +567,10 @@ test('a setup fee refunded before work starts opens no brief until a person clos
 test('a payment disputed before work starts opens no brief until a person closes the note about it', { timeout: 15 * 60 * 1000 }, (t) => journey(t, { moneyBack: 'dispute' }));
 
 test('an address that already has a site-control account takes the new site under that account at going live, and signs in once to it', { timeout: 15 * 60 * 1000 }, (t) => journey(t, { addressHasSiteControlAccount: true }));
+
+// A company whose name, as typed at sign-up, is written in letters that have no plain a-z
+// form (Danish Ø and æ here; equally ß, Ł, Cyrillic, Greek, Chinese or Japanese) is carried
+// like any other: the tick opens its brief and mails it, and the client goes the whole way.
+// (At the fifth join the brief's id kept those letters, the brief store refused it, and the
+// client never got a brief.) The brief itself carries the name the client gives in it.
+test('a paying client whose company name has letters outside a-z gets their brief and goes the whole way', { timeout: 15 * 60 * 1000 }, (t) => journey(t, { signupCompany: 'Øresund Cykelværksted' }));

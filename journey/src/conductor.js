@@ -22,7 +22,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { sitesToStart, siteStarted, wentLive, standingOf } from '../../signup/src/app.js';
+import { sitesToStart, siteStarted, wentLive, standingOf, briefNotOpenedFor } from '../../signup/src/app.js';
 import { createIntake, exportBriefs } from '../../brief-chat/src/intake.js';
 import { writeSite } from '../../brief-chat/src/site-folder.js';
 import { buildReview } from '../../review/build.js';
@@ -323,8 +323,18 @@ export function createConductor({
     return running;
   }
   async function runTick() {
+    // A brief that cannot be opened is told to a person, by sign-up's notes, and the client is
+    // in this tick's answer: not only in the log. It is tried again at the next tick.
+    const notOpened = [];
     for (const s of await sitesToStart(signup.env)) {
-      try { await openBrief(s); } catch (error) { log({ journey: 'brief not opened', site: s.site_id, what: String(error?.message || error).slice(0, 500) }); }
+      try { await openBrief(s); } catch (error) {
+        const what = String(error?.message || error).slice(0, 500);
+        log({ journey: 'brief not opened', site: s.site_id, what });
+        notOpened.push({ site: s.site_id, state: 'not_started', problem: `the brief could not be opened: ${what}` });
+        try { await briefNotOpenedFor(signup.env, s.site_id, { account: s.account_id, what }); } catch (e) {
+          log({ journey: 'the note that a brief was not opened could not be written', site: s.site_id, what: String(e?.message || e).slice(0, 500) });
+        }
+      }
     }
     for (let rec of all()) {
       // One client's fault stops that client's step, not the others': it is written in the
@@ -344,7 +354,7 @@ export function createConductor({
       }
     }
     // Where each client is; the records themselves (with each round's manage token) stay here.
-    return all().map(({ site, state, problem }) => ({ site, state, problem: problem?.what ?? null }));
+    return [...notOpened, ...all().map(({ site, state, problem }) => ({ site, state, problem: problem?.what ?? null }))];
   }
 
   return { tick, record: read, records: all, siteControlIds };

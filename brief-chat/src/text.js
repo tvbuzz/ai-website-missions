@@ -92,6 +92,16 @@ export function slug(s, max = 40) {
   return fold(s).replace(/ /g, '-').slice(0, max).replace(/-+$/, '') || 'x';
 }
 
+// The part of a record's id made from a name: plain a-z, digits and hyphens only, as the
+// store's ids are. Letters with a plain form take it (Ø o, Æ ae, ß ss, Ł l); a name with no
+// such letters at all (Greek, Cyrillic, Chinese, Japanese) gives `fallback`. The name itself
+// is kept elsewhere as it was given: this is only an id.
+const PLAIN = { ø: 'o', æ: 'ae', œ: 'oe', ß: 'ss', ł: 'l', đ: 'd', ð: 'd', þ: 'th', ħ: 'h', ı: 'i', ŀ: 'l', ŧ: 't', ŋ: 'n', ſ: 's' };
+export function idPart(s, max = 30, fallback = 'client') {
+  const plain = fold(s).replace(/[øæœßłđðþħıŀŧŋſ]/g, (c) => PLAIN[c]).replace(/[^a-z0-9]+/g, '-').replace(/^-+/, '');
+  return plain.slice(0, max).replace(/-+$/, '') || fallback;
+}
+
 // The figures in a text, as plain digits: "1,200" and "1200" are one figure, "97%" is 97, and
 // the words one to twenty, thirty to ninety, are their figures too. Used to tell one claim from
 // another however it is worded, and to check that a figure was said at all.

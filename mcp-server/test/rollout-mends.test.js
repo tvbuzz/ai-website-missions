@@ -205,7 +205,7 @@ test('a host that refuses the switch to live leaves the client\'s history saying
   try {
     const { server } = w;
     const realMakeLive = server.publisher.makeLive.bind(server.publisher);
-    server.publisher.makeLive = async (site, n) => { if (site === 'north') throw new PublishError('The host did not take the request just now. Try again in a few minutes'); return realMakeLive(site, n); };
+    server.publisher.makeLive = async (site, n, o) => { if (site === 'north') throw new PublishError('The host did not take the request just now. Try again in a few minutes'); return realMakeLive(site, n, o); };
     const { run } = await server.rollout.run();
     server.publisher.makeLive = realMakeLive;
     assert.equal(run.sites.north.outcome, 'failed');

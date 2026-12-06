@@ -71,7 +71,7 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { childEnv } from './childenv.js';
-import { PublishError } from './publisher.js';
+import { PublishError, LiveMoved } from './publisher.js';
 import { StoreError } from './store.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -437,13 +437,24 @@ export function coreRollout({ sites, db, publisher, check, core = () => probeCor
         }
         const { url } = await publisher.preview(id, rolled.version, r.outDir);
         await store.recordPreview(rolled.version, { by: ROLLOUT_BY, preview_address: url, core: r.manifest.core, check: { ran: true, passed: true, kind: r.kind, summary: r.summary, problems: [], seconds: r.seconds ?? null }, pages: r.manifest.pages.map((p) => ({ path: p.path, sha: p.sha })) });
-        await publisher.makeLive(id, rolled.version);
-        madeLive = true;
+        // The switch is made only while the build it was rebuilt from is still
+        // the one live, as the go-live module reads it under the site's lease
+        // over all servers: a client who published on another server since
+        // (during the upload, or before it) keeps their words live. The site's
+        // log is written under the same lease, so no other server's switch
+        // can land between the switch and its entry.
+        await publisher.makeLive(id, rolled.version, {
+          onlyIfLive: live.build,
+          afterSwitch: async () => { madeLive = true; await store.setLive(rolled.version, { by: ROLLOUT_BY, how: HOW.rolled }); },
+        });
       } catch (e) {
+        if (e instanceof LiveMoved && !madeLive) {
+          await noteNotLive(store, { rolled, live, t, why: `its client made version ${e.live ?? 'another'} live meanwhile`, nowLive: e.live }).catch((f) => log({ level: 'error', site: id, rollout: `the note that version ${rolled.version} did not go live could not be written: ${plain(f)}` }));
+          return { outcome: 'skipped', reason: `its client made version ${e.live ?? 'another'} live while the rebuild went up, so the rebuild was not switched over it; the client's next publish builds on this core` };
+        }
         if (!madeLive) await noteNotLive(store, { rolled, live, t, why: e instanceof PublishError ? `the host refused it (${plain(e)})` : 'the server stopped it' }).catch((f) => log({ level: 'error', site: id, rollout: `the note that version ${rolled.version} did not go live could not be written: ${plain(f)}` }));
         throw e;
       }
-      await store.setLive(rolled.version, { by: ROLLOUT_BY, how: HOW.rolled });
       await store.event({ kind: 'core_rollout', outcome: 'live', core: t, version: rolled.version, from_version: live.content, ...(draft ? { draft_put_back_as: draft.version } : {}) });
       return { version: rolled.version };
     });
@@ -452,10 +463,11 @@ export function coreRollout({ sites, db, publisher, check, core = () => probeCor
   // A version after one that did not go live, with the same content as the
   // newest, so that the client's history does not end on a step that never
   // happened. Not written if the publisher has that version live after all.
-  async function noteNotLive(store, { rolled, live, t, why }) {
+  async function noteNotLive(store, { rolled, live, t, why, nowLive }) {
     if ((await publisher.liveVersion(store.site.id)) === rolled.version) return null;
     const head = store.head();
-    return store.commit({ base: head, tree: store.tree(head), by: ROLLOUT_BY, tool: ROLLOUT_TOOL, restores: head, details: { core: t, not_live: rolled.version }, summary: `The core update of version ${rolled.version} did not go live: ${why}. The live site is still version ${live.content}, as it was, and the draft is unchanged.` });
+    const stands = nowLive === undefined ? `The live site is still version ${live.content}, as it was` : `The live site is version ${nowLive ?? 'none'}, as its client made it`;
+    return store.commit({ base: head, tree: store.tree(head), by: ROLLOUT_BY, tool: ROLLOUT_TOOL, restores: head, details: { core: t, not_live: rolled.version }, summary: `The core update of version ${rolled.version} did not go live: ${why}. ${stands}, and the draft is unchanged.` });
   }
 
   // Takes one site back from a roll-out step to the build it served before.
