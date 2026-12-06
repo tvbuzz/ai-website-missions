@@ -34,6 +34,7 @@ import { createWakeHandler } from '../../inbox/src/server.js';
 import { setSiteKeys, siteKeys } from '../../inbox/src/queue.js';
 import { KEY_ID } from '../../inbox/src/sign.js';
 import { StoreError } from './store.js';
+import { LiveMoved as PublisherLiveMoved } from './publisher.js';
 import { InputError } from './input-error.js';
 import { readBack } from './work.js';
 import { oneAtATime as inLine } from './tools.js';
@@ -152,18 +153,31 @@ export function storeGoLive({ sites, publisher, db = null }) {
     // client has published or taken a version back since, what is live is
     // their choice, and the inbox does not put its own version over it: it
     // refuses, and its articles wait in its version for a publish of theirs.
+    // The line here holds in this process only, and the site's log may not yet
+    // name a switch that another server made: so the switch itself is made
+    // only while the build the log names (as it stood at the check) is still
+    // the one live, as the go-live module reads it under the site's lease over
+    // all servers (onlyIfLive), and the log entry is written under that same
+    // lease (afterSwitch), so no other server's switch lands between the two.
     async makeLive(site, version, { seen } = {}) {
       const store = await sites.open(site);
       return inLine(`${site}:live`, async () => {
         const live = store.live();
         if (live && store.same(live.serves_build_of ?? live.version, version)) return null;
-        if (seen != null && liveMark(store) !== seen) {
-          throw new LiveMoved(`what is live on the site changed while the articles were being sent (its client published or took a version back: version ${live?.version ?? 'none'} is live now), so the inbox did not make its version ${version} live over that; the articles are in version ${version}, and go live when the client publishes a version that holds them`);
-        }
+        const moved = (now) => new LiveMoved(`what is live on the site changed while the articles were being sent (its client published or took a version back: version ${now ?? 'none'} is live now), so the inbox did not make its version ${version} live over that; the articles are in version ${version}, and go live when the client publishes a version that holds them`);
+        if (seen != null && liveMark(store) !== seen) throw moved(live?.version);
         const held = db ? await heldCoreRefusal(db, store.preview(version)?.core) : null;
         if (held) throw new Error(`version ${version} was not made live: the studio has held back the shared core it was built on; the articles are in version ${version}, and the inbox tries again later`);
-        const out = await publisher.makeLive(site, version);
-        await store.setLive(version, { by: INBOX_BY, how: 'yomli' });
+        let logged = false;
+        const log = async () => { logged = true; await store.setLive(version, { by: INBOX_BY, how: 'yomli' }); };
+        let out;
+        try {
+          out = await publisher.makeLive(site, version, { onlyIfLive: live ? live.serves_build_of ?? live.version : undefined, afterSwitch: log });
+        } catch (e) {
+          if (e instanceof PublisherLiveMoved && !logged) throw moved(e.live);
+          throw e;
+        }
+        if (!logged) await log();
         return out;
       });
     },
