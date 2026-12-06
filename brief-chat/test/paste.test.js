@@ -184,6 +184,8 @@ test('one person: the paste is read, only what it left open is asked, and the br
   const own = out.own[0];
   assert.deepEqual(validate('brief.schema.json', own), []);
   assert.equal(own.provenance.method, 'pasted_from_assistant');
+  // What a buyer asks first is read from the paste too, so the chat does not ask questions 4 and 5 again.
+  assert.deepEqual(own.buying, { pricing: { published: false, line: 'Every kitchen is priced after the home visit', free_first: 'The home visit is free' }, first_steps: [{ step: 'We come to the house to measure', takes: 'about an hour' }, { step: 'We send a drawing and a fixed price', takes: 'within a week' }], contact: { email: 'workshop@larkspur-joinery.example.com', phone: '01632 960 314', reply_time: 'within two working days' } });
   assert.match(own.provenance.note, /Asked in the chat: 10, 12/);
   // Settings read from the paste carry the person's words.
   assert.deepEqual(own.taste.colour.scheme.evidence, ['A light page']);
