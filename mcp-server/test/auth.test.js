@@ -7,6 +7,8 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { auth as referenceAuth, Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { auth as olderAuth } from '@modelcontextprotocol/sdk/client/auth.js';
+import { Client as OlderClient } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport as OlderTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { seedSite } from '../src/admin.js';
 import { world, mcp, tool, pkce, webHost, drippingHost, SAMPLE } from './helpers.js';
 
@@ -404,6 +406,41 @@ test('the reference client, given only the address, signs in when refused and th
     assert.equal(edit.structuredContent.draft_version, 2);
     assert.equal(w.stores.north.version(2).by.assistant.name, 'Reference client');
     await second.client.close();
+  } finally { await w.close(); }
+});
+
+test('the older reference client, its sign-in run out, sends a long post: it signs in again by itself and the post is saved', async () => {
+  // The older client (the one this server's own tools use) renews a sign-in
+  // only when told "sign in again" (401); any other refusal, "too large" among
+  // them, fails the call. A post of 4,000 words is past what the server takes
+  // from a caller with no sign-in that holds.
+  const w = await world();
+  try {
+    const p = provider(w);
+    assert.equal(await olderAuth(p, { serverUrl: w.server.mcpUrl }), 'REDIRECT');
+    const back = await inBrowser(w, new URL(p.kept.authorizeUrl));
+    assert.equal(await olderAuth(p, { serverUrl: w.server.mcpUrl, authorizationCode: back.location.searchParams.get('code'), iss: back.location.searchParams.get('iss') }), 'AUTHORIZED');
+    const connect = async () => { const client = new OlderClient({ name: 'older-reference-client', version: '1.32.2' }); await client.connect(new OlderTransport(new URL(w.server.mcpUrl), { authProvider: p })); return client; };
+    let client = await connect();
+    const first = p.kept.tokens.access_token;
+    const long = { title: 'A long post', description: 'A description of ordinary length that says what the page is about, in plain words.', topics: ['retrofit'], body: 'Plain words that make a long article, sentence after sentence. '.repeat(500) };
+    assert.ok(JSON.stringify(long).length > 30 * 1024);
+    // An hour and a minute later, the access token has run out.
+    const real = w.server.auth.now;
+    w.server.auth.now = () => real() + 3660 * 1000;
+    const saved = await client.callTool({ name: 'save_post', arguments: long });
+    assert.equal(saved.isError ?? false, false, JSON.stringify(saved.content));
+    assert.notEqual(p.kept.tokens.access_token, first, 'the client did not renew its sign-in');
+    assert.equal(w.stores.north.version(2).by.assistant.name, 'Reference client');
+    await client.close();
+    // Withdrawn by the studio: the same long post is not saved, and the client
+    // goes to renew its sign-in, which the server refuses (told "too large", it
+    // would fail on the size, and never learn that its sign-in had gone).
+    client = await connect();
+    for (const g of w.server.auth.listGrants('acct-north')) if (!g.cut_off) w.server.auth.revokeGrant(g.id);
+    await assert.rejects(client.callTool({ name: 'save_post', arguments: { ...long, title: 'Another long post' } }), (e) => e.constructor.name === 'InvalidGrantError' && /refresh token/.test(e.message));
+    assert.equal(w.stores.north.head(), 2, 'something was stored');
+    await client.close();
   } finally { await w.close(); }
 });
 

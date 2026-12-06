@@ -963,8 +963,14 @@ may send 16 KB, which is what the sign-in pages and the registration of an
 assistant ever read; anything larger is refused on its first byte past that,
 or at once when its stated length is larger, and the rest is let go unread.
 Before this, every body was read up to 2 MB before the sign-in was looked at:
-a reviewer held 640 MB with 300 unfinished uploads. A signed-in caller may
-send 1 MB, as before. While bodies arrive, the server holds at most
+a reviewer held 640 MB with 300 unfinished uploads. A call to `/mcp` whose
+sign-in does not hold (none, run out after its hour, or withdrawn) is told
+"sign in again" (401, with its challenge), whatever its size, as before the
+limits: that is the one answer on which an assistant renews its sign-in, and
+"too large" left a long post sent an hour after the last call stuck. Its body
+is let go as it arrives, none of it held, and the answer waits for its end so
+the caller is not cut off while still sending; past 1 MB it comes at once. A
+signed-in caller may send 1 MB, as before. While bodies arrive, the server holds at most
 `bodies-held` (64 MB, sixty-four changes of the largest size) and one caller
 an eighth of that; past either, "503, try again in a moment".
 

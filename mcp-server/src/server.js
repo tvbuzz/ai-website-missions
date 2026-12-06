@@ -69,6 +69,15 @@ function serveStatic(folder, pathname) {
 // (auth.js). Larger bodies are refused on the first byte past the limit, and
 // what follows is let go unread, so that a caller with no sign-in can make
 // the server hold no more than 16 KB.
+//
+// A call to the MCP endpoint whose sign-in does not hold (none sent, run out
+// or withdrawn) is the exception: its answer is "sign in again" with its
+// challenge, whatever its size, as mcp.js gives it, for that is the one answer
+// on which an assistant renews its sign-in; "too large" would leave it stuck.
+// mcp.js answers it without reading the body, so the body is let go as it
+// arrives and none of it is held. Its answer waits for the body's end, as
+// before the limits, so that the caller is not cut off while still sending;
+// past SIGNED_BODY it is given at once, and the connection closed.
 const SIGNED_BODY = 1024 * 1024;
 const UNSIGNED_BODY = 16 * 1024;
 // Methods passed on to the routes, which answer each as before (/mcp: 405 with
@@ -100,6 +109,21 @@ function readBody(req, most, take) {
     req.on('data', onData);
     req.on('end', () => { if (!done) { done = true; resolve({ body: Buffer.concat(chunks) }); } });
     // The caller went away before its body was in: there is no one to answer.
+    req.on('error', () => stop({ refuse: 400, gone: true }));
+    req.on('aborted', () => stop({ refuse: 400, gone: true }));
+  });
+}
+
+// Lets a request's body go as it arrives, holding none of it. Comes back at
+// its end, or with { over: true } once it is said or found to be past `most`.
+function letGo(req, most) {
+  return new Promise((resolve) => {
+    let size = 0, done = false;
+    const onData = (c) => { size += c.length; if (size > most) stop({ over: true }); };
+    const stop = (r) => { if (done) return; done = true; req.removeListener('data', onData); req.resume(); resolve(r); };
+    if (Number(req.headers['content-length']) > most) return stop({ over: true });
+    req.on('data', onData);
+    req.on('end', () => stop({}));
     req.on('error', () => stop({ refuse: 400, gone: true }));
     req.on('aborted', () => stop({ refuse: 400, gone: true }));
   });
@@ -183,7 +207,9 @@ export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check
         return true;
       };
       const declared = Number(req.headers['content-length']);
-      const got = declared > most ? (req.resume(), { refuse: 413 }) : await readBody(req, most, take);
+      // The MCP endpoint without a sign-in that holds: "sign in again" (see SIGNED_BODY).
+      const signInAgain = u.pathname === '/mcp' && !grant;
+      const got = signInAgain ? await letGo(req, SIGNED_BODY) : declared > most ? (req.resume(), { refuse: 413 }) : await readBody(req, most, take);
       if (got.refuse) {
         if (!got.gone) plain(got.refuse, got.refuse === 413 ? `The request is larger than this address takes (${most / 1024} KB).` : 'The server is taking in as many requests as it holds just now. Try again in a moment.', got.refuse === 503 ? { 'retry-after': '5' } : {});
         note({ level: 'access', host: hostHeader, method: req.method, path: u.pathname, status: got.gone ? 'gone' : got.refuse }, unsigned);
@@ -196,6 +222,7 @@ export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check
       const response = await app.handle(request, { caller });
       const out = {};
       response.headers.forEach((v, k) => { out[k] = v; });
+      if (got.over) out.connection = 'close';
       const body = Buffer.from(await response.arrayBuffer());
       res.writeHead(response.status, out).end(req.method === 'HEAD' ? undefined : body);
       note({ level: 'access', host: hostHeader, method: req.method, path: u.pathname, status: response.status }, unsigned);
