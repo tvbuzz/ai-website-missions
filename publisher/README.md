@@ -18,7 +18,7 @@ Node 22 or later. The module has no dependencies, so there is nothing to install
 
 ```
 cd publisher
-npm test          # 301 tests against the local fake; no network beyond this machine, no key
+npm test          # 307 tests against the local fake; no network beyond this machine, no key
 npm run dry-run   # prints every call a publish of sample/site would make; no network, no key
 ```
 
@@ -833,7 +833,7 @@ The review found further places, not marked, where the fake and the client simpl
 
 ## The tests
 
-`npm test` runs 296 tests in twenty-one files:
+`npm test` runs 307 tests in twenty-three files:
 
 | File | What it holds |
 |---|---|
@@ -857,6 +857,7 @@ The review found further places, not marked, where the fake and the client simpl
 | `store-token-whole-path.test.js` | The same path on the real parts: a site that the generator built, with the real form function; the lead store's own code, behind the fake's link for the form and behind an address on this machine for the step; the commands alone. A run cut off at the store first, then the whole step, `live`, an enquiry as a browser sends it, found in the store's database; a draft that the generator built, published after that, whose enquiry is not; and the search for the two tokens that the store showed in everything printed, written and sent. Then the same new site the way a store on Cloudflare is reached: the store's admin interface closed, no address and no admin token, the step writing the store's database through the fake; a run cut off after the statement that adds a token, the whole step, `live`, and an enquiry kept at the store's own code. It needs the repository around the module (the generator's libraries installed), and fails with a plain sentence without it. |
 | `store-token-database.test.js` | The step the way a store on Cloudflare is reached, on the lead store's own code and tables with its admin interface closed: through the commands with no `--store-url` and no admin token (one left in the environment is never sent), and the token that Cloudflare holds taken by the store's own code; which database, and each way that it cannot be told (nothing live, no bindings listed, no `DB`, `DB` of another kind, an id that is not a database's, a database under another name, the store's Worker gone, two versions live with one database and with two); the mark of a database; the statements as they go out, all text, a read tried again and the token's statement sent once; cut off after and before the token's statement, a refusal of it, a server error, an answer with no rows, and a refusal or an empty answer while the token was written after all, or with the list unreadable; Cloudflare refusing the secret; the site's settings checked by the store's rule, and a site that is there; a note met at another database; a store whose live version holds `ADMIN_TOKEN_SHA256`, named in the step's log; the database's client alone. Every test in which a token is made ends with a search of its own. |
 | `draft-xml.test.js` | Files a browser reads by other rules than HTML's: a drawing, a feed or any other XML type is read as XML for the draft strip, and a `_headers` file that could change the type a file is served with is refused. |
+| `draft-frames.test.js` | A page inside a page: a page or drawing whose frame holds a page written into it, or built from its address, refuses the build, also as a draft for a look, and a version in the record whose copy holds one is not made live; a frame of a web address, or of the site, is named and not refused; pages in UTF-16 or ISO-2022-JP are read for frames as for the strip; the reading's time grows with the page. The cases, and what Chromium builds from each, are in `frame-cases.js`, which `test/framed-pages.test.js` at the repository's top holds the browser to. |
 | `store-admin.test.js` | The command `store-admin`: the lead store's other admin jobs on Cloudflare, run through the command line against the fake and the store's own code and tables with its admin interface closed. |
 | `offers.test.js` | The site's offers and the store's: the build's list read and refused as the generator does not write it; the two lists compared, each kind of difference named, titles left alone; the whole path through the commands on a built site and the store's own code at the fake, as [The site's offers and the store's](#the-sites-offers-and-the-stores) lists it; `--offers-differ` refused beside `publish`. |
 
