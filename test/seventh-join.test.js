@@ -16,8 +16,9 @@ const text = (...parts) => fs.readFileSync(path.join(root, ...parts), 'utf8');
 
 test('0.13.0 holds the four lines of the seventh round, and 0.12.0 stays as the sixth join wrote it', () => {
   const log = text('core', 'CHANGELOG.md');
-  assert.equal(JSON.parse(text('core', 'package.json')).version, '0.13.0');
   const entry = (v) => log.split(/^## /m).find((s) => s.startsWith(`${v}\n`));
+  // The core has moved on since (0.14.0, the agreed-versions line); the seventh join's entry stands.
+  assert.ok(entry('0.13.0'), 'the seventh join\'s entry');
   const linesOf = (v) => [...entry(v).matchAll(/^### .*\(the (.+) line(?:, continued)?\)$/gm)].map((m) => m[1]);
   assert.deepEqual(linesOf('0.13.0'), ['buying', 'schema-points', 'business', 'funnel']);
   assert.deepEqual(linesOf('0.12.0'), ['taste', 'funnel']);

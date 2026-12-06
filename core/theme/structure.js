@@ -7,9 +7,12 @@
 // the method, the proof bar, and the layout of every inside page.
 //
 // Nothing here is a setting of its own, and the brief's format is not touched: a direction
-// chooses by the settings it already has. Two directions shown together always differ in their
-// first-screen setting (the token table's rule), so they are always of two different families
-// here, and differ in their first screen, their inside pages and their lists.
+// chooses by the settings it already has. Two directions shown together differ in their
+// first-screen setting (the token table's rule), so they are of two different families here,
+// and differ in their first screen, their inside pages and their lists. Where the brief's people
+// agreed on the first screen (the table's when_agreed), two directions may share it: they are
+// then one family, and must differ in how their pages are put together instead, as ARRANGED
+// below counts it.
 //
 // Every arrangement is drawn by the one shared block of its kind, in core/blocks. A change to
 // a block reaches every arrangement of it, and so every site, at its next build.
@@ -39,6 +42,20 @@ export const ARRANGEMENTS = {
   inside: Object.values(INSIDE),
 };
 
+// The arrangements the token table's rule for an agreed brief counts (primary_dials.when_agreed),
+// by the table's names: what each one is in a direction's structure. The order of the home page's
+// sections, which the rule also counts, is the direction's own (section_order), not drawn here.
+export const ARRANGED = {
+  first_screen: (s) => s.firstScreen,
+  header: (s) => s.header,
+  offers: (s) => s.offers,
+  case_studies: (s) => s.cases,
+  method: (s) => s.method,
+  insights: (s) => s.insights,
+  proof_bar: (s) => s.proofBar,
+  inside_pages: (s) => s.inside,
+};
+
 export function structureOf(settings = {}, limits = {}) {
   const hero = settings['/taste/layout/hero'];
   const family = FAMILY[hero] || 'statement';
@@ -49,10 +66,16 @@ export function structureOf(settings = {}, limits = {}) {
   const pictures = Number.isInteger(limits.media_slots_per_page) ? limits.media_slots_per_page : 2;
   // The first screens this direction may get, in the order they are tried: the first one the
   // content can fill is drawn.
+  // A centred statement or journal sets its lists out by the grid, as every other family does;
+  // set to the left, a statement's offers are numbered rows and a journal's case studies a table
+  // and its articles a list, whatever the grid. A centred sentence stands alone, with no drawing
+  // beside it, and centred words have their figures in a band under them, as a centred picture
+  // stands under the words.
+  const byGrid = centred && (hero === 'statement' || hero === 'editorial_lead');
   const firstScreen = {
-    statement: pictures > 0 ? ['statement-drawing', 'statement'] : ['statement'], // a drawing beside the sentence, when the copy has one
+    statement: pictures > 0 && !centred ? ['statement-drawing', 'statement'] : ['statement'], // a drawing beside the sentence, when the copy has one
     split_media: [centred ? 'stacked' : 'split'], // the picture beside the words, or under them
-    data_led: [shape === 'ruled' || shape === 'rows' ? 'band' : 'panel'], // figures in a band under the words, or in a panel beside them
+    data_led: [shape === 'ruled' || shape === 'rows' || centred ? 'band' : 'panel'], // figures in a band under the words (by a grid of columns or rows, or under centred words), or in a panel beside them
     editorial_lead: airy ? ['side'] : ['front', 'side'], // a front page of articles, or the lead article in a side panel
     proof_led: ['result', 'quote', 'names'], // one case's figures; else a customer's words; else names
   }[hero] || ['statement'];
@@ -62,13 +85,13 @@ export function structureOf(settings = {}, limits = {}) {
     firstScreen,
     // A journal carries its name large, with its standing line, above the menu.
     header: settings['/taste/layout/nav'] === 'minimal' ? 'minimal' : family === 'journal' ? 'masthead' : 'full',
-    // A statement site sets its offers out as numbered rows, whatever the grid.
-    offers: family === 'statement' ? 'rows' : shape,
-    // Case studies: a table in a journal, the first one large where pictures lead, the figure
-    // first where figures or proof lead; else the grid's shape.
-    cases: family === 'journal' || shape === 'rows' ? 'table' : family === 'showcase' ? 'feature' : shape === 'cards' && (family === 'figures' || family === 'evidence') ? 'results' : shape,
+    // A statement site sets its offers out as numbered rows, whatever the grid, unless centred.
+    offers: family === 'statement' && !byGrid ? 'rows' : shape,
+    // Case studies: a table in a journal (unless centred), the first one large where pictures
+    // lead, the figure first where figures or proof lead; else the grid's shape.
+    cases: (family === 'journal' && !byGrid) || shape === 'rows' ? 'table' : family === 'showcase' ? 'feature' : shape === 'cards' && (family === 'figures' || family === 'evidence') ? 'results' : shape,
     method: airy ? 'timeline' : family === 'journal' ? 'split' : 'steps',
-    insights: family === 'journal' || shape === 'rows' ? 'list' : shape === 'ruled' ? 'ruled' : 'cards',
+    insights: (family === 'journal' && !byGrid) || shape === 'rows' ? 'list' : shape === 'ruled' ? 'ruled' : 'cards',
     proofBar: family === 'figures' || family === 'evidence' ? 'band' : 'ruled',
     inside: INSIDE[family],
     pictures,

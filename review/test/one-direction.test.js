@@ -1,6 +1,7 @@
-// A brief with one direction: the merge makes one when everyone who spoke agreed on the first
-// screen (a restaurant's owner and host both wanted the food first). Its round shows that one
-// version and the decision-maker chooses it; but the brief's format asks two directions of a
+// A brief with one direction: the merge makes one only when everyone who spoke agreed on so much
+// that nothing they left free puts a second together differently enough (where they agreed on
+// less, it makes two that share what they agreed: agreed-versions.test.js). Its round shows that
+// one version and the decision-maker chooses it; but the brief's format asks two directions of a
 // brief whose version was chosen or approved. So the outcome is refused before anything is
 // written, in words that say why, and not written into a brief that no build can read again.
 import { test } from 'node:test';

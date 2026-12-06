@@ -807,7 +807,7 @@ test('what a keyboard and a screen reader meet: headings in order, every list of
 // Stressed words in a heading: by the direction's family, and always seen.
 // ---------------------------------------------------------------------------
 
-// A copy of the sample in which one direction is a statement site (two directions never share a first-screen setting).
+// A copy of the sample in which one direction is a statement site (two directions of a brief that leaves its first screen free never share a first-screen setting).
 const asStatement = (id) => withSettings(id, { '/taste/layout/hero': 'statement' });
 
 test('a statement site carries its family on every page, and the stylesheet sets its stressed words upright in the main colour', async () => {
