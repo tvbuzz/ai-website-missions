@@ -17,6 +17,17 @@ Before any version is built, each of the client's people (one to four) marks sma
 
 A minor version. A brief with no `sample_round` builds byte for byte as before, bar the core's version and digest: tried on the sample's three directions.
 
+### What brought each enquiry (the funnel line)
+
+Joined in the sixth join, where it rides on 0.12.0: built beside the taste line, it changed the core's form scripts without a number of its own.
+
+- A site that keeps campaign tags (`core/foundation/forms/campaign.js`) keeps, by the same rule as the tags, the first page of this site in the visit (a path alone) and the host alone of the site whose link led there, never its address. Nothing before the visitor's yes where the site waits for one, nothing after a no or with the browser's privacy signal.
+- The form function (`lead-handler.js`) gives every enquiry one word, `source_basis` (`recorded`, `withheld`, `off`), and sends the landing page and the referring host only where it says `recorded`.
+- On a site whose client asked to greet a returning visitor, a form whose offer this browser asked for before shows a line of thanks with the day in its place, and a button to send it again (`sentOf`). The note stays in the browser, by the same rule as the tags, and "Not you?", a no and the privacy signal take it away (`returning.js`).
+- The consent gate's words and the privacy page's list of what is kept in the browser (`strings.js`, `forms/kept.js`) name the new note and what the tags now hold.
+
+A minor version with the taste line's. No site's folder has to change to build again; a site that keeps campaign tags ships a little more script (the sample's pages: 15 to 19 KB, from 14 to 18).
+
 ## 0.11.0
 
 The fourth round of work, built apart, is one core here: articles from Yomli (the Yomli line), the form's options read from the build (the go-live line), and the review of versions (the design line). Each line's entry stands below, under a heading that says which line wrote it. Outside the core, site control's inbox for Yomli's articles, the version review screen, the brief by chat and the scorecard's count of a closed draft's links came with them.
