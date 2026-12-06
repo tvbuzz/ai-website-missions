@@ -1,0 +1,13 @@
+{
+  "name": "@ai-website/brief-chat",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Takes a website brief by conversation: the intake's thirteen questions asked one at a time through MCP tools any assistant can call, for one person or several, merged by the intake's rules into one brief the generator builds.",
+  "type": "module",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "test": "node --test --test-concurrency=1 \"test/*.test.js\"",
+    "serve": "node bin/serve.js"
+  },
+  "license": "UNLICENSED"
+}
