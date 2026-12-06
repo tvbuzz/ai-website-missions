@@ -30,6 +30,7 @@ import { waitingFacts, watcher, watchList, exitGate, sayFinds, waysOut } from '.
 import { DESCRIPTION } from './foundation/head-rules.js';
 import { authorsOf } from './foundation/authors.js';
 import { S } from './foundation/strings.js';
+import { isPlace } from './foundation/jsonld/business-types.js';
 import { pagePath, fileFor } from './foundation/urls.js';
 import { BuildError, esc, raw, hash, sha256b64, isoFull, longDate, wordCount, readingMinutes, toDate, xmlSafe } from './foundation/util.js';
 import { resolveTheme, themeCss, directionsDistinct } from './theme/resolve.js';
@@ -129,6 +130,12 @@ function siteModel({ brief, settings: s }, assets, pages, notes, { look, draft }
   const everyone = s.people || [];
   const waiting = everyone.filter((p) => p.to_confirm === true);
   if (!draft && waiting.length) notes.push(`${waiting.length === 1 ? 'a person is' : `${waiting.length} people are`} left out of this build: site.json marks ${waiting.map((p) => `"${p.id}"`).join(', ')} to_confirm (a draft build shows them, marked). An article they signed is signed by the team`);
+  // The kind of business, for the schema data. Opening hours belong to a business that people
+  // come to: on any other kind they would be schema data that no reader takes, so the build
+  // stops and says what to set.
+  const kind = org.type || 'Organization';
+  if (org.opening_hours && !isPlace(kind)) throw new BuildError([`site.json: organization.opening_hours is given, but organization.type is ${org.type ? `"${org.type}", which is not a business that people come to` : 'not set'}. Set organization.type to LocalBusiness or to the kind of it that fits (Restaurant, LegalService, Dentist and the others the settings list), or leave the hours out`]);
+  if (isPlace(kind) && !org.address) notes.push(`site.json names the business a ${kind}, and gives no address: Google reads a local business only with its address. Put it in site.json (organization.address)`);
   const origin = s.origin;
   // A full form address has to be one that a browser can read: the settings' pattern lets a
   // port of five digits through, and no port lies above 65535. On the site's own host it also
@@ -161,6 +168,8 @@ function siteModel({ brief, settings: s }, assets, pages, notes, { look, draft }
     email: s.organization.email,
     telephone: s.organization.telephone,
     address: s.organization.address,
+    kind,
+    openingHours: org.opening_hours || [],
     areaServed: s.organization.area_served,
     sameAs: s.organization.same_as,
     contactType: org.contact_type,
@@ -189,6 +198,7 @@ function siteModel({ brief, settings: s }, assets, pages, notes, { look, draft }
       licence: u(s.legal.licence), licencePath: s.legal.licence,
       standards: u(s.legal.editorial_standards), standardsPath: s.legal.editorial_standards,
       privacy: u(s.legal.privacy), privacyPath: s.legal.privacy,
+      complaintsPath: s.legal.complaints,
       about: aboutPath && u(aboutPath), aboutPath,
       contact: primaryHref.startsWith('/') ? u(primaryHref) : undefined,
     },
@@ -582,6 +592,8 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
       ? `the privacy page (${listedOn.path}) ends with a list the build adds: what this site's forms keep in a visitor's browser, by name, for the cookie that recognises a returning visitor and "Not you?". It says what is kept, for what and for how long; the rest of the page is the owner's own words, to be read with it`
       : `this site's forms carry "Not you?", but its privacy page (legal.privacy: ${site.urls.privacyPath || 'none'}) is not one of its own pages, so nothing names what they keep in a visitor's browser. Add the page, or name there the cookie ${VISITOR_COOKIE} and the keys ${[KNOWN_KEY, MARK_KEY, ...(site.campaignTags !== 'none' ? [CAMPAIGN_KEY, CUT_KEY] : [])].join(', ')}`);
   }
+  // The complaints procedure is linked from every footer: it has to be one of the site's pages.
+  if (site.urls.complaintsPath && !pages.some((p) => p.path === site.urls.complaintsPath)) throw new BuildError([`site.json: legal.complaints is ${site.urls.complaintsPath}, and no page of the site has that address, so every footer would link to nothing. Add the complaints procedure as a page with that path, or correct legal.complaints`]);
   // The form function answers at /api/lead unless it is given another path as a plain setting.
   // The go-live module reads the path from this build (build.json, "form"); its script should
   // run first there, so that no file or rule answers before it.

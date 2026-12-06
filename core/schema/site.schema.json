@@ -26,6 +26,7 @@
     "organization": {
       "type": "object", "additionalProperties": false,
       "properties": {
+        "type": { "enum": ["Organization", "Corporation", "NGO", "EducationalOrganization", "OnlineBusiness", "OnlineStore", "LocalBusiness", "Restaurant", "Bakery", "CafeOrCoffeeShop", "BarOrPub", "FastFoodRestaurant", "IceCreamShop", "Winery", "Brewery", "Store", "BookStore", "ClothingStore", "Florist", "FurnitureStore", "GardenStore", "GroceryStore", "HardwareStore", "JewelryStore", "PetStore", "ShoeStore", "SportingGoodsStore", "ToyStore", "ProfessionalService", "LegalService", "Notary", "AccountingService", "FinancialService", "InsuranceAgency", "RealEstateAgent", "TravelAgency", "EmploymentAgency", "Dentist", "Physician", "MedicalClinic", "Optician", "Pharmacy", "VeterinaryCare", "HealthClub", "BeautySalon", "HairSalon", "NailSalon", "DaySpa", "TattooParlor", "Plumber", "Electrician", "Locksmith", "RoofingContractor", "HVACBusiness", "GeneralContractor", "HousePainter", "MovingCompany", "AutoRepair", "AutoDealer", "ChildCare", "LodgingBusiness", "Hotel", "BedAndBreakfast"], "description": "The kind of business, in schema.org's words, for the schema data: the most specific that fits (Restaurant, LegalService, Dentist). Without it the business is an Organization. A business that people come to (LocalBusiness or one of its kinds) can have opening hours, and Google reads it only with its address." },
         "logo": { "$ref": "#/$defs/asset", "description": "Without one, the header shows the site's name in words." },
         "legal_name": { "type": "string", "minLength": 1, "description": "The confirmed legal name, for the footer and the schema data. It wins over the brief's, which can hold a remark." },
         "founding_date": { "type": "string", "pattern": "^[0-9]{4}(-[0-9]{2}(-[0-9]{2})?)?$", "description": "The confirmed year or day the company began, for the schema data. It wins over the brief's \"since\" line." },
@@ -40,6 +41,19 @@
           "properties": { "street": { "type": "string" }, "locality": { "type": "string" }, "region": { "type": "string" }, "postal_code": { "type": "string" }, "country": { "type": "string", "pattern": "^[A-Z]{2}$" } }
         },
         "area_served": { "type": "string" },
+        "opening_hours": {
+          "type": "array", "minItems": 1,
+          "description": "When the business is open, for the schema data and for a line in every page's footer. Only a business that people come to (organization.type LocalBusiness or one of its kinds) takes it. Each entry is one stretch of time on some days, with a word for what is open where there are several (Dinner, The bakery counter). A closing time before the opening time runs past midnight.",
+          "items": {
+            "type": "object", "required": ["days", "opens", "closes"], "additionalProperties": false,
+            "properties": {
+              "label": { "type": "string", "minLength": 1 },
+              "days": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"] } },
+              "opens": { "type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$" },
+              "closes": { "type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$" }
+            }
+          }
+        },
         "same_as": { "type": "array", "items": { "type": "string", "format": "uri" } }
       }
     },
@@ -178,6 +192,7 @@
     "legal": {
       "type": "object", "required": ["privacy", "licence", "editorial_standards"], "additionalProperties": false,
       "properties": { "privacy": { "$ref": "#/$defs/path" }, "licence": { "$ref": "#/$defs/path" }, "editorial_standards": { "$ref": "#/$defs/path" }, "terms": { "$ref": "#/$defs/path" },
+        "complaints": { "$ref": "#/$defs/path", "description": "A regulated business's complaints procedure (a firm of solicitors, a financial adviser, a clinic), where its regulator asks for it to be found from every page: linked from every page's footer, beside the privacy page." },
         "to_confirm": { "type": "boolean", "default": false, "description": "The content licence and the editorial standards are placeholders the company has not agreed to yet. A draft marks the lines that name them; a build to publish stops." } }
     },
     "offers": {

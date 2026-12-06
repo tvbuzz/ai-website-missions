@@ -78,6 +78,8 @@ The store writes the outcome once, when the round is decided (`GET /v1/round/out
 
 It refuses an outcome of another brief, one already in, one decided on an older version, one not made by the brief's decision-maker or by a person the decision moved to as the rules allow, and one decided from a link the account holder gave in place of someone's own. Where the decision moved, the brief's decision-maker becomes the one who decided; the brief's format has no place for the move itself, which the outcome keeps. What was kept for after launch and what was declined stay in the outcome and the store; the brief's format has no place for them.
 
+It also refuses, and writes nothing, where the brief it would write is one the brief's format does not take. One case is known: a brief with a single direction. The merge gives a brief one direction when everyone who spoke agreed on the first screen, and the format asks for two or more once a version has been chosen or approved, so such a brief cannot take a round's outcome until the format allows it (a restaurant's four people who agreed on the look met it; `test/one-direction.test.js`). Before this refusal the brief was written, and no build could read it again.
+
 ## Not here yet
 
 - **Deploying it.** `wrangler.example.jsonc` is a sketch, never tried against Cloudflare: the round's folder served as the Worker's assets, the database, and the admin secret. One deploy serves one round's folder; serving several rounds from one Worker needs the folder under the round's own path.

@@ -1,6 +1,11 @@
 // Every word the core itself puts on a page. English only for now: one file to translate.
 export const S = {
   skip: 'Skip to content',
+  openingHours: 'Opening hours',
+  complaints: 'Complaints procedure',
+  days: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'],
+  to: 'to',
+  and: 'and',
   home: 'Home',
   menu: 'Menu',
   breadcrumb: 'Breadcrumb',
