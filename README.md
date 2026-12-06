@@ -13,7 +13,7 @@ npm install          # four small libraries, see "Dependencies"
 npm run build        # sites/sample  ->  dist/sample
 npm run serve        # http://127.0.0.1:8080, with the lead form working against a store kept in memory
 npm run check        # build, serve, score in Chromium, print tables, exit 1 on any miss. Asks no host but this machine
-npm test             # 563 tests: the core, the lead form's function, the lead store, a published site's form, a draft held to the go-live module, the places where these parts meet, and the check itself.
+npm test             # 539 tests: the core, the lead form's function, the lead store, a published site's form, a draft held to the go-live module, the places where these parts meet, the check and the scorecard.
                      # Counted with the two end-to-end ones left out, each as one test skipped; run, the first of them adds its own steps. They need Cloudflare's local runtime first: see "The lead form"
 ```
 
@@ -241,6 +241,23 @@ npm test
 Two of its answers come from the check's own stand-in server and say nothing about a real host: the redirect to a trailing slash, and the 404 for an unknown address. The report marks them.
 
 The targets come from the reference site as the project's notes recorded them. The numbers are a floor, not a public score: the pages are served over a loopback connection.
+
+## The scorecard
+
+The check above says pass or fail. The scorecard gives four numbers, each 0 to 100 with its parts shown, so two sites can stand side by side and a change can be seen to move them:
+
+```
+node bin/scorecard.js [label=]<target> ... [--direction <id>] [--draft] [--max-pages N] [--speed-pages N] [--runs N] [--json <file>] [--md <file>]
+```
+
+A target is a site folder (built first, into a temporary folder), a build of this generator, any folder of static files with an `index.html`, or a full `https` address of a live site. A live address is the one kind that reaches outside this machine; it goes through `HTTPS_PROXY` when that is set, and no script in `package.json` passes one.
+
+- **Speed**: up to six pages, three loads each, in Chromium as a phone under Lighthouse's mobile throttling as Lighthouse applies it (562.5 ms per request, 1.44 Mbit/s, the processor four times slower), scored on Lighthouse's own curves and weights, with the Speed Index's 10 points given to the bytes sent. Requests to other hosts are stopped and listed.
+- **Schema**: every crawled page's JSON-LD as the server hands it out, without running scripts: faults, the business as an organisation, the WebSite, page types, breadcrumbs, complete articles, and each page's data leading back to the business by `@id`.
+- **Feeds**: the RSS or Atom feed the home page names: named in the heads, parses, complete items whose addresses answer, the newest articles in it, full text, authors, categories.
+- **Links**: a crawl through every internal link: broken links, sitemap, robots (for Googlebot, Bingbot and four AI crawlers), canonical addresses, orphan pages, depth, links in a page's own text, pages open to indexing. A draft that closes itself loses the parts marked as its gate, and the report says how many points.
+
+The scoring functions are pure and tested on made-up inputs (`test/scorecard.test.js`); the end-to-end tests score a site built here twice and check that schema, feeds and links give the same parts each time. How each part is measured, and where its weight is a judgement, is written beside it in `check/scorecard.js` and at the foot of every report.
 
 ## Dependencies
 
