@@ -21,7 +21,8 @@ test('the core\'s changelog names each version once, newest first, and 0.11.0 ho
     assert.ok(a[0] > b[0] || (a[0] === b[0] && (a[1] > b[1] || (a[1] === b[1] && a[2] > b[2]))), `${names[i - 1]} comes before ${names[i]}`);
   }
   assert.equal(names[0], JSON.parse(read('core', 'package.json')).version, 'the newest entry is the core\'s version');
-  assert.equal(names[0], '0.11.0');
+  // Later lines number their own work after it.
+  assert.ok(names.includes('0.11.0'), 'the fourth join\'s 0.11.0 stays');
   const entry = log.split(/^## /m).find((s) => s.startsWith('0.11.0\n'));
   const lines = [...entry.matchAll(/^### .*\(the (\S+) line\)$/gm)].map((m) => m[1]);
   assert.deepEqual(lines, ['Yomli', 'go-live', 'design']);

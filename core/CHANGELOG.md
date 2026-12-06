@@ -4,6 +4,21 @@ Every site records the core version it was built with, in its `build.json` and i
 
 How versions move: a patch for a fix that changes no page's meaning; a minor version for something added to every site (a schema type, a head tag, a check); a major version when a site's folder must change to build again.
 
+## 0.12.0
+
+### What a buyer asks first, on every site (the buying line)
+
+An assistant asked on a buyer's behalf answers from what a site says plainly, on the few pages it reads. The assistant test found that it could not say what a business costs, how it starts and how long that takes, or how to reach it, unless a page said so in words; and that an address Cloudflare's email obfuscation had rewritten was gone for it. Every site now says all three, from the core.
+
+- The brief's format has a place for them: `buying`, after `offers`, all of it optional. `pricing` says whether prices are published (`published`; a published price needs its `line`), in the business's words, and what is free at the start (`free_first`). `first_steps` lists one to six steps after a buyer gets in touch, each with how long it takes (`takes`) where the business said. `contact` gives the address and number a buyer should use and how soon the business replies (`reply_time`). A brief without it is still a brief.
+- One block, "Working with" the business (`core/blocks/buying.js`), on the home page (before its closing call to action) and on the contact page: what it costs, the first steps with their times as a numbered list, and the address, the number, the reply time and the contact form. Its three questions and answers join the page's FAQPage data, word for word, beside the page's own; and `llms.txt` has them under "## Working with", before its list of pages, with the form's full address. The words come from `core/foundation/buying.js`, the one place that reads them.
+- Nothing is made up where the brief is silent. With no pricing the site says that it publishes no prices, which is true of it; with no first steps it names the brief's main action, with no time; a step with no time gets none; with no address and no number it points to its contact form. Each gap is a warning of the build that says what to ask the business. The address and number are the settings' (`organization.email`, `organization.telephone`) where they give them, else the brief's, in the Organization data too.
+- Every address a page shows is kept from Cloudflare's Email Address Obfuscation (`core/foundation/email-off.js`): the footer's and the contact page's mail links are written between `<!--email_off-->` and `<!--/email_off-->`, the markers Cloudflare documents for this, and a pass over each finished page wraps any other, a mail link whole and an address in the words on its own. The build stops on a page that would still show an address the rewrite would hide (`checkPage`), and the tests run a stand-in of the rewrite, as Cloudflare documents it, over every built page and find each served as built. The head, script data, `llms.txt` and the feeds are never rewritten, so they need nothing.
+
+A minor version. A brief with no `buying` builds as before, with the block's honest defaults and the build's warnings added; the sample's brief now gives all three, in words its pages already said.
+
+Outside the core: the brief by chat asks for the three in its questions 4 and 5, writes them into a person's brief and plays them back, and merges them as a fact that the commercial and sales lenses settle; the assistant test's second reader is bound by the grading notes (an "or" in them is met by either side, and what their "Right:" asks for is enough), grades an unsupported detail beside a right one as made up, and writes its reason before its grade.
+
 ## 0.11.0
 
 The fourth round of work, built apart, is one core here: articles from Yomli (the Yomli line), the form's options read from the build (the go-live line), and the review of versions (the design line). Each line's entry stands below, under a heading that says which line wrote it. Outside the core, site control's inbox for Yomli's articles, the version review screen, the brief by chat and the scorecard's count of a closed draft's links came with them.

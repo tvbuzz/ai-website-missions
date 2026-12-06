@@ -4,6 +4,7 @@
 import { validateGraph, extractJsonLd } from './jsonld/validate.js';
 import { headFacts, headMisses } from './head-rules.js';
 import { findLeaks, pageWords } from './leaks.js';
+import { cloudflareHides } from './email-off.js';
 
 // An address on the site itself: a path, an anchor or a query. Browsers read a backslash as a
 // slash and drop tabs and line breaks, so "/\host/" is another host; neither may be in an address.
@@ -54,6 +55,10 @@ export function checkPage(page, htmlText, site) {
     }
     for (const [, loose] of bare(tag).matchAll(/[\s/"'](?:href|src|action|formaction|poster|xlink:href)\s*=\s*([^"\s>][^\s>]*)/gi)) say(`has an address without quotes: ${loose.slice(0, 60)}`);
   }
+  // An address that Cloudflare's email obfuscation would turn into "[email protected]" for a
+  // reader that runs no script, as an AI assistant's fetch does not (foundation/email-off.js).
+  const hidden = [...new Set(cloudflareHides(htmlText).map((h) => h.address))];
+  if (hidden.length) say(`shows ${hidden.join(', ')} where Cloudflare's email obfuscation would hide ${hidden.length === 1 ? 'it' : 'them'} from a reader that runs no script: the build wraps every address in <!--email_off--> and <!--/email_off-->, and this one was not`);
   // A paragraph cannot hold a block: a browser ends it there and leaves empty paragraphs behind.
   const split = /<p\b[^>]*>(?:(?!<\/p>)[\s\S])*?<(figure|div|ul|ol|dl|table|section|article|h[1-6]|p|blockquote|form|pre)\b/.exec(markup);
   if (split) say(`has a paragraph that holds a <${split[1]}>, which a browser splits into empty paragraphs`);

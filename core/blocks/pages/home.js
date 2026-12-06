@@ -35,7 +35,11 @@ export function wordsFor(source, direction) {
 export function home(ctx) {
   const { theme, page, brief } = ctx;
   const copy = copyFor(page.source, theme.direction);
-  const order = theme.sectionOrder;
+  // Every home page says what it costs, how it starts and how to reach the business
+  // (blocks/buying.js): before the closing band or the form, or last, where the order does not place it.
+  const close = theme.sectionOrder.findIndex((t) => t === 'cta_band' || t === 'contact_form');
+  const order = theme.sectionOrder.includes('buying') ? theme.sectionOrder
+    : close < 0 ? [...theme.sectionOrder, 'buying'] : [...theme.sectionOrder.slice(0, close), 'buying', ...theme.sectionOrder.slice(close)];
   if (order.filter((t) => t === 'hero').length !== 1) throw new BuildError('The home page needs exactly one hero section; the section order has ' + order.filter((t) => t === 'hero').length);
   if (!copy.hero?.headline) throw new BuildError('content/home.md: sections.hero.headline is missing');
   const shown = [], empty = [];

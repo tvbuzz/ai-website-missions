@@ -356,6 +356,91 @@
         }
       }
     },
+    "buying": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "What a buyer asks before getting in touch, in the business's own words: what it costs, the first steps and how long each takes, and how to reach the business. Every site states these plainly on its home page, its contact page and in llms.txt, where an AI assistant looks. Write only what the business said, and leave out a part it did not give: the site then says that it publishes no prices, names only the first action, or points to the contact form, and the build warns.",
+      "properties": {
+        "pricing": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "published"
+          ],
+          "properties": {
+            "published": {
+              "type": "boolean",
+              "description": "true: the business states its prices, in line. false: prices are given on request, and the site says so plainly."
+            },
+            "line": {
+              "type": "string",
+              "description": "One plain sentence a buyer can quote. With published true, the prices: 'An audit costs from £1,200 plus VAT; a retrofit plan is quoted per building.' With published false, how a price is reached, if the business said: 'We quote a fixed fee once we know the building.'"
+            },
+            "free_first": {
+              "type": "string",
+              "description": "What a buyer gets free before paying anything, if the business offers it: 'The first twenty-minute call is free.'"
+            }
+          },
+          "if": {
+            "properties": {
+              "published": {
+                "const": true
+              }
+            },
+            "required": [
+              "published"
+            ]
+          },
+          "then": {
+            "required": [
+              "line"
+            ]
+          }
+        },
+        "first_steps": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 6,
+          "description": "What happens from a buyer's first contact to the first thing they get, in order.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "step"
+            ],
+            "properties": {
+              "step": {
+                "type": "string",
+                "description": "What happens, from the buyer's side: 'A free twenty-minute call about the building'."
+              },
+              "takes": {
+                "type": "string",
+                "description": "How long it takes, as the business said it: 'twenty minutes', 'a day on site', 'about three weeks'. Left out when they did not say."
+              }
+            }
+          }
+        },
+        "contact": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "email": {
+              "type": "string",
+              "format": "email",
+              "description": "The address a buyer should write to. The site's settings (organization.email) win where they give one."
+            },
+            "phone": {
+              "type": "string",
+              "description": "The number a buyer should call, with its country code. The site's settings (organization.telephone) win where they give one."
+            },
+            "reply_time": {
+              "type": "string",
+              "description": "How soon the business answers, as it said: 'within two working days'."
+            }
+          }
+        }
+      }
+    },
     "proof": {
       "type": "array",
       "items": {

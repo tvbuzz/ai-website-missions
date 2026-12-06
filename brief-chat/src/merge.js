@@ -17,6 +17,7 @@ const AUDIENCE_ANSWERS = ['/taste/tone/formality', '/taste/tone/technicality', '
 export const LENS_FOR = {
   '/company': ['commercial', 'brand'], '/audience': ['sales', 'commercial'], '/offers': ['commercial', 'sales'], '/proof': ['subject_expert', 'legal'],
   '/content/pages': ['operations', 'commercial'], '/content/assets': ['brand', 'operations'], '/integrations': ['technical', 'operations'],
+  '/buying': ['commercial', 'sales'],
 };
 const SECTION_ORDER = ['hero', 'proof_bar', 'problem', 'offers', 'method', 'results', 'case_studies', 'insights', 'about', 'team', 'faq', 'pricing', 'lead_magnet', 'newsletter', 'cta_band', 'contact_form'];
 
@@ -321,6 +322,25 @@ export function merge({ people, decisions = {}, opened = {}, today, since = toda
     lead_delivery: factFrom('/integrations/lead_delivery', (b) => b.integrations?.lead_delivery, 'not_decided'),
   };
 
+  // ---- what a buyer asks first: what it costs, how it starts, how to reach the business: facts ----
+  // Each part as one person gave it whole; two people who gave it differently open a card.
+  const factOf = (path, get) => {
+    const views = said.map((s) => [s.id, get(B(s))]).filter(([, v]) => v != null);
+    const keys = [...new Set(views.map(([, v]) => JSON.stringify(v)))];
+    if (keys.length > 1) card({ key: path, field: path, kind: 'fact', positions: keys.map((k) => ({ by: views.filter(([, x]) => JSON.stringify(x) === k).map(([id]) => id), value: JSON.parse(k) })), question: QUESTION[path], impact: 'low' });
+    const pick = views.find(([id]) => id === decider?.id)?.[1] ?? views[0]?.[1];
+    return pick == null ? undefined : structuredClone(pick);
+  };
+  const buying = {};
+  for (const part of ['pricing', 'first_steps', 'contact']) { const v = factOf(`/buying/${part}`, (b) => b.buying?.[part]); if (v !== undefined) buying[part] = v; }
+  if (Object.keys(buying).length) {
+    // In the brief's own order: after what the company sells.
+    const inOrder = {};
+    for (const [k, v] of Object.entries(merged)) { inOrder[k] = v; if (k === 'offers') inOrder.buying = buying; }
+    for (const k of Object.keys(merged)) delete merged[k];
+    Object.assign(merged, inOrder);
+  }
+
   // ---- rules: each person's, as they gave them, each with a test --------------------------------
   for (const s of ordered) {
     for (const r of B(s).must_haves) merged.must_haves.push({ ...structuredClone(r), id: `m${merged.must_haves.length + 1}`, check: r.check || { type: 'human_review' } });
@@ -422,6 +442,7 @@ export function merge({ people, decisions = {}, opened = {}, today, since = toda
       else if (c.field.startsWith('/proof/')) merged.proof[Number(c.field.split('/')[2])].may_show = c.decision.value;
       else if (c.field.startsWith('/content/assets/')) merged.content.assets[c.field.split('/').pop()] = c.decision.value;
       else if (c.field.startsWith('/integrations/')) merged.integrations[c.field.split('/').pop()] = c.decision.value;
+      else if (c.field.startsWith('/buying/')) merged.buying[c.field.split('/').pop()] = structuredClone(c.decision.value);
       else if (c.field === '/content/key_messages') merged.content.key_messages = pickMessages(c.decision.value);
       else if (c.field === '/content/home_sections' && c.rules) {
         // The side that lost stays on this card's record; its rules leave the brief's lists.
@@ -504,4 +525,7 @@ const QUESTION = {
   '/content/assets/brand_guidelines': 'Are there brand guidelines?',
   '/integrations/articles_feed': 'Should articles published elsewhere appear on the site by themselves?',
   '/integrations/lead_delivery': 'Where should enquiries from the site land?',
+  '/buying/pricing': 'What does it cost, and may the prices be shown?',
+  '/buying/first_steps': 'What are a buyer\'s first steps, and how long does each take?',
+  '/buying/contact': 'Which email address and phone number should a buyer use?',
 };

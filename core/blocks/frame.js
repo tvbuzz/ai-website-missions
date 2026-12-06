@@ -5,6 +5,7 @@ import { html, attrs } from '../foundation/util.js';
 import { S } from '../foundation/strings.js';
 import { isExternal } from '../foundation/urls.js';
 import { btn } from './parts.js';
+import { mailLink } from '../foundation/email-off.js';
 
 export const a = (link, page, cls) => html`<a${attrs({
   href: link.href, class: cls,
@@ -79,7 +80,7 @@ export function footer(ctx) {
 <div class="site-footer__brand">
 <p class="site-footer__name">${site.name}</p>
 <p>${site.oneLiner}</p>
-<address>${site.email ? html`<a href="mailto:${site.email}">${site.email}</a><br>` : ''}${site.telephone ? html`<a href="tel:${site.telephone.replace(/[^+\d]/g, '')}">${site.telephone}</a><br>` : ''}${where}</address>
+<address>${site.email ? html`${mailLink(site.email)}<br>` : ''}${site.telephone ? html`<a href="tel:${site.telephone.replace(/[^+\d]/g, '')}">${site.telephone}</a><br>` : ''}${where}</address>
 </div>
 <nav class="site-footer__nav" aria-label="${S.footerNav}">${columns.map((c) => html`<div><p class="site-footer__title">${c.title}</p><ul role="list">${c.links.map((l) => html`<li>${a(l, page)}</li>`)}</ul></div>`)}</nav>
 </div>

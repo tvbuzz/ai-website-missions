@@ -101,6 +101,19 @@ export const S = {
     fieldNoGate: 'Every form also carries a hidden field named consent. It tells our form\'s server whether your browser sends a Global Privacy Control signal, so that the server sets no cookie and keeps no campaign tags against it. It goes with the form you send, and is not kept with your enquiry.',
     others: 'A counting tool that "Privacy choices" loads once you accept is not part of this list.',
   },
+  // What a buyer asks before getting in touch (foundation/buying.js): on the home page, the
+  // contact page and in llms.txt. Each question is also the FAQPage question that answer goes with.
+  buyingHeading: 'Working with',
+  askCost: 'What does it cost?',
+  askStart: 'How do I start, and how long does each step take?',
+  askContact: 'How do I get in touch?',
+  pricingOnRequest: 'Pricing on request: this site publishes no prices.',
+  onRequest: 'Pricing on request.',
+  time: 'Time',
+  replyTime: 'Reply time',
+  phone: 'Phone',
+  byForm: ['Use the ', 'contact form', '.'],
+  orForm: ['Or use the ', 'contact form', '.'],
   primaryNav: 'Main',
   footerNav: 'Footer',
 };

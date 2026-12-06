@@ -141,6 +141,8 @@ function holdUnsaid(value, said, n) {
   const missing = [];
   const walk = (v, key) => {
     if (NOT_WORDS.has(key)) return;
+    // An address has no capitals or figures to check: it must be in their words as it is.
+    if (key === 'email' && typeof v === 'string') { if (!said.toLowerCase().includes(v.toLowerCase())) missing.push(`"${v}"`); return; }
     if (typeof v === 'string') missing.push(...unsaid(v, said));
     else if (Array.isArray(v)) v.forEach((x) => walk(x, key));
     else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) walk(x, k);
