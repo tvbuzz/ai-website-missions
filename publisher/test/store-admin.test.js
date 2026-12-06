@@ -304,7 +304,7 @@ test('a store whose live version reads no database as "DB" gets no statement, an
   // A store on this machine is reached at its own admin interface, not here.
   const local = [];
   assert.equal(await commandLine(['store-admin', 'overview', '--settings', WITH_STORE, '--store-url', 'http://127.0.0.1:9'], { env: {}, out: () => {}, err: (x) => local.push(x) }), 1);
-  assert.match(local.join('\n'), /--store-url and --store-site go with "store-token" only/);
+  assert.match(local.join('\n'), /--store-url goes with "store-token", "live" and "back" only/);
   ctx.searched();
 });
 
@@ -423,6 +423,9 @@ test("a change of a site's settings: the notices that wait follow new addresses,
     [['change-site', 'harbour-lane', '--changes', await file('broken.json', '{ not json')], /Could not read the settings to change .* as JSON, so nothing was sent/],
     [['change-site', 'harbour-lane', '--changes', await file('list.json', [1])], /one JSON object .* so nothing was sent/],
     [['change-site', 'harbour-lane'], /needs --changes <file>/],
+    // The site's offers come from its build, by set-offers: a change that names them sends nothing.
+    [['change-site', 'harbour-lane', '--changes', await file('offers.json', { offers: {} })], /offers come from its build, so "change-site" does not change them and nothing was sent: "store-admin set-offers/],
+    [['change-site', 'harbour-lane', '--changes', await file('offers-and-name.json', { name: 'Harbour Lane', offers: { brochure: { title: 'A brochure, made up' } } })], /offers come from its build, so "change-site" does not change them and nothing was sent/],
     [['change-site', 'no-such-site', '--changes', name], /has no site "no-such-site", so nothing was changed/],
     [['site', 'harbour-lane', '--changes', name], /--changes does not go with "store-admin site"/],
     [['site', 'harbour-lane', '--notices-follow'], /--notices-follow does not go with "store-admin site"/],

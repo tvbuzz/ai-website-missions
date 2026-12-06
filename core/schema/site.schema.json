@@ -108,16 +108,21 @@
       }
     },
     "lead_offers": {
-      "type": "array",
+      "type": "array", "maxItems": 50,
+      "description": "The site's offers: what a form can ask for. The one list of them: the build writes it into build.json, the go-live module adds it to the lead store with the site and stops a version from going live while the store's list differs. At most fifty, as the lead store keeps.",
       "items": {
         "type": "object", "required": ["key", "kind", "title", "button"], "additionalProperties": false,
         "properties": {
-          "key": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+          "key": { "type": "string", "pattern": "^[a-z0-9-]{1,60}$", "description": "Small letters, digits and hyphens, at most 60: the form's function and the lead store refuse a longer key." },
           "kind": { "enum": ["download", "newsletter", "enquiry"] },
-          "title": { "type": "string" }, "text": { "type": "string" }, "button": { "type": "string" },
+          "title": { "type": "string", "minLength": 1, "maxLength": 150, "description": "At most 150 characters on one line, as the lead store keeps a title." },
+          "download": { "type": "string", "pattern": "^https://[^\\s]+$", "maxLength": 500, "description": "For an offer of kind download: the https address of the file that the lead store mails to whoever asks for it. Never shown on a page." },
+          "text": { "type": "string" }, "button": { "type": "string" },
           "page": { "$ref": "#/$defs/path", "description": "The offer's own landing page, if it has one." },
           "thanks": { "$ref": "#/$defs/path" }
-        }
+        },
+        "if": { "properties": { "kind": { "const": "download" } } },
+        "else": { "not": { "required": ["download"] } }
       }
     },
     "forms": {

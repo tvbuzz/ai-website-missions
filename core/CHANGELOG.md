@@ -4,7 +4,24 @@ Every site records the core version it was built with, in its `build.json` and i
 
 How versions move: a patch for a fix that changes no page's meaning; a minor version for something added to every site (a schema type, a head tag, a check); a major version when a site's folder must change to build again.
 
-## Not numbered yet
+## 0.10.0
+
+The third round of work, built apart from 0.9.0, is one core here: the go-live line's offers held to the lead store's list, and the forms line's list of what "Not you?" keeps in the browser, named on the privacy page. Outside the core, the go-live module's refusal of a page that holds a page inside a frame, the owner's command that changes a site's settings at the lead store (`store-admin change-site`), the check's consent gate holding back the form's own address (under 0.9.0, where its look found it) and the scorecard's reading of a feed came with them. Each line's entry stands below, under a heading that says which line wrote it.
+
+What the join changed, where the lines met:
+
+- A site's offers have one source, its build, and one way to the store, `store-admin set-offers`. The command that changes a site's other settings (`change-site`) refuses a change that names `offers`, and says to use `set-offers`; before, it would have put a list in the store that no build named, and "live" would then have stopped on the difference. The two pieces were built apart, and each said that the other had no way: the lead store's read-me now names both.
+
+A minor version: something is added to every site's record. A site whose settings hold an offer that the store would refuse or change, or whose home page names an offer that the settings lack, stops the build and names it; its form could not have kept a lead for it as the settings say.
+
+### A site's offers and the lead store's list of them (the go-live line)
+
+A site's offers are one list, its own settings' (`lead_offers` in `site.json`), and the lead store's list of the site's offers is held to it before the site goes live. Before, the two were written apart and nothing compared them: an offer that a form asked for and the store lacked was kept beside the lead as the sender's own word, and its download never went out.
+
+- `build.json` names the site's offers (`lead_offers`): each offer's key, kind and title, and for a download the address of its file. The go-live module reads them there (`publisher/`): "publish" keeps them with the version and counts them in its digest, "store-token" gives them to a new site at the store, "live" reads the store's list and stops while the two differ, naming every offer on one side only and every download that would not go out as the site says, and "store-admin set-offers" puts the build's list in place of the store's. A site's pages and feeds come out the same, byte for byte, bar the core's version in each page's generator tag.
+- An offer of kind `download` can name its file (`download`, an https address with no name or password in it, at most 500 characters). It is never shown on a page; the lead store mails it to whoever asks for the offer. A download that names none builds, with a note that nothing is mailed for it. The sample names its file.
+- The settings refuse what the form's function and the lead store refuse, where they took it before: a key of more than 60 characters (the function and the store refused one, so its form could keep no lead), more than 50 offers, two offers of one key, and a download on an offer that is no download. A title is taken as the store keeps it: with words in it, at most 150 long as the store counts (a sign such as an emoji counts two, where the schema counted it once), and with no control character, mark that turns the text's direction, line break or blank at either end, which the store would take out.
+- A form's offer on the home page (`contact_form` and `lead_magnet`, also in a direction's own words) must be a key of the settings, as a page's and an article's are. The home page's form put any words there into the form: a key that is no key's shape made the form's function refuse every enquiry, and one that the settings lack was kept by the store as the sender's own word. A page that names more than ten offers stops the build too: the form's function refuses a form with more.
 
 ### The privacy page names what "Not you?" keeps in the browser
 

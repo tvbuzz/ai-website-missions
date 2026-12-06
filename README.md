@@ -162,7 +162,7 @@ dist/<site>/
                      robots.txt, llms.txt, 404.html, _headers, _redirects
   worker/            the lead endpoint, in the layout of Cloudflare Workers with static assets
   wrangler.example.jsonc
-  build.json         core version and digest, brief, theme, pages, the brief's rules and their results
+  build.json         core version and digest, brief, theme, pages, the brief's rules and their results, the site's lead offers
 ```
 
 The same input builds the same bytes: no clock, no random value.

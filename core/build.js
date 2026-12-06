@@ -214,6 +214,9 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
   for (const id of Object.keys(offerWords)) if (!input.brief.offers.some((o) => o.id === id)) waiting.problems.push(`site.json: offers names "${id}", and the brief has no offer of that name (it has: ${input.brief.offers.map((o) => o.id).join(', ') || 'none'})`);
   if (waiting.problems.length) throw new BuildError(waiting.problems);
   warnings.push(...waiting.notes);
+  // A download whose file the settings do not name goes out only if somebody gives the lead store
+  // its address by hand; the go-live module stops a version while the store's list differs.
+  for (const o of settings.lead_offers || []) if (o.kind === 'download' && !o.download) warnings.push(`site.json: lead offer "${o.key}" is a download and names no "download" address, so the lead store mails nothing to whoever asks for it. Name the file's https address there; it is never shown on a page`);
   const look = watcher(waiting.facts);
   const brief = { ...input.brief, offers: input.brief.offers.map((o) => (offerWords[o.id]?.one_liner ? { ...o, one_liner: offerWords[o.id].one_liner } : o)) };
   // An error that names no page gets the page it happened on.
@@ -624,6 +627,9 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
     brief: { id: brief.brief_id, status: brief.status, schema_version: brief.schema_version },
     draft, ...(draft ? { draft_notice: draftNotice, draft_mark: draftMark } : {}),
     campaign_tags: site.campaignTags,
+    // The site's offers, as its settings name them: the one list that the go-live module adds to
+    // the lead store with the site, and holds the store's list to before a version goes live.
+    lead_offers: site.leadOffers.map((o) => ({ key: o.key, kind: o.kind, title: o.title, ...(o.download ? { download: o.download } : {}) })),
     marks: Object.fromEntries([...marks].map(([at, mark]) => [mark, at])),
     theme: { direction: theme.direction, templates: theme.templates, structure: { ...theme.structure, vars: undefined, first_screen: homePage.firstScreen }, section_order: theme.sectionOrder, settings: theme.settings, contrasts: theme.contrasts },
     schema_builders: registry.names(),
