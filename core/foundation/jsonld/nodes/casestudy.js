@@ -10,6 +10,8 @@ export default {
     url: page.url,
     mainEntityOfPage: ref(id.of(page, 'webpage')),
     inLanguage: site.language,
+    // From the page's own "date" line only; left out when the company has given none (the build warns).
+    datePublished: page.caseStudy?.published || undefined,
     dateModified: page.modified,
     author: ref(id.org),
     publisher: ref(id.org),

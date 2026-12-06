@@ -176,6 +176,11 @@ export function loadSite(siteDir, { allowDraft = false } = {}) {
     try { p.path = pagePath(p.path); } catch (e) { problems.push(`${p.source}: ${e.message}`); continue; }
     if (seen.has(p.path)) problems.push(`${p.source}: the address ${p.path} is already used by ${seen.get(p.path)}`);
     seen.set(p.path, p.source);
+    // A case study may name the day it was first published; no other page takes one.
+    if (p.date !== undefined) {
+      if (p.template !== 'case_study') problems.push(`${p.source}: "date" is read on a case study alone; this page's template is ${p.template}. Leave it out`);
+      else try { toDate(p.date); if (p.updated && toDate(p.updated) < toDate(p.date)) problems.push(`${p.source}: "updated" is earlier than "date"`); } catch { problems.push(`${p.source}: "date" is not a date`); }
+    }
     if (p.offer && !brief.offers.some((o) => o.id === p.offer)) problems.push(`${p.source}: the brief has no offer "${p.offer}"`);
     for (const k of [].concat(p.lead_offers || [])) if (!offers.has(k)) problems.push(`${p.source}: site.json has no lead offer "${k}"`);
   }

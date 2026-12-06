@@ -294,7 +294,7 @@ Where the project's notes on the reference sites were silent, or showed a fault 
 - **Styles** are in the page (28 KB before compression) until a site passes 40 pages, then one shared file. The security header allows that one style block by its hash.
 - **Words the core writes** ("Skip to content", form labels, consent text) are English only.
 - **Schema validity** means the graph's shape and wiring, as this repository's checker reads them. It is not Google's rich results test.
-- **Dates.** A page's modified date is the `updated` line of its content file, which is required. Nothing is read from the file system or from git.
+- **Dates.** A page's modified date is the `updated` line of its content file, which is required. Nothing is read from the file system or from git. A case study may also give `date`, the day it was first published, from the company's own records; its article data states it as `datePublished`. Without it the data states no publication date (never the `updated` day, which is when the page last changed), and the build notes the case study by name.
 - **Images** are served as they are in `assets/`. The helper builds a source set from files named `<name>-640w.jpg`; nothing resizes or converts photographs.
 - **Compression** in the local server is Brotli at level 5, a stand-in for what a host does.
 - **The first image in a text** gets high priority if it comes within the first 1,500 characters, a guess at the first screen. The check catches the case where the guess is wrong.

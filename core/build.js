@@ -288,6 +288,11 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
       // The figure a list shows for this page is marked by its own line of the proof, where it names one.
       const own = first?.proof == null ? null : brief.proof.find((x) => x.id === first.proof);
       p.caseStudy = { item, headline: first ? `${first.value} ${first.label}` : null, headlineItem: own || item, headlineSource: first?.source || null };
+      // The day it was first published comes from the page's own "date" line, and from nowhere else:
+      // its "updated" day is when it last changed, which may be long after. Without one, the data
+      // states no publication date, and the build says so.
+      p.caseStudy.published = src.date ? isoFull(src.date) : null;
+      if (!src.date) warnings.push(`${src.source} gives no "date", the day the case study was first published, so its article data states no datePublished; search engines and AI readers then cannot tell how fresh it is. Add the day from the company's own records (date: YYYY-MM-DD), never a guess`);
     }
     if (src.template === 'case_studies') p.items = [];
     p.noindex = src.template === 'thanks' || src.noindex === true;
