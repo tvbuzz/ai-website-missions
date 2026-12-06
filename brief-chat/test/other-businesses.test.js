@@ -68,6 +68,9 @@ async function builds(mod, brief) {
     const outDir = path.join(path.dirname(dir), `dist-${d.id}`);
     const built = await buildSite({ siteDir: dir, outDir, direction: d.id, quiet: true });
     assert.equal(built.draft, false, `${d.id} is a full build`);
+    // Every page is reached from the home page: the menu leads to the articles' listing, and the words to any page the menu leaves out.
+    assert.deepEqual(built.warnings.filter((n) => /^no link leads to/.test(n)), [], `${d.id}: every page is reached`);
+    assert.ok(built.site.navigation.some((n) => n.href === mod.SITE.article.section), `${d.id}: the menu leads to the articles`);
     homes.push(fs.readFileSync(path.join(outDir, 'public/index.html'), 'utf8'));
   }
   return homes;

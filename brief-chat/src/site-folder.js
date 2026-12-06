@@ -24,7 +24,8 @@ export function writeSite(dir, brief, SITE) {
     // opening hours) and its legal pages (a complaints procedure): they join the ones here, not
     // replace them.
     organization: { logo: 'logo.svg', email: SITE.email, ...(SITE.settings?.organization || {}) },
-    navigation: [...SITE.pages.filter((p) => p.nav).map((p) => ({ label: p.nav, href: p.path })), { label: 'About', href: '/about/' }, { label: 'Contact', href: '/contact/' }],
+    // The articles' listing is in the menu: nothing else leads to it, nor to the articles.
+    navigation: [...SITE.pages.filter((p) => p.nav).map((p) => ({ label: p.nav, href: p.path })), { label: SITE.article.sectionTitle, href: SITE.article.section }, { label: 'About', href: '/about/' }, { label: 'Contact', href: '/contact/' }],
     forms: { action: '/api/lead', thanks: '/thanks/', privacy_note: 'We use your details to reply to you, and for nothing else.' },
     legal: { privacy: '/privacy/', licence: '/content-licence/', editorial_standards: '/editorial-standards/', ...(SITE.settings?.legal || {}) },
     articles: { path: SITE.article.section, title: SITE.article.sectionTitle, description: SITE.article.sectionDescription, per_page: 10, feed_items: 10, updated: SITE.updated },

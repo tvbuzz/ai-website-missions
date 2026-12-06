@@ -108,3 +108,22 @@ test('an offer known only by its name is said once on the home page, not as its 
   // An offer with a line of its own keeps it.
   assert.match(offers, /Retrofit plan(<\/a>)?<\/h3><p>A costed, phased plan/);
 });
+
+test('a page that no link reaches from the home page is named, and a site whose menu leads everywhere has no such note', async () => {
+  const unreached = (b) => b.warnings.filter((n) => /^no link leads to/.test(n));
+  assert.deepEqual(unreached(await build(minimal)), []);
+  // The three invented businesses' menus left out their articles' listing: nothing led to it, nor to the articles under it.
+  const b = await build(copyOf(minimal, (edit) => edit('site.json', (s) => { s.navigation = s.navigation.filter((n) => n.href !== s.articles.path); })));
+  const [note] = unreached(b);
+  assert.ok(note, b.warnings.join(' | '));
+  assert.match(note, /^no link leads to \d+ pages from the home page: \/notes\//);
+  for (const a of b.articles) assert.ok(note.includes(a.path), `${a.path} is named`);
+  assert.match(note, /Put the first in site\.json's navigation, or link them from a page's words$/);
+  // A link in a page's words is a way in too, written as the site's own full address or not.
+  const words = await build(copyOf(minimal, (edit, at) => {
+    edit('site.json', (s) => { s.navigation = s.navigation.filter((n) => n.href !== s.articles.path); });
+    const f = path.join(at, 'content/pages/about.md');
+    fs.writeFileSync(f, `${fs.readFileSync(f, 'utf8').trimEnd()}\n\nRead [our notes](https://tidewater.example/notes/).\n`);
+  }));
+  assert.deepEqual(unreached(words), [], words.warnings.join(' | '));
+});

@@ -509,6 +509,22 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
     }
   }
 
+  // A page that no link reaches from the home page is found only through the sitemap: a visitor
+  // never comes to it, and a crawler weighs it as one the site itself does not lead to. Building
+  // three other kinds of business left each one's articles, listing and all, reached by nothing,
+  // so the build says which pages they are. Followed as a crawler follows them: from the home
+  // page, through every link to a page of this site.
+  const atPath = new Map(pages.map((p) => [p.path, p]));
+  const reached = new Set(['/']);
+  for (const queue = ['/']; queue.length;) {
+    for (const [, href] of (atPath.get(queue.shift())?.html || '').matchAll(/<a\b[^>]*\shref="([^"#?]*)/g)) {
+      const to = href.startsWith(origin) ? href.slice(origin.length) || '/' : href;
+      if (atPath.has(to) && !reached.has(to)) { reached.add(to); queue.push(to); }
+    }
+  }
+  const unreached = pages.filter((p) => !reached.has(p.path) && p.kind !== 'notfound' && p.kind !== 'thanks' && p.source?.noindex !== true);
+  if (atPath.has('/') && unreached.length) warnings.push(`no link leads to ${unreached.length === 1 ? 'a page' : `${unreached.length} pages`} from the home page: ${unreached.map((p) => p.path).join(', ')}. A visitor never comes to ${unreached.length === 1 ? 'it' : 'them'}, and a crawler finds ${unreached.length === 1 ? 'it' : 'them'} only in the sitemap. Put ${unreached.length === 1 ? 'it' : 'the first'} in site.json's navigation, or link ${unreached.length === 1 ? 'it' : 'them'} from a page's words`);
+
   // The files beside the pages.
   const indexable = pages.filter((p) => !p.noindex);
   // A key message can state what the company has not confirmed ("2,400 visits in 35 towns").
