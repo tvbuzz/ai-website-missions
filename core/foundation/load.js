@@ -117,6 +117,7 @@ function walk(root, relDir) {
 }
 
 const READY = ['ready', 'directions_shown', 'approved'];
+const PLAIN_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/;
 export const PAGE_TEMPLATES = ['service', 'about', 'contact', 'landing', 'legal', 'thanks', 'page', 'case_study', 'case_studies'];
 
 export function loadSite(siteDir, { allowDraft = false } = {}) {
@@ -185,6 +186,14 @@ export function loadSite(siteDir, { allowDraft = false } = {}) {
   const seen = new Map([['/', 'content/home.md']]);
   // Words for one direction only must name a direction the brief has.
   const directionIds = (brief.directions || []).map((d) => d.id);
+  // A direction's id names a folder of the draft handed over, and a disk may not tell capitals
+  // apart: a plain name, and no two alike but for case.
+  for (const id of directionIds) if (!PLAIN_ID.test(id)) problems.push(`brief.json: the direction id ${JSON.stringify(id)} is not a plain name. It names a folder of the drafts handed over, so it takes letters, digits, "-" and "_" alone, starts with a letter or a digit, and is at most 40 long (like "d1")`);
+  for (const [i, id] of directionIds.entries()) {
+    const before = directionIds.slice(0, i).find((x) => x.toLowerCase() === id.toLowerCase());
+    if (before === id) problems.push(`brief.json: two directions have the id "${id}"; each needs its own`);
+    else if (before !== undefined) problems.push(`brief.json: the direction ids "${before}" and "${id}" differ in capitals alone, and a disk may take them for one folder; each needs its own`);
+  }
   for (const id of Object.keys(home.directions || {})) if (!directionIds.includes(id)) problems.push(`content/home.md: "directions" names "${id}", and the brief has no such direction (it has: ${directionIds.join(', ') || 'none'})`);
   for (const p of pages) {
     for (const id of Object.keys(p.directions || {})) if (!directionIds.includes(id)) problems.push(`${p.source}: "directions" names "${id}", and the brief has no such direction (it has: ${directionIds.join(', ') || 'none'})`);

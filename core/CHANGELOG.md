@@ -26,6 +26,12 @@ Mended after the join:
 
 A minor version, as each part below is one. No site's folder has to change to build again, bar a site whose content states what its brief marks as unconfirmed, which stops until that is settled (third heading).
 
+### The hand-over keeps to its folder
+
+- A direction's id in the brief must be a plain name: letters, digits, `-` and `_`, starting with a letter or a digit, at most 40 long, and no two alike but for capitals. The id names a folder of the drafts handed over, and one like `../x` wrote files beside the folder asked for. The brief's format is shared with the intake and still takes any text; the generator refuses the rest in plain words, before it writes, for a build and a hand-over alike.
+- The hand-over writes its folder new beside the one asked for, and puts it in that one's place only when every file is in it. A run that fails leaves an earlier folder as it was, and leaves nothing beside it.
+- A link whose address is not well formed, like one with a lone percent sign, is left as the build left it; the hand-over fell over on it after emptying the folder.
+
 ### Campaign tags wait for the visitor's yes (written as 0.7.0, on the forms line)
 
 A site as it comes keeps no campaign tag in a visitor's browser, reads none from it and sends none with a form before the visitor accepts. Before, every site kept the tags in the tab's storage and read the tab's list of addresses and the page that led to a form, and asked nobody. Why: what a site as it comes does with campaign tags should not, of itself, call for a consent banner anywhere, as 0.4.0 decided for the cookie that recognises a returning visitor, and the European regulators' guidance (EDPB Guidelines 2/2023 on Article 5(3) of the ePrivacy Directive, version 2 of 7 October 2024, paragraphs 44 and 49 to 51) reads the rule on what a site keeps in or reads from a browser broadly, links that carry a tag for tracking among them. It does not name campaign tags: that they fall under it is the careful reading that this default takes. Whether a place has such a rule is the site owner's to settle, and none of this is legal advice.
