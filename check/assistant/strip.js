@@ -10,10 +10,16 @@
 //   - the meaning in the addresses: every page and file gets a neutral path (/page-1/,
 //     /assets/file-1.svg), and every link, feed entry and sitemap line follows it. A path such as
 //     /energy-audit/ would otherwise tell an assistant what the business does;
+//   - the meaning in addresses on other hosts: a link to another site keeps that site's host
+//     name, which tells an assistant what kind of link it is (a profile, a register), and loses
+//     the rest, which becomes a neutral path (/link-1). A profile address such as
+//     /company/larkfield-energy-audits would otherwise carry the business's name and trade.
+//     The same address always becomes the same one, so a sameAs on every page still agrees.
+//     The addresses of a format's own vocabulary (schema.org, the W3C, the feed formats) stay;
 //   - email addresses and phone numbers in links; photos and drawn pictures, which become a
 //     one-pixel image of the same format.
-// What stays: the site's own address (its host name), the HTML structure, classes, styles and
-// scripts, so the pages look and behave the same.
+// What stays: the site's own address (its host name), the host names of other sites, the HTML
+// structure, classes, styles and scripts, so the pages look and behave the same.
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -144,11 +150,25 @@ export function pathMap(files) {
   return map;
 }
 
+// The hosts whose addresses are a format's vocabulary, not a site's words: schema.org types and
+// values, XML and RDF namespaces, the JSON feed's version. Their paths stay as they are.
+export const VOCABULARY_HOSTS = new Set(['schema.org', 'www.schema.org', 'www.w3.org', 'w3.org', 'purl.org', 'www.sitemaps.org', 'sitemaps.org', 'jsonfeed.org', 'www.jsonfeed.org', 'ogp.me', 'xmlns.com']);
+
 // An address rewriter for one site: a path of the site (bare, or under its own host) moves to
-// its new path; anything else is left alone. Longest paths first, so /a/b/ is not taken as /a/.
+// its new path; an address on another host keeps its host and takes a neutral path, the same
+// one each time (a host alone, or a vocabulary address, is kept); anything else is left alone.
+// Longest paths first, so /a/b/ is not taken as /a/.
 export function makeRewriter(map, hosts, { keepIds = new Set() } = {}) {
   const entries = [...map.entries()].sort((a, b) => b[0].length - a[0].length);
   const own = new Set(hosts.map((h) => h.toLowerCase()));
+  const elsewhere = new Map();
+  const otherSite = (scheme, host, rest) => {
+    const bareHost = host.toLowerCase().replace(/^[^@]*@/, '').replace(/:\d+$/, '');
+    if (!rest || rest === '/' || VOCABULARY_HOSTS.has(bareHost)) return `${scheme}//${host}${rest}`;
+    const key = `${bareHost}${rest}`;
+    if (!elsewhere.has(key)) elsewhere.set(key, `/link-${elsewhere.size + 1}`);
+    return `${scheme}//${host}${elsewhere.get(key)}`;
+  };
   // A fragment or id: the same name always becomes the same neutral one, so links and the
   // JSON-LD graph still meet; a name that the site's own scripts or styles use is kept.
   const frags = new Map();
@@ -166,8 +186,8 @@ export function makeRewriter(map, hosts, { keepIds = new Set() } = {}) {
   };
   const rewrite = (value) => {
     const v = String(value);
-    const abs = /^(https?:)?\/\/([^/]+)(\/[^\s]*)?$/i.exec(v);
-    if (abs) return own.has(abs[2].toLowerCase()) ? `${abs[1] || ''}//${abs[2]}${movePath(abs[3] || '/')}` : v;
+    const abs = /^(https?:)?\/\/([^/?#\s]+)([/?#][^\s]*)?$/i.exec(v);
+    if (abs) return own.has(abs[2].toLowerCase()) ? `${abs[1] || ''}//${abs[2]}${movePath(abs[3] || '/')}` : otherSite(abs[1] || '', abs[2], abs[3] || '');
     if (v.startsWith('/') || v.startsWith('#')) return movePath(v);
     return v;
   };
