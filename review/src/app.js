@@ -28,6 +28,7 @@ import { linesFor } from './lines.js';
 import { personState, passedOverAt, deciderOf, toScore, sendGate, approveGate, approvalStatement } from './gates.js';
 import { outcomeOf } from './outcome.js';
 import { workingDaysAfter } from './days.js';
+import { checkFacts, factAnswer } from './facts.js';
 
 const MAX_DEFINITION = 256 * 1024;
 const API = '/api/review/';
@@ -61,13 +62,14 @@ function checkDefinition(d) {
   need(new Set((d.people || []).map((p) => p.id)).size === (d.people || []).length, 'two people share an id');
   need(Array.isArray(d.locked ?? []) && Array.isArray(d.rules ?? []), 'locked and rules must be lists');
   need(Number.isInteger(d.conflicts_open ?? 0), 'conflicts_open must be a whole number');
+  bad.push(...checkFacts(d.facts));
   return bad;
 }
 
 // --- what the store keeps, read back as one round ---------------------------------------------
 async function loadRound(db, id) {
   const q = (sql) => db.prepare(sql).bind(id);
-  const [r, people, marks, scores, views, borrows, answers, ticks, moves] = await db.batch([
+  const [r, people, marks, scores, views, borrows, answers, ticks, moves, facts] = await db.batch([
     q('SELECT * FROM rounds WHERE id = ?1'),
     q('SELECT id, role, decider, account, link_from, handed_in_at, last_act_at FROM people WHERE round_id = ?1 ORDER BY rowid'),
     q('SELECT by, version, page, part, verdict, aspect, way, comment, at, late FROM marks WHERE round_id = ?1 ORDER BY at, rowid'),
@@ -77,6 +79,7 @@ async function loadRound(db, id) {
     q('SELECT line, answer, reopen, by, at FROM answers WHERE round_id = ?1'),
     q('SELECT version, rule, by, at FROM ticks WHERE round_id = ?1'),
     q("SELECT by, act, body, at FROM history WHERE round_id = ?1 AND act IN ('hand-over', 'decider') ORDER BY seq"),
+    q('SELECT fact, answer, words, by, at FROM facts WHERE round_id = ?1'),
   ]);
   const row = r.results[0];
   if (!row) return null;
@@ -91,6 +94,8 @@ async function loadRound(db, id) {
     borrows: borrows.results.map((b) => ({ by: b.by, into: b.into_v, from: b.from_v, set: b.set_name, at: b.at, late: b.late === 1 })),
     answers: Object.fromEntries(answers.results.map((a) => [a.line, { answer: a.answer, reopen: a.reopen === 1, by: a.by, at: a.at }])),
     ticks: ticks.results,
+    // The decision-maker's answer to each fact the round lists as unconfirmed.
+    facts: Object.fromEntries(facts.results.map((f) => [f.fact, { answer: f.answer, ...(f.words != null ? { words: f.words } : {}), by: f.by, at: f.at }])),
     // How the decision moved in this round, in order: handed over by the decision-maker, or
     // named by the account holder after five working days of silence.
     moves: moves.results.map((h) => {
@@ -234,6 +239,7 @@ export function createReviewStore({ clock = Date.now, log = (line) => console.er
       const lines = round.base ? countedLines(round) : [];
       out.decide = {
         lines, answers: round.answers, ticks: round.ticks,
+        facts: { list: round.def.facts || [], answers: round.facts },
         send: sendGate(round, lines, at),
         approve: Object.fromEntries(round.def.versions.filter((v) => v.choosable).map((v) => [v.id, { why: approveGate(round, lines, v.id, at), statement: approvalStatement(v), human: v.checks?.human || [] }])),
       };
@@ -326,12 +332,23 @@ export function createReviewStore({ clock = Date.now, log = (line) => console.er
     }
 
     // The decision-maker's acts. Everyone else is told whose they are.
-    const decisions = ['PUT base', 'PUT answer', 'PUT tick', 'POST send', 'POST approve', 'POST hand-over'];
+    const decisions = ['PUT base', 'PUT answer', 'PUT tick', 'PUT fact', 'DELETE fact', 'POST send', 'POST approve', 'POST hand-over'];
     if (!decisions.includes(`${request.method} ${path}`)) return refuse(404, 'no_route', 'Nothing answers at this address.');
     if (!self.decider) return refuse(403, 'not_decider', `Only ${deciderOf(round)?.role ?? 'the decision-maker'} decides in this round.`);
     if (who.link === 'replaced') return refuse(403, 'replaced_link', 'This link was given by the account holder in place of your own, so it can mark but not decide: nobody but you may act as the decision-maker. Hand the role to another person, or wait: after five working days of silence the account holder can name a new decision-maker, who gets a link that decides.');
     if (self.handed_in_at == null && path !== 'hand-over') return refuse(409, 'hand_in_first', 'Hand in your own marks first: you decide once you have given yours.');
     const lines = round.base ? countedLines(round) : [];
+    if (path === 'fact') {
+      const fact = (round.def.facts || []).find((f) => f.id === b.fact);
+      if (request.method === 'DELETE') {
+        if (!round.facts[fact?.id]) return refuse(404, 'no_answer', 'You have given no answer to that fact.');
+        return done('unfact', { fact: fact.id }, () => [env.DB.prepare('DELETE FROM facts WHERE round_id = ?1 AND fact = ?2').bind(round.id, fact.id)]);
+      }
+      const a = factAnswer(fact, b);
+      if (!a.ok) return refuse(422, 'invalid', a.reason);
+      return done('fact', a.kept, (t) => [env.DB.prepare(`INSERT INTO facts (round_id, fact, answer, words, by, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+        ON CONFLICT (round_id, fact) DO UPDATE SET answer = excluded.answer, words = excluded.words, by = excluded.by, at = excluded.at`).bind(round.id, a.kept.fact, a.kept.answer, a.kept.words ?? null, who.person, t)]);
+    }
     switch (path) {
       case 'base': {
         const v = version(b.version);
@@ -395,6 +412,7 @@ export function createReviewStore({ clock = Date.now, log = (line) => console.er
     // What the decider answered was theirs: a new decider starts the list again.
     db.prepare('DELETE FROM answers WHERE round_id = ?1').bind(round.id),
     db.prepare('DELETE FROM ticks WHERE round_id = ?1').bind(round.id),
+    db.prepare('DELETE FROM facts WHERE round_id = ?1').bind(round.id),
   ];
 
   // --- the account holder's acts ------------------------------------------------------------

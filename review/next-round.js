@@ -21,8 +21,101 @@ import { validate } from '../core/foundation/load.js';
 import { parseVersion, roundsOf, versionOf } from '../core/theme/versions.js';
 import { OUTCOME_FORMAT } from './src/outcome.js';
 import { workingDaysAfter } from './src/days.js';
+import { FACT_FROM, FACT_WORDS, folded } from './src/facts.js';
+import { personText } from './src/vocab.js';
 
 const seconds = (iso) => Math.floor(Date.parse(iso) / 1000);
+
+// The decision-maker's answers to the facts the round listed as unconfirmed, into the brief's
+// proof, in the brief's own format (no field is added to it):
+//   confirm   may_show becomes yes, with confirmed_by (the one who decided) and confirmed_at
+//   correct   the line takes the decision-maker's words, and is confirmed as above. Unless the
+//             new words hold the old ones whole, the old words stay in the brief as a line of
+//             their own, "<id>-old-r<round>", that may not be shown (may_show: no, type
+//             statistic, so that only its sentence, figures and dates are looked for): the
+//             team's copy that still says the old words, or a figure of copy that names the
+//             line and still gives the old figure, stops the next build, by name, in place of
+//             showing what the decision-maker corrected
+//   drop      may_show becomes no: the next build leaves out every figure, quotation and case
+//             study that stands on the line, in a draft as in a build to publish, and stops
+//             where the team's copy still states it
+// Who answered and when is kept on the line (confirmed_by, confirmed_at; for a drop, in its
+// note, which is never printed) and whole in the outcome. Facts of the site's settings (a
+// person, a fact of its own) are not the brief's: applySettingsFacts writes them.
+function applyFacts(next, outcome, bad) {
+  const facts = outcome.facts ?? [];
+  if (!Array.isArray(facts)) bad('its facts are not a list');
+  const day = (at) => String(at).slice(0, 10);
+  const seen = new Set();
+  for (const f of facts) {
+    if (!FACT_FROM[f?.from] || !FACT_FROM[f.from].includes(f.answer)) bad(`it answers a fact in a way this does not know: ${String(f?.id).slice(0, 40)} ${String(f?.answer).slice(0, 20)}`);
+    if (seen.has(f.id)) bad(`it answers the fact ${f.id} twice`);
+    seen.add(f.id);
+    if (f.by !== outcome.decision.by) bad(`the fact ${f.id} was answered by ${f.by}, who did not decide this round`);
+    if (!/^\d{4}-\d{2}-\d{2}T/.test(String(f.at))) bad(`the fact ${f.id} has no time it was answered`);
+    if (f.from !== 'proof') continue;
+    const line = next.proof.find((p) => p.id === f.id);
+    if (!line) bad(`the brief has no proof line ${f.id}`);
+    if (line.may_show !== 'confirm_first') bad(`the brief's proof line ${f.id} no longer waits to be confirmed (it is "${line.may_show}")`);
+    if (line.text !== f.was) bad(`the brief's proof line ${f.id} now says "${line.text}", and the decision-maker answered it as "${f.was}"`);
+    if (f.answer === 'drop') {
+      line.may_show = 'no';
+      line.note = [line.note, `Dropped by ${f.by} at review round ${outcome.round}, ${day(f.at)}: never shown.`].filter(Boolean).join(' ');
+      continue;
+    }
+    if (f.answer === 'correct') {
+      const w = personText(f.words, FACT_WORDS, { lines: false });
+      if (!w.ok || !w.value || w.value !== f.words || !folded(w.value)) bad(`the corrected words of ${f.id} are not words this takes${w.ok ? '' : `: they ${w.reason}`}`);
+      if (folded(w.value) === folded(line.text)) bad(`the corrected words of ${f.id} are the words as they stand`);
+      const old = line.text;
+      line.text = w.value;
+      if (!` ${folded(w.value)} `.includes(` ${folded(old)} `)) {
+        const id = `${f.id}-old-r${outcome.round}`;
+        if (next.proof.some((p) => p.id === id)) bad(`the brief already has a proof line ${id}`);
+        next.proof.splice(next.proof.indexOf(line) + 1, 0, { id, type: 'statistic', text: old, may_show: 'no', note: `The words of ${f.id} before ${f.by} corrected them at review round ${outcome.round}, ${day(f.at)}: never shown. Copy that still says them stops the build: write it from ${f.id}.` });
+      }
+    }
+    line.may_show = 'yes';
+    line.confirmed_by = f.by;
+    line.confirmed_at = day(f.at);
+  }
+}
+
+// The answers to facts of the site's settings, into site.json: a person confirmed loses
+// to_confirm; a fact of its own confirmed leaves the list of what is unconfirmed. A dropped
+// person keeps to_confirm, so that a build to publish leaves them out, as it does while they
+// wait; a dropped fact keeps its words in the list, with a note, so that a build to publish
+// stops where the team's copy still says them. Words added to a proof line the decision-maker
+// corrected move to the line that holds the old words, which is what they said.
+// Returns { settings, left }: the settings to write, and what is left for the team, in words.
+export function applySettingsFacts(settings, outcome) {
+  const next = structuredClone(settings);
+  const left = [];
+  const day = (at) => String(at).slice(0, 10);
+  for (const f of outcome.facts ?? []) {
+    if (f.from === 'person') {
+      const person = (next.people || []).find((p) => `person:${p.id}` === f.id);
+      if (!person) { left.push(`site.json has no person ${f.id.slice(7)} any more: their answer (${f.answer}) is not written`); continue; }
+      if (f.answer === 'confirm') delete person.to_confirm;
+      else left.push(`${person.name} was dropped by ${f.by}: a build to publish leaves them out while site.json marks them to_confirm. Take them out of the copy, then out of site.json`);
+    } else if (f.from === 'settings') {
+      const id = f.id.slice('settings:'.length);
+      const i = (next.unconfirmed || []).findIndex((e) => e.id === id);
+      if (i < 0) { left.push(`site.json's list of what is unconfirmed has no "${id}" any more: its answer (${f.answer}) is not written`); continue; }
+      if (f.answer === 'confirm') next.unconfirmed.splice(i, 1);
+      else {
+        const e = next.unconfirmed[i];
+        const said = `Dropped by ${f.by} at review round ${outcome.round}, ${day(f.at)}: take these words out of the copy, then this entry out of the list.`;
+        if (!String(e.note ?? '').includes(said)) e.note = [e.note, said].filter(Boolean).join(' ');
+        left.push(`"${id}" was dropped by ${f.by}: a build to publish stops while the copy still says ${e.words.map((w) => `"${w}"`).join(', ')}. Take the words out of the copy, then the entry out of site.json`);
+      }
+    } else if (f.from === 'proof' && f.answer === 'correct') {
+      for (const e of next.unconfirmed || []) if (e.proof === f.id && !` ${folded(f.words)} `.includes(` ${folded(f.was)} `)) e.proof = `${f.id}-old-r${outcome.round}`;
+    }
+  }
+  if (next.unconfirmed && !next.unconfirmed.length) delete next.unconfirmed;
+  return { settings: next, left };
+}
 
 // The brief written back must hold to the brief's format, or no build reads it again: a brief
 // that cannot be read stops every build of the site, the one live included. One case the format
@@ -79,6 +172,7 @@ export function applyOutcome(brief, outcome) {
   const next = structuredClone(brief);
   // The brief names the one who decided as its decision-maker from now on.
   if (moves.length) for (const s of next.stakeholders) s.is_decider = s.id === d.by;
+  applyFacts(next, outcome, bad);
   const approval = next.approval = { ...structuredClone(a) };
   if (d.kind === 'next_round') {
     if (!outcome.changes.length) bad('it accepts no change; a version kept as it is, is approved');
