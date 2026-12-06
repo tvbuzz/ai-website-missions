@@ -16,6 +16,7 @@ import { localSites } from '../src/store.js';
 import { world, tool, tmp, rm, SAMPLE } from './helpers.js';
 import { seedSite, goLive } from '../src/admin.js';
 import { Auth } from '../src/auth.js';
+import { PublishError } from '../src/publisher.js';
 import { memoryMailer } from '../src/mail.js';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -169,11 +170,14 @@ test('the form\'s script goes up with each version and runs at the host; with no
 });
 
 // The joined generator writes its form function as one file with no imports,
-// and site control sends that file up as it is. The settings the generator
-// writes beside the build become the form's options in the go-live module,
-// which sends them as plain settings of the version: the form function reads
-// them from its env, as Cloudflare gives them.
-test('the site\'s script is the build\'s own form function, and the build\'s settings for it are the form\'s options', async () => {
+// and site control sends that file up as it is, at the addresses the sketch
+// of the deploy settings names. The form's options are not read here: the
+// go-live module reads them from the build's own record (build.json, "form")
+// and sends them as plain settings of the version, which the form function
+// reads from its env. (Settled where form options read from the build met
+// site control's script reader: before, both read them, the module from
+// build.json and site control from the sketch, two copies of one statement.)
+test('the site\'s script is the build\'s own form function, and its options come from the build\'s own record of them', async () => {
   const dir = tmp('golive-script-');
   try {
     const store = await (async () => { const s = await localSites(path.join(dir, 'data')); return { s, site: await s.sites.create({ id: 'x', account: 'a' }) }; })();
@@ -185,7 +189,8 @@ test('the site\'s script is the build\'s own form function, and the build\'s set
       assert.deepEqual(script.paths, ['/api/lead']);
       assert.equal(script.source, fs.readFileSync(path.join(built.outDir, 'worker', 'lead-handler.js'), 'utf8'));
       assert.doesNotMatch(script.source, /^\s*import\s/m);
-      assert.deepEqual(script.form, { path: '/api/lead', thanks: '/thanks/', campaignTags: 'after_yes' });
+      assert.equal(script.form, undefined, 'the options are the module\'s to read, from build.json');
+      assert.deepEqual(JSON.parse(fs.readFileSync(path.join(built.outDir, 'build.json'), 'utf8')).form, { path: '/api/lead', thanks: '/thanks/', visitor_cookie: false, campaign_tags: 'after_yes' });
       const mod = await import(`data:text/javascript,${encodeURIComponent(script.source)}`);
       const assets = [];
       const env = { ASSETS: { fetch: async (r) => { assets.push(new URL(r.url).pathname); return new Response('a file'); } }, LEAD_PATH: '/api/lead', THANKS_PATH: '/thanks/', CAMPAIGN_TAGS: 'after_yes' };
@@ -193,23 +198,34 @@ test('the site\'s script is the build\'s own form function, and the build\'s set
       assert.deepEqual(assets, ['/about/']);
       const r = await mod.default.fetch(new Request('https://site.example/api/lead', { method: 'POST', headers: { 'content-type': 'application/json', origin: 'https://site.example' }, body: JSON.stringify({ name: 'A Person', email: 'person@example.test' }) }), env);
       assert.equal(r.status, 503);
-
-      // A setting of the build that this server does not know stops the build from going up:
-      // a form that went up without it would act otherwise than the site was built to.
+      // A build whose form goes to another host has no script of its own.
       const example = path.join(built.outDir, 'wrangler.example.jsonc');
       const kept = fs.readFileSync(example, 'utf8');
-      fs.writeFileSync(example, kept.replace('"CAMPAIGN_TAGS": "after_yes"', '"CAMPAIGN_TAGS": "after_yes", "SOMETHING_NEW": "on"'));
-      assert.throws(() => siteScript(built.outDir), /SOMETHING_NEW, which this server does not pass on/);
-      fs.writeFileSync(example, kept.replace('"CAMPAIGN_TAGS": "after_yes"', '"CAMPAIGN_TAGS": "after_yes", "CAMPAIGN_FROM_ADDRESS": "on"'));
-      assert.throws(() => siteScript(built.outDir), /reads campaign tags from the page's address otherwise/);
-      fs.writeFileSync(example, kept.replace('"CAMPAIGN_TAGS": "after_yes"', '"CAMPAIGN_TAGS": "after_yes", "VISITOR_COOKIE": "on"'));
-      assert.equal(siteScript(built.outDir).form.visitorCookie, true);
-      // A build whose form goes to another host has no script of its own.
       fs.writeFileSync(example, kept.replace(/"run_worker_first": \[[^\]]*\]/, '"run_worker_first": []'));
       assert.equal(siteScript(built.outDir), null);
     } finally { rm(built.dir); }
     store.s.db.close();
   } finally { rm(dir); }
+});
+
+test('a build whose record of its form\'s options the module cannot read is not put up, and the client is told so in plain words', async () => {
+  const { fake, make } = await cloud();
+  const lines = [];
+  const w = await world({ publisher: make(), log: (e) => lines.push(e) });
+  try {
+    const store = await w.server.sites.open('north');
+    const built = await buildVersion(store, store.head());
+    assert.equal(built.ok, true);
+    try {
+      const file = path.join(built.outDir, 'build.json');
+      const manifest = JSON.parse(fs.readFileSync(file, 'utf8'));
+      fs.writeFileSync(file, JSON.stringify({ ...manifest, form: { ...manifest.form, something_new: 'on' } }));
+      const before = fake.calls.length;
+      await assert.rejects(w.server.publisher.preview('north', store.head() + 1, built.outDir), (e) => e instanceof PublishError && /options of the site's form could not be read from its build/.test(e.message));
+      assert.ok(lines.some((l) => /something_new/.test(String(l.publisher))), 'the studio sees why in the log');
+      assert.equal(fake.calls.filter((c) => c.method !== 'GET').slice(before).length, 0, 'nothing was sent up');
+    } finally { rm(built.dir); }
+  } finally { await w.close(); await fake.close(); }
 });
 
 test('the go-live record lives in the file storage: a new server, with nothing on its disk, takes the site back', async () => {

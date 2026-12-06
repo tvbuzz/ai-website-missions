@@ -1562,11 +1562,14 @@ before it:
   not of the live site.
 - **The form's script.** The joined generator writes the form function as
   `worker/lead-handler.js`, one file with no imports, and `worker/index.js`
-  only passes it on. That one file now goes up as it is, and the settings the
-  generator writes beside it (`wrangler.example.jsonc`) go to the go-live
-  module as the site's form options, which it sends up with each version. A
-  setting this server does not know is refused, not dropped (`src/golive.js`,
-  `siteScript`; `test/golive.test.js`).
+  only passes it on. That one file now goes up as it is, at the addresses the
+  sketch of the deploy settings beside it names (`wrangler.example.jsonc`).
+  The form's options are the go-live module's to read, from the build's own
+  record of them (`build.json`, `form`): it sends them up with each version,
+  and refuses a record it does not know, which this server tells the client
+  in plain words and the studio in its log (`src/golive.js`, `siteScript`;
+  `test/golive.test.js`). Before the fourth join this server read them from
+  the sketch as well, a second copy of the same values.
 - **The lead store.** With `LEAD_STORE_WORKER` (the name of the lead store's
   Worker on the same account), every build that goes up to a site's live
   Worker names the link to the store; a preview's never does, so a form on a

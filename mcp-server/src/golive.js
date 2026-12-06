@@ -71,7 +71,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { connectPublisher, connectStoreToken, connectStoreJobs, checkSettings, createCloudflareClient, createFetchTransport, REAL_API_BASE, CloudflareError, DraftRefused, FormRefused, OffersRefused } from '../../publisher/src/index.js';
+import { connectPublisher, connectStoreToken, connectStoreJobs, checkSettings, createCloudflareClient, createFetchTransport, REAL_API_BASE, CloudflareError, DraftRefused, FormRefused, FormOptionsRefused, OffersRefused } from '../../publisher/src/index.js';
 import { PublishError } from './publisher.js';
 import { KEY } from './bucket.js';
 
@@ -86,15 +86,15 @@ const HANDLER = 'worker.js';
 // The build's form function goes up as it is: worker/lead-handler.js is one
 // file with no imports, which the generator writes so that it can go up on
 // its own where a host takes a single module. (worker/index.js only passes it
-// on.) The settings the generator writes for it beside the build, in
-// wrangler.example.jsonc, go to the go-live module as the site's "form"
-// options: it sends them up as plain settings of each version, beside the
-// files, and refuses a build whose forms post where the function would not
-// answer. Answers null for a build with no form function of its own (its form
-// posts to another host): the module then puts up its own small script.
-// A setting the server does not know is refused, not dropped: a form that
-// went up without it would act otherwise than the site was built to.
-const FORM_OF_VAR = { LEAD_PATH: 'path', THANKS_PATH: 'thanks', ALLOWED_ORIGIN: 'allowedOrigin', CAMPAIGN_TAGS: 'campaignTags' };
+// on.) The addresses it answers come from the sketch of the deploy settings
+// that the generator writes beside the build (wrangler.example.jsonc,
+// run_worker_first). The form's options (its address, the thank-you page,
+// the cookie and the way with campaign tags) are not read here: the go-live
+// module reads them from the build's own record of them (build.json, "form"),
+// the one statement of them, refuses a record it does not know, and sends
+// them up as plain settings of each version. Answers null for a build with
+// no form function of its own (its form posts to another host): the module
+// then puts up its own small script.
 export function siteScript(buildDir) {
   const file = path.join(buildDir, 'worker', 'lead-handler.js');
   const example = path.join(buildDir, 'wrangler.example.jsonc');
@@ -105,15 +105,7 @@ export function siteScript(buildDir) {
   if (!fs.existsSync(file)) throw new Error('the build names paths for its form function and has no worker/lead-handler.js');
   const source = fs.readFileSync(file, 'utf8');
   if (/^\s*import\s/m.test(source)) throw new Error('worker/lead-handler.js imports another file, and goes up as one file');
-  const vars = parsed.vars || {};
-  const form = {};
-  for (const [name, value] of Object.entries(vars)) {
-    if (typeof value !== 'string') throw new Error(`the build's setting ${name} is not text`);
-    if (name in FORM_OF_VAR) { if (value) form[FORM_OF_VAR[name]] = value; } else if (name === 'VISITOR_COOKIE') form.visitorCookie = value.trim().toLowerCase() === 'on';
-    // The module sends this one itself, for the one way with campaign tags that has it.
-    else if (name === 'CAMPAIGN_FROM_ADDRESS') { if ((value.trim().toLowerCase() === 'on') !== (vars.CAMPAIGN_TAGS === 'unasked')) throw new Error('the build reads campaign tags from the page\'s address otherwise than its way with campaign tags says'); } else throw new Error(`the build's settings name ${name}, which this server does not pass on`);
-  }
-  return { source, paths, form };
+  return { source, paths };
 }
 
 // ---- the adapter ----------------------------------------------------------------
@@ -361,7 +353,7 @@ export class GoLivePublisher {
       compatibilityDate: this.compatibilityDate, htmlHandling: 'force-trailing-slash', notFoundHandling: '404-page', plan: this.plan,
     };
     if (adopt) raw.adoptWorker = true;
-    if (handler) { fs.writeFileSync(path.join(base, HANDLER), handler.source); raw.handler = `./${HANDLER}`; raw.handlerPaths = handler.paths; if (Object.keys(handler.form).length) raw.form = handler.form; }
+    if (handler) { fs.writeFileSync(path.join(base, HANDLER), handler.source); raw.handler = `./${HANDLER}`; raw.handlerPaths = handler.paths; }
     // The link to the lead store, on the live Worker alone: a preview's form
     // keeps nothing, and tells a visitor to write directly, as one with no
     // store does. The token is set at the first publish (#storeToken).
@@ -465,6 +457,10 @@ export class GoLivePublisher {
     try { return await fn(); } catch (e) {
       if (e instanceof DraftRefused) throw new PublishError('This build is marked as a draft, and a draft is never made live');
       if (e instanceof FormRefused) { this.log({ level: 'error', site: siteId, publisher: `${act}: ${String(e.message).slice(0, 500)}` }); throw new PublishError('The site\'s form posts to an address its host would not answer, so the build was not put up. The studio can see why in the server\'s log'); }
+      // The build's record of its form's options is not one the module can read:
+      // built by this server's own generator, it always is, so this is the
+      // studio's to look at, not the client's to mend.
+      if (e instanceof FormOptionsRefused) { this.log({ level: 'error', site: siteId, publisher: `${act}: ${String(e.message).slice(0, 500)}` }); throw new PublishError('The options of the site\'s form could not be read from its build, so the build was not put up. The studio can see why in the server\'s log'); }
       if (/has no Worker of that name/.test(String(e?.message)) && /lead store/.test(String(e?.message))) { this.log({ level: 'error', site: siteId, publisher: `${act}: ${String(e.message).slice(0, 500)}` }); throw new PublishError('The place where the site\'s enquiries are kept is not set up on the host, so nothing was put up. The studio can see why in the server\'s log'); }
       if (/its form could keep no enquiry|whether its form could keep an enquiry is not known/.test(String(e?.message))) { this.log({ level: 'error', site: siteId, publisher: `${act}: ${String(e.message).slice(0, 500)}` }); throw new PublishError('The site\'s form is not linked to the place its enquiries are kept yet, so the site was not made live: it would take enquiries and keep none. The studio can see why in the server\'s log'); }
       // The site's offers and the lead store's list of them differ, or the
