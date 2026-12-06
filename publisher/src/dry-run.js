@@ -22,7 +22,7 @@ import { scrub, TOKEN_VARIABLE } from './redact.js';
 import { MAX_FILES, runsWorkerFirst } from './cloudflare-rules.js';
 import { assertSameWorker, firstWorker, sameWorkerAgain } from './worker.js';
 import { BUILD_JSON, draftGate, draftWordOf, noStripWords } from './draft.js';
-import { formGate } from './form-options.js';
+import { formGate, formOfBuild, formOptionsOf } from './form-options.js';
 import { offersOfBuild } from './offers.js';
 
 const UPLOAD_TOKEN = '<upload token>';
@@ -39,8 +39,20 @@ export async function planPublish({ buildDir, settings, stateDir = null, apiBase
     happened: 'nothing is planned, and a real publish would save and send nothing',
     leadStore: settings.leadStore?.service ?? null,
   });
+  // The form's options as a publish takes them: from the build where it
+  // records them, with the same stop for a go-live setting that says otherwise.
+  const happened = 'nothing is planned, and a real publish would save and send nothing';
+  const buildForm = formOfBuild(word.buildForm, { happened });
+  const { form, notes: formNotes } = formOptionsOf({ settings, buildForm, site: settings.site, happened });
+  const withForm = { ...settings, form };
+  // Where the form's options came from, when there is something to say of it:
+  // the plan's notes say it, as a publish's log does.
+  const formSays = [...formNotes];
+  if (word.buildForm === undefined && (word.buildJson === 'final' || word.buildJson === 'draft') && !settings.worker.builtIn) {
+    formSays.push(`${BUILD_JSON} beside the folder records no form options (a build from before they were recorded), so the form's options are the go-live settings' alone. Build the site again to have them read from the site's own settings.`);
+  }
   // And the same stop for a form that the published site would not answer.
-  formGate({ site: settings.site, posts, origins, files, special, settings, happened: 'nothing is planned, and a real publish would save and send nothing' });
+  formGate({ site: settings.site, posts, origins, files, special, settings: withForm, buildForm, happened });
   // The site's offers, for a site with a lead store, read as a publish reads them.
   const offers = settings.leadStore ? offersOfBuild(word.buildOffers) : null;
   // What was read about a draft, as the plan's last note.
@@ -77,7 +89,7 @@ export async function planPublish({ buildDir, settings, stateDir = null, apiBase
     // sends nothing if that one went up, and is taken up under its own number
     // if it was saved and never sent.
     const latest = data.versions.at(-1);
-    const same = latest && latest.digest === buildDigest({ files, special, workerSource: settings.worker.source, shape: shapeOf(settings), draft, offers });
+    const same = latest && latest.digest === buildDigest({ files, special, workerSource: settings.worker.source, shape: shapeOf(withForm), draft, offers });
     if (same && latest.status === 'uploaded') unchanged = latest.number;
     const newest = data.versions
       .flatMap((version) => version.cloudflare)
@@ -166,6 +178,7 @@ export async function planPublish({ buildDir, settings, stateDir = null, apiBase
           ? `This build is the same as version ${unchanged}, whose copy at Cloudflare is not known by our record to carry the token for the lead store. A real publish asks Cloudflare to carry it over now: if the Worker has one, the same copy goes up once more and carries it; if Cloudflare refuses for want of one, nothing is sent.`
           : `This build is the same as version ${unchanged}, which our record says went up. A real publish sends nothing.`,
         ...notes,
+        ...formSays,
         draftNote,
       ],
     };
@@ -183,7 +196,7 @@ export async function planPublish({ buildDir, settings, stateDir = null, apiBase
   const sent = await sendBuild({
     client,
     workerName: settings.workerName,
-    shape: shapeOf(settings),
+    shape: shapeOf(withForm),
     files,
     special,
     workerSource: settings.worker.source,
@@ -251,6 +264,7 @@ export async function planPublish({ buildDir, settings, stateDir = null, apiBase
         : `The build names ${offers.length === 1 ? 'one offer' : `${offers.length} offers`}${offers.length ? ` (${offers.map((offer) => offer.key).join(', ')})` : ''}. "live" reads the lead store's list of the site's offers and stops while the two differ.`,
     );
   }
+  notes.push(...formSays);
   notes.push(draftNote);
   return {
     site: settings.site,

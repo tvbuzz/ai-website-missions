@@ -58,8 +58,12 @@ test('the generator\'s two marks of a draft are the two the go-live module reads
   // the lead store's list to (publisher/src/offers.js).
   const offers = draft.manifest.lead_offers;
   assert.ok(offers.length > 0);
-  assert.deepEqual(await readBuildJson(draft.pub), { word: 'draft', path: path.join(draft.out, 'build.json'), offers });
-  assert.deepEqual(await readBuildJson(final.pub), { word: 'final', path: path.join(final.out, 'build.json'), offers });
+  // And the form's options, as its settings give them, for the go-live module to send
+  // (publisher/src/form-options.js).
+  const form = draft.manifest.form;
+  assert.deepEqual(form, { path: '/api/lead', thanks: '/thanks/', visitor_cookie: false, campaign_tags: 'after_yes' });
+  assert.deepEqual(await readBuildJson(draft.pub), { word: 'draft', path: path.join(draft.out, 'build.json'), offers, form });
+  assert.deepEqual(await readBuildJson(final.pub), { word: 'final', path: path.join(final.out, 'build.json'), offers, form });
 
   // Every page of a draft carries the strip the go-live module looks for, and no page of
   // a build to publish does.

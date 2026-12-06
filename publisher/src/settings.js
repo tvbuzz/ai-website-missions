@@ -22,9 +22,11 @@
 //                      from the version before (lead-store-link.js). Leave it out
 //                      for a site with no form to keep
 //   form               the form's plain options, which the form function reads:
-//                      { "path", "thanks", "allowedOrigin", "visitorCookie",
-//                      "rateLimit" }. Every version sends them (form-options.js).
-//                      Needs a handler that reads them
+//                      { "allowedOrigin", "rateLimit" }, and "path", "thanks",
+//                      "visitorCookie" and "campaignTags" for a folder whose
+//                      build.json records none: where it does, those come from
+//                      the build, and one said here must say the same
+//                      (form-options.js). Needs a handler that reads them
 //   htmlHandling       how addresses of HTML pages are written (Cloudflare's names)
 //   notFoundHandling   what an unknown address gets (Cloudflare's names)
 //   plan               "free" or "paid": which file-count limit applies
