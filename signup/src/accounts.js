@@ -50,6 +50,7 @@ export const NOTE_KINDS = Object.freeze({
   payment_disputed: 'A client\'s bank disputes a payment. Stripe expects an answer by its own deadline. The account and its site are unchanged. If work on the site has not started, it waits until this note is closed.',
   dispute_closed: 'A dispute over a client\'s payment was closed. If it was lost, the money has gone back. The account and its site are unchanged. If work on the site has not started, it waits until this note is closed.',
   money_went_back_unread: 'Stripe told of a refund or a dispute, and this service could not read it from Stripe (the key may lack the permission). Look in Stripe.',
+  brief_not_opened: 'A paying client\'s brief could not be opened, so work on their site has not started and they have had no mail about it. The journey tries again at each tick; the note says why it failed. Closed while it still fails, this note is written again at the next try.',
 });
 
 // Writes a note for a person, once for each thing it is about: the same notice again
@@ -67,6 +68,12 @@ async function attention(ctx, kind, ref, detail, { again = false } = {}) {
   await ctx.db.prepare(`INSERT INTO attention (kind, ref, detail, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (kind, ref) ${onRepeat}`)
     .bind(kind, ref, JSON.stringify(detail), ctx.now()).run();
   ctx.log({ needs_a_person: kind, ref });
+}
+
+// The journey could not open a paying client's brief (journey/src/conductor.js): a person
+// is told, as of anything else here. While the note is open, a further failure adds nothing.
+export function briefNotOpened(ctx, siteId, detail) {
+  return attention(ctx, 'brief_not_opened', siteId, detail, { again: true });
 }
 
 // The notes that no person has closed yet, oldest first, each with its plain sentence.
@@ -138,17 +145,19 @@ export async function settleSession(ctx, sessionId, hint = null) {
   }
   const signupId = typeof session.client_reference_id === 'string' ? session.client_reference_id : null;
 
-  const made = await ctx.db.prepare('SELECT * FROM accounts WHERE stripe_session_id = ?').bind(session.id).first();
-  if (made) {
-    // The same payment settled once more: a notice sent again, the other notice of a
-    // bank payment, or the page the client lands on. The call that made the account may
-    // have been cut off before it closed the other pages, so they are closed now too,
-    // and not only by the timer minutes later. Nothing open, nothing is asked of Stripe.
+  const accountOfThisPayment = () => ctx.db.prepare('SELECT * FROM accounts WHERE stripe_session_id = ?').bind(session.id).first();
+  // The same payment settled once more: a notice sent again, the other notice of a
+  // bank payment, or the page the client lands on. The call that made the account may
+  // have been cut off before it closed the other pages, so they are closed now too,
+  // and not only by the timer minutes later. Nothing open, nothing is asked of Stripe.
+  const settledBefore = async (made) => {
     const mine = signupId ? await ctx.db.prepare('SELECT * FROM signups WHERE id = ?').bind(signupId).first() : null;
     await closeAfterPayment(ctx, made.email, mine, session.id, { again: true });
     await sendWelcome(ctx, made);
     return { result: 'already', account: made };
-  }
+  };
+  const made = await accountOfThisPayment();
+  if (made) return settledBefore(made);
 
   if (session.status === 'expired') {
     await markSignup(ctx, session.id, 'expired');
@@ -193,6 +202,11 @@ export async function settleSession(ctx, sessionId, hint = null) {
   // paid from: where the two differ, either may be the one that comes back.
   const sameClient = await findClient(ctx, [email, signup?.email], customer);
   if (sameClient) {
+    // The account found may be this very payment's, made since the read above by a call
+    // that settled the same payment at the same moment (Stripe's notices and the client's
+    // landing page arrive together): that is no second payment.
+    const madeMeanwhile = await accountOfThisPayment();
+    if (madeMeanwhile) return settledBefore(madeMeanwhile);
     await attention(ctx, 'second_payment', session.id, { account: sameClient.id, amount_cents: session.amount_total ?? null, subscription, customer });
     await markSignup(ctx, session.id, 'paid');
     return { result: 'second_payment' };

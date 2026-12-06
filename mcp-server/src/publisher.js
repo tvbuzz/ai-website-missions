@@ -19,6 +19,11 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 
 export class PublishError extends Error {}
+// A switch asked for only while a given version is live, when another is live
+// by then (makeLive's onlyIfLive). `live`: the version that is live now.
+export class LiveMoved extends PublishError {
+  constructor(message, live) { super(message); this.live = live; }
+}
 
 const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8', '.xml': 'application/xml; charset=utf-8', '.txt': 'text/plain; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.ico': 'image/x-icon' };
 const toRegex = (pattern) => new RegExp(`^${pattern.split('*').map((s) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('(.*)')}$`);
@@ -119,7 +124,17 @@ export class LocalPublisher {
     return { url: this.baseUrl('live', siteId), version };
   }
 
-  async makeLive(siteId, version) { return this.#serve(siteId, version, 'make_live'); }
+  // onlyIfLive and afterSwitch as in golive.js. A stand-in for one process: the
+  // check and the switch run with no await between them.
+  async makeLive(siteId, version, { onlyIfLive, afterSwitch } = {}) {
+    if (onlyIfLive !== undefined) {
+      const now = this.liveVersion(siteId);
+      if (now !== onlyIfLive) throw new LiveMoved(`Version ${now ?? 'none'} is live now, not version ${onlyIfLive}`, now);
+    }
+    const out = this.#serve(siteId, version, 'make_live');
+    if (afterSwitch) await afterSwitch();
+    return out;
+  }
 
   async takeBack(siteId, toVersion) {
     const state = this.#record(siteId);

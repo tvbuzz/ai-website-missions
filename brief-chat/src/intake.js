@@ -8,7 +8,7 @@ import crypto from 'node:crypto';
 import { newInterview, startView, answer, revisit, draft, finish } from './interview.js';
 import { merge } from './merge.js';
 import { WORKING_DAYS, workingDaysBetween, deadline } from './days.js';
-import { clean, slug, fold, InputError, LIMITS } from './text.js';
+import { clean, idPart, fold, InputError, LIMITS } from './text.js';
 import { newCode, MAX_PEOPLE, StoreError } from './store.js';
 import { tokenTable } from '../../core/foundation/load.js';
 
@@ -18,7 +18,7 @@ export function createIntake(store, { label, deciderRole, today, testData = fals
   const name = clean(label, LIMITS.word);
   const role = clean(deciderRole, LIMITS.word);
   if (!name || !role) throw new InputError('An intake needs a label and the decision-maker\'s job');
-  const id = `${slug(name, 30)}-${crypto.randomBytes(3).toString('hex')}`;
+  const id = `${idPart(name, 30)}-${crypto.randomBytes(3).toString('hex')}`;
   const intake = { id, label: name, created_at: today, test_data: Boolean(testData), people: [], decisions: {}, opened: {}, log: [] };
   const code = addPerson(intake, { role, isDecider: true, today });
   store.create(intake);

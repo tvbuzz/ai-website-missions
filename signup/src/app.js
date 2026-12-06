@@ -3,7 +3,7 @@ import { settings as fileSettings, quoteFor, standing } from './settings.js';
 import { stripeClient, StripeError, STRIPE_API_BASE } from './stripe.js';
 import { checkSignature } from './signature.js';
 import { checkoutParams } from './checkout.js';
-import { addressPaid, closeNote, closePage, handleEvent, openNotes, reconcile, settleSession, siteWentLive } from './accounts.js';
+import { addressPaid, briefNotOpened, closeNote, closePage, handleEvent, openNotes, reconcile, settleSession, siteWentLive } from './accounts.js';
 import { mailerFor } from './mail.js';
 import { canWriteLinks, linkIsOpen, redeemLink, requestLink, sessionCookie, signedInAccount, signOut } from './signin.js';
 import * as pages from './pages.js';
@@ -662,6 +662,10 @@ export async function sitesToStart(env, { limit = 25 } = {}) {
           AND json_valid(attention.detail) AND json_extract(attention.detail, '$.account') = accounts.id)
       ORDER BY sites.created_at, sites.id LIMIT ?`).bind(limit).all();
   return rows.results;
+}
+// The journey could not open this site's brief: a note for a person, with why.
+export async function briefNotOpenedFor(env, siteId, detail, options = {}) {
+  return briefNotOpened(makeContext(env, null, options), siteId, detail);
 }
 export async function siteStarted(env, siteId) {
   const done = await env.DB.prepare("UPDATE sites SET state = 'in_progress' WHERE id = ? AND state = 'empty'").bind(siteId).run();
