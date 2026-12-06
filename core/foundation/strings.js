@@ -59,6 +59,7 @@ export const S = {
   onThisPage: 'On this page',
   moreCases: 'More case studies',
   ctaHeading: 'Ready to take the next step?',
+  nextStep: 'Next step',
   questions: 'Questions',
   source: 'Source',
   caseStudy: 'Case study',

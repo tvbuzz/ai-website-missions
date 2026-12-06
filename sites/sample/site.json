@@ -205,6 +205,13 @@
       "button": "Book a survey call"
     }
   ],
+  "next_steps": {
+    "services": {
+      "energy-audits": "/energy-audit/",
+      "retrofit": "/retrofit-plan/",
+      "rules-and-certificates": "/certificates/"
+    }
+  },
   "forms": {
     "action": "/api/lead",
     "thanks": "/thanks/",

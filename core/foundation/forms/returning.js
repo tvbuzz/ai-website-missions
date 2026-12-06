@@ -159,6 +159,9 @@ function onPage(words, KEY, said, way, tabOf) {
     form.querySelector('[data-form-fields]').hidden = false;
     line(form).hidden = true;
     line(form).textContent = '';
+    // The next step the form showed once sent goes with its thank-you.
+    const next = form.querySelector('.lead-form__next');
+    if (next) next.hidden = true;
     for (const button of form.querySelectorAll('button')) button.disabled = false;
   };
   // The note that the function knew this browser (see the head of this file).

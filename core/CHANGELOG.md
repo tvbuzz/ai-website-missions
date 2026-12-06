@@ -28,6 +28,17 @@ Joined in the sixth join, where it rides on 0.12.0: built beside the taste line,
 
 A minor version with the taste line's. No site's folder has to change to build again; a site that keeps campaign tags ships a little more script (the sample's pages: 15 to 19 KB, from 14 to 18).
 
+### A next step that fits each page (the funnel line, continued)
+
+Built on the sixth join's 0.12.0, beside the pricing and first-steps line, and like the funnel line without a number of its own: a join that takes both renumbers one. It changes neither the brief's format nor its lock.
+
+- Each page offers the step that fits where it stands in a buyer's path (learn, compare, decide, after a form), chosen when the site is built (`core/foundation/next-steps.js`), and nothing about the visitor is read for it: every visitor of a page sees the same steps, with no cookie, storage, tag in an address or script that remembers anyone. An article ends with a box that offers the service its topic leads to; the list of articles and a topic's page end with the guide; a service, a case study, the company and a plain page close with the main action first, then pricing, the case studies or the method; a page marked `pricing` with the main action. The home page, the contact page, an offer's own page, a legal page and the not-found page are as they were.
+- A thank-you page never offers what its form just asked for. Each download and each newsletter gets one of its own beside the site's (`/thanks/<offer key>/`, not indexed, not in the sitemap), with words of its own under the site's thank-you page's `after` lines; a form leads to the one of its kind, and with scripts on shows the same steps in place once sent (`blocks/next.js`, `forms/lead-form.js`, `forms/client.js`; "Not you?" hides them again with the form's thanks).
+- The mapping changes per site: the brief's actions give the words and what counts as asking again; `site.json` gives each kind of page its own list and each topic its service (`next_steps`, `core/schema/site.schema.json`), and a topic it does not name leads to the service whose address shares its words. A case study's `offer` line names the service it leads to. Site control changes `next_steps` through `update_settings`.
+- `build.json` records each page's steps and kind (`next_steps`). `check/next-steps.js` (and `node bin/next-steps.js <built folder>`) reads a built site and says whether every page and every form offers a fitting step.
+
+No site's folder has to change to build again. A site that has downloads or newsletters gets one more page for each (the sample: 28 pages, from 26); a made thank-you page does not count toward the 40 pages after which the stylesheet becomes a file.
+
 ## 0.11.0
 
 The fourth round of work, built apart, is one core here: articles from Yomli (the Yomli line), the form's options read from the build (the go-live line), and the review of versions (the design line). Each line's entry stands below, under a heading that says which line wrote it. Outside the core, site control's inbox for Yomli's articles, the version review screen, the brief by chat and the scorecard's count of a closed draft's links came with them.

@@ -28,6 +28,9 @@
       if (response.ok && result.ok) {
         form.querySelector('[data-form-fields]').hidden = true;
         status.textContent = form.dataset.success;
+        // What the thank-you page would offer next, written into the page when it was built.
+        const next = form.querySelector('.lead-form__next');
+        if (next) next.hidden = false;
         status.focus();
         (window.dataLayer = window.dataLayer || []).push({ event: 'lead_submitted', offers: data.offers });
         form.dispatchEvent(new CustomEvent('lead:submitted', { bubbles: true, detail: { offers: data.offers } }));

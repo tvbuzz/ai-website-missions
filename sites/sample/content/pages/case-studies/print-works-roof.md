@@ -2,6 +2,7 @@
 template: case_study
 path: /case-studies/print-works-roof/
 proof: p9
+offer: retrofit-plan
 order: 2
 title: A print works that lost its heat through the roof
 description: An uninsulated roof over a heated press hall. The first year after insulation is in; the second winter's readings are not, so this case waits to be confirmed.

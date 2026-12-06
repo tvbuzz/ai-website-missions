@@ -328,7 +328,8 @@
           ]
         },
         "offer": {
-          "$ref": "#/$defs/text"
+          "$ref": "#/$defs/text",
+          "description": "A service page: the brief's offer it is about. A case study: the offer whose service page it leads to next."
         },
         "service_type": {
           "$ref": "#/$defs/text"
@@ -516,6 +517,33 @@
             },
             "additionalProperties": false
           }
+        },
+        "after": {
+          "type": "object",
+          "description": "The site's thank-you page: the words of the thank-you page the build makes for each download and newsletter (title, description, headline, lead, next), by the offer's key or its kind (download, newsletter). Left out, that page takes this page's words.",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "title": {
+                "$ref": "#/$defs/text"
+              },
+              "full_title": {
+                "$ref": "#/$defs/text"
+              },
+              "description": {
+                "$ref": "#/$defs/text"
+              },
+              "headline": {
+                "$ref": "#/$defs/text"
+              },
+              "lead": {
+                "$ref": "#/$defs/text"
+              },
+              "next": {
+                "$ref": "#/$defs/links"
+              }
+            }
+          }
         }
       }
     },
@@ -551,14 +579,30 @@
         "yomli": {
           "type": "object",
           "description": "Written by the import of Yomli's articles (core/articles-in.js), never by hand: Yomli's id for the article, the expert's account, and a digest of the file as the import wrote it, by which a later import sees that the client changed the file since.",
-          "required": ["id", "account"],
+          "required": [
+            "id",
+            "account"
+          ],
           "additionalProperties": false,
           "properties": {
-            "id": { "$ref": "#/$defs/text" },
-            "account": { "$ref": "#/$defs/text" },
-            "written": { "type": "string" },
-            "held_for": { "enum": ["yes", "build"] },
-            "held_because": { "type": "string" }
+            "id": {
+              "$ref": "#/$defs/text"
+            },
+            "account": {
+              "$ref": "#/$defs/text"
+            },
+            "written": {
+              "type": "string"
+            },
+            "held_for": {
+              "enum": [
+                "yes",
+                "build"
+              ]
+            },
+            "held_because": {
+              "type": "string"
+            }
           }
         },
         "in_short": {

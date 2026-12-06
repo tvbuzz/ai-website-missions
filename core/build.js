@@ -29,6 +29,7 @@ import { saidIn, findLeaks, strings, proseOf, markdownLeft } from './foundation/
 import { waitingFacts, watcher, watchList, exitGate, sayFinds, waysOut } from './foundation/unconfirmed.js';
 import { DESCRIPTION } from './foundation/head-rules.js';
 import { authorsOf } from './foundation/authors.js';
+import { nextStepsPlan, thanksPaths, mappingKind, KINDS as NEXT_KINDS } from './foundation/next-steps.js';
 import { S } from './foundation/strings.js';
 import { pagePath, fileFor } from './foundation/urls.js';
 import { BuildError, esc, raw, hash, sha256b64, isoFull, longDate, wordCount, readingMinutes, toDate, xmlSafe } from './foundation/util.js';
@@ -325,9 +326,31 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
     pages.push(p);
     byPath.set(p.path, p);
   }
+  // Each download and each newsletter gets a thank-you page of its own beside the site's, made
+  // from it, so that what it offers next fits what its form asked for (foundation/next-steps.js).
+  // The site's own thank-you page follows an enquiry, and a form with no offer. The words a
+  // made page takes are the site's thank-you page's, or those its "after" lines give for the
+  // offer's key or kind.
+  const thanksPage = pages.find((p) => p.kind === 'thanks' && p.path === pagePath(site.forms.thanks)) || null;
+  site.thanksFor = thanksPaths(site, thanksPage);
+  if (thanksPage) thanksPage.after = 'enquiry';
+  for (const o of site.leadOffers) {
+    const to = site.thanksFor.get(o.key);
+    if (!to) continue;
+    if (o.thanks) { const own = byPath.get(pagePath(o.thanks)); if (own?.kind === 'thanks') own.after ||= o.kind; continue; }
+    const base = thanksPage.source;
+    const words = base.after?.[o.key] || base.after?.[o.kind] || {};
+    const src = { ...base, path: to, title: words.title || `${thanksPage.title}: ${o.title}`, description: words.description || base.description, headline: words.headline || base.headline, lead: words.lead || base.lead, next: words.next || base.next, full_title: words.full_title, og_title: undefined, og_description: undefined, after: undefined };
+    const p = make('thanks', to, src, { noindex: true, after: o.kind, made: true });
+    p.bodyHtml = thanksPage.bodyHtml;
+    p.headings = thanksPage.headings;
+    pages.push(p);
+    byPath.set(p.path, p);
+  }
   for (const p of pages.slice(1)) {
     const parts = p.path.split('/').filter(Boolean);
-    const trail = parts.slice(0, -1).map((_, i) => byPath.get(`/${parts.slice(0, i + 1).join('/')}/`)).filter(Boolean);
+    // A made thank-you page does not lead back to the site's own, which thanks for something else.
+    const trail = parts.slice(0, -1).map((_, i) => byPath.get(`/${parts.slice(0, i + 1).join('/')}/`)).filter((t) => t && !(p.made && t.kind === 'thanks'));
     p.breadcrumbs = [homeCrumb, ...trail.map((t) => crumb(t.source.nav_title || t.title, t.path)), crumb(p.source.nav_title || p.title, p.path)];
   }
   if (pageProblems.length) throw new BuildError(pageProblems);
@@ -404,12 +427,17 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
   if (theme.sectionOrder.includes('insights')) homePage.modified = newest(articles, homePage.modified);
   const notFound = make('notfound', '/404/', { title: S.notFoundTitle, description: `${S.notFoundTitle}. ${S.notFoundText}`, updated: input.home.updated }, { noindex: true, file: '404.html' });
   pages.push(notFound);
+  // What each page and each form's thank-you page offers next: the same for every visitor.
+  const next = nextStepsPlan({ settings, brief, site, actions, pages, servicePages, caseStudiesIndex });
+  if (next.problems.length) throw new BuildError(next.problems);
+  warnings.push(...next.notes);
 
   // Styles and scripts. Small sites carry their styles in the page; large ones share one cached file.
   const css = minify(read('foundation/styles/foundation.css') + read('blocks/styles/blocks.css') + (greets(site) ? greetingCss : ''));
   const tokens = themeCss(theme);
   const wanted = settings.styles?.delivery || 'auto';
-  const asFile = wanted === 'file' || (wanted === 'auto' && pages.length > 40);
+  // A thank-you page the build made for a form (above) is not counted: it is seldom opened.
+  const asFile = wanted === 'file' || (wanted === 'auto' && pages.filter((p) => !p.made).length > 40);
   const inlineCss = asFile ? tokens : tokens + css;
   const cssHref = asFile ? assets.generated('site.css', css) : null;
   // Campaign tags are a setting of the site (foundation/forms/campaign.js). A site as it comes
@@ -474,7 +502,7 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
   const problems = [];
   for (const page of pages) {
     if (draft) page.noindex = true; // a draft is shown to the client, never to a search engine
-    const ctx = { site, brief, theme, page, img: page.img, actions, proof, articles, servicePages, caseStudies, caseStudiesIndex, draft, home: homeCopy, shown: new Set() };
+    const ctx = { site, brief, theme, page, img: page.img, actions, proof, articles, servicePages, caseStudies, caseStudiesIndex, draft, home: homeCopy, shown: new Set(), next };
     placed(page.source?.source || page.path, () => {
       const main = TEMPLATES[page.kind](ctx);
       const minimal = page.source.chrome === 'minimal' ? true : undefined;
@@ -642,6 +670,20 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
     // The site's offers, as its settings name them: the one list that the go-live module adds to
     // the lead store with the site, and holds the store's list to before a version goes live.
     lead_offers: site.leadOffers.map((o) => ({ key: o.key, kind: o.kind, title: o.title, ...(o.download ? { download: o.download } : {}) })),
+    // The next step each kind of page offers (its list, in order), the thank-you page each
+    // offer's form leads to, and what each page offers (foundation/next-steps.js). The same for
+    // every visitor: nothing about a visitor is kept for it.
+    next_steps: {
+      lists: Object.fromEntries(NEXT_KINDS.map((k) => [k, next.listFor(k)])),
+      // Which service an article on each topic leads to: as the settings name it, or matched by the words of its address (matched).
+      services: next.services,
+      ...(next.matched.length ? { services_matched: next.matched } : {}),
+      thanks: Object.fromEntries(site.thanksFor),
+      // Each page's steps, in the order shown; "asks" is what a step's form asks for (download, newsletter, enquiry).
+      pages: Object.fromEntries(pages.filter((p) => p.next?.length).map((p) => [p.path, p.next.map((x) => ({ step: x.step, href: x.href, ...(x.kind ? { asks: x.kind } : {}) }))])),
+      // The kind of page each step list belongs to (foundation/next-steps.js).
+      kinds: Object.fromEntries(pages.filter((p) => p.next?.length).map((p) => [p.path, mappingKind(p)])),
+    },
     marks: Object.fromEntries([...marks].map(([at, mark]) => [mark, at])),
     theme: { direction: theme.direction, templates: theme.templates, structure: { ...theme.structure, vars: undefined, first_screen: homePage.firstScreen }, section_order: theme.sectionOrder, settings: theme.settings, contrasts: theme.contrasts },
     schema_builders: registry.names(),

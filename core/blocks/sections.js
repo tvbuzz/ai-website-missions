@@ -12,6 +12,7 @@ import { btn, section, sectionHead, grid, line, number, toConfirm, picture, with
 import { hero } from './hero.js';
 import { figures, statedFigure, quotation, quoteFor, proofFor, sourceOf, sourceMark, shownIds, caseFigure, caseResults } from './figures.js';
 import { articleCard } from './cards.js';
+import { stepButtons } from './next.js';
 
 // Proof that is a name, and proof that is a figure. A figure is shown with its source.
 const NAMES = ['client_name', 'partner', 'certification', 'award', 'press', 'publication'];
@@ -195,14 +196,16 @@ ${quote ? quotation(ctx, quote) : ''}`);
 // Parts that inside pages use too.
 
 // The closing band. Its heading is the page's own, else the one the home page closes with,
-// else the core's words: never the button's own words, said twice.
-export function ctaBand(ctx, d = {}) {
+// else the core's words: never the button's own words, said twice. An inside page gives the
+// steps it offers next (foundation/next-steps.js); the home page's band offers the brief's
+// main action and its first lighter one.
+export function ctaBand(ctx, d = {}, steps = []) {
   const { actions, theme } = ctx;
   const heading = [d.heading, ctx.home?.cta_band?.heading, S.ctaHeading].find((t) => t && t.trim().toLowerCase() !== actions.primary.label.trim().toLowerCase());
   return html`<section class="section section--cta_band cta ${theme.band ? 'band' : 'tint'}" data-section="cta_band"><div class="wrap">
 <h2>${line(ctx, heading)}</h2>
 ${d.text ? html`<p class="lead">${line(ctx, d.text)}</p>` : ''}
-<p class="actions">${btn(actions.primary)}${btn(actions.secondary[0], 'btn--ghost')}</p>
+${steps.length ? html`<p class="actions next-step">${stepButtons(steps)}</p>` : html`<p class="actions">${btn(actions.primary)}${btn(actions.secondary[0], 'btn--ghost')}</p>`}
 </div></section>`;
 }
 
