@@ -5,7 +5,9 @@
 // it is swapped for a code only they have seen. The sign-in names the intake and the person,
 // and nothing a request says can name another.
 import crypto from 'node:crypto';
-import { newInterview, startView, answer, revisit, draft, finish } from './interview.js';
+import { newInterview, startView, answer, revisit, draft, finish, handInAsItStands } from './interview.js';
+import { takePaste, cleanPaste } from './paste.js';
+import { READING_RULES, OUTPUT_SHAPE, readingGuide, ReaderError } from './reader.js';
 import { merge } from './merge.js';
 import { WORKING_DAYS, workingDaysBetween, deadline } from './days.js';
 import { clean, slug, fold, InputError, LIMITS } from './text.js';
@@ -110,8 +112,8 @@ export async function interviewStep(store, grant, today, step, input = {}) {
     if (step === 'answer') { const r = answer(p.interview, input, ctx); return r; }
     if (step === 'revisit') return revisit(p.interview, input.question, ctx);
     if (step === 'draft') return draft(p.interview, ctx);
-    if (step === 'finish') {
-      const made = finish(p.interview, input, ctx);
+    if (step === 'finish' || step === 'hand_in') {
+      const made = step === 'finish' ? finish(p.interview, input, ctx) : handInAsItStands(p.interview, ctx);
       p.brief = made.brief;
       // The job they gave is kept beside the one they were invited as, never in its place.
       p.role = made.brief.stakeholders[0].role;
@@ -119,7 +121,7 @@ export async function interviewStep(store, grant, today, step, input = {}) {
       p.lens = made.brief.stakeholders[0].lens;
       p.answered_at = today;
       p.status = p.status === 'passed_over' ? 'answered_late' : 'answered';
-      intake.log.push({ at: today, what: `${p.id} handed in their brief` });
+      intake.log.push({ at: today, what: step === 'finish' ? `${p.id} handed in their brief` : `the team handed in ${p.id}'s pasted brief as it stands; not in it and not asked: ${made.skipped.join(', ') || 'nothing'}` });
       return {
         handed_in: true,
         ...(p.status === 'answered_late' ? { late: 'This brief came after the five working days had run out. It is kept and compared; it reopens a settled point only if the decision-maker agrees.' } : {}),
@@ -130,6 +132,80 @@ export async function interviewStep(store, grant, today, step, input = {}) {
     }
     throw new Error(`unknown step ${step}`);
   });
+}
+
+// ---- a brief that already exists, pasted in -------------------------------------------------------
+// The person's own assistant reads it (answers given), or this server's reader does (none given,
+// and a reader set up). With neither, the reply says how to read it, and nothing is stored.
+// The reader is called outside the intake's lock: reading takes time, and others may answer.
+export async function pasteStep(store, grant, today, input, reader, by = 'assistant') {
+  const text = cleanPaste(input.text);
+  let reading = input.answers != null ? { answers: input.answers, key_messages: input.key_messages, set_aside: input.set_aside } : null;
+  if (!reading) {
+    const intake = store.read(grant.intake);
+    const p = person(intake, grant.person);
+    if (p.interview.finished_at) throw new InputError('This brief has been handed in already; a paste can\'t change it now.');
+    if (!reader) {
+      return {
+        stored: false,
+        read_it_yourself: { rules: READING_RULES, answer_with: OUTPUT_SHAPE, questions: readingGuide() },
+        next_step: 'Read the pasted brief into the questions\' fields by these rules, then call paste_my_brief again with the same text, word for word, and your reading under answers. Nothing was stored yet.',
+      };
+    }
+    try {
+      const out = await reader(text);
+      reading = { answers: out?.answers, key_messages: out?.key_messages, set_aside: out?.set_aside };
+    } catch (e) {
+      if (e instanceof ReaderError) throw new InputError(e.message);
+      throw new InputError('The brief could not be read just now. Nothing was stored. Try again later, or answer the questions in the chat.');
+    }
+    by = 'reader';
+  }
+  return store.update(grant.intake, (intake) => {
+    tick(intake, today);
+    const p = person(intake, grant.person);
+    const ctx = ctxFor(intake, p, today);
+    const view = takePaste(p.interview, { text, ...reading }, ctx, { by });
+    intake.log.push({ at: today, what: `${p.id} pasted a brief (${text.length} characters, read by ${by === 'reader' ? 'the server\'s reader' : 'their assistant'})` });
+    return { stored: true, ...view };
+  });
+}
+
+// For the team: a person whose brief came in pasted, by email or otherwise, added by job. Returns
+// their code, which signs their own assistant in to answer what their brief left open.
+export async function addPastedPerson(store, intakeId, { role }, today) {
+  const r = clean(role, LIMITS.word);
+  if (!r) throw new InputError('Say the person\'s job: a title, not a name.');
+  const out = await store.update(intakeId, (intake) => addPerson(intake, { role: r, isDecider: false, today }));
+  store.addCode(out.code, { intake: intakeId, person: out.person });
+  return out;
+}
+
+// A site one person likes and another would turn down: shown beside the board, with each side's
+// reasons in their words. It is no card: nothing waits on it, and the designer reads both.
+export function sitesBothWays(people) {
+  // One site, by its address or by its name: either in common is the same site.
+  const keys = (r) => {
+    const out = [];
+    if (r.url) { try { out.push(new URL(r.url).hostname.replace(/^www\./, '')); } catch { /* words */ } }
+    if (r.name) out.push(fold(r.name));
+    return out;
+  };
+  const roleOf = (p) => p.role || p.invited_as || p.id;
+  const out = [];
+  const said = people.filter((p) => p.brief && ['answered', 'answered_late'].includes(p.status));
+  for (const a of said) for (const like of a.brief.references.liked) {
+    const k = keys(like);
+    if (!k.length) continue;
+    for (const b of said) {
+      if (b === a) continue;
+      for (const dis of b.brief.references.disliked) {
+        if (!keys(dis).some((x) => k.includes(x))) continue;
+        out.push({ site: like.name || like.url || dis.name || dis.url, liked_by: roleOf(a), because: like.because.map((x) => x.note), turned_down_by: roleOf(b), because_not: dis.because.map((x) => x.note) });
+      }
+    }
+  }
+  return out;
 }
 
 // ---- the whole intake: who has answered, the board, and the merged brief ----------------------------
@@ -171,6 +247,7 @@ export async function status(store, grant, today) {
       ...(me.is_decider && m.rulesInWords.length ? { rules_in_words_to_read: m.rulesInWords } : {}),
       ...(m.brief.directions ? { directions: m.brief.directions.map((d) => ({ name: d.name, role: d.role, idea: d.organising_idea, first_five_seconds: d.first_five_seconds, ...(d.sets_aside ? { sets_aside: d.sets_aside } : {}), ...(d.risks ? { risks: d.risks } : {}) })) } : {}),
       ...(m.notes.length ? { notes: m.notes } : {}),
+      ...(allIn && sitesBothWays(intake.people).length ? { sites_liked_and_turned_down: sitesBothWays(intake.people), about_these: 'One person likes a site another would turn down. It is no card and settles nothing: both views go to the designer, each in the person\'s words.' } : {}),
       how: 'Show each open card as its question, each side with who holds it, how strongly and why, and who settles it. Nobody votes. The person who may settle a card does so with settle_disagreement.',
     };
   });
@@ -210,5 +287,5 @@ export function exportBriefs(store, intakeId, today) {
   const intake = store.read(intakeId);
   tick(intake, today);
   const m = mergedOf(intake, today);
-  return { merged: m?.brief || null, own: intake.people.filter((p) => p.brief).map((p) => p.brief), board: m?.board || [], notes: m?.notes || [] };
+  return { merged: m?.brief || null, own: intake.people.filter((p) => p.brief).map((p) => p.brief), board: m?.board || [], notes: m?.notes || [], sitesBothWays: m ? sitesBothWays(intake.people) : [] };
 }
