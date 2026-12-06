@@ -11,6 +11,11 @@
 //   overview        counts and times over all sites, the leads that nobody
 //                   was told of for each site, and the list of sites
 //   site            one site's settings
+//   changeSite      a change of one site's settings, with what the admin
+//                   interface changes with them: the notices that wait
+//                   follow new addresses, and the leads already kept get a
+//                   new keeping time (direct.js, changeSite, says in what
+//                   order, and why it is safe at every cut)
 //   leads           one site's leads, newest first, a page at a time
 //   unannounced     one site's leads that nobody was told of, with why. These
 //                   and the leads above hold what people wrote: they are
@@ -84,6 +89,55 @@ export function createStoreJobs({ client, accountId, storeWorker, clock = () => 
       const settings = await runJob((direct) => direct.siteSettings(site), step);
       if (settings === null) throw new LeadStoreError(`The lead store has no site "${site}"`, { status: 404, step });
       return { site: { id: site, ...settings } };
+    },
+
+    // A change of a site's settings, as the admin interface makes it: the
+    // fields given are changed, the others keep their values, and the store's
+    // own rule checks them. The job's order, its statements and the read back
+    // that says whether it is finished are the store's own (direct.js,
+    // changeSite): the same code that the store's tests cut after every
+    // statement and hold against the admin interface.
+    async changeSite(site, input, { noticesFollow = false } = {}) {
+      const step = "change a site's settings at the lead store";
+      checkSite(site, step);
+      if (input === null || typeof input !== 'object' || Array.isArray(input)) throw new LeadStoreError('The settings to change are one JSON object (the fields to change, as the store keeps them), so nothing was sent', { step });
+      await db.ready();
+      let sent = 0;
+      const run = async (statement) => {
+        const rows = await db.run(statement, step);
+        sent += 1;
+        return rows;
+      };
+      let result;
+      try {
+        result = await db.direct.changeSite(site, input, now(), run, { noticesFollow });
+      } catch (error) {
+        const known = error instanceof LeadStoreError;
+        if (sent === 0) throw known ? error : new LeadStoreError(`${error.message}, so nothing was sent`, { step });
+        // Statements that were answered, the reads among them; one whose answer was lost may
+        // have run too.
+        throw new LeadStoreError(`${error.message}. It stopped after ${sent} answered statements. Each may be run again: the same command, with the same settings, run again, finishes it.`, { status: known ? error.status : null, step });
+      }
+      if (result.missing) {
+        throw new LeadStoreError(result.deleted_meanwhile
+          ? `The lead store's site "${site}" was deleted while the change ran. Nothing of it was made again; "overview" names what is left of it under leftovers, and "delete-site" run again takes it`
+          : `The lead store has no site "${site}", so nothing was changed. A site is added with its settings by the go-live step "store-token"`, { status: 404, step });
+      }
+      if (result.ok === false) throw new LeadStoreError(`The lead store would refuse these settings, so nothing was changed: ${Object.values(result.errors).join(' ')}`, { status: 422, step });
+      if (!result.finished) throw new LeadStoreError(`The change is not finished: ${result.left.join('; ')}. The same command, with the same settings, run again, finishes it.`, { step });
+      const { id: _id, ...settings } = result.site;
+      return withNotes({
+        site: { id: site, ...settings },
+        changed: result.changed,
+        notices_followed: result.notices_followed,
+        keeping_times_set: result.keeping_times_set,
+        ...(result.without_notice > 0
+          ? {
+              without_notice: result.without_notice,
+              without_notice_says: `${result.without_notice} leads that nobody was told of have no notice in line to the site's addresses. A run of "seen" or "erase" that was cut off leaves such leads: run it again first. Where the site had no address before and this change was cut off once, --notices-follow puts their notices in line.`,
+            }
+          : {}),
+      });
     },
 
     async leads(site, { limit = 50, before = '' } = {}) {

@@ -14,3 +14,4 @@ import '../lead-store/test/fair-turns.test.js';
 import '../lead-store/test/capture-edges.test.js';
 import '../lead-store/test/direct.test.js';
 import '../lead-store/test/direct-jobs.test.js';
+import '../lead-store/test/change-site.test.js';
