@@ -9,9 +9,11 @@
 //     only once every other person has handed in or been passed over;
 //   - a version is approved only as it is: seen at a desktop's width and at a phone's, every
 //     must-have met, every must-not clear (those a program cannot test ticked by the
-//     decision-maker), every fact of the brief answered, and no change of it still accepted.
+//     decision-maker), every fact that waits answered by the decision-maker (confirmed,
+//     corrected or dropped: facts.js), and no change of it still accepted.
 //     Silence, the end of a window, a remark, another person's press and a payment approve nothing.
 import { workingDaysAfter } from './days.js';
+import { factsOpen } from './facts.js';
 
 export const passedOverAt = (round) => workingDaysAfter(round.opened_at);
 
@@ -63,7 +65,12 @@ export function approveGate(round, lines, versionId, now) {
   const c = v.checks || {};
   if (c.must_haves_met !== true) why.push(`Not every must-have is met${c.reasons?.length ? `: ${c.reasons.join('; ')}` : '.'}`);
   if (c.must_nots_clear !== true) why.push('Not every must-not is clear.');
-  if (c.proof_confirmed !== true) why.push(`Some facts on the pages still wait for the company to confirm them${c.waiting?.length ? ` (${c.waiting.join('; ')})` : ''}.`);
+  // A round that lists its unconfirmed facts asks the decision-maker to answer each: confirm,
+  // correct or drop. One built before it did waits, as it did, for the brief to confirm them.
+  if (Array.isArray(round.def.facts)) {
+    const open = factsOpen(round);
+    if (open.length) why.push(`Some facts on the pages still wait for the company to confirm them: confirm, correct or drop ${open.length === 1 ? 'it' : `each of the ${open.length}`} under "Facts to confirm" (${open.map((f) => `"${f.says.length > 60 ? `${f.says.slice(0, 60)}…` : f.says}"`).join('; ')}).`);
+  } else if (c.proof_confirmed !== true) why.push(`Some facts on the pages still wait for the company to confirm them${c.waiting?.length ? ` (${c.waiting.join('; ')})` : ''}.`);
   const unticked = (c.human || []).filter((r) => !round.ticks.some((t) => t.version === v.id && t.rule === r.id && t.by === d?.id));
   if (unticked.length) why.push(`Tick what only a person can check: ${unticked.map((r) => `"${r.text}"`).join(', ')}.`);
   if (round.base === v.id && lines.some((l) => round.answers[l.key]?.answer === 'accept')) why.push('You accepted changes to this version: send them to the next drafts, or decline them, before you approve it as it is.');

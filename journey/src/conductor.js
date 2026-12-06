@@ -26,7 +26,7 @@ import { sitesToStart, siteStarted, wentLive, standingOf, briefNotOpenedFor } fr
 import { createIntake, exportBriefs } from '../../brief-chat/src/intake.js';
 import { writeSite } from '../../brief-chat/src/site-folder.js';
 import { buildReview } from '../../review/build.js';
-import { applyOutcome } from '../../review/next-round.js';
+import { applyOutcome, applySettingsFacts } from '../../review/next-round.js';
 import { STUDIO, goLive } from '../../mcp-server/src/admin.js';
 
 // The decision-maker's job, as the brief is opened. The account holder is the one person we
@@ -186,6 +186,16 @@ export function createConductor({
     const alreadyIn = outcome.decision.kind === 'approved' ? a.state === 'approved' && a.approved_version === outcome.decision.version : (a.rounds || []).some((x) => x.n === outcome.round);
     if (!alreadyIn) {
       const { brief: next } = applyOutcome(before, outcome);
+      // The answers about the site's own settings (a person, a fact of its own) go to site.json,
+      // first: a tick that stops between the two writes finds the brief not in, and writes both again.
+      const settingsFile = path.join(rec.site_dir, 'site.json');
+      const settings = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
+      const own = applySettingsFacts(settings, outcome);
+      if (JSON.stringify(own.settings) !== JSON.stringify(settings)) {
+        fs.writeFileSync(`${settingsFile}.new`, `${JSON.stringify(own.settings, null, 2)}\n`);
+        fs.renameSync(`${settingsFile}.new`, settingsFile);
+      }
+      if (own.left.length) log({ journey: 'facts left for the team', site: rec.site, round: outcome.round, left: own.left });
       fs.writeFileSync(`${briefFile}.new`, `${JSON.stringify(next, null, 2)}\n`);
       fs.renameSync(`${briefFile}.new`, briefFile);
     }

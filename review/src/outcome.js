@@ -13,10 +13,15 @@
 // lists each time the decision moved in the round, so that the next build can follow it from
 // the brief's decision-maker to the one who decided, and check each step.
 //
+// Both carry the decision-maker's answer to each fact the round listed as unconfirmed (`facts`):
+// confirmed, corrected (with the words as they should stand) or dropped, who answered and when,
+// and what the fact said when they answered. The next build follows them (next-round.js).
+//
 // Beside it: the changes kept for after approval, the declined ones, and the scores of everyone
 // who handed in, so that the product can learn which settings people change most between the
 // first look and the end.
 import { SECTION_ORDER, moved } from './lines.js';
+import { factsOutcome } from './facts.js';
 
 export const OUTCOME_FORMAT = 'review-outcome/1';
 const day = (iso) => iso.slice(0, 10);
@@ -78,6 +83,7 @@ export function outcomeOf(round, lines, decision) {
       } : {}),
     },
     changes,
+    facts: factsOutcome(round),
     later: answered('later').map(brief),
     declined: answered('decline').map(brief),
     scores: round.scores.filter((s) => round.people.some((p) => p.id === s.by && p.handed_in_at != null)).map((s) => ({ by: s.by, version: s.version, score: s.score, ...(s.works ? { works: s.works } : {}), ...(s.turn_down ? { turn_down: s.turn_down } : {}) })),

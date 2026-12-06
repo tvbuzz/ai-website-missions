@@ -9,6 +9,10 @@
 // store to open the round (the store answers with each person's own link), and review.json,
 // what the build found. Nothing here is sent anywhere: opening a round is its own step.
 //
+// The round also lists every fact the drafts mark "to confirm" (round.json's `facts`), with the
+// pages it stands on: the decision-maker confirms, corrects or drops each before approving
+// (src/facts.js), and the next build follows their answers (next-round.js).
+//
 // A version's checks are the build's own record of the brief's rules, with the rules that need
 // a browser counted in one (Playwright, where it is installed), as the check command counts
 // them. A rule only a person can check goes to the decision-maker as a box to tick. A version
@@ -147,6 +151,36 @@ function checksOf(built, rules) {
   };
 }
 
+// What the drafts mark "to confirm", once for the round: each fact that waits for the company,
+// as the brief or the settings word it, and where each version's draft marks it.
+export function factsOf(brief, settings, versions) {
+  const facts = [];
+  const where = (id) => {
+    const on = new Set();
+    for (const { built } of versions) {
+      for (const m of built.manifest.unconfirmed?.marked || []) {
+        if (m.fact !== id) continue;
+        on.add(built.manifest.pages.find((p) => p.file === m.file)?.path ?? m.file.split('/').pop());
+      }
+    }
+    return [...on].slice(0, 40);
+  };
+  for (const f of versions[0]?.built.waiting || []) {
+    if (f.state !== 'confirm_first') continue;
+    if (f.origin === 'proof') {
+      const line = brief.proof.find((p) => p.id === f.id);
+      facts.push({ id: f.id, from: 'proof', kind: line.type, says: line.text, may: ['confirm', 'correct', 'drop'], on: where(f.id) });
+    } else if (f.origin === 'person') {
+      const person = (settings.people || []).find((p) => `person:${p.id}` === f.id);
+      facts.push({ id: f.id, from: 'person', kind: 'person', says: [person.name, person.job_title].filter(Boolean).join(', '), may: ['confirm', 'drop'], on: where(f.id) });
+    } else if (f.origin === 'settings') {
+      const entry = (settings.unconfirmed || []).find((e) => e.id === f.id);
+      facts.push({ id: `settings:${f.id}`, from: 'settings', kind: 'fact', says: entry.words.join(' · '), may: ['confirm', 'drop'], on: where(f.id) });
+    }
+  }
+  return facts;
+}
+
 // The site's own policy for one version's pages, with what the review changes: its pages may
 // be shown in the review's frames, run no script but the review's own, and send nothing.
 function framedPolicy(headers) {
@@ -246,6 +280,7 @@ export async function buildReview({ siteDir, outDir, asOfRound, browser = true, 
       site: siteId, brief_id: brief.brief_id, company: brief.company?.name ?? siteId, n: plan.n,
       versions: versions.map((x) => x.def), people, locked, rules,
       conflicts_open: (brief.conflicts || []).filter((c) => (c.resolution?.state ?? 'open') === 'open').length,
+      facts: factsOf(brief, JSON.parse(fs.readFileSync(path.join(from, 'site.json'), 'utf8')), versions),
     };
 
     // The folder: written whole, then put in place.
@@ -274,7 +309,7 @@ export async function buildReview({ siteDir, outDir, asOfRound, browser = true, 
       found.push({ version: def.id, name: def.name, choosable: def.choosable, pages: def.pages.length, draft_mark: built.manifest.draft_mark, checks: { must_haves_met: def.checks.must_haves_met, must_nots_clear: def.checks.must_nots_clear, proof_confirmed: def.checks.proof_confirmed, human: def.checks.human.length, reasons: def.checks.reasons, waiting: def.checks.waiting }, warnings: built.warnings });
     }
     write('public/_headers', `${headers.join('\n')}\n`);
-    const record = { round: plan.n, site: siteId, brief_id: brief.brief_id, as_of_round: asOfRound ?? null, browser_rules: playwright ? 'counted in a browser' : 'not tested: no browser', versions: found, people: people.map((p) => ({ id: p.id, role: p.role, decider: p.decider })) };
+    const record = { round: plan.n, site: siteId, brief_id: brief.brief_id, as_of_round: asOfRound ?? null, browser_rules: playwright ? 'counted in a browser' : 'not tested: no browser', versions: found, people: people.map((p) => ({ id: p.id, role: p.role, decider: p.decider })), facts: definition.facts.map((f) => ({ id: f.id, from: f.from, on: f.on })) };
     write('review.json', `${JSON.stringify(record, null, 2)}\n`);
     if (!quiet) {
       console.log(`Built round ${plan.n} of the review of ${definition.company}: ${versions.map((x) => `${x.def.id} (${x.def.name}${x.def.choosable ? '' : ', to compare'})`).join(', ')} -> ${path.relative(process.cwd(), out) || out}`);

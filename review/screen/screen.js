@@ -255,6 +255,7 @@
       state.round.base ? h('div', { class: 'gate' },
         h('button', { type: 'button', class: 'btn btn--primary', disabled: d.send.length > 0, onclick: () => call('POST', 'send', {}).then(() => say('Sent: the next drafts will be built from your choice and the changes you accepted.')).catch(() => {}) }, `Send the accepted changes for the next drafts`),
         d.send.length ? h('ul', { class: 'why' }, d.send.map((w) => h('li', {}, w))) : null) : null,
+      factsBox(d),
       approveBox(d),
       state.outcome ? h('p', { class: 'done' }, state.outcome.decision.kind === 'approved' ? `Approved: version ${state.outcome.decision.version}.` : `Decided: the next drafts are built from ${v(state.outcome.decision.version)?.name ?? state.outcome.decision.version}, with ${state.outcome.changes.length} change${state.outcome.changes.length === 1 ? '' : 's'}.`) : null);
   }
@@ -273,6 +274,45 @@
           l.kept_by.length ? h('p', { class: 'warn' }, `${l.kept_by.map(roleOf).join(', ')} marked this part "keep".`) : null,
           reopen ? h('p', { class: 'warn' }, `This reopens a settled point: ${[...l.reopens, ...l.breaks.map((b) => `the ${b.list === 'must_have' ? 'must-have' : 'must-not'} "${b.text}"`)].join('; ')}. Only you can agree to reopen it; the team then changes the brief.`) : null,
           h('div', { class: 'choices' }, answer('accept', reopen ? 'Agree to reopen' : 'Accept'), answer('decline', 'Decline'), answer('later', 'After launch')));
+      })));
+  }
+
+  // What the drafts mark "to confirm": the decision-maker confirms, corrects or drops each, and
+  // the next build follows. The words are the brief's or the settings', set as text.
+  const FILES = { 'llms.txt': 'the file for AI assistants', 'feed.xml': 'the news feed', 'feed.json': 'the news feed' };
+  const placeOf = (p) => (p.startsWith('/') ? (KINDS[state.versions[0].pages.find((x) => x.path === p)?.kind] ?? `the page ${p}`) : FILES[p] ?? p);
+  const ANSWERED = { confirm: 'Confirmed', correct: 'Corrected', drop: 'Dropped' };
+  function factsBox(d) {
+    const list = d.facts?.list ?? [];
+    if (!list.length) return null;
+    const open = state.round.state === 'open';
+    const left = list.filter((f) => !d.facts.answers[f.id]).length;
+    return h('section', { class: 'facts', 'aria-labelledby': 'facts-title' },
+      h('h3', { id: 'facts-title' }, 'Facts to confirm'),
+      h('p', { class: 'hint' }, 'The drafts mark these "to confirm": nobody at the company has said yet that they are right and may be shown. Only you answer them. Confirm what is right, correct what is wrong, drop what should not be on the site. The next build follows your answers: a confirmed fact loses its mark, a corrected one shows your words, a dropped one is gone.'),
+      h('p', { class: 'facts__left' }, left ? `${left} of ${list.length} still to answer.` : `All ${list.length} answered.`),
+      h('ol', {}, list.map((f) => {
+        const a = d.facts.answers[f.id];
+        const editing = ui.correcting === f.id;
+        const send = (answer, words) => call('PUT', 'fact', { fact: f.id, answer, ...(words != null ? { words } : {}) })
+          .then(() => { ui.correcting = null; say(`${ANSWERED[answer]}: ${f.says.slice(0, 80)}`); render(); }).catch(() => {});
+        const choice = (answer, label) => h('button', { type: 'button', class: `choice choice--${answer === 'confirm' ? 'keep' : answer === 'drop' ? 'drop' : 'change'}`, 'aria-pressed': a?.answer === answer || (answer === 'correct' && editing) ? 'true' : 'false', disabled: !open, 'data-key': `fact:${f.id}:${answer}`,
+          onclick: () => { if (answer === 'correct') { ui.correcting = editing ? null : f.id; ui.correctDraft = a?.words ?? f.says; render(); document.querySelector('.fact__fix input')?.focus(); } else send(answer); } }, label);
+        return h('li', { class: 'fact', 'data-fact': f.id },
+          h('p', { class: 'fact__says' }, f.says),
+          h('p', { class: 'fact__where' }, f.from === 'person' ? 'A person the site names. ' : '', f.on?.length ? `On: ${[...new Set(f.on.map(placeOf))].join(', ')}.` : 'Not on the pages offered here.'),
+          a ? h('p', { class: `fact__answer fact__answer--${a.answer}` }, a.answer === 'correct' ? ['Corrected to: ', h('q', {}, a.words)] : ANSWERED[a.answer]) : null,
+          h('div', { class: 'choices', role: 'group', 'aria-label': `Answer: ${f.says.slice(0, 80)}` },
+            f.may.includes('confirm') ? choice('confirm', 'Confirm') : null,
+            f.may.includes('correct') ? choice('correct', 'Correct') : null,
+            f.may.includes('drop') ? choice('drop', 'Drop') : null,
+            a && open ? h('button', { type: 'button', class: 'btn btn--quiet', onclick: () => call('DELETE', 'fact', { fact: f.id }).catch(() => {}) }, 'Clear my answer') : null),
+          editing ? h('div', { class: 'fact__fix' },
+            h('label', {}, h('span', {}, 'The words as they should stand'),
+              h('input', { type: 'text', maxlength: 300, value: ui.correctDraft ?? f.says, 'data-key': `fix:${f.id}`, oninput: (e) => { ui.correctDraft = e.target.value; } })),
+            h('div', { class: 'editor__actions' },
+              h('button', { type: 'button', class: 'btn btn--primary', onclick: () => send('correct', ui.correctDraft ?? '') }, 'Save the correction'),
+              h('button', { type: 'button', class: 'btn btn--quiet', onclick: () => { ui.correcting = null; render(); } }, 'Cancel'))) : null);
       })));
   }
 
