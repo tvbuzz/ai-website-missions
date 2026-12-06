@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The scorecard: speed, schema, feeds and links, each 0 to 100 with its parts shown, for one
-// or more sites side by side.
+// or more sites side by side, with page basics as a fifth number beside them.
 //
 //   node bin/scorecard.js [label=]<target> ... [--direction <id>] [--draft] [--max-pages N]
 //                         [--speed-pages N] [--runs N] [--json <file>] [--md <file>]
@@ -100,12 +100,24 @@ function table(head, rows) {
   return [`| ${head.join(' | ')} |`, `|${head.map(() => '---').join('|')}|`, ...rows.map((r) => `| ${r.map((c) => String(c ?? '').replace(/\|/g, '\\|')).join(' | ')} |`)].join('\n');
 }
 
+// The raw speed figures beside the score: the median largest paint across the pages measured, and
+// the range of bytes those pages sent. The score saturates for small pages (see the method below);
+// these show the difference it does not.
+export function speedFigures(r) {
+  const pages = r.speed?.pages || [];
+  const lcp = pages.map((p) => p.metrics.lcp).filter(Number.isFinite).sort((a, b) => a - b);
+  const kb = pages.map((p) => p.metrics.bytes / 1024).filter(Number.isFinite).sort((a, b) => a - b);
+  const mid = lcp.length ? (lcp.length % 2 ? lcp[(lcp.length - 1) / 2] : (lcp[lcp.length / 2 - 1] + lcp[lcp.length / 2]) / 2) : NaN;
+  return { lcp: Number.isFinite(mid) ? `${Math.round(mid)} ms` : '-', weight: kb.length ? (Math.round(kb[0]) === Math.round(kb[kb.length - 1]) ? `${Math.round(kb[0])} KB` : `${Math.round(kb[0])} to ${Math.round(kb[kb.length - 1])} KB`) : '-' };
+}
+
 export function renderMarkdown(results) {
   const L = [];
-  L.push('# Scorecard: speed, schema, feeds and links');
+  L.push('# Scorecard: speed, schema, feeds and links, with page basics beside them');
   L.push('');
-  L.push(table(['Site', 'Speed', 'Schema', 'Feeds', 'Links', 'Pages read', 'How it was served'],
-    results.map((r) => (r.error ? [r.label, '-', '-', '-', '-', '-', `not scored: ${r.error}`] : [r.label, r.scores.speed, r.scores.schema, r.scores.feeds, r.scores.links, `${r.pages}${r.capped ? ' (limit reached)' : ''}`, r.kind]))));
+  L.push(table(['Site', 'Speed', 'Schema', 'Feeds', 'Links', 'Page basics', 'Largest paint (median)', 'Page weight', 'Pages read', 'How it was served'],
+    results.map((r) => (r.error ? [r.label, '-', '-', '-', '-', '-', '-', '-', '-', `not scored: ${r.error}`]
+      : [r.label, r.scores.speed, r.scores.schema, r.scores.feeds, r.scores.links, r.scores.basics ?? '-', speedFigures(r).lcp, speedFigures(r).weight, `${r.pages}${r.capped ? ' (limit reached)' : ''}`, r.kind]))));
   L.push('');
   const units = Object.values(SPEED_CURVES).map((c) => c.unit);
   for (const r of results.filter((x) => !x.error)) {
@@ -113,8 +125,9 @@ export function renderMarkdown(results) {
     L.push('');
     L.push(`Read ${r.readAt} from ${r.home}. ${r.pages} pages crawled, ${r.articles} of them read as articles.${r.homeRedirect ? ` The address given answered ${r.homeRedirect.statuses.join(', then ')} to ${r.homeRedirect.to}, so that site was read.` : ''}${r.aliases.length ? ` Addresses on ${r.aliases.map((a) => a.from).join(', ')} (the site's own future address) were read as this site.` : ''}${r.draft ? ' **This site closes itself to search engines (a draft):** ' + `${r.links.draftGatePoints} of its links points are lost to that alone.` : ''}`);
     L.push('');
-    for (const [key, title] of [['speed', 'Speed'], ['schema', 'Schema'], ['feeds', 'Feeds'], ['links', 'Links']]) {
+    for (const [key, title] of [['speed', 'Speed'], ['schema', 'Schema'], ['feeds', 'Feeds'], ['links', 'Links'], ['basics', 'Page basics']]) {
       const s = r[key];
+      if (!s) continue;
       L.push(`### ${title}: ${s.score} of 100`);
       L.push('');
       L.push(table(['Part', 'Points', 'Of', 'Found', 'How'], s.parts.map((p, i) => [p.name, p.na ? 'n/a' : p.points, p.max, key === 'speed' ? fmt(p.value, units[i]) : p.value, p.note || ''])));
@@ -134,12 +147,18 @@ export function renderMarkdown(results) {
       L.push(`Schema faults, with the number of pages that have each: ${Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 10).map(([f, n]) => `${f} (${n})`).join('; ')}`);
       L.push('');
     }
+    if (r.schema.richness) {
+      const rich = Object.entries(r.schema.richness).filter(([, v]) => v > 0);
+      L.push(`Richer data, counted, not scored (pages that carry each type): ${rich.length ? rich.map(([t, v]) => `${t} ${v}`).join(', ') : 'none of these types'}.`);
+      L.push('');
+    }
     if (r.feed) { L.push(`Feed read: ${r.feed.url} (${r.feed.kind || 'unreadable'}, ${r.feed.items} items, ${(r.feed.bytes / 1024).toFixed(0)} KB). JSON Feed named on the home page: ${r.jsonFeed ? 'yes (not scored)' : 'no'}.`); L.push(''); }
   }
   L.push('## How each score is made');
   L.push('');
-  L.push(`- **Speed**: up to six pages (home, then the first page of each other top-level folder, and one article), each loaded ${3} times in headless Chromium as a phone (412 pixels wide) with an empty cache, under Lighthouse's mobile setting as Lighthouse applies it through Chromium: ${THROTTLE.latency} ms added to each request, 1.44 Mbit/s down, a processor slowed four times. Each metric is the median of the runs, scored on Lighthouse's own curves and weights (FCP 10, LCP 25, TBT 30, CLS 25); the 10 points Lighthouse gives the Speed Index go to the bytes sent, on Lighthouse's own byte-weight curve. Layout shift is the largest session window, as Chrome defines it. Blocking time counts long tasks from first paint until the page has settled (Lighthouse stops at "time to interactive"). Requests to other hosts are stopped and listed, since this network does not let them through: a site that loads fonts, tags or pictures from elsewhere is faster here than for a real visitor. A live site's numbers also carry the real network's delay through this machine's proxy, which a site served on this machine does not.`);
-  L.push('- **Schema**: every crawled page\'s JSON-LD, as the server hands it out, without running scripts. Microdata and RDFa are counted but not scored. Parts: pages that carry it (10); pages whose data has no fault (15: valid JSON, schema.org named, every @id reference defined on some page of the site, the properties Google requires of breadcrumbs, questions and organisations); the business as an organisation, or a more specific type, with name, address, logo, profiles, contact and description (20); a WebSite node (5); each page typed (5); breadcrumbs on inner pages (10); articles with headline, both dates, author and image (15; left out on a site with no articles); each page\'s data leading back to the business by @id (15); one @id for the business everywhere (5).');
+  L.push(`- **Speed**: up to six pages (home, then the first page of each other top-level folder, and one article), each loaded ${3} times in headless Chromium as a phone (412 pixels wide) with an empty cache, under Lighthouse's mobile setting as Lighthouse applies it through Chromium: ${THROTTLE.latency} ms added to each request, 1.44 Mbit/s down, a processor slowed four times. Each metric is the median of the runs, scored on Lighthouse's own curves and weights (FCP 10, LCP 25, TBT 30, CLS 25); the 10 points Lighthouse gives the Speed Index go to the bytes sent, on Lighthouse's own byte-weight curve. The curves are kept as Lighthouse sets them, so that a speed score here means what it means there; the cost is that any page that paints within Lighthouse's "good" bands and sends well under 2.6 MB scores 100, so the score parts only sites that are slow by that standard. The largest paint and the page weight are therefore shown beside the score, in the table above, where small differences can be read. Layout shift is the largest session window, as Chrome defines it. Blocking time counts long tasks from first paint until the page has settled (Lighthouse stops at "time to interactive"). Requests to other hosts are stopped and listed, since this network does not let them through: a site that loads fonts, tags or pictures from elsewhere is faster here than for a real visitor. A live site's numbers also carry the real network's delay through this machine's proxy, which a site served on this machine does not.`);
+  L.push('- **Schema**: every crawled page\'s JSON-LD, as the server hands it out, without running scripts. Microdata and RDFa are counted but not scored. Parts: pages that carry it (10); pages whose data has no fault (15: valid JSON, schema.org named, every @id reference defined on some page of the site, every date an ISO 8601 date, the properties Google requires of breadcrumbs, questions and organisations); the business as an organisation, or a more specific type, with name, address, logo, profiles, contact and description (20); a WebSite node (5); each page typed (5); breadcrumbs on inner pages (5); articles with headline, both dates as real ISO 8601 dates, author and image (10); article authors who are people, with a name and a url or sameAs (10; a name only counts half); each page\'s data leading back to the business by @id (15); one @id for the business everywhere (5). The two article parts are left out on a site with no articles. Other rich types (questions and answers, video, products, events) are counted, not scored: they suit some sites and not others, and Google has shown FAQ results only for well-known government and health sites since 2023.');
+  L.push('- **Page basics** (a fifth number, kept apart so that it cannot dilute the four): each crawled page\'s head and headings, as served. Parts, each the share of pages that have it: a title (20); a meta description (15); exactly one main heading, with text (15); an alt attribute on every picture, empty for one that only decorates (15); a share card, title a third and picture two thirds, from Open Graph or Twitter tags (15); a language tag on the page (10); titles that no other page repeats (5); descriptions that no other page repeats (5). These are the page-level checks of Lighthouse\'s SEO audit, with its language check and a share card added for previews in chat and social apps.');
   L.push('- **Feeds**: the RSS or Atom feed the home page names (else the first any page names, else one at a usual address). Parts: named in the home page\'s head (20) and in other pages\' heads (10); answers and parses (10); channel title, address and description (5); each item complete with a readable date (10); each item\'s address answers with no redirect (15); the newest dated articles of the site are in it (10); full text (5), authors (5), categories (5); its own address, language and last update (5). A JSON Feed is noted, not scored: search engines and feed readers use RSS and Atom.');
   L.push('- **Links**: a breadth-first crawl from the home page through every internal link, as files are handed out (no scripts run), addresses compared without fragment or query. Parts: internal link targets that answer (30; every 1% broken costs 5% of these); a sitemap that parses (5), whose entries answer without a redirect and are indexable and canonical (5), that lists the indexable pages (5), with last-modified dates (5, present: their accuracy is not checked); a robots file that answers (3), lets in Googlebot, Bingbot, GPTBot, OAI-SearchBot, ClaudeBot and PerplexityBot (4), and names the sitemap (3); self-canonical pages whose address answers (10); no sitemap page that no link reaches (10; unmeasured counts half); pages within three clicks of home (5); three or more links in a page\'s own text (5); pages open to indexing (10). A draft that closes itself on purpose loses the parts marked as its gate, and the report says how many points.');
   L.push('- Judgements in these choices: the weights within schema, feeds and links are this script\'s, not a published standard; what counts as an article is read from Open Graph, the data, or a blog-like address; a page\'s "own text" is its main element without nav, header and footer; a score is the points won out of the points that apply.');

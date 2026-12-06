@@ -5,6 +5,9 @@
 //   feeds   - whether a feed reader or a crawler can find, read and trust the site's feed
 //   links   - whether the site's pages can be found and walked: no broken links, sitemap, robots,
 //             canonical addresses, pages that link to each other
+//   basics  - what each page says of itself in its head and headings: title, description, one main
+//             heading, language, picture text and a share card. A fifth number, beside the four, so
+//             that a site which loses them falls without the four measures of the goal being diluted.
 //
 // Every score is a sum of named parts with fixed points, so a number means the same thing on
 // every run and every site, and a reader can see where each point was lost. The parts and their
@@ -112,6 +115,9 @@ const ORG_TYPES = /^(Organization|Corporation|NGO|GovernmentOrganization|Consort
 const PAGE_TYPES = /^(WebPage|AboutPage|ContactPage|CollectionPage|FAQPage|ItemPage|ProfilePage|QAPage|SearchResultsPage|CheckoutPage|MedicalWebPage|RealEstateListing)$/;
 const ARTICLE_TYPES = /^(Article|BlogPosting|NewsArticle|TechArticle|Report|ScholarlyArticle|AnalysisNewsArticle|OpinionNewsArticle)$/;
 
+// Types that make data richer than the parts ask, counted per page for the report.
+export const RICH_TYPES = ['Person', 'FAQPage', 'QAPage', 'HowTo', 'VideoObject', 'Product', 'Service', 'Offer', 'Event', 'Review', 'AggregateRating', 'Course'];
+
 const types = (n) => [].concat(n?.['@type'] ?? []).map(String);
 const isType = (n, re) => types(n).some((t) => re.test(t.replace(/^https?:\/\/schema\.org\//, '')));
 
@@ -140,6 +146,21 @@ function refsOf(doc) {
   return out;
 }
 const has = (n, k) => n && n[k] !== undefined && n[k] !== null && n[k] !== '' && !(Array.isArray(n[k]) && !n[k].length);
+// A date in structured data must be ISO 8601, as schema.org's Date and DateTime ask: a calendar
+// date (2026-01-31), optionally with a time and a zone (2026-01-31T09:30:00Z, ...+01:00), and a real
+// day of a real month. ISO 8601's shorter forms, a year (2011) or a month (2011-05), are dates too,
+// as for a founding date. "banana", "31/01/2026" and "2026-02-30" are not.
+export function isIsoDate(v) {
+  if (typeof v !== 'string') return false;
+  const m = /^(\d{4})(?:-(\d{2})(?:-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}(?::?\d{2})?)?)?)?)?$/.exec(v.trim());
+  if (!m) return false;
+  const [y, mo, d] = [Number(m[1]), Number(m[2] ?? 1), Number(m[3] ?? 1)];
+  const day = new Date(Date.UTC(y, mo - 1, d));
+  if (day.getUTCFullYear() !== y || day.getUTCMonth() !== mo - 1 || day.getUTCDate() !== d) return false;
+  return m[4] === undefined || (Number(m[4]) <= 23 && Number(m[5]) <= 59 && (m[6] === undefined || Number(m[6]) <= 60));
+}
+// The properties whose value schema.org types as a Date or DateTime, among those sites use.
+export const DATE_PROPS = ['datePublished', 'dateModified', 'dateCreated', 'uploadDate', 'startDate', 'endDate', 'validFrom', 'validThrough', 'priceValidUntil', 'foundingDate', 'birthDate', 'expires'];
 const nameOf = (v, byId) => {
   for (const x of [].concat(v ?? [])) {
     const n = typeof x === 'object' && x?.['@id'] && byId.has(x['@id']) ? byId.get(x['@id']) : x;
@@ -177,6 +198,10 @@ export function readPageSchema(page) {
       });
     }
     if (isType(n, ORG_TYPES) && !has(n, 'name')) faults.push('an organisation with no name');
+    for (const k of DATE_PROPS) {
+      if (n[k] === undefined) continue;
+      for (const v of [].concat(n[k])) if (!isIsoDate(v)) faults.push(`a ${k} that is not an ISO 8601 date`);
+    }
     if (isType(n, /^FAQPage$/)) {
       for (const q of [].concat(n.mainEntity ?? [])) {
         const qn = q?.['@id'] && byId.get(q['@id']) || q;
@@ -229,9 +254,26 @@ export function scoreSchema(pages) {
 
   const inner = read.filter((p) => !p.isHome);
   const articles = read.filter((p) => p.isArticle);
+  const articleOf = (p) => p.s.nodes.find((x) => isType(x, ARTICLE_TYPES));
+  // Complete: a headline, an image, an author with a name, and both dates, each a real ISO 8601 date.
   const articleOk = (p) => {
-    const a = p.s.nodes.find((x) => isType(x, ARTICLE_TYPES));
-    return a && ['headline', 'datePublished', 'dateModified', 'image'].every((k) => has(a, k)) && nameOf(a.author, p.s.byId);
+    const a = articleOf(p);
+    return a && ['headline', 'image'].every((k) => has(a, k)) && ['datePublished', 'dateModified'].every((k) => [].concat(a[k] ?? []).length && [].concat(a[k]).every(isIsoDate))
+      && nameOf(a.author, p.s.byId);
+  };
+  // Who wrote it: Google's article guide asks for the author's type to be Person when a person wrote
+  // it, with a url or sameAs that identifies them. A person with a name and a profile earns the page
+  // 1; a person with a name only, 0.5; an organisation or nothing, 0. An author given by @id is read
+  // where any page defines it.
+  const authorPoints = (p) => {
+    const a = articleOf(p);
+    let best = 0;
+    for (const x of [].concat(a?.author ?? [])) {
+      const n = x && typeof x === 'object' && x['@id'] && Object.keys(x).length === 1 ? (p.s.byId.get(x['@id']) || byIdAll.get(x['@id'])) : x;
+      if (!n || typeof n !== 'object' || !isType(n, /^Person$/) || !has(n, 'name')) continue;
+      best = Math.max(best, has(n, 'url') || has(n, 'sameAs') ? 1 : 0.5);
+    }
+    return best;
   };
   const pageNode = (p) => p.s.nodes.find((x) => isType(x, PAGE_TYPES)) || p.s.nodes.find((x) => isType(x, ARTICLE_TYPES));
   const linked = (p) => orgId && p.s.docs.length && (p.s.byId.has(orgId) || p.s.docs.some((d) => refsOf(d).includes(orgId))) && reaches(pageNode(p) || p.s.docs, orgId, p.s.byId);
@@ -244,23 +286,33 @@ export function scoreSchema(pages) {
   const parts = [
     part('Pages that carry JSON-LD', 10, share(withData.length, n), `${withData.length} of ${n}`),
     part('Pages whose data has no fault', 15, share(read.filter((p) => p.s.docs.length && !p.s.faults.length).length, n),
-      `${read.filter((p) => p.s.docs.length && !p.s.faults.length).length} of ${n}`, 'faults: invalid JSON, no schema.org context, a reference to a node no page defines, a property Google requires of a breadcrumb, a question or an organisation missing'),
+      `${read.filter((p) => p.s.docs.length && !p.s.faults.length).length} of ${n}`, 'faults: invalid JSON, no schema.org context, a reference to a node no page defines, a date that is not ISO 8601, a property Google requires of a breadcrumb, a question or an organisation missing'),
     part('The business named: an organisation with name, address, logo, profiles, contact and description', 20,
       org ? (['name', 'url', 'logo'].filter((k) => has(org, k)).length * 4 + (has(org, 'sameAs') ? 3 : 0) + (hasContact ? 3 : 0) + (has(org, 'description') ? 2 : 0)) / 20 : 0,
       org ? `${types(org).join(', ')}: ${['name', 'url', 'logo', 'sameAs', 'contact', 'description'].filter((k) => (k === 'contact' ? hasContact : has(org, k))).join(', ') || 'none'}` : 'no organisation node',
       'name, url and logo 4 points each; sameAs 3; a contact point, email, telephone or address 3; description 2'),
     part('A WebSite node with name and address', 5, site ? (['name', 'url'].filter((k) => has(site, k)).length) / 2 : 0, site ? 'present' : 'none'),
     part('Each page says what it is (a WebPage type or an article)', 5, share(read.filter(pageNode).length, n), `${read.filter(pageNode).length} of ${n}`),
-    part('Inner pages carry a breadcrumb list', 10, share(inner.filter((p) => p.s.nodes.some((x) => isType(x, /^BreadcrumbList$/))).length, inner.length),
+    part('Inner pages carry a breadcrumb list', 5, share(inner.filter((p) => p.s.nodes.some((x) => isType(x, /^BreadcrumbList$/))).length, inner.length),
       `${inner.filter((p) => p.s.nodes.some((x) => isType(x, /^BreadcrumbList$/))).length} of ${inner.length}`),
     articles.length
-      ? part('Articles carry an article with headline, dates, author and image', 15, share(articles.filter(articleOk).length, articles.length), `${articles.filter(articleOk).length} of ${articles.length}`)
-      : na(part('Articles carry an article with headline, dates, author and image', 15, 0, 'no article pages found', 'does not apply: left out of the score')),
+      ? part('Articles carry an article with headline, ISO 8601 dates, author and image', 10, share(articles.filter(articleOk).length, articles.length), `${articles.filter(articleOk).length} of ${articles.length}`,
+        'both dates must be real ISO 8601 dates, not only present')
+      : na(part('Articles carry an article with headline, ISO 8601 dates, author and image', 10, 0, 'no article pages found', 'does not apply: left out of the score')),
+    articles.length
+      ? part('Article authors are people, named with a profile', 10, share(articles.reduce((s, p) => s + authorPoints(p), 0), articles.length),
+        `${articles.filter((p) => authorPoints(p) === 1).length} of ${articles.length} with a profile, ${articles.filter((p) => authorPoints(p) === 0.5).length} named only`,
+        'a Person with a name and a url or sameAs 1; a Person with a name only 0.5; an organisation or nothing 0')
+      : na(part('Article authors are people, named with a profile', 10, 0, 'no article pages found', 'does not apply: left out of the score')),
     part('Each page\'s data leads back to the business by @id', 15, share(read.filter(linked).length, n), `${read.filter(linked).length} of ${n}`, 'the page\'s own node reaches the business through @id references, defined on the page or not'),
     part('The business has one @id on every page', 5, orgId && sameOrgId ? 1 : 0, orgId ? (sameOrgId ? orgId : 'differs between pages') : 'no @id'),
   ];
+  // Richer data, counted and not scored: the pages that carry each of these types. Question-and-
+  // answer data is not scored since Google has shown FAQ results only for well-known government and
+  // health sites since August 2023: to score its presence would reward adding questions to pages for the score.
+  const richness = Object.fromEntries(RICH_TYPES.map((t) => [t, read.filter((p) => p.s.nodes.some((x) => isType(x, new RegExp(`^${t}$`)))).length]));
   return {
-    score: total(parts), parts,
+    score: total(parts), parts, richness,
     pages: read.map((p) => ({ url: p.url, blocks: p.jsonld.length, types: [...new Set(p.s.nodes.flatMap(types))], faults: p.s.faults, crossPage: p.s.crossPage, microdata: p.microdata || 0, rdfa: p.rdfa || 0 })),
   };
 }
@@ -302,6 +354,58 @@ export function scoreFeeds({ feed, pages, itemStatus = new Map(), homeLinked = f
     part('The feed gives its own address, language and last update', 5, ok ? ([c.self, c.language, c.updated].filter(Boolean).length / 3) : 0, ok ? ['self', 'language', 'updated'].filter((k) => c[k]).join(', ') || 'none' : '-'),
   ];
   return { score: total(parts), parts };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Page basics. `pages` are the crawled HTML pages, each with `basics` as PARSE_HTML reads them:
+//   { title, description, h1s: [text], lang, imgs, imgsWithAlt, shareTitle, shareImage }
+// What it rewards is what a search engine shows and an AI reader takes first from a page, and what
+// Lighthouse checks (its SEO audits document-title, meta-description and image-alt, and its
+// accessibility audit html-has-lang): each
+// part is the share of pages that have it. Points: title 20, description 15, one main heading 15,
+// picture text 15, a share card 15, language 10, titles distinct 5, descriptions distinct 5.
+
+// A language tag as BCP 47 writes it (en, en-GB, pt-BR, zh-Hant).
+const LANG_TAG = /^[a-z]{2,3}(-[a-z0-9]{2,8})*$/i;
+
+export function scoreBasics(pages) {
+  const html = pages.filter((p) => p.basics);
+  const n = html.length;
+  const b = (p) => p.basics;
+  const text = (v) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : '');
+  const count = (f) => html.filter(f).length;
+  // A title or description is distinct when no other crawled page has the same one.
+  const seen = (k) => {
+    const m = new Map();
+    for (const p of html) { const t = text(b(p)[k]).toLowerCase(); if (t) m.set(t, (m.get(t) || 0) + 1); }
+    return (p) => { const t = text(b(p)[k]).toLowerCase(); return Boolean(t) && m.get(t) === 1; };
+  };
+  const distinctTitle = seen('title');
+  const distinctDesc = seen('description');
+  const titled = count((p) => text(b(p).title));
+  const described = count((p) => text(b(p).description));
+  const oneH1 = count((p) => b(p).h1s.filter((h) => text(h)).length === 1 && b(p).h1s.length === 1);
+  const lang = count((p) => LANG_TAG.test(text(b(p).lang)));
+  // Picture text: each page's share of <img> elements that carry an alt attribute (alt="" is the
+  // right text for a picture that only decorates); a page with no pictures has nothing missing.
+  const altShare = html.reduce((s, p) => s + (b(p).imgs ? b(p).imgsWithAlt / b(p).imgs : 1), 0);
+  const imgs = html.reduce((s, p) => s + b(p).imgs, 0);
+  const imgsAlt = html.reduce((s, p) => s + b(p).imgsWithAlt, 0);
+  // A share card: the title (a third) and the picture (two thirds) that a link preview shows,
+  // from Open Graph or, failing it, Twitter's tags.
+  const shareT = count((p) => text(b(p).shareTitle));
+  const shareI = count((p) => text(b(p).shareImage));
+  const parts = [
+    part('Each page has a title', 20, share(titled, n), `${titled} of ${n}`),
+    part('Each page has a meta description', 15, share(described, n), `${described} of ${n}`),
+    part('Each page has one main heading (one h1, with text)', 15, share(oneH1, n), `${oneH1} of ${n}`),
+    part('Pictures carry alt text', 15, n ? altShare / n : 0, `${imgsAlt} of ${imgs} pictures`, 'an alt attribute on each <img>, empty for a picture that only decorates; each page\'s share, averaged'),
+    part('Each page has a share card (title and picture)', 15, n ? (shareT / 3 + (2 * shareI) / 3) / n : 0, `title on ${shareT}, picture on ${shareI} of ${n}`, 'og: or twitter: title a third, picture two thirds'),
+    part('Each page declares its language', 10, share(lang, n), `${lang} of ${n}`, 'a lang attribute on <html> that is a language tag'),
+    part('Titles are distinct', 5, share(count(distinctTitle), n), `${count(distinctTitle)} of ${n}`),
+    part('Descriptions are distinct', 5, share(count(distinctDesc), n), `${count(distinctDesc)} of ${n}`),
+  ];
+  return { score: n ? total(parts) : 0, parts };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -442,6 +546,16 @@ const PARSE_HTML = (html) => {
     rdfa: q('[typeof]').length,
     links: q('a[href]').map((a) => a.getAttribute('href')),
     contextual,
+    basics: {
+      title: doc.querySelector('head title')?.textContent ?? doc.querySelector('title')?.textContent ?? '',
+      description: meta('meta[name="description" i]') || '',
+      h1s: q('h1').map((h) => h.textContent),
+      lang: doc.documentElement.getAttribute('lang') || '',
+      imgs: q('img').length,
+      imgsWithAlt: q('img').filter((i) => i.hasAttribute('alt')).length,
+      shareTitle: meta('meta[property="og:title"]') || meta('meta[name="twitter:title" i]') || '',
+      shareImage: meta('meta[property="og:image"]') || meta('meta[name="twitter:image" i]') || '',
+    },
   };
 };
 
@@ -613,7 +727,7 @@ export async function crawlSite({ api, parser, home, maxPages = 600, maxTargets 
         // The publication date: the Open Graph tag, else the first datePublished in the page's data.
         ogType: d.ogType, published: d.published || (d.jsonld.join('\n').match(/"datePublished"\s*:\s*"([^"]+)"/) || [])[1] || null, jsonld: d.jsonld, microdata: d.microdata, rdfa: d.rdfa,
         feeds: d.feeds.map((f) => ({ ...f, href: norm(f.href, base) })), jsonFeeds: d.jsonFeeds.map((h) => norm(h, base)),
-        feedLinks: d.feeds.length, outLinks: out, contextualLinks: contextual.size,
+        feedLinks: d.feeds.length, outLinks: out, contextualLinks: contextual.size, basics: d.basics,
       });
       for (const u of out) {
         if (queued.has(u)) continue;
@@ -829,6 +943,7 @@ export async function scoreSite({ chromium, home, label, maxPages, speedPages = 
     const schema = scoreSchema(crawl.pages);
     const feeds = scoreFeeds({ feed: feedRead.feed, pages: crawl.pages, itemStatus: feedRead.itemStatus, homeLinked: feedRead.homeLinked });
     const links = scoreLinks(crawl);
+    const basics = scoreBasics(crawl.pages);
     const dates = crawl.pages.filter((p) => p.isArticle).length;
     return {
       label, home, readAt: new Date().toISOString(),
@@ -837,8 +952,8 @@ export async function scoreSite({ chromium, home, label, maxPages, speedPages = 
       draft: crawl.robots.blocksAll || Boolean(crawl.pages.find((p) => p.isHome)?.noindex) || crawl.pages.filter((p) => p.noindex).length > crawl.pages.length / 2,
       feed: feedRead.feed ? { url: feedRead.feed.url, kind: feedRead.feed.parsed?.kind, items: feedRead.feed.parsed?.items?.length ?? 0, bytes: feedRead.feed.bytes } : null,
       jsonFeed: feedRead.jsonFeed,
-      speed, schema, feeds, links,
-      scores: { speed: speed.score, schema: schema.score, feeds: feeds.score, links: links.score },
+      speed, schema, feeds, links, basics,
+      scores: { speed: speed.score, schema: schema.score, feeds: feeds.score, links: links.score, basics: basics.score },
     };
   } finally {
     await parserPage.close().catch(() => {});

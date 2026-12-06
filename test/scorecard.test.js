@@ -9,8 +9,9 @@ import { startServer } from '../check/server.js';
 import {
   logNormalScore, SPEED_CURVES, scorePageSpeed, scoreSpeed, scoreSchema, scoreFeeds, scoreLinks,
   parseRobots, looksLikeArticle, normalise, pickSpeedPages, scoreSite, clsOf, ROBOT_AGENTS,
+  isIsoDate, scoreBasics,
 } from '../check/scorecard.js';
-import { renderMarkdown, serveFolder } from '../bin/scorecard.js';
+import { renderMarkdown, serveFolder, speedFigures } from '../bin/scorecard.js';
 import { minimal, tmp, browserTests } from './helpers.js';
 
 const { chromium, skip, need } = browserTests();
@@ -53,7 +54,7 @@ const crumbs = { '@type': 'BreadcrumbList', itemListElement: [{ '@type': 'ListIt
 const goodPages = () => [
   { url: 'https://x.example/', path: '/', isHome: true, jsonld: [graph(ORG, SITE, { '@type': 'WebPage', '@id': 'https://x.example/#page', isPartOf: { '@id': 'https://x.example/#site' } })] },
   { url: 'https://x.example/about/', path: '/about/', jsonld: [graph(ORG, SITE, { '@type': 'AboutPage', '@id': 'https://x.example/about/#page', isPartOf: { '@id': 'https://x.example/#site' } }, crumbs)] },
-  { url: 'https://x.example/blog/a/', path: '/blog/a/', isArticle: true, jsonld: [graph(ORG, SITE, crumbs, { '@type': 'BlogPosting', headline: 'A', datePublished: '2026-01-01', dateModified: '2026-01-02', image: 'https://x.example/a.png', author: { '@type': 'Person', name: 'Ann' }, publisher: { '@id': 'https://x.example/#org' } })] },
+  { url: 'https://x.example/blog/a/', path: '/blog/a/', isArticle: true, jsonld: [graph(ORG, SITE, crumbs, { '@type': 'BlogPosting', headline: 'A', datePublished: '2026-01-01', dateModified: '2026-01-02', image: 'https://x.example/a.png', author: { '@type': 'Person', name: 'Ann', url: 'https://x.example/about/ann/' }, publisher: { '@id': 'https://x.example/#org' } })] },
 ];
 
 test('schema: a complete, wired graph scores 100; each fault costs its part', () => {
@@ -96,6 +97,69 @@ test('schema: a complete, wired graph scores 100; each fault costs its part', ()
   assert.ok(scoreSchema(stub).score <= 30, String(scoreSchema(stub).score));
   const noLogo = goodPages().map((p) => ({ ...p, jsonld: p.jsonld.map((t) => t.replace('"logo":"https://x.example/l.png",', '')) }));
   assert.equal(scoreSchema(noLogo).parts.find((p) => p.name.startsWith('The business named')).points, 16);
+});
+
+test('schema dates must be real ISO 8601 dates, not only present', () => {
+  for (const ok of ['2026-01-31', '2026-01-31T09:30:00Z', '2026-01-31T09:30+01:00', '2026-01-31T09:30:00.123-05:00', '2011', '2011-05']) assert.equal(isIsoDate(ok), true, ok);
+  for (const bad of ['banana', 'sometime', '31/01/2026', '2026-02-30', '2026-13-01', '2026-01-31T25:00', 'Jan 31, 2026', '', 2026, null]) assert.equal(isIsoDate(bad), false, String(bad));
+  const banana = goodPages().map((p) => ({ ...p, jsonld: p.jsonld.map((t) => t.replace('"datePublished":"2026-01-01"', '"datePublished":"banana"').replace('"dateModified":"2026-01-02"', '"dateModified":"sometime"')) }));
+  const s = scoreSchema(banana);
+  assert.ok(s.score < scoreSchema(goodPages()).score, String(s.score));
+  assert.ok(s.pages[2].faults.includes('a datePublished that is not an ISO 8601 date'));
+  assert.equal(s.parts.find((p) => p.name.startsWith('Articles carry')).points, 0);
+  assert.equal(s.parts.find((p) => p.name.startsWith('Pages whose data')).value, '2 of 3');
+  // A founding year is a date.
+  const founded = goodPages().map((p) => ({ ...p, jsonld: p.jsonld.map((t) => t.replace('"description":"We do X."', '"description":"We do X.","foundingDate":"2012"')) }));
+  assert.equal(scoreSchema(founded).score, 100);
+});
+
+test('schema: article authors score as people with a profile, a name only counts half', () => {
+  const author = (a) => goodPages().map((p) => (p.isArticle ? { ...p, jsonld: [p.jsonld[0].replace(/"author":\{[^}]*\}/, `"author":${JSON.stringify(a)}`)] } : p));
+  const pts = (pages) => scoreSchema(pages).parts.find((p) => p.name.startsWith('Article authors'));
+  assert.equal(pts(goodPages()).points, 10);
+  assert.equal(pts(author({ '@type': 'Person', name: 'Ann' })).points, 5);
+  assert.equal(pts(author({ '@type': 'Person', name: 'Ann', sameAs: ['https://social.example/ann'] })).points, 10);
+  assert.equal(pts(author({ '@type': 'Organization', name: 'X' })).points, 0);
+  assert.equal(pts(author({ '@id': 'https://x.example/#org' })).points, 0);
+  // A person given by @id, defined on another page, is read there.
+  const byRef = author({ '@id': 'https://x.example/#ann' });
+  byRef[1].jsonld.push(graph({ '@type': 'Person', '@id': 'https://x.example/#ann', name: 'Ann', url: 'https://x.example/about/ann/' }));
+  assert.equal(pts(byRef).points, 10);
+  // Richer types are counted, not scored.
+  assert.equal(scoreSchema(goodPages()).richness.Person, 1);
+  assert.equal(scoreSchema(goodPages()).richness.FAQPage, 0);
+});
+
+const basicPage = (over = {}) => ({ url: 'https://x.example/', basics: { title: 'Home - X', description: 'What X does.', h1s: ['X'], lang: 'en-GB', imgs: 2, imgsWithAlt: 2, shareTitle: 'X', shareImage: 'https://x.example/s.jpg', ...over } });
+
+test('page basics: a complete site scores 100; each missing basic costs its part; a stripped site scores 0', () => {
+  const site = [basicPage(), basicPage({ title: 'About - X', description: 'Who X are.' }), basicPage({ title: 'Blog - X', description: 'What X writes.', imgs: 0, imgsWithAlt: 0 })];
+  assert.equal(scoreBasics(site).score, 100);
+  const part = (pages, name) => scoreBasics(pages).parts.find((p) => p.name.startsWith(name));
+  const one = (over) => [basicPage(over), ...site.slice(1)];
+  assert.ok(part(one({ title: '  ' }), 'Each page has a title').points < 20);
+  assert.ok(part(one({ description: '' }), 'Each page has a meta').points < 15);
+  assert.ok(part(one({ h1s: [] }), 'Each page has one main').points < 15);
+  assert.ok(part(one({ h1s: ['A', 'B'] }), 'Each page has one main').points < 15);
+  assert.ok(part(one({ h1s: [' '] }), 'Each page has one main').points < 15);
+  assert.ok(part(one({ lang: '' }), 'Each page declares').points < 10);
+  assert.ok(part(one({ lang: 'english please' }), 'Each page declares').points < 10);
+  assert.equal(part(one({ imgsWithAlt: 1 }), 'Pictures carry').points, 12.5);
+  assert.equal(part(one({ shareImage: '' }), 'Each page has a share').points, round1(15 * (1 - 2 / 9)));
+  // Two pages with one title: neither is distinct.
+  assert.equal(part([basicPage(), basicPage({ description: 'Other.' }), site[2]], 'Titles are distinct').value, '1 of 3');
+  const stripped = site.map((p) => ({ ...p, basics: { title: '', description: '', h1s: [], lang: '', imgs: p.basics.imgs, imgsWithAlt: 0, shareTitle: '', shareImage: '' } }));
+  assert.ok(scoreBasics(stripped).score <= 10, String(scoreBasics(stripped).score));
+  assert.equal(scoreBasics([]).score, 0);
+});
+const round1 = (n) => Math.round(n * 10) / 10;
+
+test('the report shows page basics, and the paint and weight figures beside the speed score', () => {
+  const r = { label: 'x', kind: 'k', pages: 2, scores: { speed: 100, schema: 90, feeds: 100, links: 100, basics: 80 }, speed: { pages: [{ metrics: { lcp: 900, bytes: 9 * 1024 } }, { metrics: { lcp: 1100, bytes: 49 * 1024 } }] } };
+  assert.deepEqual(speedFigures(r), { lcp: '1000 ms', weight: '9 to 49 KB' });
+  const md = renderMarkdown([{ label: 'gone', error: 'the home page answered 403' }]);
+  assert.match(md, /\| Page basics \|/);
+  assert.match(md, /\*\*Page basics\*\*/);
 });
 
 const item = (n) => ({ title: `T${n}`, link: `https://x.example/blog/${n}/`, id: `g${n}`, date: 'Mon, 01 Jun 2026 00:00:00 +0000', content: true, author: true, categories: 1 });
@@ -187,7 +251,7 @@ test('articles, addresses and the pages chosen for speed', () => {
 
 test('the report names every site and says how each score is made', () => {
   const md = renderMarkdown([{ label: 'gone', error: 'the home page answered 403' }]);
-  assert.match(md, /\| gone \| - \| - \| - \| - \| - \| not scored: the home page answered 403 \|/);
+  assert.match(md, /\| gone \| - \| - \| - \| - \| - \| - \| - \| - \| not scored: the home page answered 403 \|/);
   assert.match(md, /## How each score is made/);
 });
 
@@ -206,6 +270,8 @@ test('the whole card, twice, on a site built here: the same schema, feeds and li
     assert.equal(one.feeds.parts.find((p) => p.name.startsWith('The feed answers')).points, 10);
     assert.ok(one.speed.pages.length === 2 && one.speed.pages.every((p) => p.metrics.lcp > 0));
     assert.equal(one.aliases[0].from, b.site.origin);
+    assert.ok(one.basics.parts.find((p) => p.name === 'Each page has a title').points === 20, 'every built page has a title');
+    for (const k of ['basics']) assert.deepEqual(one[k].parts, two[k].parts, k);
   } finally { await server.close(); }
 
   // A broken link planted in a copy of the build is found, and costs links points.
@@ -216,6 +282,24 @@ test('the whole card, twice, on a site built here: the same schema, feeds and li
     const r = await scoreSite({ chromium, home: `${plain.url}/`, label: 'planted', speedPages: 1, runs: 1 });
     assert.ok(r.links.broken.some((x) => x.url.endsWith('/no-such-page/') && x.status === 404));
   } finally { await plain.close(); }
+
+  // A copy stripped of its page basics and given nonsense dates loses points on both.
+  const before = await serveFolder(b.pub);
+  let built;
+  try { built = await scoreSite({ chromium, home: `${before.url}/`, label: 'as built', speedPages: 1, runs: 1 }); } finally { await before.close(); }
+  for (const f of fs.readdirSync(b.pub, { recursive: true }).filter((x) => String(x).endsWith('.html'))) {
+    const file = path.join(b.pub, String(f));
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf8')
+      .replace(/<title>[\s\S]*?<\/title>/g, '').replace(/<meta\s+name="description"[^>]*>/g, '').replace(/<meta\s+(property|name)="(og|twitter):[^"]*"[^>]*>/g, '')
+      .replace(/(<html[^>]*?)\s+lang="[^"]*"/, '$1').replace(/<h1(\s[^>]*)?>/g, '<p$1>').replace(/<\/h1>/g, '</p>').replace(/(<img[^>]*?)\s+alt="[^"]*"/g, '$1')
+      .replace(/"datePublished"\s*:\s*"[^"]*"/g, '"datePublished":"banana"').replace(/"dateModified"\s*:\s*"[^"]*"/g, '"dateModified":"sometime"'));
+  }
+  const spoiled = await serveFolder(b.pub);
+  try {
+    const r = await scoreSite({ chromium, home: `${spoiled.url}/`, label: 'spoiled', speedPages: 1, runs: 1 });
+    assert.ok(r.scores.basics <= 10 && built.scores.basics >= 90, `${built.scores.basics} -> ${r.scores.basics}`);
+    assert.ok(r.scores.schema < built.scores.schema, `${built.scores.schema} -> ${r.scores.schema}`);
+  } finally { await spoiled.close(); }
 });
 
 test('a draft build closes itself, and the card says how many points that costs', { skip, timeout: 240000 }, async () => {
