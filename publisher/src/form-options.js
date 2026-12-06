@@ -9,6 +9,9 @@
 //   ALLOWED_ORIGIN   the pages' origin, when the function runs on another host
 //   VISITOR_COOKIE   "on" sets the cookie that recognises a returning visitor
 //   LEAD_LIMITER     a Cloudflare rate limit binding, a first fence against bursts
+//   CAMPAIGN_TAGS    the site's way with campaign tags: "none" drops every tag
+//   CAMPAIGN_FROM_ADDRESS  "on" reads tags from the address of the page a plain
+//                    form was sent from; sent with CAMPAIGN_TAGS "unasked" alone
 //
 // None is a secret. A site's settings name them under "form", and every version
 // of that site goes up with them, as bindings beside its files. They are part
@@ -32,18 +35,23 @@ import { readTags, textOf } from './draft.js';
 
 // The names the form function reads. Its names, not ours to choose: a test
 // (test/form-options.test.js) holds the two files to the same names.
-// CAMPAIGN_TAGS is read by the form function of another line of work, not yet
-// joined to this one: until it is, the settings refuse the option, since the
-// function here never reads it (checkForm).
+// A site's script that does not read CAMPAIGN_TAGS, like a handler of the
+// site's own, gets the option refused, as any option it would never read
+// (checkForm). The core's form function reads it.
 export const LEAD_PATH = 'LEAD_PATH';
 export const THANKS_PATH = 'THANKS_PATH';
 export const ALLOWED_ORIGIN = 'ALLOWED_ORIGIN';
 export const VISITOR_COOKIE = 'VISITOR_COOKIE';
 export const LEAD_LIMITER = 'LEAD_LIMITER';
 export const CAMPAIGN_TAGS = 'CAMPAIGN_TAGS';
+export const CAMPAIGN_FROM_ADDRESS = 'CAMPAIGN_FROM_ADDRESS';
 // The three ways with campaign tags that a site's build chooses from
-// (core/foundation/forms/campaign.js on that line). Only "none" changes what the
-// function does: it drops campaign tags from every post.
+// (core/foundation/forms/campaign.js). "none" changes what the function does:
+// it drops campaign tags from every post. "unasked", the way of a site that
+// serves only places with no consent rule, also has the function read the tags
+// from the address of the page a plain form was sent from, with scripts off:
+// the build writes CAMPAIGN_FROM_ADDRESS "on" into its sketch for that way
+// alone, and so does this module. One setting, so that the two cannot disagree.
 const CAMPAIGN_WAYS = ['none', 'after_yes', 'unasked'];
 
 // Where the form function answers when nothing says otherwise.
@@ -163,6 +171,7 @@ export function formBindings(form) {
   if (form.allowedOrigin !== undefined) text(ALLOWED_ORIGIN, form.allowedOrigin);
   if (form.visitorCookie !== undefined) text(VISITOR_COOKIE, form.visitorCookie ? 'on' : 'off');
   if (form.campaignTags !== undefined) text(CAMPAIGN_TAGS, form.campaignTags);
+  if (form.campaignTags === 'unasked') text(CAMPAIGN_FROM_ADDRESS, 'on');
   if (form.rateLimit !== undefined) {
     bindings.push({ type: 'ratelimit', name: LEAD_LIMITER, namespace_id: form.rateLimit.namespaceId, simple: { limit: form.rateLimit.limit, period: form.rateLimit.period } });
   }

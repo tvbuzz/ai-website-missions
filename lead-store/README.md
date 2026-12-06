@@ -239,7 +239,7 @@ A lead can be kept while nobody is told of it: the site has no address for notic
 Needs Node 22.13 or newer (for `node:sqlite`).
 
 ```
-cd lead-store && npm test         # 123 tests in Node, against test/d1-standin.js
+cd lead-store && npm test         # 148 tests in Node, against test/d1-standin.js
 ```
 
 From the repository's root, `npm test` runs these too, and with them `test/lead-capture.test.js`: a built sample site, a second site and the store in Cloudflare's local runtime with a local D1 database, plus one pass in a real browser. The runtime is not a dependency. Install it for a run:

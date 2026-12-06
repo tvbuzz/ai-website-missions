@@ -179,10 +179,11 @@ test('the built form function and the lead store refuse the same address: one wi
 });
 
 // The generator line lets a form have a path of the site's own choosing, and the check now
-// serves it there. The go-live module hands a site's script no plain settings, so there the
-// script answers at its own default alone. The build says so, as it does for the cookie.
-test('a form at a path of the site\'s own choosing: the build warns that go-live would not answer it, and the script given no settings does not', async () => {
-  const goLive = /Published with the go-live module, the form would not be answered there/;
+// serves it there. The go-live module hands a site's script the form's options of its own
+// settings and reads none from the build, so the same path must be said there; a script given
+// no settings answers at its own default alone. The build says so, as it does for the cookie.
+test('a form at a path of the site\'s own choosing: the build says that go-live must be given the same path, and the script given no settings does not answer it', async () => {
+  const goLive = /The go-live module does not read the build's settings: published with it, its own settings must name the same path/;
   const at = (action) => copyOf(sample, (edit) => edit('site.json', (site) => { site.forms.action = action; }));
   const own = await buildSite({ siteDir: at('/api/contact'), outDir: tmp('own'), quiet: true });
   const said = own.warnings.filter((w) => goLive.test(w));

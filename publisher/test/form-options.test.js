@@ -18,7 +18,7 @@ import { localOnlyFetch, madeUpKey, noWait, ROOT, filesUnder } from './helpers.j
 import { standInStore } from './with-store.js';
 import { checkSettings, connectPublisher, planPublish, buildDigest, readBuild, FormRefused, postTargetsOf } from '../src/index.js';
 import { shapeOf, versionBody } from '../src/upload.js';
-import { formBindings, LEAD_PATH, THANKS_PATH, ALLOWED_ORIGIN, VISITOR_COOKIE, LEAD_LIMITER, CAMPAIGN_TAGS, DEFAULT_LEAD_PATH } from '../src/form-options.js';
+import { formBindings, LEAD_PATH, THANKS_PATH, ALLOWED_ORIGIN, VISITOR_COOKIE, LEAD_LIMITER, CAMPAIGN_TAGS, CAMPAIGN_FROM_ADDRESS, DEFAULT_LEAD_PATH } from '../src/form-options.js';
 import { run } from '../src/cli.js';
 
 const HANDLER_SOURCE = join(ROOT, '..', 'core', 'foundation', 'forms', 'lead-handler.js');
@@ -103,37 +103,38 @@ const plainPost = (path, fields) => [
   { method: 'POST', redirect: 'manual', headers: { origin: ORIGIN, 'content-type': 'application/x-www-form-urlencoded', 'cf-connecting-ip': '203.0.113.8' }, body: new URLSearchParams(fields).toString() },
 ];
 // "consent": the visitor's yes, as the page's script sends it on a site with a
-// consent gate. The form function in this tree does not read it; on the line
-// where it does, the cookie is set after a yes only.
+// consent gate. The form function sets the cookie after a yes only.
 const visitor = { name: 'A Visitor', email: 'visitor@example.com', message: 'Hello', hold_blank: '', consent: 'yes' };
 
 test('the names sent are the names the form function reads', async () => {
   const source = await readFile(HANDLER_SOURCE, 'utf8');
-  for (const name of [LEAD_PATH, THANKS_PATH, ALLOWED_ORIGIN, VISITOR_COOKIE, LEAD_LIMITER]) {
+  for (const name of [LEAD_PATH, THANKS_PATH, ALLOWED_ORIGIN, VISITOR_COOKIE, LEAD_LIMITER, CAMPAIGN_TAGS, CAMPAIGN_FROM_ADDRESS]) {
     assert.match(source, new RegExp(`env\\.${name}\\b`), name);
   }
   assert.ok(source.includes(`env.LEAD_PATH || '${DEFAULT_LEAD_PATH}'`), 'and the default address is the one the gate holds builds to');
 });
 
-// CAMPAIGN_TAGS is read by the form function of another line of work. Where the
-// function in this tree reads it, the settings take the option and it goes up;
-// where it does not, they refuse it. Either way, which holds here is checked.
-test('the campaign tags\' way goes up by the name the form function reads, once that function reads it', async (t) => {
+// The core's form function reads CAMPAIGN_TAGS, and the settings take the
+// option; a site's own script that never reads it has the option refused.
+// "unasked" also sends CAMPAIGN_FROM_ADDRESS, as the build's sketch has it.
+test('the campaign tags\' way goes up by the names the form function reads', async (t) => {
   const work = await mkdtemp(join(tmpdir(), 'form-options-'));
   t.after(() => rm(work, { recursive: true, force: true }));
-  const source = await readFile(HANDLER_SOURCE, 'utf8');
-  const asked = settingsOf(work, { form: { campaignTags: 'none' } });
-  if (new RegExp(`env\\.${CAMPAIGN_TAGS}\\b`).test(source)) {
-    assert.deepEqual((await asked).form, { campaignTags: 'none' });
-  } else {
-    await assert.rejects(asked, /"form\.campaignTags" is given, and the site's script never reads CAMPAIGN_TAGS: the option would do nothing/);
-  }
-  // A script that reads it, like the form function on that line.
+  assert.deepEqual((await settingsOf(work, { form: { campaignTags: 'none' } })).form, { campaignTags: 'none' });
+  await writeFile(join(work, 'blind.js'), 'export default { async fetch() { return new Response(\'ok\'); } };\n');
+  await assert.rejects(
+    settingsOf(work, { handler: './blind.js', handlerPaths: ['/api/lead'], leadStore: undefined, form: { campaignTags: 'none' } }),
+    /"form\.campaignTags" is given, and the site's script never reads CAMPAIGN_TAGS: the option would do nothing/,
+  );
+  // A script of the site's own that reads it.
   await writeFile(join(work, 'tags.js'), 'export default { async fetch(request, env) { return new Response(String(env.CAMPAIGN_TAGS)); } };\n');
   const tagsSettings = (form) => settingsOf(work, { handler: './tags.js', handlerPaths: ['/api/lead'], leadStore: undefined, form });
   for (const way of ['none', 'after_yes', 'unasked']) {
     const settings = await tagsSettings({ campaignTags: way, visitorCookie: undefined });
-    assert.deepEqual(formBindings(settings.form), [{ type: 'plain_text', name: 'CAMPAIGN_TAGS', text: way }]);
+    assert.deepEqual(formBindings(settings.form), [
+      { type: 'plain_text', name: 'CAMPAIGN_TAGS', text: way },
+      ...(way === 'unasked' ? [{ type: 'plain_text', name: 'CAMPAIGN_FROM_ADDRESS', text: 'on' }] : []),
+    ]);
   }
   for (const bad of ['None', 'off', '', true, null]) {
     await assert.rejects(tagsSettings({ campaignTags: bad }), /"form\.campaignTags" must be the site's way with campaign tags, as its build chose it: "none", "after_yes", "unasked"/);
@@ -256,6 +257,40 @@ test('a site published with its form at another address and the cookie on answer
   const again = await fake.siteFetch(...asJson('/api/enquiry', { ...visitor, email: 'd@example.com' }));
   assert.match(again.headers.get('set-cookie') ?? '', new RegExp(`^${COOKIE}=[A-Za-z0-9_-]+\\.`));
   assert.ok(settings.form.visitorCookie);
+});
+
+test('the campaign tags\' way reaches the form function of a published site: "unasked" reads a plain post\'s page, "none" keeps no tag', async (t) => {
+  const { fake, work, store, publisher, connect, giveToken } = await setUpSite(t, { form: { campaignTags: 'unasked' }, handlerPaths: ['/api/lead'] });
+  const site = await siteWithForm(work, 'site', { action: '/api/lead' });
+  const one = await publisher.publish(site);
+  fake.attachDomain(new URL(ORIGIN).host, WORKER);
+  giveToken();
+  await publisher.makeLive(one.version);
+  assert.deepEqual(
+    fake.inspect(WORKER).versions.at(-1).bindings.filter((binding) => binding.type === 'plain_text'),
+    [{ type: 'plain_text', name: 'CAMPAIGN_TAGS', text: 'unasked' }, { type: 'plain_text', name: 'CAMPAIGN_FROM_ADDRESS', text: 'on' }],
+  );
+  // With scripts off a form carries no tags of its own: the function reads them from the page the browser names.
+  const [url, init] = plainPost('/api/lead', { name: 'P Visitor', email: 'p@example.com', hold_blank: '' });
+  const plain = await fake.siteFetch(url, { ...init, headers: { ...init.headers, referer: `${ORIGIN}/contact/?utm_source=news&utm_campaign=spring` } });
+  assert.equal(plain.status, 303);
+  assert.deepEqual(store.of(SITE).at(-1).campaign, { utm_source: 'news', utm_campaign: 'spring' });
+
+  // The same build with the way "none": a new version, and no tag is kept, however it came.
+  const none = connect(await settingsOf(work, { form: { campaignTags: 'none' }, handlerPaths: ['/api/lead'] }));
+  const two = await none.publish(site);
+  assert.equal(two.version, 2, 'a change of way is a new version');
+  await none.makeLive(2);
+  assert.deepEqual(
+    fake.inspect(WORKER).versions.at(-1).bindings.filter((binding) => binding.type === 'plain_text'),
+    [{ type: 'plain_text', name: 'CAMPAIGN_TAGS', text: 'none' }],
+  );
+  const sent = await fake.siteFetch(...asJson('/api/lead', { ...visitor, email: 'q@example.com', campaign: { utm_source: 'news' } }));
+  assert.equal(sent.status, 200, await sent.clone().text());
+  assert.deepEqual(store.of(SITE).at(-1).campaign, {});
+  const plainNone = await fake.siteFetch(url, { ...init, headers: { ...init.headers, referer: `${ORIGIN}/contact/?utm_source=news` }, body: new URLSearchParams({ name: 'R Visitor', email: 'r@example.com', hold_blank: '', utm_source: 'typed' }).toString() });
+  assert.equal(plainNone.status, 303);
+  assert.deepEqual(store.of(SITE).at(-1).campaign, {});
 });
 
 test('the rate limit and the allowed origin reach the form function', async (t) => {

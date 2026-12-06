@@ -389,7 +389,7 @@ test('the read-me\'s list for a privacy page names every column that is kept of 
 test('the record of sends is kept as long as the enquiry, as the privacy list says, and goes with it', async () => {
   const { readFile } = await import('node:fs/promises');
   const readme = await readFile(new URL('../README.md', import.meta.url), 'utf8');
-  const start = readme.indexOf('### What a privacy page would have to state');
+  const start = readme.indexOf('### What a privacy page could state');
   const list = readme.slice(start, readme.indexOf('\n## ', start));
   assert.match(list, /a record of each send made for the enquiry: [^\n]*The record of sends is kept for as long as the enquiry and deleted with it: when the site's retention ends, when the enquiry is deleted or erased, or when the site leaves/);
   assert.match(list, /How long: the site's retention \(a year unless changed\), then up to 30 further days in the database's history/);
