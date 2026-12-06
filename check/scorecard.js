@@ -459,6 +459,11 @@ export function scoreBasics(pages) {
 //   robots: { status, text, blocksAll, namesSitemap }
 //   capped: true if the crawl stopped at its limit
 // A draft that closes itself to search engines on purpose loses the "draftGate" parts; the report says so.
+// Those are the parts a closed site loses by being closed: the way in for crawlers and for indexing,
+// and, when its sitemap lists nothing (a closed site has no page to list), the parts that only a
+// listed address can earn: entries that answer, their dates, the robots file's pointer to the
+// sitemap, and the orphan count that needs them. An open site with an empty sitemap loses the same
+// points, but none of them is the gate's.
 
 export function scoreLinks(crawl) {
   const html = crawl.pages.filter((p) => p.status === 200 && p.isHtml !== false);
@@ -484,25 +489,29 @@ export function scoreLinks(crawl) {
   const shallow = html.filter((p) => p.depth <= 3).length;
   const ctx = median(html.map((p) => p.contextualLinks));
   const r = crawl.robots || {};
+  const home = html.find((p) => p.isHome) || html.find((p) => p.depth === 0);
+  const closed = Boolean(r.blocksAll || home?.noindex || (n && html.filter((p) => p.noindex).length > n / 2));
+  const unlisted = closed && !smUrls.length; // a closed site's sitemap lists nothing: what only entries earn is the gate's
+  const gate = (x, when = true) => (when ? { ...x, draftGate: true } : x);
   const parts = [
     part('Internal links that answer', 30, targets.length ? 1 - 5 * share(broken.length, targets.length) : 0,
       `${targets.length - broken.length} of ${targets.length} distinct targets${crawl.targetsSkipped ? `; ${crawl.targetsSkipped} more not checked (the limit is ${crawl.maxTargets})` : ''}`,
       'every 1% of targets that are broken costs 5% of these points'),
     part('A sitemap that parses', 5, sm?.parsed ? 1 : 0, sm?.found ? (sm.parsed ? `${smUrls.length} addresses` : 'does not parse') : 'none found', ''),
-    part('Sitemap addresses answer 200 with no redirect, open to indexing and canonical', 5, smUrls.length ? share(smOk, smUrls.length) : 0, `${smOk} of ${smUrls.length}`),
-    { ...part('Indexable pages listed in the sitemap', 5, indexable.length ? share(covered, indexable.length) : 0, `${covered} of ${indexable.length}`), draftGate: true },
-    part('Sitemap entries carry a last-modified date', 5, smUrls.length ? share(smUrls.filter((u) => u.lastmod).length, smUrls.length) : 0, `${smUrls.filter((u) => u.lastmod).length} of ${smUrls.length}`),
+    gate(part('Sitemap addresses answer 200 with no redirect, open to indexing and canonical', 5, smUrls.length ? share(smOk, smUrls.length) : 0, `${smOk} of ${smUrls.length}`), unlisted),
+    gate(part('Indexable pages listed in the sitemap', 5, indexable.length ? share(covered, indexable.length) : 0, `${covered} of ${indexable.length}`), closed),
+    gate(part('Sitemap entries carry a last-modified date', 5, smUrls.length ? share(smUrls.filter((u) => u.lastmod).length, smUrls.length) : 0, `${smUrls.filter((u) => u.lastmod).length} of ${smUrls.length}`), unlisted),
     part('A robots file answers', 3, r.status === 200 ? 1 : 0, r.status ?? 'none'),
-    { ...part('The robots file lets search and AI crawlers in', 4, r.status === 200 && r.crawlers ? share(r.crawlers.filter((c) => c.allowed).length, r.crawlers.length) : 1,
+    gate(part('The robots file lets search and AI crawlers in', 4, r.status === 200 && r.crawlers ? share(r.crawlers.filter((c) => c.allowed).length, r.crawlers.length) : 1,
       r.crawlers ? (r.crawlers.every((c) => c.allowed) ? 'all six' : `shut to ${r.crawlers.filter((c) => !c.allowed).map((c) => c.agent).join(', ')}`) : 'no robots file: open',
-      `each of ${ROBOT_AGENTS.join(', ')}, by the group that names it, else "*"`), draftGate: true },
-    part('The robots file names the sitemap', 3, r.namesSitemap ? 1 : 0, r.namesSitemap ? 'yes' : 'no'),
+      `each of ${ROBOT_AGENTS.join(', ')}, by the group that names it, else "*"`), closed),
+    gate(part('The robots file names the sitemap', 3, r.namesSitemap ? 1 : 0, r.namesSitemap ? 'yes' : 'no'), unlisted),
     part('Pages name themselves as canonical, and that address answers', 10, share(canonOk, n), `${canonOk} of ${n}`),
-    part('No orphan pages (sitemap pages that no link reaches)', 10, crawl.capped || !smUrls.length ? 0.5 : 1 - share(orphans.length, universe),
-      crawl.capped ? 'crawl stopped at its limit: unmeasured' : smUrls.length ? `${orphans.length} orphan(s)` : 'no sitemap entries to compare with: unmeasured', 'unmeasured counts half'),
+    gate(part('No orphan pages (sitemap pages that no link reaches)', 10, crawl.capped || !smUrls.length ? 0.5 : 1 - share(orphans.length, universe),
+      crawl.capped ? 'crawl stopped at its limit: unmeasured' : smUrls.length ? `${orphans.length} orphan(s)` : 'no sitemap entries to compare with: unmeasured', 'unmeasured counts half'), unlisted && !crawl.capped),
     part('Pages within three clicks of home', 5, share(shallow, n), `${shallow} of ${n}`),
     part('Links in the text of a page (not menu or footer): 3 or more per page', 5, Number.isFinite(ctx) ? ctx / 3 : 0, `median ${Number.isFinite(ctx) ? ctx : 0} per page`),
-    { ...part('Pages open to indexing (no noindex, not blocked by robots)', 10, share(html.filter((p) => !p.noindex && !p.robotsBlocked).length, n), `${html.filter((p) => !p.noindex && !p.robotsBlocked).length} of ${n}`), draftGate: true },
+    gate(part('Pages open to indexing (no noindex, not blocked by robots)', 10, share(html.filter((p) => !p.noindex && !p.robotsBlocked).length, n), `${html.filter((p) => !p.noindex && !p.robotsBlocked).length} of ${n}`), closed),
   ];
   return {
     score: total(parts), parts,
