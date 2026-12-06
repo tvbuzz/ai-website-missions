@@ -326,7 +326,20 @@ test('links: a clean site scores 100; broken links, orphans and a closed draft c
   draft.pages.forEach((p) => { p.noindex = true; p.robotsBlocked = true; });
   const d = scoreLinks(draft);
   assert.ok(d.score < 70);
-  assert.equal(d.draftGatePoints, 19);
+  // Every point the closed draft loses is the gate's: the way in (19), and what only listed
+  // addresses earn, since a closed site lists none (18).
+  assert.equal(d.draftGatePoints, 37);
+  assert.equal(100 - d.score, Math.round(d.draftGatePoints));
+  // An open site with an empty sitemap loses those 18 points too, and none of them is a gate's.
+  const bare = scoreLinks(crawlOf({ robots: { status: 200, blocksAll: false, namesSitemap: false }, sitemap: { found: true, parsed: true, urls: [] } }));
+  assert.equal(bare.draftGatePoints, 0);
+  assert.ok(bare.score <= 100 - 18);
+  // A closed draft whose sitemap still lists its pages loses those points on its own faults, not the gate's.
+  const listedDraft = crawlOf({ robots: { status: 200, blocksAll: true, namesSitemap: false, crawlers: ROBOT_AGENTS.map((agent) => ({ agent, allowed: false })) } });
+  listedDraft.pages.forEach((p) => { p.noindex = true; p.robotsBlocked = true; });
+  const ld = scoreLinks(listedDraft);
+  assert.equal(ld.draftGatePoints, 19);
+  assert.ok(ld.parts.find((x) => x.name.startsWith('The robots file names')).draftGate !== true);
 });
 
 test('robots: the "*" group, the longest rule winning, and a shut site', () => {
