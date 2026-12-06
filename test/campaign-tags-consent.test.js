@@ -91,7 +91,9 @@ test('a site as it comes, with a consent gate: every page loads the gate first, 
     assert.doesNotMatch(text, /localStorage|document\.cookie|indexedDB/, `${name} keeps something longer than the tab`);
   }
   assert.doesNotMatch(small, /fetch|XMLHttpRequest|sendBeacon|\.src\b/, 'the small script sends nothing');
-  assert.ok(small.length < 1300, `the small script is ${small.length} bytes`); // 1,062 before it carried the question for the visitor's choice (choice.js)
+  // 1,062 before it carried the question for the visitor's choice (choice.js); 1,278 before it
+  // kept the first page of the visit and the host of the site that led there with the tags.
+  assert.ok(small.length < 3200, `the small script is ${small.length} bytes`);
   // The panel says what a yes is a yes to, in both of its texts; the gate tells the other scripts of a click.
   const words = JSON.parse(/<script type="application\/json" id="consent-config">(.*?)<\/script>/.exec(home)[1]).words;
   assert.ok(words.text.endsWith(S.consentCampaign) && words.textOn.endsWith(S.consentCampaign), 'the panel names the campaign tags');
@@ -214,7 +216,11 @@ test('outside a browser, the two scripts of a site with a consent gate: with no 
     assert.deepEqual(page.seen, ['storage removal'], `${name}, after a no`);
     choice.value = 'yes';
     page.told();
-    assert.deepEqual(JSON.parse(page.kept.get(KEY)), { utm_source: 'spring-letter' }, `${name}, told of a yes`);
+    // The tags, and with them the first page of the visit, as a path (campaign.js, visitOf).
+    const { landing, from, ...tagsKept } = JSON.parse(page.kept.get(KEY));
+    assert.deepEqual(tagsKept, { utm_source: 'spring-letter' }, `${name}, told of a yes`);
+    assert.match(landing, /^\/[a-z0-9/-]*$/, `${name}: the first page of the visit, a path alone`);
+    assert.ok(from === undefined || /^[a-z0-9.-]+$/.test(from), `${name}: the site that led there, a host alone`);
     assert.ok(page.seen.includes('storage write'));
     choice.value = 'no';
     page.told();
@@ -324,7 +330,19 @@ async function visitor(chrome, server, { zone = 'Europe/London', lacks = {}, cho
     panel: () => page.locator('.consent').count(),
     answers: async (word) => { await page.locator(`.consent [data-consent="${word}"]`).click(); await page.waitForTimeout(60); },
     reopens: async () => { await page.locator('[data-privacy-choices]').first().click(); },
-    kept: () => page.evaluate(() => window.__watch.kept()),
+    // What the tab keeps, with the tags alone under their key: the first page of the visit and
+    // the site that led there, kept with them by the same rule, are tried in lead-sources.test.js.
+    // nothingKept below reads the tab whole.
+    kept: () => page.evaluate(() => {
+      const all = window.__watch.kept();
+      if (all === 'refused' || !all['lead-campaign']) return all;
+      const v = JSON.parse(all['lead-campaign']);
+      delete v.landing;
+      delete v.from;
+      if (Object.keys(v).length) all['lead-campaign'] = JSON.stringify(v); else delete all['lead-campaign'];
+      return all;
+    }),
+    whole: () => page.evaluate(() => window.__watch.kept()),
     local: () => page.evaluate(() => window.__watch.local()),
     // What the scripts reached for so far, the gate's own keeping of the choice left out.
     reached: async () => { await note(); return [...new Set(touched.filter((t) => !GATE_OWN.test(t)))]; },
@@ -349,7 +367,7 @@ async function visitor(chrome, server, { zone = 'Europe/London', lacks = {}, cho
 }
 // Nothing kept anywhere: not in the tab's storage, not in a cookie, and in the browser's lasting storage nothing but the gate's own note of the choice.
 async function nothingKept(v, choice) {
-  assert.deepEqual(await v.kept(), {}, 'kept in the tab\'s storage');
+  assert.deepEqual(await v.whole(), {}, 'kept in the tab\'s storage');
   assert.deepEqual(await v.context.cookies(), [], 'kept in a cookie');
   assert.deepEqual(await v.local(), choice ? { consent: choice } : {}, 'kept in the browser\'s lasting storage');
 }
@@ -456,8 +474,22 @@ test('in a browser, a site as it comes with a consent gate: no campaign tag is k
     try { await fn(open); if (!errorsOk) for (const v of opened) assert.deepEqual(v.errors, [], 'a page reported an error'); } finally { for (const v of opened) await v.close(); }
   }));
   const pressesBack = whole ? false : 'the full Chromium is not installed here, and only it brings a page back as it was';
-  const sentNothing = ({ lead, posted }) => { assert.deepEqual(lead.campaign, {}, 'the lead carries campaign tags'); assert.deepEqual(posted.campaign, {}, 'the form sent campaign tags'); };
-  const sentTags = ({ lead, posted }) => { assert.deepEqual(posted.campaign, tags, 'the form sent other tags than the visitor came by'); assert.deepEqual(lead.campaign, tags); };
+  const sentNothing = ({ lead, posted }) => {
+    assert.deepEqual(lead.campaign, {}, 'the lead carries campaign tags');
+    assert.deepEqual(posted.campaign, {}, 'the form sent campaign tags');
+    // Nor the first page of the visit or the site that led there (lead-sources.test.js).
+    assert.deepEqual([lead.landing, lead.referrer], ['', ''], 'the lead carries where the visit began');
+  };
+  // The form sends the tags, and with them the first page of the visit and the site that led
+  // there, after a yes alone: what those two hold is tried in lead-sources.test.js.
+  const sentTags = ({ lead, posted }) => {
+    const { landing, from, ...sentAsTags } = posted.campaign;
+    assert.deepEqual(sentAsTags, tags, 'the form sent other tags than the visitor came by');
+    assert.ok(landing === undefined || /^\/[a-z0-9/-]*$/.test(landing), `the first page of the visit is a path: ${landing}`);
+    assert.ok(from === undefined || /^[a-z0-9.-]+$/.test(from), `the site that led there is a host: ${from}`);
+    assert.equal(posted.source, 'recorded', 'the form says that the visitor\'s choice let it keep them');
+    assert.deepEqual(lead.campaign, tags);
+  };
 
   // --- Before any answer ---
 
@@ -576,8 +608,9 @@ test('in a browser, a site as it comes with a consent gate: no campaign tag is k
     await nothingKept(v);
     await v.answers('yes');
     assert.deepEqual(await v.kept(), keptTags, 'kept from the moment of the yes, and nothing else with it');
-    // The watcher does see a script at work: this is what the yes set going on this page.
-    assert.deepEqual(await v.reached(), ['address', `storage.getItem(${KEY})`, `storage.setItem(${KEY})`]);
+    // The watcher does see a script at work: this is what the yes set going on this page. Beside
+    // the tags it looks once for the first page of the visit and the site that led there.
+    assert.deepEqual(await v.reached(), ['address', `storage.getItem(${KEY})`, 'list', 'referrer', `storage.setItem(${KEY})`]);
     await v.follows(about.path);
     await v.follows(contact.path);
     sentTags(await v.sends());
@@ -667,7 +700,8 @@ test('in a browser, a site as it comes with a consent gate: no campaign tag is k
     const onForm = await open({ choice: 'yes', lacks: { noList: true } });
     await onForm.lands(`${contact.path}?utm_source=${'s'.repeat(300)}&utm_id=7`);
     assert.deepEqual(await onForm.kept(), { [KEY]: JSON.stringify({ utm_source: 's'.repeat(100) }) });
-    assert.deepEqual((await onForm.sends()).posted.campaign, { utm_source: 's'.repeat(100) });
+    const { landing: _landing, from: _from, ...sentAsTags } = (await onForm.sends()).posted.campaign;
+    assert.deepEqual(sentAsTags, { utm_source: 's'.repeat(100) });
   });
 
   it('after a yes, the form opened in a tab of its own from the page the visitor landed on: the tags arrive', async (open) => {
@@ -882,9 +916,10 @@ test('the check command names a site as it comes that keeps a campaign tag in a 
 
 test('the check command names a site whose form function reads tags from the posting page\'s address unasked, and exits 1', { skip: browser.skip }, () => {
   browser.need();
-  // A site as it comes is held by two guards there: the setting that asks for the address to be
-  // read, and its way with campaign tags ("none"), by which the function drops every tag. Both go.
-  const broken = generatorCopy((edit) => edit('core/foundation/forms/lead-handler.js', (text) => swap(text, 'if (fromAddress && !saidNo && !keepsNone && input.campaign === undefined && !Object.keys(checked.lead.campaign).length) {', 'if (!saidNo && input.campaign === undefined && !Object.keys(checked.lead.campaign).length) {')));
+  // A site as it comes is held by three guards there: the setting that asks for the address to be
+  // read, its way with campaign tags ("none"), by which the function drops every tag, and the word
+  // for what the visitor's choice let it keep (source_basis, "off" on such a site). All go.
+  const broken = generatorCopy((edit) => edit('core/foundation/forms/lead-handler.js', (text) => swap(text, "if (fromAddress && basis === 'recorded' && !saidNo && !keepsNone && input.campaign === undefined && !Object.keys(checked.lead.campaign).length) {", 'if (!saidNo && input.campaign === undefined && !Object.keys(checked.lead.campaign).length) {')));
   const run = check([path.join(broken, 'bin', 'check.js'), minimal, '--out', tmp('from-address')]);
   assert.match(run.stdout, /Campaign tags: with scripts off none is read from the address of the page the form was sent from\s+\| MISS\s+\| tags \{"utm_source":"check","utm_campaign":"plain"\}/);
   assert.match(run.stdout, /Campaign tags: before a visitor accepts, none is kept in the browser, read from it or sent with a form\s+\| MISS/);

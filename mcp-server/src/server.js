@@ -154,7 +154,7 @@ function logGate({ perCaller, overall, write }) {
 //   front          { secret }: every request comes through the front Worker,
 //                  which sends the secret, and the caller's address, in
 //                  headers of its own. A request without the secret is refused.
-export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check = runCheck, fetchAllowOrigins = [], clientDocumentOrigins = [], allowedOrigins = ASSISTANT_ORIGINS, limits = {}, log, fetchDocument, db, bucket, mailer, publisher: makePublisher, publicUrl, front, inbox } = {}) {
+export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check = runCheck, fetchAllowOrigins = [], clientDocumentOrigins = [], allowedOrigins = ASSISTANT_ORIGINS, limits = {}, log, fetchDocument, db, bucket, mailer, publisher: makePublisher, publicUrl, front, inbox, leads = null } = {}) {
   if (!dataDir) throw new Error('startServer needs dataDir');
   if (front && (typeof front.secret !== 'string' || front.secret.length < 32)) throw new Error('The front\'s secret must be at least 32 characters');
   if (inbox && (typeof inbox.secret !== 'string' || inbox.secret.length < 32)) throw new Error('The Yomli inbox\'s wake needs the internal secret, 32 characters or more');
@@ -287,7 +287,7 @@ export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check
   const auth = new Auth({ db: database, issuer: url, resource: `${url}/mcp`, sites, mailer: mail, allowOrigins: clientDocumentOrigins, fetchDocument, limits: L, log: safeLog });
   const work = createWork({ root: path.join(dataDir, 'work'), limits, log: safeLog });
   const previews = { held: 0 };
-  const env = { publisher, check, fetchAllowOrigins, limits, log: safeLog, work, previews };
+  const env = { publisher, check, fetchAllowOrigins, limits, log: safeLog, work, previews, ...(leads ? { leads } : {}) };
   // The Yomli inbox's runner (inbox.js): its jobs are in this database, its
   // hand-overs in this storage, and its builds run in the work process.
   const yomli = inbox ? startInbox({ sites, db: database, bucket: storage, publisher, work, secret: inbox.secret, log: safeLog }) : null;

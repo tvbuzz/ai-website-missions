@@ -102,12 +102,12 @@ test('the built form function and the lead store: a site as it comes hands on no
   assert.equal(res.headers.get('location'), '/thanks/');
   assert.equal(reached.length, 1);
   assert.deepEqual(reached[0].campaign, {}, 'the script read no tag from the address of the page');
-  const leads = s.db.peek('SELECT id, email, page, campaign, length(message) + length(name) + length(email) + length(page) + length(campaign) + length(offers) + length(offers_unlisted) AS size FROM leads');
+  const leads = s.db.peek('SELECT id, email, page, campaign, length(message) + length(name) + length(email) + length(page) + length(campaign) + length(offers) + length(offers_unlisted) + length(landing) + length(referrer) AS size FROM leads');
   assert.equal(leads.length, 1);
   assert.equal(leads[0].email, enquiry.email);
   assert.deepEqual(JSON.parse(leads[0].campaign), {});
   // The row of the notice that has to go out holds the size, counted by the store's own rule.
-  assert.match(leadLetters('l'), /^length\(l\.message\) \+ length\(l\.name\) \+ length\(l\.email\) \+ length\(l\.page\) \+ length\(l\.campaign\) \+ length\(l\.offers\) \+ length\(l\.offers_unlisted\)$/, 'the size is counted here as the store counts it');
+  assert.match(leadLetters('l'), /^length\(l\.message\) \+ length\(l\.name\) \+ length\(l\.email\) \+ length\(l\.page\) \+ length\(l\.campaign\) \+ length\(l\.offers\) \+ length\(l\.offers_unlisted\) \+ length\(l\.landing\) \+ length\(l\.referrer\)$/, 'the size is counted here as the store counts it');
   const rows = s.db.peek('SELECT kind, target, status, letters, long FROM deliveries');
   assert.deepEqual(rows, [{ kind: 'notice', target: 'office@larkfield.example', status: 'waiting', letters: leads[0].size, long: 0 }]);
   // The same count, added up here by hand from what was sent: the message, the name, the
@@ -146,7 +146,7 @@ test('the built form function and the lead store: a site that keeps campaign tag
   const res = await post(enquiry, tagged(origin));
   assert.equal(res.status, 303);
   assert.deepEqual(reached[0].campaign, { utm_source: 'newsletter', utm_campaign: 'spring' });
-  const leads = s.db.peek('SELECT campaign, length(message) + length(name) + length(email) + length(page) + length(campaign) + length(offers) + length(offers_unlisted) AS size FROM leads');
+  const leads = s.db.peek('SELECT campaign, length(message) + length(name) + length(email) + length(page) + length(campaign) + length(offers) + length(offers_unlisted) + length(landing) + length(referrer) AS size FROM leads');
   assert.deepEqual(JSON.parse(leads[0].campaign), { utm_source: 'newsletter', utm_campaign: 'spring' });
   // The tags count towards the size of the notice, as they are kept: the 100 of the same
   // enquiry with no tag, less the two of an empty list, and the tags as the store writes them down.

@@ -20,7 +20,7 @@ it uses as it is.
 | Part | Where | State |
 | --- | --- | --- |
 | Versioned content store | `src/store.js`, `src/db.js`, `src/bucket.js` | Built on a database and file storage: SQLite and a folder on one machine, D1 and R2 through the front where hosted. |
-| The fourteen tools | `src/tools.js`, `src/edits.js` | Built. |
+| The fifteen tools | `src/tools.js`, `src/edits.js`, `src/leads.js` | Built. |
 | The Yomli inbox, joined | `src/inbox.js`, `../inbox/`, `front/front.js` | Built and tested on this machine (see "The Yomli inbox, joined"). Not deployed; Yomli has no credentials yet. |
 | The door for text (no markup, no script) | `src/text.js` | Built, with the generator's own escaping as a second lock. |
 | A photo by web address | `src/images.js` | Built. An upload link is missing (see below). |
@@ -119,6 +119,7 @@ node eval/cli.js --session data/session.json call publish '{"version":2}'
 | `list_images` | The picture library and where each picture is shown | read-only |
 | `find_text` | Where a word or phrase appears | read-only |
 | `get_history` | The versions: what changed, when, by whom, through which assistant | read-only |
+| `leads_by_source` | The site's enquiries of a time, counted by what brought them (campaign, search, social, an AI assistant, another site, direct), or by campaign, landing page, form page or offer; the newest few of each; names and addresses only when asked; never a message | read-only |
 | `edit_page` | Change, add, remove or restore a page; the home page's sections | writes the draft |
 | `save_post` | Write, change or remove a post | writes the draft |
 | `swap_image` | Replace a picture, or add one, from a web address or the library | writes the draft, open-world |
@@ -1588,6 +1589,19 @@ before it:
   sees why in the log (`test/lead-store.test.js`: a form sent on a published
   site lands in the store under that site alone, and still does after an edit
   and an undo).
+- **The client's enquiries, by what brought them.** With `LEAD_STORE_WORKER`
+  set, `leads_by_source` reads the store's database through Cloudflare's
+  interface with the key the server already holds to publish (that key can
+  already read every enquiry, since it can replace the store's code, so this
+  opens no new way in), by the go-live module's job `sources` and the store's
+  own statement (`src/leads.js`, `../lead-store/src/direct.js`). The site is
+  the one the sign-in names; the tool has no field that could name another,
+  and the statement binds it. A visitor who did not allow their source to be
+  kept is counted under "Not recorded", with nothing of their visit
+  (`test/leads-by-source.test.js`: two sites in one store, each token counts
+  its own; a statement unbound from its site, or a tool that asks for the
+  other site, fails it). Without `LEAD_STORE_WORKER` the tool says the
+  enquiries are not linked here.
 - **The site's offers and the store's.** The go-live module now holds a
   site's offers (the forms' "survey call", "checklist" and so on, from its
   settings) to the lead store's list of them, and stops a switch while the two

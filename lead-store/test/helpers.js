@@ -10,7 +10,9 @@ import { memoryCrm } from '../src/crm.js';
 import { d1Standin } from './d1-standin.js';
 
 export const here = path.dirname(fileURLToPath(import.meta.url));
-export const schema = fs.readFileSync(path.join(here, '..', 'migrations', '0001_init.sql'), 'utf8');
+// Every migration file, in the order of their names, as the store's database applies them.
+const migrations = path.join(here, '..', 'migrations');
+export const schema = fs.readdirSync(migrations).filter((f) => f.endsWith('.sql')).sort().map((f) => fs.readFileSync(path.join(migrations, f), 'utf8')).join('\n');
 
 // Not a secret: a made-up value that exists only inside one test run.
 export const ADMIN = 'test-admin-token-not-a-secret-0123456789';

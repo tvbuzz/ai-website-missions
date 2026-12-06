@@ -1,5 +1,5 @@
 // A visitor's no holds for all that a lead form keeps about them: the campaign tags of the
-// link that brought them, and the cookie that recognises a returning visitor. Six rules,
+// link that brought them, and the cookie that recognises a returning visitor. Seven rules,
 // one test each, tried on built sites against this repository's stand-in for the host
 // (check/server.js), which runs the built form function; all but the sixth in a real browser:
 //
@@ -18,6 +18,9 @@
 //      another tab, and Global Privacy Control turned on later, on the next page with a form
 //   6  a site built to keep no campaign tags keeps none, whoever sent the post: a hand-made
 //      post with a campaign field reaches the store with none
+//   7  what brought the visitor (tags, first page, referring site) and the line of thanks in
+//      a form's place for a returning visitor: kept only after a yes, never with Global Privacy
+//      Control, and taken away by a no or "Not you?"
 //
 // The sites differ in two settings only (site.json): forms.visitor_cookie, which asks for the
 // cookie, and serves.only_places_without_consent_rule. Every name and address is made up.
@@ -120,12 +123,23 @@ async function comes(site, { zone = 'Europe/London', choice, gpc = false, script
       assert.equal(await page.evaluate(() => localStorage.getItem('consent')), 'yes', 'the visitor accepted');
     },
     // What the tab keeps for the site: where the campaign tags are kept.
-    kept: (page) => page.evaluate(() => sessionStorage.getItem('lead-campaign')),
+    // The tags the tab keeps, without the first page and the referring site that go with them
+    // (lead-sources.test.js and not-you-tabs.test.js look at those). Null when the tab keeps nothing at all.
+    kept: (page) => page.evaluate(() => {
+      const raw = sessionStorage.getItem('lead-campaign');
+      if (raw === null) return null;
+      const { landing, from, ...rest } = JSON.parse(raw);
+      return JSON.stringify(rest);
+    }),
     cookie: async () => (await context.cookies()).find((c) => c.name === VISITOR_COOKIE),
     // Fills the page's first form and sends it. Gives back the lead as the store received it.
     sends: async (page) => {
       const email = `visitor.${n += 1}@visitor.example`;
       const form = page.locator('form[data-lead-form]').first();
+      // A visitor who asked for this form's offer from this browser before sees a line of thanks
+      // in its place (campaign.js, sentOf), with a button that brings the form back.
+      const again = form.locator('.lead-form__sent button');
+      if (await again.isVisible()) await again.click();
       await form.locator('input[name="name"]').fill('Ines Varga');
       await form.locator('input[name="email"]').fill(email);
       if (scripts) {
@@ -403,7 +417,11 @@ test('4. "Not you?": the next person\'s form from that tab carries none of the e
         // And after reading on: the tab's list of addresses still names the tags, and none is taken from it.
         await v.goes(page, site.about);
         await v.follows(page, site.contact);
-        assert.equal(await v.kept(page), null, `${name}, ${how}: nothing is kept again from the tab's own list`);
+        // Of the earlier visitor's visit nothing is kept again from the tab's own list: no tag, and not
+        // the page their link opened. The page the next person opened first after the press may be noted.
+        const again = JSON.parse(await page.evaluate(() => sessionStorage.getItem('lead-campaign')) || '{}');
+        assert.deepEqual(Object.keys(again).filter((k) => k.startsWith('utm_') || k === 'from'), [], `${name}, ${how}: nothing is kept again from the tab's own list`);
+        assert.notEqual(again.landing, site.study, `${name}, ${how}: nor the earlier visitor's first page`);
         assert.deepEqual((await v.sends(page)).campaign, {}, `${name}, ${how}: nor sent`);
         // A form with scripts failing would be posted plainly: it carries an empty field, so that the function reads no tags from an address either.
         assert.equal(await page.evaluate(() => document.querySelector('form[data-lead-form]').elements.campaign?.value), '', `${name}, ${how}`);
@@ -579,4 +597,87 @@ test('6. a site built to keep no campaign tags keeps none, whoever sent the post
   const unasked = await serving('unasked');
   assert.equal(unasked.vars.CAMPAIGN_TAGS, 'unasked');
   assert.deepEqual((await post(unasked, { campaign: TAGS, consent: 'unasked' })).campaign, TAGS);
+});
+
+// ---------------------------------------------------------------------------
+// 7
+// ---------------------------------------------------------------------------
+
+// What brought a visitor (the tags, the first page of the visit and the site whose link led
+// there) and the one change for a returning visitor (a line of thanks in place of a form whose
+// offer they asked for from this browser before) on the sample with its consent panel, which
+// asks for the greeting (forms.visitor_cookie). The line is kept by the same rule as the tags.
+test('7. what brought a visitor, and the thank-you line in a form\'s place, go only as far as the visitor\'s choice: nothing before a yes, nothing with Global Privacy Control, and a no or "Not you?" takes the line away', { skip: browser.skip }, async () => {
+  const site = await serving('panel');
+  const LINK = 'http://news.example/letter/spring/';
+  const arrives = async (v, page) => {
+    await page.goto(site.server.url + site.study + TAGGED, { referer: LINK });
+    await page.waitForLoadState('load');
+    await page.waitForTimeout(300);
+    await v.follows(page, site.contact);
+  };
+  const raw = (page) => page.evaluate(() => [sessionStorage.getItem('lead-campaign'), localStorage.getItem('lead-sent')]);
+  const line = (page) => page.locator('form[data-lead-form] .lead-form__sent').first();
+  const shows = async (page) => { await page.waitForTimeout(300); return line(page).isVisible(); };
+  const source = (lead) => ({ basis: lead.source_basis, campaign: lead.campaign, landing: lead.landing, referrer: lead.referrer, page: lead.page });
+  await each(site, [
+    ['no answer yet', {}, async (v, how) => {
+      const page = await v.open();
+      await arrives(v, page);
+      assert.deepEqual(await raw(page), [null, null], `${how}: nothing kept in the browser before a yes`);
+      const lead = await v.sends(page);
+      assert.deepEqual(source(lead), { basis: 'withheld', campaign: {}, landing: '', referrer: '', page: site.contact }, `${how}: the lead keeps its page, and nothing of what brought the visitor`);
+      await v.goes(page, site.contact);
+      assert.equal(await shows(page), false, `${how}: no line of thanks`);
+      assert.deepEqual(await raw(page), [null, null]);
+    }],
+    ['accepted', { choice: 'yes' }, async (v, how) => {
+      const page = await v.open();
+      await arrives(v, page);
+      const lead = await v.sends(page);
+      assert.deepEqual(source(lead), { basis: 'recorded', campaign: TAGS, landing: site.study, referrer: 'news.example', page: site.contact }, `${how}: the tags, the first page and the referring site alone`);
+      assert.doesNotMatch(JSON.stringify(lead), /letter\/spring/, `${how}: never the address of the page that sent the visitor`);
+      // The return: the line of thanks in the form's place, the "Not you?" line still there.
+      await v.goes(page, site.contact);
+      assert.equal(await shows(page), true, `${how}: a line of thanks in the form's place`);
+      assert.equal(await page.locator('form[data-lead-form] input[name="email"]').first().isVisible(), false);
+      assert.equal(await v.greeted(page), true, `${how}: and the greeting with "Not you?" stays`);
+      const sent = JSON.parse((await raw(page))[1]);
+      assert.doesNotMatch(JSON.stringify(sent), /@|Ines|Varga/, `${how}: the note holds nothing about the person`);
+      // Its button brings the form back.
+      await line(page).locator('button').click();
+      assert.equal(await shows(page), false);
+      assert.equal(await page.locator('form[data-lead-form] input[name="email"]').first().isVisible(), true, `${how}: the button brings the form back`);
+      // A decline takes it all away, at once.
+      await v.goes(page, site.contact);
+      assert.equal(await shows(page), true);
+      await v.declines(page);
+      assert.equal(await shows(page), false, `${how}: gone at the decline`);
+      assert.deepEqual(await raw(page), [null, null], `${how}: and nothing is left in the browser`);
+      await v.goes(page, site.contact);
+      assert.equal(await shows(page), false);
+    }],
+    ['accepted, then "Not you?"', { choice: 'yes' }, async (v, how) => {
+      const page = await v.open();
+      await arrives(v, page);
+      await v.sends(page);
+      await v.goes(page, site.contact);
+      assert.equal(await shows(page), true);
+      await v.notYou(page);
+      assert.equal(await shows(page), false, `${how}: the next person sees the form`);
+      assert.equal((await raw(page))[1], null, `${how}: and the note is gone`);
+      await v.goes(page, site.contact);
+      assert.equal(await shows(page), false);
+    }],
+    ['accepted, with Global Privacy Control', { choice: 'yes', gpc: true }, async (v, how) => {
+      const page = await v.open();
+      await arrives(v, page);
+      assert.deepEqual(await raw(page), [null, null], `${how}: the signal outweighs the yes`);
+      const lead = await v.sends(page);
+      assert.deepEqual(source(lead), { basis: 'withheld', campaign: {}, landing: '', referrer: '', page: site.contact });
+      await v.goes(page, site.contact);
+      assert.equal(await shows(page), false, `${how}: no line of thanks`);
+      assert.deepEqual(await raw(page), [null, null]);
+    }],
+  ]);
 });

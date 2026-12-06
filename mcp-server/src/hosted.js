@@ -29,6 +29,7 @@ import { remoteBucket } from './bucket.js';
 import { remoteCheck } from './checker.js';
 import { httpMailer } from './mail.js';
 import { GoLivePublisher } from './golive.js';
+import { storeLeads } from './leads.js';
 
 const NEEDED = ['PUBLIC_URL', 'FRONT_SECRET', 'INTERNAL_URL', 'INTERNAL_SECRET', 'CLOUDFLARE_ACCOUNT_ID', 'WORKERS_SUBDOMAIN', 'MAIL_URL', 'MAIL_KEY', 'MAIL_FROM'];
 
@@ -53,6 +54,8 @@ export async function hostedOptions(env = process.env, { fetch = globalThis.fetc
     bucket: remoteBucket({ url: internal, secret: env.INTERNAL_SECRET, fetch }),
     check: remoteCheck({ url: `${internal}/_internal`, secret: env.INTERNAL_SECRET, fetch }),
     mailer: mailer || httpMailer({ url: env.MAIL_URL, key: env.MAIL_KEY, from: env.MAIL_FROM, fetch }),
+    // The client's enquiries, counted by what brought them (leads.js), where the lead store is on the account.
+    ...(env.LEAD_STORE_WORKER ? { leads: storeLeads({ accountId: env.CLOUDFLARE_ACCOUNT_ID, storeWorker: env.LEAD_STORE_WORKER, env, ...(apiBase ? { apiBase } : {}), ...(publisherFetch ? { fetch: publisherFetch } : {}), ...(sleep ? { sleep } : {}) }) } : {}),
     publisher: (ctx) => new GoLivePublisher({ ...ctx, ...(env.SERVER_NAME ? { name: env.SERVER_NAME } : {}), accountId: env.CLOUDFLARE_ACCOUNT_ID, subdomain: env.WORKERS_SUBDOMAIN, env, ...(env.LEAD_STORE_WORKER ? { leadStore: env.LEAD_STORE_WORKER } : {}), ...(apiBase ? { apiBase } : {}), ...(publisherFetch ? { fetch: publisherFetch } : {}), ...(sleep ? { sleep } : {}) }),
   };
 }

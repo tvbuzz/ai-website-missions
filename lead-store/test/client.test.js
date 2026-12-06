@@ -62,7 +62,7 @@ test('the export holds every lead of the site, as CSV or JSON, and survives awkw
   assert.match(csv.headers.get('content-type'), /^text\/csv/);
   assert.equal(csv.headers.get('content-disposition'), 'attachment; filename="leads-harbour-lane-2026-03-02.csv"');
   const rows = parseCsv(csv.text);
-  assert.deepEqual(rows[0], ['id', 'received_at', 'expires_at', 'name', 'email', 'message', 'offers', 'page', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'host', 'returning_visitor', 'announced_at', 'offers_unlisted']);
+  assert.deepEqual(rows[0], ['id', 'received_at', 'expires_at', 'name', 'email', 'message', 'offers', 'page', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'host', 'returning_visitor', 'announced_at', 'offers_unlisted', 'landing', 'referrer', 'source_basis', 'source']);
   assert.equal(rows.length, 3);
   const row = Object.fromEntries(rows[0].map((k, i) => [k, rows.find((r) => r[0] === awkward.id)[i]]));
   assert.equal(row.name, 'Ilse "the fixer", van Dam');

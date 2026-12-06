@@ -51,7 +51,7 @@ test('a site set as unasked: a page with no form loads the small campaign script
   }
 });
 
-test('the campaign script costs a page next to nothing: one deferred file of the site\'s own, under 1,400 bytes, kept for a year', async () => {
+test('the campaign script costs a page next to nothing: one deferred file of the site\'s own, under 3,200 bytes, kept for a year', async () => {
   const b = await built(minimalUnasked); // this site sets no tracking tag, so a page with no form has no other script
   const page = read(b, 'privacy/index.html');
   const scripts = page.match(/<script(?! type="application\/(ld\+)?json")[^>]*>/g) || [];
@@ -59,8 +59,10 @@ test('the campaign script costs a page next to nothing: one deferred file of the
   const url = CAMPAIGN.exec(page)?.[1];
   assert.ok(url, 'and it is the campaign script, deferred');
   const served = fs.readFileSync(path.join(b.pub, url));
-  // 594 bytes before it went by a visitor's no: the question for their choice (choice.js) is most of the rest.
-  assert.ok(served.length < 1400, `the campaign script is ${served.length} bytes`);
+  // 594 bytes before it went by a visitor's no: the question for their choice (choice.js) is most
+  // of the rest. 1,295 before it kept the first page of the visit and the host of the site that
+  // led there beside the tags (campaign.js, visitOf): 3,005 since, about 1,310 compressed.
+  assert.ok(served.length < 3200, `the campaign script is ${served.length} bytes`);
   assert.equal(served.toString(), pageScript('unasked'), 'it is the core\'s script for such a site, as it stands');
   assert.match(read(b, '_headers'), /\/assets\/\*\n\s+Cache-Control: public, max-age=31536000, immutable/, 'a browser asks for it once');
 });
@@ -71,6 +73,33 @@ const WAS = { small: '706fc8966ff05174610a4b7a5d1cf8c86cb26b872130312c23ef1108d2
 const fingerprint = (text) => createHash('sha256').update(text).digest('hex');
 // What a site set as unasked serves, as it tells the form function of the visitor's choice.
 const formsNow = () => formScript(source('client.js'), 'unasked', { tells: true });
+// The form's script as it stood before it carried what brought a visitor beside the tags (the
+// first page of the visit and the host of the site that led there, campaign.js, visitOf) and told
+// the form function whether it could keep them (the field "source"): every part of that change,
+// put back as it was. What is left must be the script pinned before it.
+const BEFORE_SOURCES = 'a2aed26bb2edd5f93c5d9f394889014d07ec3cff2bc2f4a5bff9dca22d25999d';
+function withoutSources(now) {
+  const from = now.indexOf('    // The first page of the visit and the site that sent the visitor there, kept by the first\n');
+  const end = '      return withVisit(tags);\n    }\n';
+  const to = now.indexOf(end) + end.length;
+  assert.ok(from > 0 && to > from, 'the lines that find what brought the visitor are in the script');
+  const changes = [
+    ['  // Whether what brought the visitor may go with a form now: the form says so to the form\n  // function in its field "source", "recorded" or "withheld" (lead-handler.js).\n  let allowed = false;\n', ''],
+    ['    allowed = false;\n', ''],
+    ['    allowed = true;\n', ''],
+    ['    let kept = {};\n', ''],
+    ['      kept = JSON.parse(sessionStorage.getItem(KEY)) || {};', '      const kept = JSON.parse(sessionStorage.getItem(KEY)) || {};'],
+    [now.slice(from, to), '    if (any(tags)) return tags;\n'],
+    ['    try { if ((any(tags) || fresh) && any(withVisit(tags))) sessionStorage.setItem(KEY, JSON.stringify(withVisit(tags))); } catch { /* storage is off: the next page with a form looks again */ }\n    return withVisit(tags);', '    try { if (any(tags)) sessionStorage.setItem(KEY, JSON.stringify(tags)); } catch { /* storage is off: the next page with a form looks again */ }\n    return tags;'],
+    ["      data.source = allowed ? 'recorded' : 'withheld';\n", ''],
+  ];
+  let text = now;
+  for (const [was, back] of changes) {
+    assert.equal(text.split(was).length, 2, `this part of the change is not in the script once: ${was.slice(0, 80)}`);
+    text = text.replace(was, () => back);
+  }
+  return text;
+}
 
 test('the form\'s script of a site set as unasked is the script that every site had before the setting, to the byte, but for the lines that go by a visitor\'s no', () => {
   // Every line that was added, in the order it stands. Taken out again, the script is 0.6.0's.
@@ -97,25 +126,32 @@ test('the form\'s script of a site set as unasked is the script that every site 
   ];
   // Each is met in turn, going down the script, and left out where it is met.
   let next = 0;
-  const rest = formsNow().split('\n').filter((line) => (line === added[next] ? (next += 1, false) : true));
+  const before = withoutSources(formsNow());
+  assert.equal(fingerprint(before), BEFORE_SOURCES, 'with what brought the visitor put back, the script is not the one pinned before: something else changed');
+  const rest = before.split('\n').filter((line) => (line === added[next] ? (next += 1, false) : true));
   assert.equal(next, added.length, `this added line is not in the script, or not in this order: ${added[next]}`);
   assert.equal(fingerprint(rest.join('\n')), WAS.forms, 'with the added lines taken out, the script is not 0.6.0\'s: something else changed');
 });
 
-test('the two scripts of a site set as unasked are pinned: they changed once, to go by a visitor\'s no, and change again only knowingly', () => {
+test('the two scripts of a site set as unasked are pinned: they changed to go by a visitor\'s no, then to carry what brought the visitor, and change again only knowingly', () => {
   // Changed on purpose from 0.6.0's two fingerprints (WAS). The small script was written anew
   // around the same three lines that read and keep, since it now asks for the visitor's choice
   // first and is told when the choice changes; the form's script gained the lines listed above.
-  assert.equal(fingerprint(pageScript('unasked')), '17013634eb4009f1a1c51fb1110175e25d6c8987dfb0fedf31781399668b9d7c');
-  assert.equal(fingerprint(formsNow()), 'a2aed26bb2edd5f93c5d9f394889014d07ec3cff2bc2f4a5bff9dca22d25999d');
+  // Then both changed again to keep the first page of the visit and the host of the site that
+  // led there with the tags (17013634... and a2aed26... before; the form's, put back, above).
+  assert.equal(fingerprint(pageScript('unasked')), 'dcd498ae43f1340ddbab5e524c5551ce66e8fc7e6fbd355e34b6cf16054555fe');
+  assert.equal(fingerprint(formsNow()), '1b88c05aae26b1436c48c35e2a79da08bdc6f0eaca669aec7ad590602efb65c0');
   assert.notEqual(fingerprint(pageScript('unasked')), WAS.small);
   assert.notEqual(fingerprint(formsNow()), WAS.forms);
   // The three lines of the small script that read and keep are 0.6.0's, letter for letter.
   for (const line of [
     'const q = new URLSearchParams(location.search), found = {};',
     "for (const k of ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content']) { const v = (q.get(k) || '').trim(); if (v) found[k] = v.slice(0, 100); }",
-    "if (Object.keys(found).length && !sessionStorage.getItem('lead-campaign')) sessionStorage.setItem('lead-campaign', JSON.stringify(found));",
   ]) assert.ok(pageScript('unasked').includes(`      ${line}\n`), line);
+  // The third, which kept what it found, now keeps it with the first page of the visit and the
+  // host of the site that led there, once, and adds the tags of a later page to a visit that had none.
+  assert.ok(!pageScript('unasked').includes("if (Object.keys(found).length && !sessionStorage.getItem('lead-campaign')) sessionStorage.setItem('lead-campaign', JSON.stringify(found));"));
+  assert.ok(pageScript('unasked').includes('const first = { ...found, ...(visit.landing ? { landing: visit.landing } : {}), ...(visit.from ? { from: visit.from } : {}) };\n        if (Object.keys(first).length) save(first);'));
 });
 
 test('what a built site set as unasked serves is those two scripts, and its forms carry the field that tells of the visitor\'s choice', async () => {
@@ -218,7 +254,20 @@ test('in a browser, a site set as unasked: a lead sent from the contact page car
       await context.close();
     }
   }
-  const kept = (page) => page.evaluate(() => { try { return { ...sessionStorage }; } catch { return 'refused'; } });
+  // What the tab keeps, with the tags alone under their key: the first page of the visit and the
+  // site that led there, kept with them, are tried in lead-sources.test.js. A key left empty is left out.
+  const kept = (page) => page.evaluate(() => {
+    let all;
+    try { all = { ...sessionStorage }; } catch { return 'refused'; }
+    if (all['lead-campaign']) {
+      const v = JSON.parse(all['lead-campaign']);
+      delete v.landing;
+      delete v.from;
+      if (Object.keys(v).length) all['lead-campaign'] = JSON.stringify(v); else delete all['lead-campaign'];
+    }
+    return all;
+  });
+  const raw = (page) => page.evaluate(() => ({ ...sessionStorage }));
 
   await t.test('landed on a case study, read the about page, then wrote: the tags arrive', async () => {
     const lead = await visit({ lands: study.path + tagged, then: [about.path, contact.path] });
@@ -267,7 +316,11 @@ test('in a browser, a site set as unasked: a lead sent from the contact page car
   await t.test('a visit with no tags keeps nothing in the browser, and its lead carries none', async () => {
     const lead = await visit({
       lands: study.path, then: [about.path, contact.path],
-      also: async (page) => assert.deepEqual(await kept(page), {}, 'nothing was kept for a visitor who came by a plain link'),
+      also: async (page) => {
+        assert.deepEqual(await kept(page), {}, 'no tag was kept for a visitor who came by a plain link');
+        // On a site that keeps what brought a visitor unasked, the first page of the visit is kept, and nothing else.
+        assert.deepEqual(await raw(page), { 'lead-campaign': JSON.stringify({ landing: study.path }) });
+      },
     });
     assert.deepEqual(lead.campaign, {});
   });

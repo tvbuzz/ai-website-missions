@@ -384,6 +384,10 @@ try {
     };
     const action = formUrl ? formUrl.pathname : site.forms.action;
     const post = (body, headers = {}) => fetch(server.url + action, { method: 'POST', redirect: 'manual', headers: { origin: server.url, 'content-type': 'application/x-www-form-urlencoded', ...headers }, body: new URLSearchParams(body).toString() });
+    // The hidden fields that the form page's own form carries with scripts off, as a browser
+    // sends them: among them the word for the visitor's choice that it comes with.
+    const formHtml = formPage ? fs.readFileSync(path.join(outDir, 'public', formPage.file), 'utf8') : '';
+    const asBuilt = Object.fromEntries([...(/<form[^>]*data-lead-form[\s\S]*?<\/form>/.exec(formHtml)?.[0] || '').matchAll(/<input type="hidden" name="(consent)" value="([^"]*)">/g)].map((m) => [m[1], m[2]]));
 
     // What a browser does is tried only where the form's address is this site's own path: a
     // full address is a real host's, and the browser would send the test form there.
@@ -503,7 +507,7 @@ try {
         const signalled = await signal.send('check.signal@example.org');
         const keptSignal = { ...keptLanding, ...await signal.kept() };
         await signal.ctx.close();
-        await post({ name: 'No Script', email: 'no.script.signal@example.org', page: formPage.path, thanks: site.forms.thanks, [TRAP_FIELD]: '' }, { referer: `${server.url}${formPage.path}?utm_source=check&utm_campaign=plain`, 'sec-gpc': '1' });
+        await post({ name: 'No Script', email: 'no.script.signal@example.org', page: formPage.path, thanks: site.forms.thanks, [TRAP_FIELD]: '', ...asBuilt }, { referer: `${server.url}${formPage.path}?utm_source=check&utm_campaign=plain`, 'sec-gpc': '1' });
         const plainSignal = server.leads.find((l) => l.email === 'no.script.signal@example.org');
         ok('Campaign tags: for a browser that sends Global Privacy Control none is kept or sent, with scripts off too',
           none(signalled.lead) && none(plainSignal) && Object.keys(keptSignal).length === 0,
@@ -515,7 +519,7 @@ try {
     const before = server.leads.length;
     // The browser names the page a form was sent from. Here that page's address carries tags:
     // only a site set as serving no place with a consent rule may take them from there.
-    const plain = await post({ name: 'No Script', email: 'no.script@example.org', page: formPage.path, thanks: site.forms.thanks, [TRAP_FIELD]: '' }, { referer: `${server.url}${formPage.path}?utm_source=check&utm_campaign=plain` });
+    const plain = await post({ name: 'No Script', email: 'no.script@example.org', page: formPage.path, thanks: site.forms.thanks, [TRAP_FIELD]: '', ...asBuilt }, { referer: `${server.url}${formPage.path}?utm_source=check&utm_campaign=plain` });
     const plainLead = server.leads.find((l) => l.email === 'no.script@example.org');
     ok('Lead form: works with scripts off (plain post, then the thank-you page)', plain.status === 303 && plain.headers.get('location') === site.forms.thanks && server.leads.length === before + 1, `status ${plain.status}`);
     if (way === 'unasked') ok('Campaign tags: with scripts off they are read from the address of the page the form was sent from', plainLead?.campaign?.utm_campaign === 'plain', `tags ${JSON.stringify(plainLead?.campaign)}`);
