@@ -112,6 +112,14 @@ export function resolveTheme(brief, table, directionId) {
   const palette = completePalette(settings['/taste/colour/palette'], scheme, settings['/taste/colour/brand_colours'], { warmth: settings['/taste/tone/warmth'], formality: settings['/taste/tone/formality'], saturation: settings['/taste/colour/saturation'] });
   const roles = table.settings['/taste/colour/palette'].roles;
   for (const [role, name] of Object.entries(roles)) vars[name] = palette[role];
+  // The button's own shade, only where it is not the main colour (colour.js): a site whose
+  // main colour carries its words is built exactly as before.
+  const shades = [];
+  if (palette.button !== palette.primary) {
+    vars['--btn-bg'] = palette.button;
+    vars['--btn-ink'] = palette.on_button;
+    shades.push({ what: 'button', colour: palette.primary, shade: palette.button, words: palette.on_button, why: `Neither white nor near-black words reach 4.5 to 1 on ${palette.primary}; buttons take the nearest shade on which they do. Everywhere else the colour is ${palette.primary}, as given.` });
+  }
 
   // Colours the core derives so that text is readable wherever it lands.
   const floor = limits.body_contrast_min ?? 4.5;
@@ -126,7 +134,7 @@ export function resolveTheme(brief, table, directionId) {
     ['ink on background', palette.ink, palette.background, floor],
     ['ink on surface', palette.ink, palette.surface, floor],
     ['muted on background', palette.muted, palette.background, 4.5],
-    ['button text on primary', palette.on_primary, palette.primary, 4.5],
+    palette.button === palette.primary ? ['button text on primary', palette.on_primary, palette.primary, 4.5] : ['button text on its shade of primary', palette.on_button, palette.button, 4.5],
   ];
   if (band) pairs.push(['band ink on band background', band.ink, band.background, floor], ['band button', band.btn_ink, band.btn_bg, 4.5]);
   const contrasts = pairs.map(([label, fg, bg, want]) => {
@@ -145,7 +153,7 @@ export function resolveTheme(brief, table, directionId) {
     settings, vars, palette, scheme, band: Boolean(band),
     templates: { hero: templates.hero, grid: templates.grid, header: templates.nav },
     structure,
-    limits, copy, contrasts, problems,
+    limits, copy, contrasts, shades, problems,
     sectionOrder: order,
     motion: settings['/taste/motion'],
     density: settings['/taste/density'],

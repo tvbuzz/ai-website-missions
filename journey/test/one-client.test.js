@@ -18,6 +18,9 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 import worker from '../../signup/src/worker.js';
+import { standingOf, needsAPerson, dealtWith } from '../../signup/src/app.js';
+import { seedSite } from '../../mcp-server/src/admin.js';
+import { contrast } from '../../core/theme/colour.js';
 import { createStandIn } from '../../signup/stand-in/stripe.js';
 import { d1Standin } from '../../lead-store/test/d1-standin.js';
 import { openStore as openBriefStore } from '../../brief-chat/src/store.js';
@@ -77,6 +80,15 @@ function browserFor(origin) {
   };
   return { get: (a) => send('GET', a), post: (a, f = {}) => send('POST', a, f) };
 }
+// The stylesheet text of a built page: the page itself and the stylesheets it links, read from
+// its folder (a version of a round), or the page's own text (from the live site).
+function cssOf(folderOrHtml) {
+  if (!fs.existsSync(folderOrHtml)) return folderOrHtml;
+  const html = fs.readFileSync(path.join(folderOrHtml, 'index.html'), 'utf8');
+  const linked = [...html.matchAll(/<link[^>]+href="([^"]+\.css)"/g)].map((m) => m[1]);
+  const files = linked.map((href) => { const rel = href.replace(/^(\.\.\/)+|^\//, ''); for (const base of [folderOrHtml, path.join(folderOrHtml, '..', '..')]) { const f = path.join(base, rel); if (fs.existsSync(f)) return fs.readFileSync(f, 'utf8'); } return ''; });
+  return [html, ...files].join('\n');
+}
 const hiddenFields = (text, action) => {
   const form = new RegExp(`<form method="post" action="${action}">([\\s\\S]*?)</form>`).exec(text);
   return Object.fromEntries([...(form ? form[1] : '').matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)">/g)].map((m) => [m[1], m[2]]));
@@ -86,7 +98,7 @@ const hiddenFields = (text, action) => {
 const CLAUDE = 'https://claude.ai/api/mcp/auth_callback';
 const form = (url, fields) => fetch(url, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: fields instanceof URLSearchParams ? fields : new URLSearchParams(fields) });
 const field = (html, name) => new RegExp(`name="${name}" value="([^"]*)"`).exec(html)?.[1] ?? null;
-async function signInToSiteControl(server, mailer, email) {
+async function signInToSiteControl(server, mailer, email, wantSite = null) {
   const reg = await (await fetch(`${server.url}/register`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ client_name: 'Claude', redirect_uris: [CLAUDE] }) })).json();
   const { verifier, challenge } = pkce();
   const u = new URL(`${server.url}/authorize`);
@@ -95,7 +107,7 @@ async function signInToSiteControl(server, mailer, email) {
   await form(`${server.url}/authorize/email`, { request, email });
   const consent = await (await form(`${server.url}/authorize/code`, { request, code: mailer.lastCode(email) })).text();
   const ticket = field(consent, 'ticket');
-  const site = field(consent, 'site') ?? /name="site" value="([^"]+)"/.exec(consent)?.[1];
+  const site = wantSite && consent.includes(`name="site" value="${wantSite}"`) ? wantSite : field(consent, 'site') ?? /name="site" value="([^"]+)"/.exec(consent)?.[1];
   assert.ok(ticket && site, 'the code mailed to the address that paid opens the consent page, with the client\'s site on it');
   const body = new URLSearchParams({ request, ticket, site, decision: 'allow' });
   for (const s of ['site:write', 'site:publish']) body.append('scope', s);
@@ -110,7 +122,21 @@ async function signInToSiteControl(server, mailer, email) {
 // live: the site goes live all the same, and the sign-up module's own timer starts the fee.
 // With mailDownAtFirstTick, no mail can be sent during the first tick: the brief's code is kept
 // in the client's record and sent at the next tick, and no second brief is opened.
-async function journey(t, { stripeDownAtGoLive = false, mailDownAtFirstTick = false } = {}) {
+//
+// The variants for the gaps the first run found:
+// - paymentsLapse: after the first change the client's payments fail for good. Site control
+//   then refuses every change, with the reason, while the client can still read their site and
+//   the live site stays up; once the payment is settled, changes work again.
+// - brandColour: the client keeps a brand colour on which neither white nor near-black words
+//   reach 4.5 to 1. The builder keeps it exactly and gives buttons the nearest readable shade:
+//   the client does not stop before the first round.
+// - answerLostAtRound1: the tick stops right after the review store opened round 1, before its
+//   answer was kept. The next tick gets the same round, by its key, not a second one.
+// - moneyBack ('refund' or 'dispute'): the setup fee goes back before any work starts. No
+//   brief is opened until a person closes the note about it.
+// - addressHasSiteControlAccount: the address that pays already has an account in site
+//   control. The site goes under that account at going live, in place of stopping there.
+async function journey(t, { stripeDownAtGoLive = false, mailDownAtFirstTick = false, paymentsLapse = false, brandColour = null, answerLostAtRound1 = false, moneyBack = null, addressHasSiteControlAccount = false } = {}) {
   const stop = [];
   try {
     // ---- the world: every outside service is a stand-in on this machine ---------------------
@@ -138,6 +164,15 @@ async function journey(t, { stripeDownAtGoLive = false, mailDownAtFirstTick = fa
     const reviewStore = createReviewStore({ log: () => {} });
     const reviewFetch = (request) => reviewStore.fetch(request, reviewEnv);
     const REVIEW = 'https://review.example';
+    // The conductor's way to the store. With answerLostAtRound1, the first round the store
+    // opens is opened, and then the tick stops before it has the answer.
+    let loseAnOpening = answerLostAtRound1;
+    const conductorReviewFetch = async (request) => {
+      const res = await reviewFetch(request);
+      if (loseAnOpening && new URL(request.url).pathname === '/v1/rounds' && res.status === 201) { loseAnOpening = false; throw new Error('the tick stopped right after the store opened the round'); }
+      return res;
+    };
+    const roundsInStore = async () => (await reviewDb.prepare('SELECT COUNT(*) AS n FROM rounds').first()).n;
 
     const cfAccount = crypto.randomBytes(16).toString('hex');
     const cfKey = madeUpKey();
@@ -150,6 +185,10 @@ async function journey(t, { stripeDownAtGoLive = false, mailDownAtFirstTick = fa
       publisher: ({ sites, db, bucket, dataDir, log }) => new GoLivePublisher({ sites, db, bucket, dataDir, log, accountId: cfAccount, subdomain: cloudflare.subdomain, apiBase: cloudflare.apiBase, env: { CLOUDFLARE_API_TOKEN: cfKey }, fetch: localOnlyFetch, sleep: noWait }),
     });
     stop.push(() => siteControl.close());
+    if (addressHasSiteControlAccount) {
+      // A site the studio set up earlier for the same address, under an account of its own.
+      await seedSite(siteControl, { id: 'brackenridge-earlier', account: 'acct-studio-earlier', accountName: 'Brackenridge (set up by the studio)', email: CLIENT.email, from: path.join(root, 'sites', 'sample'), name: 'Brackenridge, the earlier site' });
+    }
 
     // What would be mailed to the client, by the conductor: no mail service is chosen yet.
     const inbox = [];
@@ -158,7 +197,7 @@ async function journey(t, { stripeDownAtGoLive = false, mailDownAtFirstTick = fa
       dataDir: tmp('journey'),
       signup: { env: signupEnv },
       brief: { store: briefStore, address: `${BRIEF_BASE}/mcp`, today: () => briefClock.today(), testData: true },
-      review: { fetch: reviewFetch, adminToken, address: REVIEW },
+      review: { fetch: conductorReviewFetch, adminToken, address: REVIEW },
       siteControl: { server: siteControl, check: buildOnlyCheck },
       // The studio's words: a writer hands them in once the brief is ready. Here they are ready
       // at once; a conductor asked before then waits.
@@ -200,6 +239,29 @@ async function journey(t, { stripeDownAtGoLive = false, mailDownAtFirstTick = fa
     assert.match(await accountPage(), /Not started yet\. Your brief is the next step\./);
     assert.match(await accountPage(), /Starts the day your site goes live/);
 
+    if (moneyBack) {
+      // ---- the setup fee goes back before any work starts: no brief until a person decides --
+      const sessionId = new URL(started.location).pathname.split('/').pop();
+      if (moneyBack === 'refund') await stripe.refund(sessionId); else await stripe.dispute(sessionId);
+      await conductor.tick();
+      assert.equal(conductor.records().length, 0, `no brief is opened for an account whose money went back (${moneyBack})`);
+      assert.equal(inbox.length, 0, 'and nothing is mailed');
+      assert.match(await accountPage(), /Not started yet/);
+      const note = (await needsAPerson(signupEnv)).find((n) => n.kind === (moneyBack === 'refund' ? 'money_refunded' : 'payment_disputed'));
+      assert.ok(note, 'a person is told');
+      assert.match(note.what, /If work on the site has not started, it waits until this note is closed\./);
+      await conductor.tick();
+      assert.equal(conductor.records().length, 0, 'a second tick opens nothing either');
+      // A person decides the work goes on, and closes the note: the brief opens at the next tick.
+      assert.equal(await dealtWith(signupEnv, note.id), true);
+      await conductor.tick();
+      assert.equal(conductor.records().length, 1);
+      assert.ok(mailTo(/Your brief/), 'the brief opens once a person closed the note');
+      assert.match(await accountPage(), /In progress\./);
+      t.diagnostic(`money back (${moneyBack}): no brief until the note was closed, then the brief opened`);
+      return;
+    }
+
     // ---- seam 1: the conductor's timer finds the paid account and opens its brief -----------
     await conductor.tick();
     if (mailDownAtFirstTick) {
@@ -226,10 +288,23 @@ async function journey(t, { stripeDownAtGoLive = false, mailDownAtFirstTick = fa
     assert.equal(inbox.filter((m) => /Your brief/.test(m.subject)).length, 1);
 
     // ---- 2. the brief, by chat: the client's own assistant, signed in with the mailed code ---
-    await runScript({ INTAKE: {}, CONVERSATIONS }, { srv: briefServer, existing: { intake: rec.intake, codes: { owner: code } } });
+    const conversations = brandColour ? JSON.parse(JSON.stringify(CONVERSATIONS).replaceAll('#A3421A', brandColour)) : CONVERSATIONS;
+    await runScript({ INTAKE: {}, CONVERSATIONS: conversations }, { srv: briefServer, existing: { intake: rec.intake, codes: { owner: code } } });
 
     // ---- seams 2 and 3: the ready brief becomes a site folder and round 1 of the review -----
     await conductor.tick();
+    if (answerLostAtRound1) {
+      const stopped = conductor.records()[0];
+      assert.equal(await roundsInStore(), 1, 'the store opened round 1');
+      assert.equal(stopped.rounds.length, 0, 'and the record did not keep its answer');
+      assert.match(stopped.problem?.what ?? '', /the tick stopped right after the store opened the round/);
+      assert.equal(stopped.opening?.n, 1, 'the round\'s key was written down before the store was asked');
+      assert.equal(mailTo(/round 1/), undefined, 'no round-1 mail went: its links were lost with the answer');
+      await conductor.tick();
+      assert.equal(await roundsInStore(), 1, 'the next tick found the same round by its key: no second round');
+      assert.equal(conductor.records()[0].rounds[0].asked_again, true);
+      assert.equal(conductor.records()[0].opening, undefined);
+    }
     rec = conductor.records()[0];
     assert.equal(rec.state, 'review', `the record: ${JSON.stringify(rec.history)}`);
     const brief = JSON.parse(fs.readFileSync(path.join(rec.site_dir, 'brief.json'), 'utf8'));
@@ -240,6 +315,20 @@ async function journey(t, { stripeDownAtGoLive = false, mailDownAtFirstTick = fa
     for (const v of round.versions) assert.ok(fs.existsSync(path.join(round.folder, 'public', 'v', v, 'index.html')), `version ${v} is built`);
     const reviewMail = mailTo(/round 1/);
     assert.ok(reviewMail, 'the client is sent their review link');
+    assert.equal(inbox.filter((m) => /round 1/.test(m.subject)).length, 1, 'once');
+    if (brandColour) {
+      // Every version was built with the brand colour exactly, and buttons in a readable shade of it.
+      const brief7 = JSON.parse(fs.readFileSync(path.join(rec.site_dir, 'brief.json'), 'utf8'));
+      assert.deepEqual(brief7.taste.colour.brand_colours.value.colours, [brandColour], 'the brief kept the colour the client gave');
+      for (const v of round.versions) {
+        const css = cssOf(path.join(round.folder, 'public', 'v', v));
+        assert.ok(css.includes(`--primary:${brandColour}`), `version ${v} keeps ${brandColour} as its main colour`);
+        const btn = /--btn-bg:(#[0-9a-f]{6})/i.exec(css)?.[1];
+        const ink = /--btn-ink:(#[0-9a-f]{6})/i.exec(css)?.[1];
+        assert.ok(btn && ink, `version ${v} gives its buttons a shade of their own`);
+        assert.ok(contrast(btn, ink) >= 4.5, `version ${v}: the words on a button read (${contrast(btn, ink).toFixed(2)} to 1)`);
+      }
+    }
     const myLink = /\(decides\): \S+#t=(\S+)/.exec(reviewMail.text)?.[1];
     assert.ok(myLink, reviewMail.text);
 
@@ -359,7 +448,10 @@ async function journey(t, { stripeDownAtGoLive = false, mailDownAtFirstTick = fa
     // A tick after going live does nothing more: no second fee, no second site, no fault.
     await conductor.tick();
     assert.equal(stripe.view.subscription(account.stripe_subscription_id).latest_invoice, after.latest_invoice);
-    assert.deepEqual(await siteControl.sites.ids(), [rec.site_control.site], 'one site in site control');
+    if (addressHasSiteControlAccount) {
+      assert.equal(rec.site_control.account, 'acct-studio-earlier', 'the new site went under the account that has the address');
+      assert.deepEqual((await siteControl.sites.ids()).sort(), ['brackenridge-earlier', rec.site_control.site].sort(), 'beside the earlier site, with no second account');
+    } else assert.deepEqual(await siteControl.sites.ids(), [rec.site_control.site], 'one site in site control');
     rec = conductor.records()[0];
     assert.equal(rec.problem, undefined, `no step stopped: ${JSON.stringify(rec.problem)}`);
     assert.equal(rec.fee.settled, true, 'sign-up gave a settled answer on the fee');
@@ -368,7 +460,7 @@ async function journey(t, { stripeDownAtGoLive = false, mailDownAtFirstTick = fa
     // ---- 5. the first change, by conversation through site control ----------------------------
     // The client's assistant signs in with a code mailed to the address that paid, then asks for
     // the change and, since the client said to put it live, publishes it after a passing preview.
-    const { token, site } = await signInToSiteControl(siteControl, scMailer, CLIENT.email);
+    const { token, site } = await signInToSiteControl(siteControl, scMailer, CLIENT.email, rec.site_control.site);
     assert.equal(site, rec.site_control.site, 'the sign-in opens the client\'s own site');
     const glance = await tool(siteControl, token, 'get_site');
     assert.equal(glance.isError, false, glance.said);
@@ -387,6 +479,52 @@ async function journey(t, { stripeDownAtGoLive = false, mailDownAtFirstTick = fa
 
     // Publishing a change does not start the fee again.
     assert.equal(stripe.view.subscription(account.stripe_subscription_id).latest_invoice, after.latest_invoice);
+    if (brandColour) assert.ok(cssOf(await cloudflare.siteFetch(rec.live_address).then((r) => r.text())).includes(`--primary:${brandColour}`), 'the live site keeps the brand colour');
+
+    if (paymentsLapse) {
+      // ---- 6. the client's payments fail for good: changes stop, the site stays up -----------
+      const subId = account.stripe_subscription_id;
+      const live = async () => cloudflare.siteFetch(rec.live_address);
+      stripe.cardFails(subId, true);
+      await stripe.renew(subId);
+      await conductor.tick();
+      assert.equal((await standingOf(signupEnv, account.id)).state, 'payment_failing');
+      const whileRetrying = await tool(siteControl, token, 'edit_page', { path: '/', headline: 'Still ours while Stripe retries' });
+      assert.equal(whileRetrying.isError, false, `a payment that Stripe still retries stops nothing: ${whileRetrying.said}`);
+      await stripe.retriesEnd(subId, 'unpaid');
+      const standing = await standingOf(signupEnv, account.id);
+      assert.equal(standing.may_edit, false, 'sign-up: payments finally failed, editing stops');
+      assert.equal(standing.site_up, true);
+      // Before the next tick, site control does not know yet; at the tick, the conductor tells it.
+      await conductor.tick();
+      rec = conductor.records()[0];
+      assert.equal(rec.editing.state, 'paused');
+      assert.equal(rec.problem, undefined, JSON.stringify(rec.problem));
+      const refused = await tool(siteControl, token, 'edit_page', { path: '/', headline: 'Changed while unpaid' });
+      assert.equal(refused.isError, true, 'a change is refused');
+      assert.match(refused.said, /^Nothing was changed: Changes to this site are paused, because the payments for it stopped\. The site stays up as it is until \d{1,2} [A-Z][a-z]+ \d{4}\. Once the payment is settled, changes work again/);
+      for (const [name, args] of [['preview', {}], ['publish', { version: preview.data.version }], ['undo', { to_version: 1, make_live: true }]]) {
+        const r = await tool(siteControl, token, name, args);
+        assert.equal(r.isError, true, `${name} is refused too: ${r.said}`);
+      }
+      const read = await tool(siteControl, token, 'get_site');
+      assert.equal(read.isError, false, 'the client can still read their site');
+      assert.match(read.data.changes_paused.why, /payments for it stopped/);
+      const liveNow = await live();
+      assert.equal(liveNow.status, 200, 'the live site stays up');
+      assert.match(await liveNow.text(), /Bikes fixed properly, priced first/, 'as it was');
+      // The client settles the payment: Stripe's next try goes through.
+      stripe.cardFails(subId, false);
+      await stripe.retry(subId);
+      assert.equal((await standingOf(signupEnv, account.id)).may_edit, true);
+      await conductor.tick();
+      rec = conductor.records()[0];
+      assert.equal(rec.editing.state, 'open');
+      const again = await tool(siteControl, token, 'edit_page', { path: '/', headline: 'Back to changing it ourselves' });
+      assert.equal(again.isError, false, `changes work again: ${again.said}`);
+      assert.equal((await tool(siteControl, token, 'get_site')).data.changes_paused, undefined);
+      t.diagnostic('payments lapsed: changes paused with the site up and readable; settled: changes work again');
+    }
     t.diagnostic(`journey: ${rec.history.map((h) => h.state).join(' -> ')}; round 1 chose ${chosen} of ${round.versions.join(', ')} and moved the booking band up; round 2 approved ${newest}; live at ${rec.live_address}`);
   } finally {
     for (const s of stop.reverse()) await s();
@@ -398,3 +536,15 @@ test('an invented client goes from a paid sign-up to a live site and a first cha
 test('when Stripe does not answer at going live, the site goes live and the sign-up module\'s timer starts the fee, once', { timeout: 15 * 60 * 1000 }, (t) => journey(t, { stripeDownAtGoLive: true }));
 
 test('when the mail service is down at the first tick, the brief\'s code is sent at the next tick, and no second brief is opened', { timeout: 15 * 60 * 1000 }, (t) => journey(t, { mailDownAtFirstTick: true }));
+
+test('when the client\'s payments fail for good, site control refuses every change with the reason while the client can read the site and it stays up; once settled, changes work again', { timeout: 15 * 60 * 1000 }, (t) => journey(t, { paymentsLapse: true }));
+
+test('a brand colour on which no text reads is kept exactly, buttons take the nearest readable shade, and the client does not stop before the first round', { timeout: 15 * 60 * 1000 }, (t) => journey(t, { brandColour: '#CC5500' }));
+
+test('when a tick stops right after the review store opened a round, the next tick gets that round by its key, not a second one', { timeout: 15 * 60 * 1000 }, (t) => journey(t, { answerLostAtRound1: true }));
+
+test('a setup fee refunded before work starts opens no brief until a person closes the note about it', { timeout: 15 * 60 * 1000 }, (t) => journey(t, { moneyBack: 'refund' }));
+
+test('a payment disputed before work starts opens no brief until a person closes the note about it', { timeout: 15 * 60 * 1000 }, (t) => journey(t, { moneyBack: 'dispute' }));
+
+test('an address that already has a site-control account takes the new site under that account at going live, and signs in once to it', { timeout: 15 * 60 * 1000 }, (t) => journey(t, { addressHasSiteControlAccount: true }));

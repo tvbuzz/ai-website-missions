@@ -1645,6 +1645,20 @@ If a Worker with no deployment turns out to answer no version address, the
 way out is to deploy the preview Worker once with an empty build and keep its
 workers.dev address off; the code would need that one step more.
 
+## A site's changes, paused
+
+A site's changes can be paused from outside (`src/holds.js`, `server.holds`): the journey's
+conductor (`../journey/`) pauses them when sign-up says the client may no longer edit, since
+their payments finally failed, and lifts the pause when sign-up says they may again. While a
+site is paused, every tool that is not a read (`edit_page`, `save_post`, `swap_image`,
+`update_settings`, `preview`, `publish`, `release_articles`, `undo`) refuses before it looks at
+its arguments, with the pause's reason in plain words; the reads answer as before, and
+`get_site` says `changes_paused` first thing, for the assistant to tell the client. Articles
+from Yomli go into the draft and are not sent. The live site is not touched. The pause is a
+row of `edit_holds`, one for each site; on this branch `db.js` makes the table, and
+`migrations/0003_edit_holds.sql` is its numbered file for the migrations that the sign-in
+lockout work brings (which claims 0001 and 0002).
+
 ## The Yomli inbox, joined
 
 Yomli writes a client's weekly articles; the inbox (`../inbox/`) takes them and

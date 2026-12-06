@@ -63,7 +63,7 @@ const liveMark = (store) => { const log = store.liveLog(); return `${log.length}
 
 // The runner's prepare (see runner.js): the site's newest version, the
 // articles written in and the site built, in a work process.
-export function storePrepare({ sites, work }) {
+export function storePrepare({ sites, work, holds = null }) {
   return async (job, { data, pendingBefore }) => {
     let store;
     try { store = await sites.open(job.site); } catch (e) {
@@ -87,7 +87,11 @@ export function storePrepare({ sites, work }) {
     // switch is not the inbox's to make (storeGoLive.makeLive).
     const liveSeen = liveMark(store);
     const built = a.built ? { out: path.join(dir, 'out'), pub: path.join(dir, 'out', 'public'), draft: a.built.draft, version: base, liveSeen } : null;
-    const hold = onlyInboxSinceLive(store, base) ? null
+    // A site whose changes are paused (holds.js: its client's payments stopped) takes the
+    // articles into its draft, and sends nothing: what is live stays as it was.
+    const paused = holds ? await holds.of(job.site) : null;
+    const hold = paused ? 'the site\'s changes are paused while its payments are settled, so nothing was sent; the articles are in its draft, and go live with the client\'s next publish once changes work again'
+      : onlyInboxSinceLive(store, base) ? null
       : !store.live() ? 'the site has not gone live yet, so nothing was sent; the articles are in its draft, and go live with its first publish'
         : 'the site\'s draft holds changes that its client has not published, so nothing was sent; the articles are in the draft, and go live with the client\'s next publish';
     return {
@@ -159,9 +163,9 @@ export function storeGoLive({ sites, publisher }) {
 
 // The runner and its door in the server: the door takes the front's wake, at
 // /_internal/inbox/run, with the internal secret only.
-export function startInbox({ sites, db, bucket, publisher, work, secret, log = () => {} }) {
+export function startInbox({ sites, db, bucket, publisher, work, holds = null, secret, log = () => {} }) {
   const runner = createRunner({
-    db, files: bucket, prepare: storePrepare({ sites, work }), goLive: storeGoLive({ sites, publisher }),
+    db, files: bucket, prepare: storePrepare({ sites, work, holds }), goLive: storeGoLive({ sites, publisher }),
     log: (line) => log({ level: 'info', inbox: String(line).slice(0, 2000) }),
   });
   const door = createWakeHandler({ runner, secret, log: (line) => log({ level: 'error', inbox: String(line).slice(0, 2000) }) });

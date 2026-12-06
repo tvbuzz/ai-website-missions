@@ -45,6 +45,23 @@ export function defaultPrimary(scheme, tone = {}, background, ink) {
   return reach(c, background, 4.5, ink);
 }
 
+// The nearest shade of `colour` on which text can be read at `want`: the colour itself
+// when white or near-black text already reaches it; else the colour mixed toward black
+// (white text) or toward white (near-black text) by the smallest amount that reaches it,
+// in steps of one part in a hundred. The hue stays; only how deep it is moves.
+export function readableShade(colour, want = 4.5, light = '#ffffff', dark = '#111111') {
+  const on = pickOn(colour, light, dark);
+  if (contrast(on, colour) >= want) return { shade: colour, on };
+  let deeper = null, lighter = null;
+  for (let i = 1; i <= 100 && !(deeper && lighter); i++) {
+    const t = i / 100;
+    if (!deeper) { const c = mix(colour, '#000000', t); if (contrast(light, c) >= want) deeper = { shade: c, on: light, t }; }
+    if (!lighter) { const c = mix(colour, '#ffffff', t); if (contrast(dark, c) >= want) lighter = { shade: c, on: dark, t }; }
+  }
+  const best = [deeper, lighter].filter(Boolean).sort((a, b) => a.t - b.t)[0];
+  return { shade: best.shade, on: best.on };
+}
+
 // Every role a stylesheet needs, from whatever the brief gave. Given roles are never changed.
 // `tone` (warmth, formality, saturation) is read only when neither the palette nor the
 // brand colours give a main colour.
@@ -56,7 +73,18 @@ export function completePalette(given, scheme, brand, tone) {
   p.surface ??= mix(p.background, p.ink, 0.04);
   p.line ??= mix(p.background, p.ink, 0.14);
   p.muted ??= reach(mix(p.ink, p.background, 0.35), p.background, 4.5, p.ink);
-  p.on_primary ??= pickOn(p.primary);
+  // A button is the main colour with words on it. Where neither white nor near-black words
+  // can be read on the main colour (a mid-tone such as #CC5500), the button alone takes the
+  // nearest shade of it on which they can; the main colour itself stays as the brief gave it,
+  // which "keep exactly" asks for, everywhere no words sit on it. A palette that names its own
+  // on_primary keeps the button in the main colour, and the build's contrast check judges it.
+  if (p.on_primary == null) {
+    const { shade, on } = readableShade(p.primary);
+    p.on_primary = on;
+    if (shade !== p.primary) p.button = shade;
+  }
+  p.button ??= p.primary;
+  p.on_button ??= p.on_primary;
   p.accent ??= p.primary;
   return p;
 }
@@ -66,7 +94,8 @@ export function completePalette(given, scheme, brand, tone) {
 export function bandPalette(p) {
   const bg = luminance(p.ink) < luminance(p.background) ? p.ink : p.background;
   const ink = bg === p.ink ? p.background : p.ink;
-  const btnOk = contrast(p.primary, bg) >= 3;
+  const btn = p.button ?? p.primary;
+  const btnOk = contrast(btn, bg) >= 3;
   return {
     background: bg,
     ink,
@@ -74,7 +103,7 @@ export function bandPalette(p) {
     line: mix(bg, ink, 0.2),
     muted: reach(mix(ink, bg, 0.3), bg, 4.5, ink),
     link: contrast(p.accent, bg) >= 4.5 ? p.accent : ink,
-    btn_bg: btnOk ? p.primary : ink,
-    btn_ink: btnOk ? p.on_primary : bg,
+    btn_bg: btnOk ? btn : ink,
+    btn_ink: btnOk ? (p.on_button ?? p.on_primary) : bg,
   };
 }

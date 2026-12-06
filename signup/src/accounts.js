@@ -46,9 +46,9 @@ export const NOTE_KINDS = Object.freeze({
   wrong_mode: 'A payment page from the other side of Stripe (test or real money) was read here. Nothing was done with it.',
   live_without_subscription: 'A site went live for a client whose subscription has ended.',
   fee_not_started: 'A site is live, and Stripe refused to start its recurring fee. The timer keeps trying; the reason Stripe gave will not pass by itself. Closed before that reason is gone, this note is written again at the next try.',
-  money_refunded: 'Money of a client with an account was refunded, in part or in full. The account and its site are unchanged.',
-  payment_disputed: 'A client\'s bank disputes a payment. Stripe expects an answer by its own deadline. The account and its site are unchanged.',
-  dispute_closed: 'A dispute over a client\'s payment was closed. If it was lost, the money has gone back. The account and its site are unchanged.',
+  money_refunded: 'Money of a client with an account was refunded, in part or in full. The account and its site are unchanged. If work on the site has not started, it waits until this note is closed.',
+  payment_disputed: 'A client\'s bank disputes a payment. Stripe expects an answer by its own deadline. The account and its site are unchanged. If work on the site has not started, it waits until this note is closed.',
+  dispute_closed: 'A dispute over a client\'s payment was closed. If it was lost, the money has gone back. The account and its site are unchanged. If work on the site has not started, it waits until this note is closed.',
   money_went_back_unread: 'Stripe told of a refund or a dispute, and this service could not read it from Stripe (the key may lack the permission). Look in Stripe.',
 });
 

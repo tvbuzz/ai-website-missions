@@ -59,7 +59,8 @@ function liveState(store) {
 
 // ---- reads ------------------------------------------------------------------
 
-async function getSite({ store, env }) {
+async function getSite(ctx) {
+  const { store, env } = ctx;
   const site = readSite(store, store.head());
   const liveCopy = store.live() ? await env.publisher.liveUrl(store.site.id) : null;
   const s = site.settings;
@@ -82,6 +83,7 @@ async function getSite({ store, env }) {
     form_offers: (s.lead_offers || []).map((o) => ({ key: o.key, title: o.title, kind: o.kind, button: o.button, ...(o.page ? { page: o.page } : {}) })),
     removed: { pages: site.archivedPages.map((p) => normalPath(p.meta.path)), posts: site.archivedPosts.map((p) => p.slug) },
     ...(() => { const w = waitingArticles(store); return w.length ? { waiting_articles: w } : {}; })(),
+    ...(ctx.hold ? { changes_paused: { since: ctx.hold.since, why: ctx.hold.reason, still_works: 'Reading the site; the live site stays as it is.' } } : {}),
     not_changed_through_this_connection: 'The design (colours, type, layout, which sections the home page has), the logo and icons, the site\'s address, where forms are sent, tracking tags, forwarding rules and the legal pages\' place.',
   };
 }
@@ -571,6 +573,10 @@ function argumentProblems(name, args) {
   return `${name} could not use those arguments: ${[...new Set(lines)].join('; ')}.`;
 }
 
+// What the client is told while their site's changes are paused: the reason, as the pause
+// keeps it, and what still works.
+const pausedMessage = (hold) => `Nothing was changed: ${hold.reason} Reading the site (get_site, get_page, get_post, list_images, find_text, get_history) still works, and the live site stays as it is.`;
+
 const answer = (data) => ({ content: [{ type: 'text', text: JSON.stringify(data, null, 1) }], structuredContent: data });
 const failure = (message) => ({ content: [{ type: 'text', text: message }], isError: true });
 
@@ -580,6 +586,9 @@ export const hasTool = (name) => validators.has(name);
 // isError, with words that say what to do instead; they are not protocol errors.
 export async function callTool(name, args, ctx) {
   const tool = TOOLS.find((t) => t.name === name);
+  // While the site's changes are paused (holds.js), every tool that is not a read refuses,
+  // before it looks at its arguments: nothing is changed, built or sent.
+  if (ctx.hold && tool.annotations.readOnlyHint !== true) return failure(pausedMessage(ctx.hold));
   const input = args ?? {};
   if (typeof input !== 'object' || Array.isArray(input)) return failure(`${name} takes its arguments as an object with named fields.`);
   const bad = argumentProblems(name, input);

@@ -43,13 +43,18 @@ npm test        # three tests, about fifteen seconds: the whole journey, the sam
    its decision-maker, by the job "Account holder": they are the one person known at that
    moment. The interview asks their real job, and they can invite colleagues from the chat.
    The code for the brief goes to the address that paid. Sign-up lists no account that has
-   ended, is set to end, or whose subscription it last read as anything but waiting or running.
+   ended, is set to end, or whose subscription it last read as anything but waiting or running,
+   nor one whose money went back (a refund, or a payment the bank disputes) while a person has
+   not closed the note about it: closing it is the word that work starts.
 2. **The brief to the versions.** A brief that is `ready` waits for the studio's words: the
    pages' text is still a writer's work, given to the conductor as a function (`words`)
    that answers null until they are written. With both, the site folder is written by the
    brief interview's own `writeSite`, moved from its tests to `brief-chat/src/site-folder.js`,
    and round 1 of the review is built with the review's own `buildReview` and opened in the
-   review store with the admin token.
+   review store with the admin token. The round's key is written in the record before the
+   store is asked, and sent as `Idempotency-Key`: a tick that stopped after the store opened a
+   round, and before its answer was kept, gets the same round at the next tick, with new links
+   (the lost answer's open nothing), not a second one.
 3. **The review to the brief.** Every person's link goes to the account holder, who hands
    each to its person: the brief holds jobs, not addresses. The round's manage token stays
    in the conductor's record and is never mailed. A decided round's outcome is read with that
@@ -58,13 +63,24 @@ npm test        # three tests, about fifteen seconds: the whole journey, the sam
 4. **The approved site to live, and the fee.** Site control's ids are lower-case letters,
    digits and hyphens, and sign-up's are not, so each is derived from sign-up's by a hash:
    the same client always lands on the same site. The site is seeded into site control
-   with the address that paid as its sign-in address, and made live with site control's own
+   with the address that paid as its sign-in address (where that address is already a
+   site-control account's, the site goes under that account, and the client signs in once and
+   picks the site; an ended account with it stops the step for a person), and made live with site control's own
    first-publish step, through the go-live module. Right after, sign-up's `wentLive` starts the
    monthly fee. If Stripe does not answer, the site is live all the same and sign-up's own
    timer starts the fee, as it already did for any live site whose fee has not started; the
    conductor also asks again at each tick until sign-up gives a settled answer. Asking twice
    starts the fee once: sign-up asks Stripe first, with an idempotency key. The live mail says
    the fee starts only when sign-up says it runs.
+5. **Live, and may the client still change it?** At each tick, for a live site, the conductor
+   asks sign-up's `standingOf`. When it says the client may no longer edit (payments finally
+   failed), the conductor pauses the site's changes in site control (`server.holds`, see
+   `mcp-server/src/holds.js`); when it says they may again (the payment was settled), it
+   lifts the pause. Site control's tools that change, build or publish then refuse with the
+   reason, the reading tools answer, and the live site stays up as it is. Site control keeps
+   the pause in its own database rather than asking sign-up at each call: the conductor holds
+   both and the tie between their ids, and the client's tools answer the same whether or not
+   sign-up can be reached. The cost is up to one tick of delay either way.
 
 ## What it does not do yet
 
@@ -73,15 +89,11 @@ npm test        # three tests, about fifteen seconds: the whole journey, the sam
 - **The site's words.** Nothing writes them from the brief; the studio does.
 - **The client's own logo and photos.** The site folder takes the generator's test fixture's
   pictures, as the brief interview's tests do.
-- **Editing after payments fail.** Sign-up's `standingOf` says whether a client may still
-  edit; site control does not ask it yet.
 - **Several people on the brief.** The test has one. Nothing in the seams assumes one, but
   only one was run.
 - **Hosting the conductor.** It runs in one process here, beside stand-ins of every part.
-- **A round opened twice.** If a tick stops after the review store opened a round and before
-  the record was saved, the next tick opens it again; the first is left with links nobody holds.
-  The review store has no key that would make the second call find the first.
-- **Money that went back.** A refund or a dispute only writes a note in sign-up; an account
-  in that state still gets its brief opened.
-- **A paying address that already has a site-control account** under another id stops that
-  client at going live, with the fault in their record.
+- **Money that goes back after work has started.** A refund or a dispute then only writes a
+  note in sign-up: the brief, the review and going live go on. Whether they should is the
+  owner's rule.
+- **Taking a site down.** Thirty days after payments finally fail, sign-up's `standingOf`
+  says the site should be down; nothing takes it down yet.

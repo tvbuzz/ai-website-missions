@@ -121,6 +121,13 @@ export class Auth {
     return this.account(id);
   }
   async account(id) { return (await this.#q('SELECT id, name, email, created, ended FROM accounts WHERE id = ?', String(id)).first()) || null; }
+  // The account whose sign-in codes go to this address, ended or not: an address is one
+  // account's at most.
+  async accountWithEmail(email) {
+    const address = normalEmail(email);
+    if (!validEmail(address)) return null;
+    return (await this.#q('SELECT id, name, email, created, ended FROM accounts WHERE email = ?', address).first()) || null;
+  }
   // An account that has ended signs in no more, and its grants stop at once (verifyAccess).
   async endAccount(id) { await this.#q('UPDATE accounts SET ended = ? WHERE id = ? AND ended IS NULL', new Date(this.now()).toISOString(), id).run(); }
   sitesOf(accountId) { return this.sites.ofAccount(accountId); }

@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { resolveTheme, themeCss, effectiveSettings, directionsDistinct } from '../core/index.js';
 import { tokenTable } from '../core/foundation/load.js';
-import { contrast, completePalette, pickOn } from '../core/theme/colour.js';
+import { contrast, completePalette, pickOn, readableShade, bandPalette, mix } from '../core/theme/colour.js';
 import { root, sample } from './helpers.js';
 
 const brief = () => JSON.parse(fs.readFileSync(path.join(sample, 'brief.json'), 'utf8'));
@@ -119,4 +119,46 @@ test('nothing a brief holds can leave the stylesheet: bad weights, colours and r
     assert.throws(() => themeCss({ ...theme, vars: { ...theme.vars, '--gap': bad } }), /must not hold/, bad);
   }
   assert.throws(() => themeCss({ ...theme, vars: { ...theme.vars, '--x}body{': '1' } }), /must not hold/);
+});
+
+// A brand colour kept exactly on which neither white nor near-black words reach 4.5 to 1
+// (#CC5500: 4.31 and 4.38). The builder used to refuse it, and the client stopped before the
+// first round. Now the colour stays as given everywhere, and buttons alone take the nearest
+// shade of it on which their words read.
+test('a brand colour on which no words read is kept exactly; buttons take the nearest readable shade of it', () => {
+  assert.ok(contrast('#ffffff', '#CC5500') < 4.5 && contrast('#111111', '#CC5500') < 4.5, 'the case: no words read on it');
+  const p = completePalette(null, 'light', { policy: 'keep_exact', colours: ['#CC5500'] });
+  assert.equal(p.primary, '#CC5500', 'kept exactly');
+  assert.notEqual(p.button, p.primary);
+  assert.ok(contrast(p.on_button, p.button) >= 4.5, `the button reads: ${contrast(p.on_button, p.button).toFixed(2)}`);
+  // The nearest shade: one step less does not read.
+  const { shade, on } = readableShade('#CC5500');
+  assert.equal(shade, p.button);
+  assert.equal(shade, mix('#CC5500', '#000000', 0.03), 'three parts in a hundred deeper');
+  assert.ok(contrast(on, mix('#CC5500', '#000000', 0.02)) < 4.5 && contrast('#111111', mix('#CC5500', '#ffffff', 0.02)) < 4.5, 'and no nearer shade, deeper or lighter, reads');
+  // The band of a mixed scheme uses the button's shade too.
+  const band = bandPalette(p);
+  assert.ok(contrast(band.btn_ink, band.btn_bg) >= 4.5);
+
+  // Through the theme: no problem, --primary as given, the button's own two tokens.
+  const b = brief();
+  b.taste.colour.palette.value = { background: '#FFFFFF', ink: '#17201B' };
+  b.taste.colour.brand_colours.value = { policy: 'keep_exact', colours: ['#CC5500'] };
+  for (const d of b.directions) delete d.settings['/taste/colour/palette'];
+  const theme = resolveTheme(b, table, 'd1');
+  assert.deepEqual(theme.problems, []);
+  assert.equal(theme.vars['--primary'], '#CC5500');
+  assert.equal(theme.vars['--btn-bg'], p.button);
+  assert.equal(theme.shades.length, 1);
+  assert.match(theme.contrasts.map((c) => c.label).join(','), /button text on its shade of primary/);
+
+  // A colour on which words read keeps its buttons in it, and the stylesheet is as before.
+  const plain = completePalette(null, 'light', { policy: 'keep_exact', colours: ['#A3421A'] });
+  assert.equal(plain.button, plain.primary);
+  const sample = resolveTheme(brief(), table, 'd1');
+  assert.equal(sample.vars['--btn-bg'], undefined);
+  assert.deepEqual(sample.shades, []);
+  // A palette that names its own words colour is judged as it is, as before.
+  const named = completePalette({ primary: '#CC5500', on_primary: '#ffffff' }, 'light');
+  assert.equal(named.button, '#CC5500');
 });

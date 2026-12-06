@@ -639,6 +639,8 @@ export async function needsAPerson(env, options = {}) {
 export async function dealtWith(env, noteId, options = {}) {
   return closeNote(makeContext(env, null, options), noteId);
 }
+// The notes of money that went back that hold a site's start until a person closes them.
+export const MONEY_BACK_NOTES = Object.freeze(['money_refunded', 'payment_disputed', 'dispute_closed']);
 // For the module that carries a paid client on to their brief: the sites that no work has
 // started on yet, each with what the brief needs to open (the company, and the address that
 // paid, which is where the client is written to), and "work on this site has started".
@@ -646,10 +648,18 @@ export async function dealtWith(env, noteId, options = {}) {
 export async function sitesToStart(env, { limit = 25 } = {}) {
   // Not an account that has ended, nor one whose subscription is set to end or is read as
   // anything but waiting for its fee: Stripe's last word, as sign-up last read it.
+  // Nor one whose money went back, in part or in full, or whose bank disputes a payment,
+  // while a person has not closed the note about it (MONEY_BACK_NOTES): whether work starts
+  // for such a client is the owner's rule, and closing the note is a person's word that it
+  // does. A note of money that went back and could not be read names no account: it holds
+  // back no one, and is in the list of what waits for a person.
   const rows = await env.DB.prepare(`SELECT sites.id AS site_id, accounts.id AS account_id, accounts.email, accounts.company, accounts.tier
       FROM sites JOIN accounts ON accounts.id = sites.account_id
       WHERE sites.state = 'empty' AND accounts.ended_at IS NULL AND accounts.cancel_at IS NULL
         AND (accounts.subscription_status IS NULL OR accounts.subscription_status IN ('trialing', 'active'))
+        AND NOT EXISTS (SELECT 1 FROM attention WHERE attention.closed_at IS NULL
+          AND attention.kind IN (${MONEY_BACK_NOTES.map((k) => `'${k}'`).join(', ')})
+          AND json_valid(attention.detail) AND json_extract(attention.detail, '$.account') = accounts.id)
       ORDER BY sites.created_at, sites.id LIMIT ?`).bind(limit).all();
   return rows.results;
 }

@@ -15,7 +15,7 @@ export class DatabaseError extends Error {}
 // The last four are the Yomli inbox's (../../inbox/src/queue.js), which keeps
 // its hand-overs and jobs in the same database: the front's inbox door writes
 // them with the binding, and the runner in the container through this route.
-export const TABLES = ['sites', 'versions', 'previews', 'live_log', 'events', 'publish_locks', 'accounts', 'clients', 'pending', 'mail_sent', 'codes', 'grants', 'access', 'refresh', 'inbox_sites', 'inbox_nonces', 'inbox_jobs', 'inbox_sent'];
+export const TABLES = ['sites', 'versions', 'previews', 'live_log', 'events', 'publish_locks', 'edit_holds', 'accounts', 'clients', 'pending', 'mail_sent', 'codes', 'grants', 'access', 'refresh', 'inbox_sites', 'inbox_nonces', 'inbox_jobs', 'inbox_sent'];
 
 // One statement of the kinds the server sends: a SELECT, INSERT, UPDATE or
 // DELETE on its own tables, or the schema's own CREATE ... IF NOT EXISTS. No
