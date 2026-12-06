@@ -30,6 +30,9 @@ node bin/build.js <site folder> [--out <folder>] [--direction <id>] [--draft]
 node bin/check.js <site folder> [--out <folder>] [--direction <id>] [--draft] [--reference <url>] [--lighthouse]
 node bin/handover.js <site folder> [--out <folder>] [--direction <id>]...
 node bin/format-lock.js [--write | --compare <folder>]
+node bin/yomli.js import <site folder> <file.json | -> [--no-build-check] [--no-images]
+node bin/yomli.js release <site folder> <Yomli id>
+node bin/yomli.js list <site folder>
 ```
 
 - `--direction` builds one of the brief's design directions. Without it the build takes the one the brief's approval names.
@@ -55,6 +58,7 @@ One folder for each site. The sample is `sites/sample`; a second, smaller one is
 | `content/home.md` | The home page's words, one block for each home section, and under `directions` the words that differ in one design direction. |
 | `content/pages/**/*.md` | Service, about, contact, landing, legal and thank-you pages, a plain page (`page`), a case study (`case_study`) and the page that lists them (`case_studies`). Front matter names the template and the address. |
 | `content/articles/*.md` | Articles. Front matter: title, description, date, updated, topics, author. The type of every field a template reads is in `core/schema/content.schema.json`. |
+| `content/held/*.md` | Articles from Yomli that wait: for the client's yes, or because a build to publish would stop on them. No build reads this folder. See "Articles from Yomli". |
 | `assets/` | Logo, icons, social images, pictures. `npm run assets` draws the icons and social images. |
 
 **Who wrote it.** An article's `author` line, and a case study's, names who wrote it, in one of three forms. A person of `site.json` by id (`author: tom-akerele`): that person is the author, their page the about page. The person written out, as an expert's article from outside the site arrives:
@@ -178,6 +182,37 @@ dist/<site>-handover/
 ```
 
 Each page is a draft build's own page, so it carries the draft strip, the line that names its direction, and "to confirm" on every unconfirmed fact. Three things are changed, and no word: addresses lead from file to file; a form's button is switched off and the form says so; the form's script, the script that asks before counting visits and the script that keeps a visitor's campaign tags are left out, so nothing is sent, no visit is counted and no tag is kept. The schema data keeps the site's real addresses. The cover is read by the rule on unconfirmed facts like any page: a waiting fact in a direction's name or line is marked there, and one that may not be shown stops the hand-over. The folder is written whole or not at all, and only where a build may write: it is written new beside the folder asked for and takes its place at the end, so a run that fails leaves an earlier folder as it was. A direction's id names its folder, so the brief's ids are plain names (letters, digits, `-` and `_`, like `d1`), and a build stops on any other before it writes.
+
+## Articles from Yomli
+
+Yomli writes an expert's weekly long-form article from their best LinkedIn post. A client's site takes those articles as its own: each becomes an article file of the site, and from there the page, its schema data (BlogPosting with its author, FAQPage with its questions, the breadcrumb), both feeds, the sitemap, `llms.txt`, the list, the topic page and further reading are the core's, as for any article. The site then goes out as every site does: built, and published with the go-live module.
+
+```
+node bin/yomli.js import sites/sample test/fixtures/yomli/articles.json
+```
+
+**What arrives.** A file of JSON: one article, a list, or `{ "articles": [...] }`, in the shape of `core/schema/yomli-article.schema.json`. Its fields: `id`, `account` (the expert's Yomli account), `title`, `dek`, `teaser`, `why_it_matters`, `body`, `faq`, `sources`, `slug`, `topics`, `written_for`, `live_at` and `updated_at`. Yomli's sending side has not been read, and no feed or call of Yomli's that hands articles out is known: this is the shape the receiving side asks for. One file knows Yomli's fields, `core/foundation/inbound/yomli.js`; if Yomli sends another shape, that file changes. The body may be Markdown or HTML (`body_format`, or told from the text). The dek is the page's description where it is 50 to 170 characters long, else the teaser, else the opening, fitted; why it matters is the "In short" box; the questions are the page's questions and its FAQPage; the sources are a list at the foot, as links where they are https.
+
+**What is cleaned.** The body is text from outside the site, so before it is written (`core/foundation/inbound/clean.js`): scripts, styles, frames, objects, forms, drawings and the like go with their content; every attribute goes, event handlers among them; pictures go, since a site shows only pictures of its own; a link stays a link only if it is plain https to a named host, and any other (a script, `data:`, a page's own address with no host) keeps its words; an address written as words (http://…, www.…, an email address) stays words, and does not become a link on the page; a heading that repeats the title goes. Markdown is read by the same library the build uses, made into HTML, and cleaned the same way, so what comes back is Markdown written afresh: a link, a picture or a block of code is found exactly where the build would find one, and nothing of the outside text's own marks is read a second time. Code stays as written; a table keeps its words, row by row. Plain fields (title, questions, answers) keep their words alone. The build's renderer escapes whatever reaches it all the same.
+
+**Whose articles.** `site.json` says, and nothing in an article does:
+
+```json
+"yomli": {
+  "publish": "on_arrival",
+  "experts": [{ "account": "yomli-0001", "person": "priya-raman", "topics": ["energy-audits"], "reviewer": "tom-akerele" }]
+}
+```
+
+Each expert is a Yomli account and who that is on this site: a person of `site.json` (`person`), or the person written out (`author`: `name`, and optionally `job_title`, `url`, `same_as`), as an expert from outside the business is. The page names them as the settings do, whatever name Yomli sends. Their articles go under `topics`, after any topic of the site that Yomli's own words name. An article from an account the settings do not name is refused; a site with no `yomli` settings is not touched.
+
+**One article, one page.** The file is found by Yomli's id, so a second import of the same article updates its page, at the same address, whatever its title says now; its first day stays its date. The same text again changes nothing. The import writes a digest of the file into it (`yomli.written`): a file that was changed on the site after Yomli's last import is the client's, and Yomli's newer version is not written over it. Two files that carry one Yomli id stop the build.
+
+**Live or held.** A new article goes live on arrival (`publish: on_arrival`, the default, as the goal has it), or waits in `content/held/` until the client says yes (`after_approval`, for the site or for one expert): `node bin/yomli.js release <site folder> <id>`. Either way, each article is first tried in a build to publish of the site, into a temporary folder. If the build would stop with it and does not without it, a new article is held with the build's reasons (`yomli.held_because`, and `node bin/yomli.js list` shows them), and an update is not taken, so the page stays as it was. The site itself always still builds. If the site does not build as it stands, no article can be tried: a new one is held, and one already held stays held (the next import that can try it takes it live); a release waits too. With `--no-build-check` nothing is tried: what was held stays held, and a new article goes where the settings say. A file the client's editor saved again with other line ends is no edit. If the client deletes the `yomli` lines from a file, the file is theirs alone, and Yomli's next version of that article comes as a new page beside it. A build to publish stops on a fact that waits to be confirmed exactly as before: the import only keeps such an article out of the way until someone settles it.
+
+**Social images.** Where Playwright is on the machine, the import draws each new or changed article's social image (`node bin/render-assets.js <site folder> --articles <slug>` draws those alone); elsewhere it says how. Without one the page shares the site's image, and the check fails, as for any article.
+
+**Not here.** Nothing pulls from Yomli or listens for it: something has to hand the file over, by hand, from a scheduled job, or from a receiver yet to be built. A hand-over endpoint on the site's Worker was not built: a Worker with static files cannot rebuild its own pages, so it would need storage, a build that runs elsewhere and a shared secret, and nothing on Yomli's side would call it yet. A site that builds and publishes on its own after an import is the next piece. Pictures from Yomli are not taken. Which copy search engines should take as the original, the client's page or Yomli's on The Expert Index, is not settled: the client's page names itself as canonical.
 
 ## The lead form
 
@@ -333,4 +368,4 @@ Where the project's notes on the reference sites were silent, or showed a fault 
 
 ## Not here yet
 
-No deploy, no CI workflow, no CMS or editor, no site search, no multi-language sites, no image pipeline, no email provider behind the lead store's mail interface, no CRM adapter, and no way to take articles from another system: they are Markdown files in the site's folder. Social images are not made at build time; `npm run assets` draws them and they are committed. The build notes an article that has none of its own and the check fails on it; neither can tell an image that is out of date from one that is not.
+No deploy, no CI workflow, no CMS or editor, no site search, no multi-language sites, no image pipeline, no email provider behind the lead store's mail interface, no CRM adapter, and no way to take articles from another system but Yomli, whose articles come in as a file by command (see "Articles from Yomli"); the rest are Markdown files in the site's folder. Social images are not made at build time; `npm run assets` draws them and they are committed. The build notes an article that has none of its own and the check fails on it; neither can tell an image that is out of date from one that is not.

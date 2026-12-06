@@ -7,6 +7,7 @@ import YAML from 'yaml';
 import { BuildError, toDate, dayProblem, CONTROL } from './util.js';
 import { pagePath } from './urls.js';
 import { siteRoot, readInside, listInside } from './files.js';
+import { yomliSettings } from './inbound/yomli.js';
 
 // What the lead store takes out of a line (lead-store/src/util.js): control characters but the
 // line feed, and the marks that turn the text's direction.
@@ -272,6 +273,14 @@ export function loadSite(siteDir, { allowDraft = false } = {}) {
     problems.push(...authorProblems(a, people));
     if (a.reviewer && a.reviewer !== 'team' && !people.has(a.reviewer)) problems.push(`${a.source}: site.json has no person "${a.reviewer}" (reviewer)`);
     if (a.lead_offer && !offers.has(a.lead_offer)) problems.push(`${a.source}: site.json has no lead offer "${a.lead_offer}"`);
+  }
+  // An article from Yomli is one file, found by Yomli's id (core/articles-in.js); the settings that take them must name what is there.
+  problems.push(...yomliSettings(settings).problems);
+  const fromYomli = new Map();
+  for (const a of articles.filter((x) => x.yomli)) {
+    const id = String(a.yomli.id);
+    if (fromYomli.has(id)) problems.push(`${a.source} and ${fromYomli.get(id)} are both Yomli's article ${id}; one article is one file. Keep one`);
+    else fromYomli.set(id, a.source);
   }
   if (problems.length) throw new BuildError(problems);
   return { dir, brief, settings, home, pages, articles, notes };

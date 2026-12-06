@@ -548,6 +548,19 @@
         "image_alt": {
           "type": "string"
         },
+        "yomli": {
+          "type": "object",
+          "description": "Written by the import of Yomli's articles (core/articles-in.js), never by hand: Yomli's id for the article, the expert's account, and a digest of the file as the import wrote it, by which a later import sees that the client changed the file since.",
+          "required": ["id", "account"],
+          "additionalProperties": false,
+          "properties": {
+            "id": { "$ref": "#/$defs/text" },
+            "account": { "$ref": "#/$defs/text" },
+            "written": { "type": "string" },
+            "held_for": { "enum": ["yes", "build"] },
+            "held_because": { "type": "string" }
+          }
+        },
         "in_short": {
           "type": "object",
           "required": [

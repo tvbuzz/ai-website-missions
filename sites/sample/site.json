@@ -167,6 +167,19 @@
       "description": "Energy performance certificates and what owners and landlords are asked for."
     }
   ],
+  "yomli": {
+    "publish": "on_arrival",
+    "experts": [
+      {
+        "account": "yomli-0001",
+        "person": "priya-raman",
+        "topics": [
+          "energy-audits"
+        ],
+        "reviewer": "tom-akerele"
+      }
+    ]
+  },
   "lead_offers": [
     {
       "key": "audit-checklist",

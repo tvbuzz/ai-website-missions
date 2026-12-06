@@ -1,0 +1,22 @@
+{
+  "articles": [
+    {
+      "id": 9001,
+      "account": "yomli-0001",
+      "author_name": "Priya Raman",
+      "title": "What a smart meter cannot tell you about your building",
+      "dek": "Half-hourly data shows when a building uses energy. It cannot say why, and the why is where the saving is.",
+      "teaser": "Meter data is a start, not an answer.",
+      "why_it_matters": "Owners who stop at the meter data fix the timing of their heating and miss the fabric of the building, which is where most of the loss is.",
+      "body_format": "html",
+      "body": "<h1>What a smart meter cannot tell you about your building</h1><p>Every owner we meet has a dashboard now. It draws a neat line of use through the day, and it is <strong>useful</strong>: it shows heating left on over a weekend, or a night load nobody can explain.</p><script>document.title='taken'</script><p onclick=\"alert(1)\">What it cannot show is <em>why</em>. A line that stays high all night could be a server room, a faulty valve or a roof with no insulation. The meter sees all three as the same number.</p><iframe src=\"https://ads.example.net/frame\"></iframe><h2>Three questions the data cannot answer</h2><ul><li>Where in the building is the heat going?</li><li>Which of the loads at night are needed?</li><li>What would fixing each one save?</li></ul><p>For those you need someone in the building with a camera that sees heat, a ladder and a list. That is what <a href=\"https://www.example.org/energy-audit-guide\" onmouseover=\"steal()\">a proper energy audit</a> is for, and it is why we still <a href=\"javascript:alert(document.cookie)\">walk every floor</a>.</p><img src=\"https://cdn.example.net/chart.png\" alt=\"A chart\"><blockquote><p>The meter tells you that you have a problem. The survey tells you which one.</p></blockquote><p>Start with the data. Then book the visit.</p>",
+      "faq": "[{\"question\":\"Is half-hourly data enough to plan a retrofit?\",\"answer\":\"No. It shows when energy is used, not where it is lost. A survey of the building is needed before money is spent.\"},{\"question\":\"Where do I get my half-hourly data?\",\"answer\":\"Your supplier or your meter operator can send it, usually as a spreadsheet covering the last year.\"},{\"question\":\"What should I look for first?\",\"answer\":\"Use at night and at weekends, when the building is empty. A high line then is the cheapest problem to find.\"}]",
+      "sources": "[{\"title\":\"An invented guide to energy audits\",\"url\":\"https://www.example.org/energy-audit-guide\"}]",
+      "slug": "what-a-smart-meter-cannot-tell-you",
+      "topics": ["Energy audits", "smart meters"],
+      "written_for": "2026-11-30",
+      "live_at": "2026-11-30 08:00:00",
+      "updated_at": "2026-12-01 10:15:00"
+    }
+  ]
+}
