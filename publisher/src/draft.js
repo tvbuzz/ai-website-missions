@@ -19,6 +19,8 @@
 //                generator writes it into every page of a draft
 //                (core/foundation/shell.js). A test at the top of the
 //                repository builds a draft and holds this file to it.
+//                A file that a browser reads as XML, like a drawing or a
+//                feed, counts as a page when it holds one (readXmlFile).
 //
 // Why both: build.json is one small file outside the folder that is sent. It
 // can be lost when the folder is copied, be left over from another build, or
@@ -457,12 +459,353 @@ function utf16Of(bytes) {
   return body.toString('utf16le');
 }
 
+// The text of a page in ISO-2022-JP, or null for a page with no escape byte.
+// It is the one encoding a browser knows in which bytes that read as "<", "!"
+// or "-" can be part of a character: after the escape that starts two bytes a
+// character, "<!--" is two characters of text. A page names it in a
+// <meta charset> or an XML declaration, which a browser follows when the
+// server names no charset. Every other encoding a browser knows leaves those
+// bytes as they are, or shows the page as one replacement character.
+// undefined: this Node cannot decode it.
+function iso2022jpOf(bytes) {
+  if (typeof bytes === 'string' || !bytes.includes(0x1b)) return null;
+  try {
+    return new TextDecoder('iso-2022-jp').decode(bytes);
+  } catch {
+    return undefined;
+  }
+}
+
 export function carriesDraftStrip(bytes) {
   const text = textOf(bytes);
   if (holdsDraftElement(text)) return true;
   const wide = utf16Of(bytes);
   if (wide !== null && holdsDraftElement(wide)) return true;
-  return text.includes('\0') && holdsDraftElement(text.replaceAll('\0', ''));
+  if (text.includes('\0') && holdsDraftElement(text.replaceAll('\0', ''))) return true;
+  // A page with escape bytes that this Node cannot decode counts as one that
+  // carries the strip: what a browser shows of it is not known.
+  const jis = iso2022jpOf(bytes);
+  return jis === undefined || (jis !== null && holdsDraftElement(jis));
+}
+
+// Which rules a browser reads a file by, from the content type it is served
+// with: 'html', 'xml', or null for a file that a browser shows as no page of
+// elements at all (a picture, a font, a style sheet, plain text) or does not
+// show and saves (application/octet-stream).
+//
+// Cloudflare serves each file with the type the upload gave it ("The provided
+// Content-Type header of each file part will be attached when eventually
+// serving the file", the page on the upload calls; mime.js gives it), unless
+// a _headers file sets another, and the publisher refuses a _headers file
+// that sets one a browser could read as a page (headersUnread below). So a
+// file's type is known, and its name says nothing more.
+//
+// XML is every type that Chromium 158 builds a document of elements from: an
+// SVG drawing, an RSS or Atom feed, an XHTML page, plain XML. In such a
+// document every element is built, an element with data-draft in it shows
+// where HTML would read a style sheet's text, and an entity that the doctype
+// declares can hold elements.
+export function readingOf(contentType) {
+  const type = String(contentType ?? '').split(';')[0].trim().toLowerCase();
+  if (type === 'text/html') return 'html';
+  if (type === 'text/xml' || type === 'application/xml' || type === 'text/xsl' || type.endsWith('+xml')) return 'xml';
+  return null;
+}
+
+// --- A file a browser reads as XML.
+//
+// XML has no text-only elements, no <noscript> and no mending: everything
+// between "<" and ">" that is no comment, CDATA stretch, processing
+// instruction or doctype is a tag, and a browser stops building at the first
+// fault and shows what came before. So a reading that goes on past a fault
+// sees more than a browser, never less.
+//
+// What can put a strip in the document that no tag of the file writes, and so
+// makes the file one the check cannot vouch for (Chromium 158 on each, in
+// publisher/test/draft-xml.test.js):
+//
+//   an entity whose text holds markup, once character references in it are
+//   read ('<!ENTITY s "&#60;aside data-draft=\'1\'/>">' and "&s;" builds it);
+//   an attribute that the doctype gives elements by default (<!ATTLIST>
+//   builds an element with data-draft from "<a/>");
+//   a parameter entity, which can declare either of the two; an entity loaded
+//   from another file; and a doctype the reading cannot follow.
+//   an xml-stylesheet instruction, also in the doctype, which can ask a
+//   browser to rebuild the document with an XSLT style sheet. Chromium 158
+//   no longer does; other browsers do. Which kind it asks for turns on how
+//   each browser reads the instruction's pseudo-attributes, so none is let
+//   through: the generator writes none.
+//
+// An entity of plain text, as drawing programs write them for namespaces, and
+// a doctype that names an outside DTD (no browser loads it) are read through.
+// An attribute counts by its local name, without regard to case or
+// namespace prefix: "DATA-DRAFT" and "x:data-draft" are taken for the strip.
+const XML_REFUSAL = {
+  markupEntity: 'declares an entity whose text holds markup, which a browser builds into elements where the entity is used',
+  outsideEntity: 'declares an entity that is read from another file',
+  parameterEntity: 'uses a parameter entity in its doctype, which can declare entities and attributes the check cannot see',
+  attlist: 'gives elements attributes in its doctype (<!ATTLIST>), which a browser adds to elements that do not write them',
+  doctype: 'has a doctype the check cannot read',
+  stylesheet: 'asks a browser to apply a style sheet of its choosing (an xml-stylesheet instruction), which can be one that rebuilds it',
+  encoding: 'holds escape bytes of an encoding (ISO-2022-JP) that this copy of Node cannot decode',
+};
+const isDraftName = (name) => name.slice(name.lastIndexOf(':') + 1).toLowerCase() === DRAFT_ATTRIBUTE;
+const decodeCharacterReferences = (value) =>
+  value.replace(/&#(?:x([0-9a-f]+)|([0-9]+));/gi, (whole, hex, decimal) => {
+    const code = hex !== undefined ? parseInt(hex, 16) : parseInt(decimal, 10);
+    return code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+  });
+
+// The place after the ">" that ends a declaration, quoted text passed over;
+// -1 when the text ends first.
+function endOfDeclaration(text, from) {
+  for (let here = from; here < text.length; here += 1) {
+    const c = text[here];
+    if (c === '>') return here + 1;
+    if (c === '"' || c === "'") {
+      const close = text.indexOf(c, here + 1);
+      if (close === -1) return -1;
+      here = close;
+    }
+  }
+  return -1;
+}
+
+// A doctype from just after "<!DOCTYPE". Answers { end, why }: end is the
+// place after its ">", or -1 when the reading stops there.
+function readDoctype(text, from) {
+  const end = text.length;
+  let why = null;
+  let here = from;
+  for (;;) {
+    if (here >= end) return { end: -1, why };
+    const c = text[here];
+    if (c === '"' || c === "'") {
+      const close = text.indexOf(c, here + 1);
+      if (close === -1) return { end: -1, why };
+      here = close + 1;
+      continue;
+    }
+    if (c === '>') return { end: here + 1, why };
+    if (c === '[') break;
+    here += 1;
+  }
+  here += 1;
+  while (here < end) {
+    if (isSpace(text.charCodeAt(here))) {
+      here += 1;
+      continue;
+    }
+    if (text[here] === ']') {
+      const close = text.indexOf('>', here + 1);
+      return { end: close === -1 ? -1 : close + 1, why };
+    }
+    if (text.startsWith('<!--', here)) {
+      const close = text.indexOf('-->', here + 4);
+      if (close === -1) return { end: -1, why };
+      here = close + 3;
+      continue;
+    }
+    if (text.startsWith('<?', here)) {
+      const close = text.indexOf('?>', here + 2);
+      if (/^xml-stylesheet/i.test(text.slice(here + 2, here + 16))) why ??= XML_REFUSAL.stylesheet;
+      if (close === -1) return { end: -1, why };
+      here = close + 2;
+      continue;
+    }
+    if (text.startsWith('<!ENTITY', here)) {
+      let at = here + 8;
+      while (at < end && isSpace(text.charCodeAt(at))) at += 1;
+      if (text[at] === '%') {
+        why ??= XML_REFUSAL.parameterEntity;
+      } else {
+        while (at < end && !isSpace(text.charCodeAt(at)) && text[at] !== '>') at += 1;
+        while (at < end && isSpace(text.charCodeAt(at))) at += 1;
+        const quote = text[at];
+        if (quote === '"' || quote === "'") {
+          const close = text.indexOf(quote, at + 1);
+          if (close === -1) return { end: -1, why };
+          const value = text.slice(at + 1, close);
+          if (/%[^\s;%]*;/.test(value)) why ??= XML_REFUSAL.parameterEntity;
+          else if (decodeCharacterReferences(value).includes('<')) why ??= XML_REFUSAL.markupEntity;
+        } else {
+          why ??= XML_REFUSAL.outsideEntity;
+        }
+      }
+      here = endOfDeclaration(text, here + 8);
+      if (here === -1) return { end: -1, why };
+      continue;
+    }
+    if (text.startsWith('<!ATTLIST', here)) why ??= XML_REFUSAL.attlist;
+    else if (text[here] === '%') why ??= XML_REFUSAL.parameterEntity;
+    else if (!text.startsWith('<!ELEMENT', here) && !text.startsWith('<!NOTATION', here)) return { end: -1, why: why ?? XML_REFUSAL.doctype };
+    here = endOfDeclaration(text, here + 1);
+    if (here === -1) return { end: -1, why };
+  }
+  return { end: -1, why };
+}
+
+// One text of an XML file: { strip, why }. strip: an element with data-draft
+// is built from it. why: what makes it a file the check cannot vouch for, or
+// null.
+function readXmlText(text) {
+  const end = text.length;
+  let why = null;
+  let at = 0;
+  while (at < end) {
+    const open = text.indexOf('<', at);
+    if (open === -1) break;
+    if (text.startsWith('<!--', open)) {
+      const close = text.indexOf('-->', open + 4);
+      if (close === -1) break;
+      at = close + 3;
+      continue;
+    }
+    if (text.startsWith('<![CDATA[', open)) {
+      const close = text.indexOf(']]>', open + 9);
+      if (close === -1) break;
+      at = close + 3;
+      continue;
+    }
+    if (text.startsWith('<?', open)) {
+      const close = text.indexOf('?>', open + 2);
+      const body = text.slice(open + 2, close === -1 ? end : close);
+      if (/^xml-stylesheet/i.test(body)) why ??= XML_REFUSAL.stylesheet;
+      if (close === -1) break;
+      at = close + 2;
+      continue;
+    }
+    if (text.slice(open, open + 9).toUpperCase() === '<!DOCTYPE') {
+      const doctype = readDoctype(text, open + 9);
+      why ??= doctype.why;
+      if (doctype.end === -1) break;
+      at = doctype.end;
+      continue;
+    }
+    if (text[open + 1] === '!' || text[open + 1] === '/') {
+      // An end tag, or what is a fault in XML: up to the next ">".
+      const close = text.indexOf('>', open + 2);
+      if (close === -1) break;
+      at = close + 1;
+      continue;
+    }
+    // A start tag: its name, then its attributes.
+    let here = open + 1;
+    if (here >= end || isSpace(text.charCodeAt(here)) || text[here] === '<' || text[here] === '>') {
+      at = here;
+      continue;
+    }
+    while (here < end && !isSpace(text.charCodeAt(here)) && text[here] !== '/' && text[here] !== '>') here += 1;
+    while (here < end && text[here] !== '>') {
+      if (isSpace(text.charCodeAt(here)) || text[here] === '/') {
+        here += 1;
+        continue;
+      }
+      let nameEnd = here + 1;
+      while (nameEnd < end && !isSpace(text.charCodeAt(nameEnd)) && text[nameEnd] !== '=' && text[nameEnd] !== '/' && text[nameEnd] !== '>') nameEnd += 1;
+      if (isDraftName(text.slice(here, nameEnd))) return { strip: true, why };
+      here = nameEnd;
+      while (here < end && isSpace(text.charCodeAt(here))) here += 1;
+      if (text[here] !== '=') continue;
+      here += 1;
+      while (here < end && isSpace(text.charCodeAt(here))) here += 1;
+      if (text[here] === '"' || text[here] === "'") {
+        const close = text.indexOf(text[here], here + 1);
+        if (close === -1) return { strip: false, why };
+        here = close + 1;
+      } else {
+        while (here < end && !isSpace(text.charCodeAt(here)) && text[here] !== '>') here += 1;
+      }
+    }
+    at = here + 1;
+  }
+  return { strip: false, why };
+}
+
+// A file a browser reads as XML: { strip, why }, as readXmlText answers, over
+// every text a browser could decode its bytes to. A browser takes UTF-16 from
+// a byte-order mark, from "<?" written two bytes to a character with no mark,
+// or from an XML declaration; ISO-2022-JP from the declaration alone. So a
+// file with empty bytes in it is read as it stands, without them, and as
+// UTF-16 of both byte orders; one with escape bytes, as ISO-2022-JP too. A
+// strip in any of them counts, and so does a reason in any of them.
+export function readXmlFile(bytes) {
+  const text = textOf(bytes);
+  const texts = [text];
+  if (text.includes('\0') && typeof bytes !== 'string') {
+    texts.push(text.replaceAll('\0', ''));
+    const buffer = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const even = Buffer.from(buffer.subarray(0, buffer.length - (buffer.length % 2)));
+    texts.push(even.toString('utf16le'));
+    texts.push(even.swap16().toString('utf16le'));
+  }
+  let why = null;
+  const jis = iso2022jpOf(bytes);
+  if (jis === undefined) why = XML_REFUSAL.encoding;
+  else if (jis !== null) texts.push(jis);
+  for (const each of texts) {
+    // A byte-order mark is no part of the text.
+    const read = readXmlText(each.charCodeAt(0) === 0xfeff ? each.slice(1) : each);
+    why ??= read.why;
+    if (read.strip) return { strip: true, why };
+  }
+  return { strip: false, why };
+}
+
+// --- The _headers file.
+//
+// It can set a response header for any address of the site. Three of them
+// change how a browser reads a file, and the publisher refuses a build whose
+// _headers file has them where they could hide a strip:
+//
+//   Content-Type       a type that a browser reads as a page (HTML or XML, or
+//                      one whose parts are pages), or a charset with it,
+//                      would make the check read the file by the wrong rules,
+//                      or skip a file that it takes for a picture or a feed;
+//                      taking the header away ("! Content-Type") leaves a
+//                      browser to guess, and Chromium 158 builds a strip in a
+//                      file served with no type. A type that no browser
+//                      shows as a page of elements is let through: plain
+//                      text, JSON, a picture that is not a drawing, a font.
+//   Content-Encoding   would have a browser unpack bytes that the check
+//   Transfer-Encoding  reads as they stand.
+//
+// Whether Cloudflare's static files take these from _headers at all could not
+// be tried here; the guides read before say that _headers sets the headers of
+// a response, and name no header that it cannot set. Refusing them holds
+// either way, and the generator writes none of them.
+const READ_HEADERS = new Set(['content-type', 'content-encoding', 'transfer-encoding']);
+const NO_PAGE_TYPE = /^(?:image\/(?:png|jpeg|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon)|(?:audio|video|font)\/[a-z0-9.+-]+|text\/(?:plain|css|javascript|csv|markdown)|application\/(?:(?:[a-z0-9.-]+\+)?json|javascript|octet-stream|pdf|wasm|zip|gzip))$/;
+
+// The lines of a _headers file that the publisher refuses, each as words that
+// end a sentence beginning with the file's name.
+export function headersUnread(text) {
+  const found = [];
+  // Each line is taken as a parser that trims it would take it: every kind
+  // of blank around the name, the "!" and the colon is passed over (a
+  // byte-order mark too), and so is a line or paragraph separator between lines.
+  String(text).split(/\r\n|[\r\n\u2028\u2029]/).forEach((line, index) => {
+    let rest = line.trim();
+    const detached = rest.startsWith('!');
+    if (detached) rest = rest.slice(1).trim();
+    const colon = rest.indexOf(':');
+    const name = (colon === -1 ? rest : rest.slice(0, colon)).trim();
+    if (!READ_HEADERS.has(name.toLowerCase())) return;
+    const where = `line ${index + 1}`;
+    if (detached) {
+      found.push(`takes the ${name} header away from the files it names (${where}), which leaves a browser to guess how to read them`);
+      return;
+    }
+    if (name.toLowerCase() !== 'content-type') {
+      found.push(`sets the ${name} header (${where}), which has a browser unpack bytes that the check reads as they stand`);
+      return;
+    }
+    const value = colon === -1 ? '' : rest.slice(colon + 1).trim();
+    const type = value.split(';')[0].trim().toLowerCase();
+    if (readingOf(type) === null && NO_PAGE_TYPE.test(type)) return;
+    found.push(`sets the Content-Type "${value.slice(0, 80)}" (${where}), which a browser could read as a page by other rules than the file's own type`);
+  });
+  return found;
 }
 
 // Reads build.json beside a build folder. Answers what it says:
@@ -519,13 +862,17 @@ export async function readBuildJson(buildDir) {
 
 // Puts the two together. draftPages: the pages of the build that carry the
 // draft strip (readBuild finds them while it reads the files). pageCount: how
-// many pages the build has.
+// many pages the build has. draftDocuments: the other files that a browser
+// reads as a page (as XML: drawings, feeds) that carry it. unread: the files
+// the check cannot vouch for, as [{ path, why }]: such a file, or a _headers
+// file that could change how a browser reads one, means nobody can tell.
 //
 //   draft      true, false, or null when nobody can tell (build.json is there
-//              and unreadable, and no page carries the strip)
+//              and unreadable, or a file is unread, and nothing carries the
+//              strip)
 //   buildJson  what build.json said: 'none', 'draft', 'final' or 'unreadable'
 //   reasons    what marks it, in words, for the refusal and the notes
-export async function draftWordOf({ buildDir, draftPages, pageCount }) {
+export async function draftWordOf({ buildDir, draftPages, pageCount, draftDocuments = [], unread = [] }) {
   const said = await readBuildJson(buildDir);
   const reasons = [];
   if (said.word === 'draft') reasons.push(`${BUILD_JSON} beside the folder says "draft": true`);
@@ -534,21 +881,37 @@ export async function draftWordOf({ buildDir, draftPages, pageCount }) {
     const more = draftPages.length > 3 ? ` and ${draftPages.length - 3} more` : '';
     const all = draftPages.length === pageCount ? (pageCount === 1 ? 'its one page carries' : `all ${pageCount} of its pages carry`) : `${draftPages.length} of its ${pageCount} pages carry`;
     reasons.push(`${all} the draft strip (${named}${more})`);
-    if (said.word === 'final') {
-      reasons.push(`${BUILD_JSON} beside the folder says "draft": false all the same, so that file was changed by hand or belongs to another build`);
-    }
+  }
+  if (draftDocuments.length > 0) {
+    const named = draftDocuments.slice(0, 3).join(', ');
+    const more = draftDocuments.length > 3 ? ` and ${draftDocuments.length - 3} more` : '';
+    const which = draftDocuments.length === 1 ? 'a file that a browser shows as a page of XML carries' : `${draftDocuments.length} files that a browser shows as pages of XML carry`;
+    reasons.push(`${which} the draft strip (${named}${more})`);
+  }
+  if ((draftPages.length > 0 || draftDocuments.length > 0) && said.word === 'final') {
+    reasons.push(`${BUILD_JSON} beside the folder says "draft": false all the same, so that file was changed by hand or belongs to another build`);
   }
   if (said.word === 'unreadable') reasons.push(`${BUILD_JSON} beside the folder ${said.why}`);
-  const marked = said.word === 'draft' || draftPages.length > 0;
+  const marked = said.word === 'draft' || draftPages.length > 0 || draftDocuments.length > 0;
   return {
-    draft: marked ? true : said.word === 'unreadable' ? null : false,
+    draft: marked ? true : said.word === 'unreadable' || unread.length > 0 ? null : false,
     buildJson: said.word,
     buildJsonPath: said.path ?? null,
     buildJsonWhy: said.why ?? null,
     draftPages,
+    draftDocuments,
+    unread,
     pageCount,
     reasons,
   };
+}
+
+// The files that are named as unread, in words: "/_headers sets ...; /a.svg
+// declares ...".
+export function unreadWords(unread) {
+  const named = unread.slice(0, 3).map(({ path, why }) => `${path} ${why}`);
+  if (unread.length > 3) named.push(`and ${unread.length - 3} more`);
+  return named.join('; ');
 }
 
 // "None of the 26 pages carries the draft strip", for a build of any size.
@@ -575,6 +938,15 @@ const ifLive = (leadStore, linked = false) =>
 // saved and nothing was sent"). Answers true for a draft that goes on as a
 // preview, false for a build that is no draft.
 export function draftGate(word, { site, asked, happened, leadStore = null }) {
+  if (word.draft === null && word.unread?.length > 0) {
+    throw new DraftRefused(
+      `Whether this build of site "${site}" is a draft cannot be told, so ${happened}: ${unreadWords(word.unread)}. ` +
+        'A browser could build a draft strip from what is named there that the check cannot see. ' +
+        'The generator writes no such file and no such header. Take what is named out of the build, or build the site again with the generator.' +
+        (word.buildJson === 'unreadable' ? ` And ${BUILD_JSON} beside the folder ${word.buildJsonWhy} (${word.buildJsonPath}): build the site again, or move that file away if it is not the generator's.` : ''),
+      { unknown: true },
+    );
+  }
   if (word.draft === null) {
     throw new DraftRefused(
       `Whether this build of site "${site}" is a draft cannot be told, so ${happened}: ${BUILD_JSON} beside the folder ${word.buildJsonWhy} (${word.buildJsonPath}). ` +

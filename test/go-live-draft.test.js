@@ -67,6 +67,15 @@ test('the generator\'s two marks of a draft are the two the go-live module reads
   const clean = await readBuild(final.pub);
   assert.deepEqual(clean.draftPages, []);
   assert.equal(clean.pageCount, final.manifest.pages.length);
+  // The drawings, the feed and the sitemap are read as XML, and carry no strip
+  // in either build; the _headers file the generator writes sets nothing that
+  // could change how a browser reads a file. So neither build has a file that
+  // the go-live module cannot vouch for.
+  for (const build of [read, clean]) {
+    assert.ok(build.files.some((file) => file.path.endsWith('.svg')) && build.files.some((file) => file.path === '/feed.xml'));
+    assert.ok(build.special._headers.includes('Content-Security-Policy'));
+    assert.deepEqual([build.draftDocuments, build.unread], [[], []]);
+  }
 });
 
 test('a draft built by the generator is refused by the practice run, by publish and by go-live; a build to publish goes through', async (t) => {
