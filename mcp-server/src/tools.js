@@ -192,12 +192,36 @@ async function write(ctx, tool, args, fetchPhoto) {
 }
 
 async function doSwapImage(ctx, args) {
-  const byAddress = args.from_url != null && args.from_library == null;
-  return write(ctx, 'swap_image', args, byAddress ? async () => {
+  const given = ['from_url', 'from_library', 'from_upload'].filter((k) => args[k] != null);
+  const byAddress = given.length === 1 && given[0] === 'from_url';
+  const byUpload = given.length === 1 && given[0] === 'from_upload';
+  const site = ctx.store.site.id;
+  let sent = null;
+  const r = await write(ctx, 'swap_image', args, byAddress ? async () => {
     const fetched = await fetchImage(args.from_url, { allowOrigins: ctx.env.fetchAllowOrigins || [] });
     fetched.hash = crypto.createHash('sha256').update(fetched.bytes).digest('hex');
     return fetched;
-  } : null);
+  } : byUpload ? async () => { const t = await ctx.env.uploads.take(site, args.from_upload); sent = t.sent; return t; } : null);
+  // The photo is in the library now, under its own name: the upload is done with.
+  if (byUpload && r?.saved) {
+    await ctx.env.uploads.used(site, args.from_upload);
+    // What the client sent, so the assistant need not guess which file it was.
+    if (sent) r.photo_sent = sent;
+  }
+  return r;
+}
+
+// A link for the client to send a photo from their own device (uploads.js).
+async function requestUpload(ctx, args) {
+  const what = args.what == null ? null : String(args.what).replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 120) || null;
+  const u = await ctx.env.uploads.request(ctx.store.site.id, { what, by: ctx.by });
+  return {
+    upload_id: u.id,
+    upload_address: u.address,
+    runs_out_at: u.until,
+    takes: 'One JPEG, PNG, WebP or GIF photo, up to 8 MB and at least 200 pixels wide.',
+    next: `Give the client this address and ask them to open it on the phone or computer that has the photo, choose it and press "Send the photo". The address is for the client only. When they say it is sent, call swap_image with from_upload "${u.id}", a description of what the photo shows, and current and page as for any swap (or without current, to only add it to the library). Nothing changes on the site before that.`,
+  };
 }
 
 // ---- preview, publish, undo ---------------------------------------------------
@@ -234,6 +258,10 @@ async function preview(ctx) {
 function previewInLine(ctx) {
   const { store, env } = ctx;
   return oneAtATime(`${store.site.id}:preview`, async () => {
+    // Changes to this site that arrived before this preview are made first:
+    // an assistant may send a change and the preview of it in one turn, and
+    // the preview is of the draft with that change in it.
+    await locks.get(store.site.id)?.tail;
     const n = store.head();
     if (n < 1) throw new InputError('The site has no content yet.');
     let rec = store.preview(n);
@@ -249,7 +277,7 @@ function previewInLine(ctx) {
         }
         rec = await store.recordPreview(n, {
           by: ctx.by, preview_address: address,
-          check: { ran: r.ran, passed: r.passed === true && r.ran === true, kind: r.kind, summary: r.summary, problems: (r.problems || []).slice(0, 30), seconds: r.seconds ?? null, ...(r.forAPerson?.length ? { for_a_person: r.forAPerson } : {}) },
+          check: { ran: r.ran, passed: r.passed === true && r.ran === true, kind: r.kind, summary: r.summary, problems: (r.problems || []).slice(0, 30), seconds: r.seconds ?? null, ...(r.forAPerson?.length ? { for_a_person: r.forAPerson } : {}), ...(r.drawn?.length ? { drawn: r.drawn } : {}) },
           pages: r.manifest ? r.manifest.pages.map((p) => ({ path: p.path, sha: p.sha })) : null,
         });
         fresh = true;
@@ -267,6 +295,7 @@ function previewInLine(ctx) {
         passed, summary: rec.check.summary,
         ...(rec.check.problems.length ? { problems: rec.check.problems } : {}),
         ...(rec.check.for_a_person?.length ? { for_a_person: { rules: rec.check.for_a_person, note: 'Rules the site was designed to, which no machine can judge. They do not stop a publish. If this change could touch one of them (a new photo, for example), tell the client which.' } } : {}),
+        ...(rec.check.drawn?.length ? { share_pictures_drawn: { posts: rec.check.drawn, note: 'These posts had no picture for when they are shared, so the preview drew one from the post\'s title and topic in the site\'s colours. Nothing to do; a post may name its own with save_post\'s "image".' } } : {}),
         ...(fresh ? {} : { note: 'This version was checked before; its result still stands because the content has not changed.' }),
       },
       compared_with_live: state.live_version == null ? 'Nothing is live yet.' : !state.draft_differs_from_live ? 'This version has the same content as the live site.' : diff ? { pages_added: diff.added, pages_removed: diff.removed, pages_changed: diff.changed } : 'The live build is not on record, so pages cannot be compared.',
@@ -446,7 +475,7 @@ export const TOOLS = [
   },
   {
     name: 'swap_image', title: 'Swap or add a picture', scope: SCOPES.write, annotations: { ...DRAFT, openWorldHint: true },
-    description: `Replaces a picture on the site with a new one, or adds a picture to the library. ${FLOW} This tool cannot receive a file dropped into the chat: the new photo must be given as a web address (from_url, an https:// link to the image file itself) or be a picture the library already has (from_library). "description" is always needed: one sentence saying what the picture shows. "current" is the name of the picture to replace (list_images and get_page show the names). If the client names a page, give "page" so the picture changes on that page only; without "page" it changes everywhere it is shown. Leave "current" out to only add the photo to the library. Photos only: JPEG, PNG, WebP or GIF, up to 8 MB.`,
+    description: `Replaces a picture on the site with a new one, or adds a picture to the library. ${FLOW} This tool cannot receive a file dropped into the chat. The new photo comes one of three ways: a web address (from_url, an https:// link to the image file itself); a photo the client sent from their own phone or computer through a link from request_upload (from_upload, the id request_upload returned); or a picture the library already has (from_library). Give exactly one. "description" is always needed: one sentence saying what the picture shows. "current" is the name of the picture to replace (list_images and get_page show the names). If the client names a page, give "page" so the picture changes on that page only; without "page" it changes everywhere it is shown. Leave "current" out to only add the photo to the library. Photos only: JPEG, PNG, WebP or GIF, up to 8 MB.`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -454,12 +483,19 @@ export const TOOLS = [
         page: str('Where to swap it: a page\'s address such as /about/ ("/" for the home page) or a post\'s slug. Leave out to swap it everywhere.'),
         from_url: str('The web address of the new photo, starting with https://. It must return the image file itself.'),
         from_library: str('Instead of from_url: the name of a picture already in the library.'),
+        from_upload: str('Instead of from_url: the upload_id that request_upload returned, once the client has sent the photo through its link.'),
         description: str('What the new picture shows, in one sentence. Used as its text alternative.', { minLength: 5, maxLength: 300 }),
         note,
       },
       required: ['description'], additionalProperties: false,
     },
     run: doSwapImage,
+  },
+  {
+    name: 'request_upload', title: 'Get a link for the client to send a photo', scope: SCOPES.write, annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    description: 'Makes a one-time link where the client can send a photo from their own phone or computer. Use it when the client has the photo as a file (in their camera roll, on their computer, or dropped into this chat) and not at a web address: a file in the chat does not reach this server, the link does. Show the client the link and ask them to open it, choose the photo and press "Send the photo". When they say it is sent, call swap_image with from_upload set to the upload_id returned here. The page refuses a file that is not a usable photo or is too big, and the client can try again on the same link; only a photo it accepts is kept, and swap_image says which. The link takes one photo and runs out after 30 minutes; a sent photo is kept 24 hours for swap_image. Nothing on the site changes until swap_image, and nothing public until publish.',
+    inputSchema: { type: 'object', properties: { what: str('Optional: a few plain words for the upload page saying what the photo is for, such as "The new photo for the About page".', { maxLength: 120 }) }, additionalProperties: false },
+    run: requestUpload,
   },
   {
     name: 'update_settings', title: 'Change contact details, menu and other settings', scope: SCOPES.write, annotations: DRAFT,
@@ -498,7 +534,7 @@ export const TOOLS = [
   },
   {
     name: 'undo', title: 'Go back to an earlier version', scope: SCOPES.write, annotations: LIVE,
-    description: 'Returns the site to the content of an earlier version, by making a new draft version that equals it. Nothing is deleted and the step can itself be undone. Use it whenever a client wants something "back the way it was"; do not retype old words by hand. Everything changed after that version is undone together, so check get_history first: it shows each version and what it changed. With make_live true the live site also goes straight back to that version, exactly as it was built then; this works only for a version that was live before, and it changes the public site, so use it as publish is used: on the client\'s word. Without make_live only the draft changes, and preview and publish make it public.',
+    description: 'Returns the site to the content of an earlier version, by making a new draft version that equals it. Nothing is deleted and the step can itself be undone. Use it whenever a client wants something "back the way it was"; do not retype old words by hand. Everything changed after that version is undone together, so check get_history first: it shows each version and what it changed. If that would also take back a later change the client did not ask to undo (a post that is not published yet, say), tell the client before you call it. To take back one change and keep later ones, make the opposite change instead: an old picture stays in the library, so swap_image with from_library puts it back. With make_live true the live site also goes straight back to that version, exactly as it was built then; this works only for a version that was live before, and it changes the public site, so use it as publish is used: on the client\'s word. Without make_live only the draft changes, and preview and publish make it public.',
     inputSchema: { type: 'object', properties: { to_version: { type: 'integer', minimum: 1, description: 'The earlier version whose content the site should have again.' }, make_live: { type: 'boolean', description: 'true also puts the live site back to that version at once. Only for a version that was live before. Default false.' }, note }, required: ['to_version'], additionalProperties: false },
     run: undo,
   },
@@ -560,6 +596,6 @@ export async function callTool(name, args, ctx) {
 export const INSTRUCTIONS = [
   'This server lets a client change their own website by asking: one site, the one their sign-in belongs to.',
   'Start with get_site. Changes (edit_page, save_post, swap_image, update_settings) go to a draft that visitors do not see. preview builds and checks the draft and returns a version number; publish makes that version public. undo returns to an earlier version; nothing is ever deleted.',
-  'Nothing goes live without the client\'s word. After a change, call preview, show the client the preview address and what will change, and ask whether to publish. Call publish (or undo with make_live) when the client says so, or straight after a passing preview when the client\'s own words asked for it to go out ("post it today", "publish it", "put it live") or said you need not ask. Then say what went live. Text is plain words or Markdown: HTML and script are refused. A new photo must come as an https:// address or from the site\'s library, with a description of what it shows.',
+  'Nothing goes live without the client\'s word. After a change, call preview, show the client the preview address and what will change, and ask whether to publish. Call publish (or undo with make_live) when the client says so, or straight after a passing preview when the client\'s own words asked for it to go out ("post it today", "publish it", "put it live") or said you need not ask. Then say what went live. Text is plain words or Markdown: HTML and script are refused. A new photo comes as an https:// address, from the site\'s library, or from the client\'s own device through a link from request_upload, always with a description of what it shows.',
   'Of the addresses in the answers, public_address is the site\'s own and the one to give the client; preview_address and live_copy_address are where this server shows the built pages.',
 ].join(' ');

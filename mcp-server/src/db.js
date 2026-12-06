@@ -62,6 +62,12 @@ CREATE TABLE IF NOT EXISTS access (hash TEXT PRIMARY KEY, grant_id TEXT NOT NULL
 CREATE INDEX IF NOT EXISTS access_by_grant ON access(grant_id);
 CREATE TABLE IF NOT EXISTS refresh (hash TEXT PRIMARY KEY, grant_id TEXT NOT NULL, expires INTEGER NOT NULL, used INTEGER);
 CREATE INDEX IF NOT EXISTS refresh_by_grant ON refresh(grant_id);
+
+CREATE TABLE IF NOT EXISTS uploads (
+  id TEXT PRIMARY KEY, site TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, what TEXT, state TEXT NOT NULL,
+  created TEXT NOT NULL, until INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, made_by TEXT,
+  hash TEXT, ext TEXT, type TEXT, width INTEGER, height INTEGER, size INTEGER, received TEXT);
+CREATE INDEX IF NOT EXISTS uploads_by_site ON uploads(site);
 `;
 
 // The schema, made where it is not there yet. Each statement on its own: D1's

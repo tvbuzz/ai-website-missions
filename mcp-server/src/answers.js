@@ -10,7 +10,7 @@ export class DatabaseError extends Error {}
 
 // The server's own tables. The route takes statements on these and nothing
 // else; db.js's schema is held to this list by a test.
-export const TABLES = ['sites', 'versions', 'previews', 'live_log', 'events', 'publish_locks', 'accounts', 'clients', 'pending', 'mail_sent', 'codes', 'grants', 'access', 'refresh'];
+export const TABLES = ['sites', 'versions', 'previews', 'live_log', 'events', 'publish_locks', 'accounts', 'clients', 'pending', 'mail_sent', 'codes', 'grants', 'access', 'refresh', 'uploads'];
 
 // One statement of the kinds the server sends: a SELECT, INSERT, UPDATE or
 // DELETE on its own tables, or the schema's own CREATE ... IF NOT EXISTS. No

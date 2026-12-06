@@ -20,15 +20,15 @@ it uses as it is.
 | Part | Where | State |
 | --- | --- | --- |
 | Versioned content store | `src/store.js`, `src/db.js`, `src/bucket.js` | Built on a database and file storage: SQLite and a folder on one machine, D1 and R2 through the front where hosted. |
-| The thirteen tools | `src/tools.js`, `src/edits.js` | Built. |
+| The fourteen tools | `src/tools.js`, `src/edits.js` | Built. |
 | The door for text (no markup, no script) | `src/text.js` | Built, with the generator's own escaping as a second lock. |
-| A photo by web address | `src/images.js` | Built. An upload link is missing (see below). |
+| A photo by web address, or sent from the client's own device through a one-time link | `src/images.js`, `src/uploads.js` | Built (see "The photo"). |
 | MCP over HTTP, specification 2026-07-28, and the older handshake | `src/mcp.js` | Built; proven with both reference clients. |
 | Sign-in for a remote server | `src/auth.js`, `src/mail.js` | Built. The client logs in with a code mailed to their address; the mail service is the owner's to choose. |
 | Preview, publish, take back | `src/publisher.js`, `src/golive.js` | Built. On one machine it copies folders; hosted, the go-live module publishes each site as a Worker of its own. |
 | One server process | `src/server.js`, `bin/` | Built, for one machine and in a hosted form: a front, the server's container and a check service (`front/`, `src/hosted.js`, `src/checker.js`). Not deployed. |
 | A process of its own for every reading of a text and every build, with a memory, a stack and a time limit | `src/work.js`, `src/work-process.js`, `src/jobs.js`, `src/limits.js` | Built (see "After the third review"). |
-| A real connection from Claude, ChatGPT or Gemini | | Not tried: it needs a public address, which means a deploy. |
+| A real assistant | | Claude Code, on one machine, through the real sign-in (see "A real assistant on one machine"). Claude, ChatGPT and Gemini in their own apps: not tried, they need a public address, which means a deploy. |
 
 ## Run it
 
@@ -38,7 +38,7 @@ Chromium (the generator's check needs the same).
 ```sh
 npm ci                      # at the repository root: the generator
 cd mcp-server && npm ci
-npm test                    # 157 tests, about fifteen minutes
+npm test                    # 190 tests, about fifteen minutes
 
 node bin/seed.js  --data ./data --site larkfield --account acct-1 --timezone Europe/London --live
 node bin/serve.js --data ./data                    # http://localhost:8787/mcp
@@ -119,7 +119,8 @@ node eval/cli.js --session data/session.json call publish '{"version":2}'
 | `get_history` | The versions: what changed, when, by whom, through which assistant | read-only |
 | `edit_page` | Change, add, remove or restore a page; the home page's sections | writes the draft |
 | `save_post` | Write, change or remove a post | writes the draft |
-| `swap_image` | Replace a picture, or add one, from a web address or the library | writes the draft, open-world |
+| `swap_image` | Replace a picture, or add one, from a web address, an upload or the library | writes the draft, open-world |
+| `request_upload` | A one-time link where the client sends a photo from their own phone or computer | writes (a link), not destructive |
 | `update_settings` | Contact details, menu, footer, people, topics, form wording | writes the draft |
 | `preview` | Build the draft, run the generator's check, return a version number, a private address, what differs from live, and the check's result | writes (a build), not destructive |
 | `publish` | Make one previewed version public | destructive, open-world |
@@ -132,7 +133,8 @@ assistant's app. An app can use them to decide when to ask the client first.
 Whether it asks depends on the client's own settings and their organization's,
 so the marks invite that question and do not make it; the server does not rest
 on it. And there is a thirteenth tool, `find_text`, because "is the old number
-gone everywhere?" needs it.
+gone everywhere?" needs it. The fourteenth, `request_upload`, came after the
+first real assistant was tried (see "The photo").
 
 ## The rules it keeps
 
@@ -248,9 +250,9 @@ Missing, and not provable on one machine:
 ## The photo
 
 A tool receives text. A photo that a client drops into a chat does not reach a
-connector's tool as a file, so `swap_image` takes a photo two ways: by web
-address (`from_url`) or from the site's library (`from_library`), and always
-with a description of what it shows. The fetch refuses every address that is
+connector's tool as a file, so `swap_image` takes a photo by web address
+(`from_url`), from the site's library (`from_library`), or through an upload
+link (`from_upload`, below), and always with a description of what it shows. The fetch refuses every address that is
 not a public one (for IPv6: outside the block handed out to the world's
 networks, or in a part of it set aside for something else), connects to
 exactly the address it checked, follows redirects by hand, and accepts only
@@ -258,17 +260,36 @@ JPEG, PNG, WebP or GIF by their own first bytes, up to 8 MB. The whole fetch,
 from the name's lookup to the last byte, has 15 seconds; an assistant's
 identity document during sign-in is fetched the same way and has 5.
 
-What an upload link would need, so that a client can use a photo from their
-phone:
+A photo the client has only as a file, on a phone or a computer, comes a third
+way: `request_upload` makes a one-time link, the assistant shows it, the client
+opens it on the device that has the photo, chooses it and presses "Send the
+photo", and then tells the assistant, which calls `swap_image` with
+`from_upload`. In `src/uploads.js`:
 
-1. a tool, say `request_upload`, that returns a one-time address valid for a
-   few minutes and bound to the client's site;
-2. a small page at that address where the client picks the photo; the assistant
-   shows them the link;
-3. storage for what arrives, with the same checks as a fetched photo, and the
-   picture then appears in the library for `swap_image`;
-4. a size limit and a count limit for each site, and removal of uploads that
-   were never used.
+- The link is the site's own: an upload made under one site's sign-in cannot be
+  used by another. Its address holds 16 random bytes, kept only as a hash; it is
+  no key to anything else, and the log writes it as `/upload/…`.
+- The page has a form and no script, under a policy that forbids everything but
+  its own style and sending the form to itself. A program may also send the
+  bytes straight to the link.
+- The same checks as a fetched photo: JPEG, PNG, WebP or GIF by their own first
+  bytes, up to 8 MB, at least 200 pixels wide. A file that is no photo costs one
+  of the link's five tries and is answered in plain words on the page; a file
+  too big is answered the same way and costs none. Neither is kept. A body far
+  over the limit is read off and thrown away, never held.
+- A link takes one photo and runs out after 30 minutes; a sent photo is kept 24
+  hours in the site's own file storage (`sites/<site>/uploads/`). A site has at
+  most 10 links open. What runs out is removed, bytes and all, and an upload is
+  removed as soon as `swap_image` has put it in the library.
+- `swap_image` checks the stored bytes against the hash taken when they came,
+  and tells the assistant what the client sent and how many files the page
+  refused before it, so that it need not guess which file arrived.
+- The form is read where it lies, with no copy of the photo: one 8 MB photo adds
+  about 19 MB to the server's memory, seven at once took it to 150 MB.
+
+Untried: a phone's own browser (the page was opened by Chromium at a phone's
+size), and an iPhone's HEIC photo, which is refused with words that say to share
+it as a JPEG.
 
 The generator makes no smaller copies of a picture, so a large upload is served
 as it is. That belongs to the generator, not to this module.
@@ -1656,3 +1677,44 @@ deploy, spends money, or reaches people.
    (From Claude's connector pages as they were read on 4 December.)
 4. **Try the ten requests** in a real chat, and look at what Claude asks before
    it publishes.
+
+## A real assistant on one machine
+
+On 6 December Claude Code, as the client's assistant, was connected to this
+server on one machine, with the sample site, the stand-in publisher and the
+stand-in mail. It added the server by its `/mcp` address, found the sign-in by
+itself, and the client signed in on the real pages with the code from the mail
+stand-in. Photos at web addresses came from a local https host. Then the client
+spoke, and the assistant chose every call. `docs/assistant-trial.md`, at the
+repository's root, has the requests, so that they can be made again from
+ChatGPT and Gemini once the server is hosted.
+
+What it showed, and what was mended (each held by a test in
+`test/trial-mends.test.js` or `test/uploads.test.js`):
+
+- **"Post it today" stopped at the preview.** The check asks every post for a
+  picture of its own for when it is shared, and only the studio's image script
+  drew one. The preview now runs that script for the posts that lack one, on
+  its own copy of the draft (`bin/render-assets.js --missing-article-cards`), and
+  says so in `share_pictures_drawn`. The post then went live with its picture.
+- **Undo took back more than the client asked.** Asked to undo a photo, it
+  returned the site to version 1 and so also dropped a post not yet published,
+  and said so only afterwards. `undo`'s description now says to tell the client
+  first, and to make the opposite change when one change is to go and later
+  ones to stay. On the second run it put the old photo back with `swap_image`
+  from the library and kept the newer photo and the post; asked to undo that, it
+  used `undo` for the one step.
+- **A preview sent with a change could have come before it.** Claude Code sends
+  two calls of one turn one after the other, but a client may send them at once.
+  A preview now waits for the changes queued before it.
+- **A photo from the phone.** Before, the assistant could only ask for a web
+  address. Now it made a link, the client sent the photo (after a document and a
+  file too big, both refused on the page), and it went live on the home page.
+  The first time, the assistant thought one of the refused files might be the
+  one kept; `swap_image` now says what was kept.
+
+The version log of the second run: 2 the About photo swapped (by address), 3 the
+home page photo swapped (sent from the device), 4 the post written, all three
+published on the client's word ("post it today" counted as that word), 5 the
+old About photo put back, 6 that undone, both live, then 7 a photo kept in the
+library and on no page.

@@ -31,6 +31,7 @@ import { runCheck } from './build.js';
 import { createWork } from './work.js';
 import { allLimits } from './limits.js';
 import { callerOf, perMinute } from './rate.js';
+import { Uploads, PATH as UPLOAD_PATH, UPLOAD_BODY, UPLOAD_DRAIN } from './uploads.js';
 
 export const SERVER_INFO = { name: 'ai-website-site-control', title: 'Website control', version: '0.1.0' };
 // The pages of these assistants may call from a browser. Their servers send no Origin at all.
@@ -196,16 +197,22 @@ export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check
       const toMcp = u.pathname === '/mcp';
       const grant = toMcp ? await app.signedIn(req.headers.authorization) : null;
       if (grant) { unsigned = null; holder = `grant:${grant.id}`; }
-      const rate = BROWSER_STEPS.has(u.pathname) ? app.signInRate : MACHINE_STEPS.has(u.pathname) ? app.machineRate : null;
+      // An upload link is its own sign-in: a body is taken only for a link
+      // that still takes a photo, up to the photo's limit, and is held as that
+      // upload's (uploads.js). Its page is a person's browser step.
+      const toUpload = UPLOAD_PATH.exec(u.pathname);
+      const rate = BROWSER_STEPS.has(u.pathname) || toUpload ? app.signInRate : MACHINE_STEPS.has(u.pathname) ? app.machineRate : null;
       if (rate && rate.over(caller)) {
-        plain(429, 'Too many sign-in requests from this address. Wait a minute and start again from your assistant.', { 'retry-after': String(rate.wait()) });
-        note({ level: 'access', host: hostHeader, method: req.method, path: u.pathname, status: 429 }, unsigned);
+        plain(429, toUpload ? 'Too many requests from this address. Wait a minute and try again.' : 'Too many sign-in requests from this address. Wait a minute and start again from your assistant.', { 'retry-after': String(rate.wait()) });
+        note({ level: 'access', host: hostHeader, method: req.method, path: toUpload ? '/upload/…' : u.pathname, status: 429 }, unsigned);
         return;
       }
-      const most = grant ? SIGNED_BODY : UNSIGNED_BODY;
+      const upload = toUpload && !['GET', 'HEAD'].includes(req.method) ? await app.env.uploads.byToken(toUpload[1]) : null;
+      if (upload) { unsigned = null; holder = `upload:${upload.id}`; }
+      const most = grant ? SIGNED_BODY : upload ? UPLOAD_BODY : UNSIGNED_BODY;
       const take = (n) => {
         const by = heldBy.get(holder) || 0;
-        if (held + n > L.bodiesHeld || by + n > (unsigned ? perUnsignedHeld : perCallerHeld)) return false;
+        if (held + n > L.bodiesHeld || by + n > (unsigned ? perUnsignedHeld : upload ? UPLOAD_BODY : perCallerHeld)) return false;
         if (unsigned && heldUnsigned + n > L.bodiesUnsigned) return false;
         held += n; mine += n; heldBy.set(holder, by + n);
         if (unsigned) { heldUnsigned += n; mineUnsigned += n; }
@@ -214,7 +221,31 @@ export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check
       const declared = Number(req.headers['content-length']);
       // The MCP endpoint without a sign-in that holds: "sign in again" (see SIGNED_BODY).
       const signInAgain = u.pathname === '/mcp' && !grant;
+      // A photo larger than an upload link takes is let go to its end (up to
+      // UPLOAD_DRAIN), so that the client's browser shows the page that says why.
+      // A body sent to a link that takes none (used, run out, or never made)
+      // is let go the same way, and answered with the page that says so.
+      const deadLink = toUpload && !upload && !['GET', 'HEAD'].includes(req.method);
+      if ((upload && declared > most) || deadLink) {
+        const gone = await letGo(req, UPLOAD_DRAIN);
+        if (gone.gone) { note({ level: 'access', host: hostHeader, method: req.method, path: '/upload/…', status: 'gone' }, unsigned); return; }
+        const r = deadLink ? app.env.uploads.gone() : app.env.uploads.tooLarge(upload);
+        const out = {};
+        r.headers.forEach((v, k) => { out[k] = v; });
+        res.writeHead(r.status, { ...out, ...(gone.over ? { connection: 'close' } : {}) }).end(Buffer.from(await r.arrayBuffer()));
+        note({ level: 'access', host: hostHeader, method: req.method, path: '/upload/…', status: r.status }, unsigned);
+        return;
+      }
       const got = signInAgain ? await letGo(req, SIGNED_BODY) : declared > most ? (req.resume(), { refuse: 413 }) : await readBody(req, most, take);
+      if (got.refuse && upload && got.refuse === 413) got.refuse = 'upload-too-large';
+      if (got.refuse === 'upload-too-large') {
+        const r = app.env.uploads.tooLarge(upload);
+        const out = {};
+        r.headers.forEach((v, k) => { out[k] = v; });
+        res.writeHead(r.status, { ...out, connection: 'close' }).end(Buffer.from(await r.arrayBuffer()));
+        note({ level: 'access', host: hostHeader, method: req.method, path: '/upload/…', status: r.status }, null);
+        return;
+      }
       if (got.refuse) {
         if (!got.gone) plain(got.refuse, got.refuse === 413 ? `The request is larger than this address takes (${most / 1024} KB).` : 'The server is taking in as many requests as it holds just now. Try again in a moment.', got.refuse === 503 ? { 'retry-after': '5' } : {});
         note({ level: 'access', host: hostHeader, method: req.method, path: u.pathname, status: got.gone ? 'gone' : got.refuse }, unsigned);
@@ -223,14 +254,15 @@ export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check
       const headers = new Headers();
       for (const [k, v] of Object.entries(req.headers)) if (v != null && k !== FRONT_SECRET && k !== FRONT_CALLER) headers.set(k, Array.isArray(v) ? v.join(', ') : v);
       const hasBody = !['GET', 'HEAD'].includes(req.method) && got.body;
-      const request = new Request(u.href, { method: req.method, headers, body: hasBody ? got.body : undefined });
-      const response = await app.handle(request, { caller, ...(toMcp ? { grant } : {}) });
+      const request = new Request(u.href, { method: req.method, headers, body: hasBody && !toUpload ? got.body : undefined });
+      const response = await app.handle(request, { caller, ...(toMcp ? { grant } : {}), ...(toUpload ? { upload, body: hasBody ? got.body : null } : {}) });
       const out = {};
       response.headers.forEach((v, k) => { out[k] = v; });
       if (got.over) out.connection = 'close';
       const body = Buffer.from(await response.arrayBuffer());
       res.writeHead(response.status, out).end(req.method === 'HEAD' ? undefined : body);
-      note({ level: 'access', host: hostHeader, method: req.method, path: u.pathname, status: response.status }, unsigned);
+      // An upload link is known by its address alone: it is not written to the log.
+      note({ level: 'access', host: hostHeader, method: req.method, path: toUpload ? '/upload/…' : u.pathname, status: response.status }, unsigned);
     } catch (e) {
       // A fault of the server is always written, past the gate: it must be seen.
       note({ level: 'error', error: e?.stack || String(e) }, null);
@@ -285,18 +317,23 @@ export async function startServer({ dataDir, port = 0, host = '127.0.0.1', check
   const auth = new Auth({ db: database, issuer: url, resource: `${url}/mcp`, sites, mailer: mail, allowOrigins: clientDocumentOrigins, fetchDocument, limits: L, log: safeLog });
   const work = createWork({ root: path.join(dataDir, 'work'), limits, log: safeLog });
   const previews = { held: 0 };
-  const env = { publisher, check, fetchAllowOrigins, limits, log: safeLog, work, previews };
+  const uploads = new Uploads({ db: database, bucket: storage, baseUrl: url, log: safeLog });
+  const env = { publisher, check, fetchAllowOrigins, limits, log: safeLog, work, previews, uploads };
   const mcp = createMcp({ sites, auth, env, serverInfo: SERVER_INFO, allowedOrigins, limits });
 
   const json = (body, status = 200, extra = {}) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...extra } });
   const open = { 'access-control-allow-origin': '*' };
 
-  async function handle(request, { caller = 'unknown', grant } = {}) {
+  async function handle(request, { caller = 'unknown', grant, upload, body = null } = {}) {
     const u = new URL(request.url);
     // The built sites, each on a host name of its own, where the publisher shows them here.
     const viewed = await publisher.view?.(request);
     if (viewed) return viewed;
     const p = u.pathname;
+    // A photo from the client's device (uploads.js). A body came in only for a
+    // link that takes one; a GET looks the link up here.
+    const toUpload = UPLOAD_PATH.exec(p);
+    if (toUpload) return uploads.answer(request, upload !== undefined && !['GET', 'HEAD'].includes(request.method) ? upload : await uploads.byToken(toUpload[1]), body);
     if (request.method === 'OPTIONS') {
       const origin = request.headers.get('origin');
       const allowed = p === '/mcp' ? allowedOrigins.includes(origin) : true;

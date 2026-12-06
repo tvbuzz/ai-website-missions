@@ -6,12 +6,20 @@
 //   - two sizes of each drawing in art/*.svg, for the image helper's source set
 // Uses the Chromium that Playwright already has on this machine. Run it when
 // the icon, the theme or an article's title changes: npm run assets
+//
+//   node bin/render-assets.js <site folder> [--missing-article-cards]
+//
+// --missing-article-cards draws only the social image of each article that has
+// none (no assets/social/<slug>.jpg and no picture of its own named in the
+// article), and nothing else. Site control runs it on its copy of a site
+// before the check, so that a post written by conversation can go out without
+// the studio drawing its card first.
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { loadSite, tokenTable } from '../core/foundation/load.js';
 import { resolveTheme } from '../core/theme/resolve.js';
 import { esc, BuildError } from '../core/foundation/util.js';
-import { siteRoot, readInside, writeInside, listInside } from '../core/foundation/files.js';
+import { siteRoot, readInside, writeInside, listInside, existsInside } from '../core/foundation/files.js';
 
 const require = createRequire(import.meta.url);
 let chromium;
@@ -21,7 +29,7 @@ try { ({ chromium } = require('playwright')); } catch { console.error('Playwrigh
 // guard as the build: a shortcut (symbolic link) named like a picture is refused, not written through.
 let siteDir, input;
 try {
-  siteDir = siteRoot(process.argv[2] || 'sites/sample');
+  siteDir = siteRoot(process.argv.slice(2).find((a) => !a.startsWith('--')) || 'sites/sample');
   input = loadSite(siteDir, { allowDraft: true });
 } catch (e) {
   if (!(e instanceof BuildError)) throw e;
@@ -33,12 +41,16 @@ const dark = { bg: v['--band-background'] || v['--bg'], ink: v['--band-ink'] || 
 const save = (rel, buf) => { writeInside(siteDir, `assets/${rel}`, buf); console.log(`  ${rel}  ${(buf.length / 1024).toFixed(1)} KB`); };
 const dataUri = (rel) => `data:image/svg+xml;base64,${readInside(siteDir, rel).toString('base64')}`;
 
+const onlyMissingCards = process.argv.includes('--missing-article-cards');
+const missingCards = input.articles.filter((a) => !a.image && !existsInside(siteDir, `assets/social/${a.slug}.jpg`));
+if (onlyMissingCards && !missingCards.length) { console.log('Every article has its social image.'); process.exit(0); }
+
 const browser = await chromium.launch();
 try {
 const page = await browser.newPage({ deviceScaleFactor: 1 });
 
 const icon = 'assets/icon.svg';
-for (const [name, size] of [['icons/icon-48.png', 48], ['icons/icon-192.png', 192], ['icons/apple-touch-icon.png', 180]]) {
+if (!onlyMissingCards) for (const [name, size] of [['icons/icon-48.png', 48], ['icons/icon-192.png', 192], ['icons/apple-touch-icon.png', 180]]) {
   await page.setViewportSize({ width: size, height: size });
   await page.setContent(`<body style="margin:0"><img src="${dataUri(icon)}" width="${size}" height="${size}" style="display:block">`);
   save(name, await page.screenshot({ omitBackground: true }));
@@ -51,14 +63,15 @@ const card = (kicker, title) => `<body style="margin:0;width:1200px;height:630px
 <div style="height:8px;width:160px;background:${v['--primary']}"></div>`;
 await page.setViewportSize({ width: 1200, height: 630 });
 const topics = new Map(input.settings.topics.map((t) => [t.slug, t.name]));
-const cards = [['social/default.jpg', input.brief.company.based_in || '', input.brief.company.one_liner],
-  ...input.articles.map((a) => [`social/${a.slug}.jpg`, topics.get(a.topics[0]), a.title])];
+const cards = onlyMissingCards ? missingCards.map((a) => [`social/${a.slug}.jpg`, topics.get(a.topics[0]), a.title])
+  : [['social/default.jpg', input.brief.company.based_in || '', input.brief.company.one_liner],
+    ...input.articles.map((a) => [`social/${a.slug}.jpg`, topics.get(a.topics[0]), a.title])];
 for (const [name, kicker, title] of cards) {
   await page.setContent(card(kicker, title));
   save(name, await page.screenshot({ type: 'jpeg', quality: 82 }));
 }
 
-for (const f of listInside(siteDir, 'art').filter((e) => !e.dir && e.name.endsWith('.svg')).map((e) => e.name)) {
+if (!onlyMissingCards) for (const f of listInside(siteDir, 'art').filter((e) => !e.dir && e.name.endsWith('.svg')).map((e) => e.name)) {
   const svg = readInside(siteDir, `art/${f}`, 'utf8');
   const [, w, h] = /viewBox="0 0 (\d+) (\d+)"/.exec(svg) || [];
   if (!w) { console.error(`  ${f}: no viewBox, skipped`); continue; }
