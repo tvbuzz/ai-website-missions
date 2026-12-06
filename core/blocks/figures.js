@@ -173,11 +173,48 @@ function knownFigures(ctx) {
   }
   return (ctx.known = known);
 }
+// The copy can also say which line a number states, so that the source is given, or withheld,
+// for sure: [38%](proof:p8). The link's words are the number alone, as the sentence says it; the
+// line must be in the brief and must hold that number, with the same unit, or the build stops.
+// Such a number is a figure with that line's source, whatever words stand around it, and the words
+// rule above is not asked. A line that waits is marked "to confirm" in a draft, as any figure of a
+// waiting line is, and stops a build to publish: the sentence states it, and cannot leave it out.
+// A line the brief says may never be shown stops every build. Nothing of "proof:p8" reaches the
+// page: the reader, and the gate at the build's exit, read the sentence with the number alone.
+const NAMED = /^<x-proof ref="([^"]*)">$/;
+// [38%](proof:none) says that the number states no line: it stays plain text, and the words rule is
+// not asked either. So a writer can withhold a source for sure, as well as give one.
+export const NO_LINE = 'none';
+function named(ctx, ref, inner) {
+  const words = inner.replace(/<[^>]*>/g, '').replace(/&#39;/g, "'").replace(/&[a-z0-9#]+;/gi, ' ').trim();
+  const shown = `[${words}](proof:${ref})`;
+  const items = ctx?.brief?.proof || [];
+  const said = numbersOf(blankIdiom(words));
+  if (said.length !== 1 || said[0].words.trim() !== words) throw stop(`the copy names the proof line "${ref}" with the words "${words}" (${shown}): the link's words must be one number alone, as the sentence says it ("38%", "2012", "£2,400")`);
+  if (ref === NO_LINE) {
+    if (items.some((p) => p.id === NO_LINE)) throw stop(`the copy writes ${shown}, and "${NO_LINE}" is both a line of the brief's proof and the word for "no line": give that line another id`);
+    return null;
+  }
+  const item = items.find((p) => p.id === ref);
+  if (!item) throw stop(`the copy names the proof line "${ref}" for ${words} (${shown}), and the brief has no such line (it has: ${items.map((p) => p.id).join(', ') || 'none'}; "proof:${NO_LINE}" says the number states no line)`);
+  const n = said[0];
+  if (!numbersOf(blankIdiom(item.text)).some((m) => m.core === n.core && unitOf(m) === unitOf(n))) {
+    throw stop(`the copy names the proof line "${ref}" for ${words} (${shown}), and that line does not hold ${words}: it says "${item.text.length > 120 ? `${item.text.slice(0, 120)}…` : item.text}"`);
+  }
+  const { shown: may } = proofFor(ctx, ref);
+  if (!may) {
+    throw stop(item.may_show === 'confirm_first'
+      ? `the copy states ${words} as the proof line "${ref}" (${shown}), which waits to be confirmed: a build to publish does not state it (a draft shows it marked "to confirm"). Confirm the line in the brief, or take the number out of this sentence`
+      : `the copy states ${words} as the proof line "${ref}" (${shown}), which the brief says may not be shown. Take the number out of this sentence`);
+  }
+  return item;
+}
 export function line(ctx, text) {
-  const markup = inlineMarkdown(text);
-  if (!ctx?.proof || !/\d/.test(markup)) return raw(markup);
-  const known = knownFigures(ctx);
-  if (!known.size) return raw(markup);
+  const markup = inlineMarkdown(text, { proofs: true });
+  const names = markup.includes('<x-proof ');
+  if (!names && (!ctx?.proof || !/\d/.test(markup))) return raw(markup);
+  const known = ctx?.proof ? knownFigures(ctx) : new Map();
+  if (!names && !known.size) return raw(markup);
   const PIECE = /<[^>]*>|&[a-z0-9#]+;|[^<&]+/gi;
   // The line as a reader reads it, without its markup, and where each run of its words starts there.
   let plain = '';
@@ -189,10 +226,33 @@ export function line(ctx, text) {
   }
   const read = blankIdiom(plain);
   const sourced = new Set(); // a proof line's source is given once in a line, at its first number
+  // A figure: the number, the mark of a line that waits, and the line's source where this line of
+  // the copy has not given it yet.
+  const figure = (words, item, source) => {
+    const first = !sourced.has(item.id);
+    sourced.add(item.id);
+    return first
+      ? html`<span class="fig" data-stat>${raw(words)}${toConfirm(item, S)}${sourceMark(source, item.text.length > 90 ? `${item.text.slice(0, 90)}…` : item.text)}</span>`
+      : html`<span class="fig">${raw(words)}</span>`;
+  };
   let inLink = 0;
+  let naming = null; // the proof line a link of the copy names, and its words so far
   // Only the words between tags are read; an entity (&#39;) is no number, and a number that is
   // already the text of a link keeps its link.
   return raw(markup.replace(PIECE, (part, offset) => {
+    if (naming) {
+      if (part !== '</x-proof>') { naming.words += part; return ''; }
+      const item = named(ctx, naming.ref, naming.words);
+      if (!item) { const { words } = naming; naming = null; return words; }
+      const source = sourceOf(null, item);
+      const away = source && [ctx.page?.url, ctx.page?.path].includes(source.href); // a source that is this very page says nothing
+      const { words } = naming;
+      naming = null;
+      if (!source) ctx.page?.unsourced.push(words);
+      return String(figure(words, item, away ? null : source));
+    }
+    const opens = NAMED.exec(part);
+    if (opens) { naming = { ref: opens[1].replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&'), words: '' }; return ''; }
     if (part.startsWith('<')) { if (/^<a\b/i.test(part)) inLink += 1; else if (/^<\/a/i.test(part)) inLink -= 1; return part; }
     if (part.startsWith('&') || inLink > 0) return part;
     let out = '', last = 0;
@@ -209,11 +269,7 @@ export function line(ctx, text) {
       let hit = null, best = ENOUGH - 1;
       for (const k of candidates) { const w = weight(copy, k.said); if (w > best) { hit = k; best = w; } }
       if (!hit) continue;
-      const first = !sourced.has(hit.item.id);
-      sourced.add(hit.item.id);
-      out += part.slice(last, start) + (first
-        ? html`<span class="fig" data-stat>${raw(words)}${toConfirm(hit.item, S)}${sourceMark(hit.source, hit.item.text.length > 90 ? `${hit.item.text.slice(0, 90)}…` : hit.item.text)}</span>`
-        : html`<span class="fig">${raw(words)}</span>`);
+      out += part.slice(last, start) + figure(words, hit.item, hit.source);
       last = start + words.length;
     }
     return out + part.slice(last);

@@ -490,6 +490,17 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
     '_redirects': redirectsFile(settings.redirects),
   };
 
+  // A proof line named where no block reads the name ([38%](proof:p8) in a title, a description or
+  // another field of plain words) would stand on the page as it was typed. It stops every build.
+  const typedNames = [...pages.map((p) => [p.path, p.html]), ...Object.entries(files)]
+    .map(([where, t]) => {
+      const text = typeof t === 'string' ? t : '';
+      const m = /\]\(\s*proof:[^)\s]*\s*[^)\s]{0,20}\)?/i.exec(text);
+      return m && [where, `…${text.slice(Math.max(0, m.index - 300), m.index).replace(/<[^>]*>/g, '').slice(-30)}${m[0]}`];
+    })
+    .filter(Boolean);
+  if (typedNames.length) throw new BuildError(typedNames.map(([where, words]) => `${where} shows the name of a proof line as it was typed ("${words}"): only a headline, a lead, a section's heading or lead, a card's, a step's or an offer's line and the closing band's line can name the line a number states, written [38%](proof:p8) with no space. Write the number alone in that field`));
+
   // The gate. Everything this build is about to write is read for what still waits to be
   // confirmed: every page, every feed, every other file, the site's own drawn pictures. It
   // reads what was written, so a block, a field or a file that is added later is read too.
