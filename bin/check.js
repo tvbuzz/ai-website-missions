@@ -223,7 +223,7 @@ try {
   // A date takes no mark where a program reads it (schema data, the head, a feed). The reading
   // lets it through in a file whose title says "Draft", and hands it back to be said here.
   const report = {};
-  const unconfirmed = readAgain(served, build.waiting, report).filter((f) => !known.has(`${f.file}\n${f.fact.id}`));
+  const unconfirmed = readAgain(served, build.waiting, report).filter((f) => f.fact.state === 'no' || !known.has(`${f.file}\n${f.fact.id}`));
   const datesSaid = report.dates.length ? `; ${report.dates.length} date${report.dates.length === 1 ? '' : 's'} that wait${report.dates.length === 1 ? 's' : ''} in ${new Set(report.dates.map((f) => f.file)).size} of them, where a program reads a date and no mark can stand` : '';
   ok(draft ? 'Draft: every unconfirmed fact a served page or file states carries its mark' : 'No served page or file states a fact that is not confirmed', unconfirmed.length === 0, unconfirmed.length ? sayFinds(unconfirmed, { limit: 3 }).join('; ') : `${Object.keys(served).length} pages and files read for ${build.waiting.length} waiting fact${build.waiting.length === 1 ? '' : 's'}${datesSaid}`);
 

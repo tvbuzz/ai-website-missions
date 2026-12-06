@@ -728,7 +728,11 @@ export function exitGate({ pages, files, pictures = new Map(), facts, draft, aga
   const can = (fact) => draft && fact.state !== 'no';
   // As a person reads it: "&amp;" in the file is "&" in the message.
   const shown = (t) => String(t).replace(/&(amp|lt|gt|quot|#39);/g, (m, e) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': '\'' }[e]));
-  const ctx = (file, extra = {}) => ({ look, can, where: file, draftMarks: draft || again, say: (f) => finds.push({ file, fact: f.fact, words: shown(f.words), place: f.place, around: shown(f.around), marked: f.marked, picture: Boolean(f.picture), dated: Boolean(f.dated), machine: Boolean(f.machine) }), ...extra });
+  // What the brief says may not be shown at all is never covered by a mark, wherever it stands:
+  // a mark in the same heading, paragraph, attribute, line or picture is there for a fact that
+  // waits, and says nothing of one the client refused. So every such find stops, in a draft too,
+  // and in a reading of finished files, whatever stands beside it.
+  const ctx = (file, extra = {}) => ({ look, can, where: file, draftMarks: draft || again, say: (f) => finds.push({ file, fact: f.fact, words: shown(f.words), place: f.place, around: shown(f.around), marked: f.fact.state !== 'no' && Boolean(f.marked), picture: Boolean(f.picture), dated: Boolean(f.dated), machine: Boolean(f.machine) }), ...extra });
   // For a file of addresses: no words are looked for in it, and its dates are read as dates.
   const datesOnly = Object.assign(() => [], { markup: () => [], dates: look.dates });
   for (const p of pages) p.html = readHtml(p.html, ctx(p.file));
@@ -775,7 +779,8 @@ export function readAgain(files, facts, report = {}) {
   const read = exitGate({ pages, files: rest, pictures, facts, draft: false, again: true });
   const reported = (f) => f.machine && f.fact.state !== 'no' && drafts.has(f.file);
   report.dates = read.stops.filter(reported);
-  return [...read.stops.filter((f) => !reported(f)), ...read.marked.filter((f) => f.fact.state === 'no')];
+  // A find of what may not be shown at all is never marked (see the gate), so it is among the stops.
+  return read.stops.filter((f) => !reported(f));
 }
 // A draft says so in its title: a page in its tab title, a feed in the feed's own. The build
 // writes both (head.js, outputs/rss.js, outputs/jsonfeed.js).
