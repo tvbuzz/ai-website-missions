@@ -34,6 +34,7 @@ import { SAMPLE, tmp, rm, tool, pkce, makePng, childrenOf, running, filesUnder }
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SERVE = path.join(here, '..', 'bin', 'serve.js');
+const SUPERVISE = path.join(here, '..', 'bin', 'supervise.js');
 const fixture = (name) => path.join(here, 'fixtures', name);
 
 // Invented names; the addresses are public ones by the rules, and the fixture
@@ -44,9 +45,11 @@ const NAMES = { 'photos.no-route.example': '93.184.216.34', 'photos6.no-route.ex
 // it one site with a token. `node` is flags for Node itself, `args` more flags
 // for the server. With `dataDir`, it starts on a folder that an earlier server
 // left behind, as whatever runs the server does after it ended.
-async function serverProcess({ fixture: file = null, env = {}, check = 'build-only', node = [], args = [], dataDir: kept = null } = {}) {
+async function serverProcess({ fixture: file = null, env = {}, check = 'build-only', node = [], args = [], dataDir: kept = null, supervised = false } = {}) {
   const dataDir = kept || tmp('mcp-proc-');
-  const child = spawn(process.execPath, [...node, ...[].concat(file || []).flatMap((f) => ['--import', fixture(f)]), SERVE, '--data', dataDir, '--port', '0', '--check', check, ...args], { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+  // supervised: started as in the container, under bin/supervise.js.
+  const line = [...node, ...[].concat(file || []).flatMap((f) => ['--import', fixture(f)]), SERVE, '--data', dataDir, '--port', '0', '--check', check, ...args];
+  const child = spawn(process.execPath, supervised ? [SUPERVISE, '--', process.execPath, ...line] : line, { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
   let out = '', err = '';
   child.stdout.on('data', (c) => { out += c; });
   child.stderr.on('data', (c) => { err += c; });
@@ -64,7 +67,7 @@ async function serverProcess({ fixture: file = null, env = {}, check = 'build-on
     url, mcpUrl: `${url}/mcp`, token, child, dataDir, ended, data,
     errors: () => err,
     running: () => child.exitCode === null && child.signalCode === null,
-    stop: async () => { child.kill('SIGKILL'); await ended; data.close(); rm(dataDir); },
+    stop: async () => { child.kill(supervised ? 'SIGTERM' : 'SIGKILL'); await ended; data.close(); rm(dataDir); },
   };
 }
 
@@ -360,6 +363,33 @@ test('when no work process can be started, or one ends without an answer, a requ
     nothingStoredOrLeft(s, before);
     assert.equal((await tool(s, s.token, 'edit_page', { path: '/about/', eyebrow: 'A small change' })).isError, false);
   } finally { await s.stop(); }
+});
+
+// Found by the second look at a2c74a7: a work process got none of the keys
+// in its own environment, but could read every one of them from the
+// environment the server was started with (/proc/<the server>/environ), and
+// from the supervisor's above it. Both now take the keys into their memory
+// and write over them there, first thing.
+test('a work process cannot read the server\'s keys from the environment the server or its supervisor was started with', async () => {
+  const keys = { CLOUDFLARE_API_TOKEN: 'made-up-cloudflare-0f3a9c', INTERNAL_SECRET: 'made-up-internal-secret-b71e44-long-enough', MAIL_KEY: 'made-up-mail-5d20aa', SOME_OTHER_TOKEN: 'made-up-other-91c0' };
+  const s = await serverProcess({ fixture: 'work-faults.mjs', env: { ...keys, PLAIN_SETTING: 'plain-value-kept' }, supervised: true });
+  const out = tmp('parent-env-');
+  const file = path.join(out, 'seen.json');
+  try {
+    const r = await answered(tool(s, s.token, 'save_post', article('Looks around', `${WORDS}\n\n[test: parent env to ${file}]`)));
+    assert.equal(r.isError, false, r.failed || r.said);
+    const seen = JSON.parse(fs.readFileSync(file, 'utf8'));
+    for (const [where, text] of Object.entries(seen)) {
+      assert.ok(text && !text.startsWith('unreadable'), `the ${where}'s starting environment was read: ${text}`);
+      for (const [name, value] of Object.entries(keys)) {
+        assert.equal(text.includes(value), false, `${name} is readable in the ${where}'s starting environment`);
+        assert.ok(text.includes(`${name}=`), `${name} is still named in the ${where}'s, with nothing in it`);
+      }
+      assert.ok(text.includes('PLAIN_SETTING=plain-value-kept'), 'a setting that is no key stays');
+    }
+    // And the server, under its supervisor, has a name for its leases.
+    assert.match(seen.server, /SERVER_NAME=site-control-[0-9a-f]{16}/);
+  } finally { rm(out); await s.stop(); }
 });
 
 // The server keeps a change only when the files a work process left are the

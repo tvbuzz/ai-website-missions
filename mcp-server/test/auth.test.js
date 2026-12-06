@@ -510,7 +510,9 @@ test('a sign-in code goes only to the account\'s own address, and is stored only
 });
 
 test('codes by mail are held to a few an hour for one address, and a few a minute for all', async () => {
-  const w = await world({ limits: { mailPerAddress: 2, mailPerMinute: 3, signinPerMinute: 1000 } });
+  // Seven asks a minute: each ask that names an address on a sign-in under
+  // way takes one, whether a mail goes or not.
+  const w = await world({ limits: { mailPerAddress: 2, mailPerMinute: 7, signinPerMinute: 1000 } });
   try {
     const client = (await register(w, { client_name: 'Claude', redirect_uris: [CLAUDE] })).json.client_id;
     const start = async () => field(await (await fetch(authorizeUrl(w, { client_id: client, challenge: pkce().challenge }))).text(), 'request');
@@ -521,7 +523,7 @@ test('codes by mail are held to a few an hour for one address, and a few a minut
     for (let i = 0; i < 3; i++) await form(`${w.server.url}/authorize/email`, { request: await start(), email: 'north@example.test' });
     assert.equal(w.mailer.sent.filter((m) => m.to === 'north@example.test').length, 2, 'the third in the hour is not sent, and the page does not say so');
     await form(`${w.server.url}/authorize/email`, { request: await start(), email: 'south@example.test' });
-    // The server's mail in one minute: past the limit, the page says to wait.
+    // The server's asks in one minute (3 + 3 + 1): past the limit, the page says to wait.
     const past = await form(`${w.server.url}/authorize/email`, { request: await start(), email: 'south@example.test' });
     assert.equal(past.status, 503);
     assert.ok(Number(past.headers.get('retry-after')) > 0);
@@ -571,6 +573,36 @@ test('codes asked for at the same moment are held to the limits all the same: th
     await new Promise((r) => setTimeout(r, 200));
     assert.equal(w2.mailer.sent.length, 2, 'two a minute for the whole server, however many come at once');
   } finally { await tight.w.close(); }
+});
+
+// The second look at a2c74a7 found that the minute's places were taken
+// before the sign-in was looked up, and given back when no mail went: so a
+// place stayed taken only for an address an account has, and about sixty
+// made-up requests sent at once told whether an address was a client's.
+// Now a place is taken by each ask on a sign-in under way, mail or none,
+// and never given back; a request with no sign-in takes none.
+test('the minute\'s count of codes tells nothing of which addresses have an account', async () => {
+  const { w } = await slowWorld({ limits: { signinPerMinute: 1000, signinsPerAddress: 1000, signinsPending: 1000, mailPerMinute: 3, mailPerAddress: 1000 } });
+  try {
+    const client = (await register(w, { client_name: 'Claude', redirect_uris: [CLAUDE] })).json.client_id;
+    const start = async () => field(await (await fetch(authorizeUrl(w, { client_id: client, challenge: pkce().challenge }))).text(), 'request');
+    const probe = async () => {
+      const answers = await Promise.all(Array.from({ length: 30 }, () => form(`${w.server.url}/authorize/email`, { request: `made-up-${crypto.randomBytes(6).toString('hex')}`, email: 'x@example.test' })));
+      return answers.filter((r) => r.status === 503).length;
+    };
+    const [a, b] = [await start(), await start()];
+    // One ask for an address no account has, then one for a client's.
+    await form(`${w.server.url}/authorize/email`, { request: a, email: 'nobody-here@example.test' });
+    assert.equal(await probe(), 0, 'requests with no sign-in under way take no place, and are never told to wait');
+    await form(`${w.server.url}/authorize/email`, { request: b, email: 'north@example.test' });
+    assert.equal(await probe(), 0);
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(w.mailer.sent.length, 1);
+    // Both asks took a place, so the third is the last of the minute and the
+    // fourth waits, whichever addresses they name.
+    assert.equal((await form(`${w.server.url}/authorize/email`, { request: await start(), email: 'nobody-else@example.test' })).status, 200);
+    assert.equal((await form(`${w.server.url}/authorize/email`, { request: await start(), email: 'nobody-at-all@example.test' })).status, 503);
+  } finally { await w.close(); }
 });
 
 test('a right code typed after the fifth wrong one is not taken, even when the wrong ones are still being counted', async () => {

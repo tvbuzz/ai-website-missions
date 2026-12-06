@@ -376,54 +376,50 @@ ${error ? `<p class="err">${esc(error)}</p>` : ''}
   async email(request) {
     let form;
     try { form = await readForm(request); } catch (e) { if (e instanceof OAuthError) return this.#fail('The form that was sent is not one this page makes.', e.status); throw e; }
-    // All the server's mail in one minute: past mail-per-minute, no code goes
-    // out, and the page says so. That bounds what the mail service is asked
-    // for. A place in the minute is taken here, with no wait between the look
-    // and the taking, so that requests at the same moment cannot all see room;
-    // it is given back on every way out that sends nothing.
+    await this.#sweep();
+    const p = await this.#pending(form.request);
+    if (!p || p.account) return this.#fail('This sign-in page has expired.');
+    const address = normalEmail(form.email);
+    if (!validEmail(address)) return this.#emailPage(form.request, p.client_name, p.redirect_uri, 'That is not an email address.');
     let t = this.#seconds();
+    // Each limit is one conditional write, so that two requests at once
+    // cannot both find room: the sign-in's own count of codes asked for...
+    const counted = await this.#q('UPDATE pending SET sends = sends + 1 WHERE key = ? AND account IS NULL AND sends < ? RETURNING sends', p.key, SENDS).first();
+    if (!counted) { await this.#q('DELETE FROM pending WHERE key = ?', p.key).run(); return this.#fail('Too many codes were asked for on this sign-in. Start again from your assistant.', 429); }
+    // All the server's mail in one minute: past mail-per-minute, no code
+    // goes out, and the page says so. That bounds what the mail service is
+    // asked for. Every ask that got this far takes a place, whether a mail
+    // will go or not, and none is given back: so the count, and the answer,
+    // are the same for an address an account has and for one none has, and
+    // a request with no sign-in under way takes no place at all. The look
+    // and the taking have no wait between them, so that requests at the
+    // same moment cannot all see room.
+    t = this.#seconds();
     if (t - this.mailMinute.start >= 60) this.mailMinute = { start: t, n: 0 };
     if (this.mailMinute.n >= this.limits.mailPerMinute) return this.#fail('The server cannot send sign-in codes just now. Wait a few minutes and start again from your assistant.', 503, 60);
     this.mailMinute.n += 1;
-    const minute = this.mailMinute;
-    let sent = false;
-    try {
-      await this.#sweep();
-      const p = await this.#pending(form.request);
-      if (!p || p.account) return this.#fail('This sign-in page has expired.');
-      const address = normalEmail(form.email);
-      if (!validEmail(address)) return this.#emailPage(form.request, p.client_name, p.redirect_uri, 'That is not an email address.');
-      t = this.#seconds();
-      // Each limit is one conditional write, so that two requests at once
-      // cannot both find room: the sign-in's own count of codes asked for...
-      const counted = await this.#q('UPDATE pending SET sends = sends + 1 WHERE key = ? AND account IS NULL AND sends < ? RETURNING sends', p.key, SENDS).first();
-      if (!counted) { await this.#q('DELETE FROM pending WHERE key = ?', p.key).run(); return this.#fail('Too many codes were asked for on this sign-in. Start again from your assistant.', 429); }
-      // ...and the address's codes in the hour: a place is taken only if the
-      // count is under the limit when it is written.
-      const emailHash = sha(address);
-      const place = await this.#q('INSERT INTO mail_sent (email_hash, at) SELECT ?, ? WHERE (SELECT COUNT(*) FROM mail_sent WHERE email_hash = ? AND at >= ?) < ?', emailHash, t, emailHash, t - 3600, this.limits.mailPerAddress).run();
-      const account = await this.#q('SELECT id, name FROM accounts WHERE email = ? AND ended IS NULL', address).first();
-      const code = String(crypto.randomInt(0, 1e8)).padStart(8, '0');
-      const send = Boolean(account) && place.meta.changes === 1;
-      // A code is kept only where it went out; for an address no account has,
-      // or one that had its codes for this hour, none will match.
-      await this.#q('UPDATE pending SET email_hash = ?, code_hash = ?, code_expires = ?, code_account = ?, tries = 0 WHERE key = ?',
-        emailHash, send ? sha(`${p.key}:${code}`) : null, t + TTL.mailed, send ? account.id : null, p.key).run();
-      if (send) {
-        sent = true;
-        // The page does not wait for the mail service: an answer that came
-        // later for an address with an account would tell which ones have one.
-        // A mail that fails is written in the log, and the client asks again.
-        Promise.resolve().then(() => this.mailer.send({
-          to: address,
-          subject: `Your code to connect ${p.client_name} to your website`,
-          text: [`Someone asked to connect ${p.client_name} to the website of ${account.name}.`, '', `If that was you, type this code on the page that asked for it: ${code.slice(0, 4)} ${code.slice(4)}`, '', 'It works once, for ten minutes. If it was not you, ignore this mail: nothing happens without the code.'].join('\n'),
-        })).catch((e) => this.log({ level: 'error', error: `a sign-in code could not be mailed: ${e?.message || e}` }));
-      } else if (account) this.log({ level: 'limit', limit: 'mail-per-address', note: 'A sign-in code was asked for an address that had its codes for this hour; none was sent.' });
-      return this.#codePage(form.request, p.client_name);
-    } finally {
-      if (!sent && this.mailMinute === minute) this.mailMinute.n -= 1;
-    }
+    // ...and the address's codes in the hour: a place is taken only if the
+    // count is under the limit when it is written.
+    const emailHash = sha(address);
+    const place = await this.#q('INSERT INTO mail_sent (email_hash, at) SELECT ?, ? WHERE (SELECT COUNT(*) FROM mail_sent WHERE email_hash = ? AND at >= ?) < ?', emailHash, t, emailHash, t - 3600, this.limits.mailPerAddress).run();
+    const account = await this.#q('SELECT id, name FROM accounts WHERE email = ? AND ended IS NULL', address).first();
+    const code = String(crypto.randomInt(0, 1e8)).padStart(8, '0');
+    const send = Boolean(account) && place.meta.changes === 1;
+    // A code is kept only where it went out; for an address no account has,
+    // or one that had its codes for this hour, none will match.
+    await this.#q('UPDATE pending SET email_hash = ?, code_hash = ?, code_expires = ?, code_account = ?, tries = 0 WHERE key = ?',
+      emailHash, send ? sha(`${p.key}:${code}`) : null, t + TTL.mailed, send ? account.id : null, p.key).run();
+    if (send) {
+      // The page does not wait for the mail service: an answer that came
+      // later for an address with an account would tell which ones have one.
+      // A mail that fails is written in the log, and the client asks again.
+      Promise.resolve().then(() => this.mailer.send({
+        to: address,
+        subject: `Your code to connect ${p.client_name} to your website`,
+        text: [`Someone asked to connect ${p.client_name} to the website of ${account.name}.`, '', `If that was you, type this code on the page that asked for it: ${code.slice(0, 4)} ${code.slice(4)}`, '', 'It works once, for ten minutes. If it was not you, ignore this mail: nothing happens without the code.'].join('\n'),
+      })).catch((e) => this.log({ level: 'error', error: `a sign-in code could not be mailed: ${e?.message || e}` }));
+    } else if (account) this.log({ level: 'limit', limit: 'mail-per-address', note: 'A sign-in code was asked for an address that had its codes for this hour; none was sent.' });
+    return this.#codePage(form.request, p.client_name);
   }
 
   async code(request) {

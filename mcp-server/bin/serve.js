@@ -35,6 +35,13 @@ import { startServer } from '../src/server.js';
 import { runCheck, buildOnlyCheck } from '../src/build.js';
 import { limitsFromFlags, limitLines } from '../src/limits.js';
 import { hostedOptions } from '../src/hosted.js';
+import { holdKeys } from '../src/keys.js';
+
+// Before anything else: the keys out of this process's environment and into
+// its memory only (src/keys.js), so that no process it starts can read them
+// where the environment it was started with is kept.
+const { held, blanked } = holdKeys();
+if (!blanked) console.error('The keys could not be written over in this process\'s starting environment (no /proc here): they are left out of every process it starts all the same.');
 
 const { values } = parseArgs({ options: {
   data: { type: 'string' }, port: { type: 'string', default: '8787' }, check: { type: 'string', default: 'full' },
@@ -46,7 +53,7 @@ if (!values.data || !(graceMs >= 0)) { console.error('Usage: node bin/serve.js -
 let limits;
 try { limits = limitsFromFlags(values.limit); } catch (e) { console.error(e.message); process.exit(2); }
 let hosted = {};
-if (values.hosted) { try { hosted = await hostedOptions(process.env); } catch (e) { console.error(e.message); process.exit(2); } }
+if (values.hosted) { try { hosted = await hostedOptions({ ...process.env, ...held }); } catch (e) { console.error(e.message); process.exit(2); } }
 const server = await startServer({ dataDir: values.data, port: Number(values.port), check: values.check === 'build-only' ? buildOnlyCheck : runCheck, fetchAllowOrigins: values['allow-photo-origin'], clientDocumentOrigins: values['allow-client-origin'], limits, ...hosted });
 console.log(`Website control server: ${server.mcpUrl}`);
 console.log(`Limits: ${limitLines(limits).map((l) => l.replace(/ \(.*\)$/, '')).join(', ')}`);

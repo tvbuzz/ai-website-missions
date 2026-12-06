@@ -29,7 +29,7 @@ export const LIMITS = {
   'machine-per-minute': { key: 'machinePerMinute', is: 600, least: 1, most: 1e7, whole: true, unit: '', what: 'requests that register an assistant or ask for a token, from one address a minute (an assistant\'s servers speak for many people)' },
   'signins-pending': { key: 'signinsPending', is: 20000, least: 1, most: 1e7, whole: true, unit: '', what: 'sign-ins under way at once, over all addresses' },
   'mail-per-address': { key: 'mailPerAddress', is: 5, least: 1, most: 1000, whole: true, unit: '', what: 'sign-in codes mailed to one address an hour' },
-  'mail-per-minute': { key: 'mailPerMinute', is: 60, least: 1, most: 1e6, whole: true, unit: '', what: 'sign-in codes the server mails a minute, to all addresses' },
+  'mail-per-minute': { key: 'mailPerMinute', is: 60, least: 1, most: 1e6, whole: true, unit: '', what: 'sign-in codes the server is asked for a minute, mailed or not, to all addresses' },
   'signins-per-address': { key: 'signinsPerAddress', is: 20, least: 1, most: 1e6, whole: true, unit: '', what: 'sign-ins under way at once from one address' },
   'clients-unused': { key: 'clientsUnused', is: 1000, least: 1, most: 1e6, whole: true, unit: '', what: 'assistants kept on record that hold no grant' },
   'log-size': { key: 'logBytes', is: 16 * MB, least: 0.01, most: 65536, unit: 'MB', scale: MB, what: 'the log, before it is set aside as server.log.1 and begun anew' },

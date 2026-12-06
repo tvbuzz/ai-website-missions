@@ -11,6 +11,10 @@
 //                           the server are not the ones it built
 //   [test: env to <file>]   writes the names in its environment to that file,
 //                           then does the job
+//   [test: parent env to <file>]
+//                           writes what it can read of the environment the
+//                           server and the server's parent were started with
+//                           (/proc/<id>/environ) to that file, then does the job
 //
 // A job without such words is not touched.
 import fs from 'node:fs';
@@ -22,6 +26,14 @@ try { job = fs.readFileSync(path.join(process.argv[2], 'job.json'), 'utf8'); } c
 if (job.includes('[test: no answer]')) process.exit(3);
 const envTo = /\[test: env to ([^\]"]+)\]/.exec(job)?.[1];
 if (envTo) fs.writeFileSync(envTo, JSON.stringify(Object.keys(process.env)));
+const parentEnvTo = /\[test: parent env to ([^\]"]+)\]/.exec(job)?.[1];
+if (parentEnvTo) {
+  const read = (id) => { try { return fs.readFileSync(`/proc/${id}/environ`, 'latin1'); } catch (e) { return `unreadable: ${e.code}`; } };
+  const server = process.ppid;
+  let above = null;
+  try { above = Number(fs.readFileSync(`/proc/${server}/stat`, 'utf8').split(') ')[1].split(' ')[1]); } catch { /* none */ }
+  fs.writeFileSync(parentEnvTo, JSON.stringify({ server: read(server), above: above ? read(above) : null }));
+}
 if (job.includes('[test: other files]')) {
   const write = fs.writeFileSync;
   const changed = `${path.sep}changes${path.sep}`;

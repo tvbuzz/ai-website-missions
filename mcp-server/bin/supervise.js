@@ -12,6 +12,17 @@
 // A stop signal to the supervisor (SIGTERM, SIGINT) is passed to the group,
 // and the supervisor ends when the command has.
 import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import { holdKeys } from '../src/keys.js';
+
+// The keys out of this process's environment (src/keys.js): they are passed
+// on to the command at each start, and the command takes them out of its own.
+// And one name for this run of the supervisor, given to the command at each
+// start as SERVER_NAME: every start of the command is the same server, which
+// may take up a lease an earlier start left (src/golive.js), and a server in
+// another container has another name.
+const { held } = holdKeys();
+const serverName = process.env.SERVER_NAME || `site-control-${crypto.randomBytes(8).toString('hex')}`;
 
 const at = process.argv.indexOf('--');
 const command = at >= 0 ? process.argv.slice(at + 1) : [];
@@ -25,7 +36,7 @@ const endGroup = (pid, signal = 'SIGKILL') => { try { process.kill(-pid, signal)
 
 function start() {
   const started = Date.now();
-  child = spawn(command[0], command.slice(1), { stdio: 'inherit', detached: true });
+  child = spawn(command[0], command.slice(1), { stdio: 'inherit', detached: true, env: { ...process.env, ...held, SERVER_NAME: serverName } });
   child.on('error', (e) => say(`could not start: ${e.message}`));
   child.on('exit', (code, signal) => {
     const pid = child.pid;

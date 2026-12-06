@@ -48,8 +48,16 @@
 // kept apart from it.
 //
 // One act a site at a time, over all servers: a lease in the database
-// (publish_locks) is held for the act, and within this process acts on one
-// site wait for each other.
+// (publish_locks) is held for the act, and renewed while it runs, and within
+// this process acts on one site wait for each other. Each server has a name
+// of its own, the same at each of its starts (the supervisor gives it); a
+// lease under that name, found at a start, was left by an earlier start of
+// the same server, which is gone, and recover() takes it over. A lease under
+// another server's name is that server's, and is waited for.
+//
+// Which of our versions a switch put live is written down beside the switch:
+// two versions with the same content share one build of the go-live module,
+// whose record names only the build.
 //
 // What a version's address is, and what the account's workers.dev subdomain
 // is, the go-live module learns from Cloudflare's answers. The live address
@@ -63,7 +71,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { connectPublisher, connectStoreToken, checkSettings, CloudflareError, DraftRefused, FormRefused } from '../../publisher/src/index.js';
+import { connectPublisher, connectStoreToken, checkSettings, createCloudflareClient, createFetchTransport, REAL_API_BASE, CloudflareError, DraftRefused, FormRefused } from '../../publisher/src/index.js';
 import { PublishError } from './publisher.js';
 import { KEY } from './bucket.js';
 
@@ -123,13 +131,15 @@ export class GoLivePublisher {
   // accountId, apiBase, env, fetch: as the go-live module takes them. The key
   //   is read from env (CLOUDFLARE_API_TOKEN) at each call, by the module;
   // subdomain: the account's workers.dev subdomain, for the live address;
-  // name: this server's, the same at each start: a lease held under it when
-  //   recover() runs was left by an earlier run of this server, which is gone.
+  // name: this server's, the same at each of its starts and another for
+  //   every other server: a lease held under it when recover() runs was left
+  //   by an earlier start of this server, which is gone. Without one, a new
+  //   name, so that no other server's lease is ever taken for this one's.
   // leadStore: the name of the lead store's Worker on the same account, or
   //   null for sites whose form keeps nothing yet. With it, every build that
   //   goes up to a site's live Worker is linked to the store, and the first
   //   publish of a site sets its token for the store (#storeToken).
-  constructor({ sites, db, bucket, dataDir, accountId, subdomain, apiBase, env = process.env, fetch = globalThis.fetch, compatibilityDate = '2026-12-01', plan = 'paid', log = () => {}, clock, sleep, leaseSeconds = LEASE_SECONDS, name = 'site-control', leadStore = null }) {
+  constructor({ sites, db, bucket, dataDir, accountId, subdomain, apiBase, env = process.env, fetch = globalThis.fetch, compatibilityDate = '2026-12-01', plan = 'paid', log = () => {}, clock, sleep, leaseSeconds = LEASE_SECONDS, name = `site-control-${crypto.randomBytes(8).toString('hex')}`, leadStore = null }) {
     if (!/^[a-z0-9-]{1,40}$/.test(name)) throw new Error('GoLivePublisher\'s name is lower-case letters, digits and "-"');
     if (!sites || !db || !bucket || !dataDir) throw new Error('GoLivePublisher needs the sites, the database, the file storage and a folder');
     if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(subdomain || '')) throw new Error('GoLivePublisher needs the account\'s workers.dev subdomain');
@@ -141,6 +151,9 @@ export class GoLivePublisher {
     this.turns = new Map();
     this.remote = new Map();
     this.unsent = new Set();
+    // What the file storage holds under each key of a build's own files, as
+    // this server last read or wrote it: a sha256 of the bytes.
+    this.sums = new Map();
   }
 
   // ---- the three acts ----
@@ -190,6 +203,7 @@ export class GoLivePublisher {
       this.#sameBuild(siteId, version, kept);
       const publisher = await this.#publisher(siteId, hosting, 'live', null);
       await this.#storeToken(siteId, hosting, version, kept);
+      await this.#asking(siteId, hosting, version, kept);
       await this.#call(siteId, 'make live', () => publisher.makeLive(kept.n, { message: `Version ${version} made live` }));
       return { url: this.liveAddress(hosting), version };
     });
@@ -199,9 +213,15 @@ export class GoLivePublisher {
     this.#site(siteId);
     return this.#act(siteId, async (hosting) => {
       const kept = hosting.versions[toVersion];
-      if (!kept || kept.n == null || !hosting.history.includes(toVersion)) throw new PublishError(`Version ${toVersion} was never live, so there is nothing to take the site back to`);
+      // A version was live if its build was: two versions with the same
+      // content share one build, and taking the site back to either puts the
+      // same bytes live.
+      const record = readJson(path.join(this.#local(siteId, 'live'), RECORD));
+      const wasLive = hosting.history.includes(toVersion) || (kept?.n != null && (record?.history || []).some((e) => e.to === kept.n));
+      if (!kept || kept.n == null || !wasLive) throw new PublishError(`Version ${toVersion} was never live, so there is nothing to take the site back to`);
       this.#sameBuild(siteId, toVersion, kept);
       const publisher = await this.#publisher(siteId, hosting, 'live', null);
+      await this.#asking(siteId, hosting, toVersion, kept);
       await this.#call(siteId, 'take back', () => publisher.takeBack({ to: kept.n, message: `Back to version ${toVersion}` }));
       return { url: this.liveAddress(hosting), version: toVersion };
     });
@@ -272,21 +292,48 @@ export class GoLivePublisher {
   async #hosting(siteId) {
     const raw = await this.sites.hosting(siteId);
     const h = raw ? (typeof raw === 'string' ? JSON.parse(raw) : raw) : {};
-    return { worker: h.worker ?? null, previewWorker: h.previewWorker ?? null, versions: h.versions ?? {}, live: h.live ?? null, history: h.history ?? [] };
+    return { worker: h.worker ?? null, previewWorker: h.previewWorker ?? null, versions: h.versions ?? {}, live: h.live ?? null, history: h.history ?? [], named: h.named ?? {}, ...(h.asking ? { asking: h.asking } : {}) };
+  }
+
+  // Before a switch is asked for: which of our versions it is for, stored
+  // with the site, so that the record's entry for it is named after that
+  // version, also when this server stops before the answer comes. from: the
+  // number of entries the record's history has now; the switch adds the next.
+  async #asking(siteId, hosting, version, kept) {
+    const data = readJson(path.join(this.#local(siteId, 'live'), RECORD));
+    hosting.asking = { n: kept.n, version: Number(version), from: data?.history?.length ?? 0 };
+    await this.sites.setHosting(siteId, hosting);
   }
 
   // Which of our versions is live, and which were, read from the live
   // Worker's record as it now stands in the copy: the record is what the
   // module keeps true, and the site's entry only follows it.
+  // Each entry of the record's history is one switch, to a build. The
+  // version it was asked for is written beside it (hosting.named, by the
+  // entry's place in the history, which only grows). An entry with no name
+  // is read as the first version that maps to its build.
   #follow(siteId, hosting) {
     const data = readJson(path.join(this.#local(siteId, 'live'), RECORD));
     if (!data) return;
+    const entries = data.history || [];
+    const named = hosting.named || (hosting.named = {});
+    const asking = hosting.asking;
+    if (asking && entries.length > asking.from) {
+      for (let i = asking.from; i < entries.length; i++) if (named[i] == null && entries[i].to === asking.n && hosting.versions[asking.version]?.n === asking.n) named[i] = asking.version;
+      delete hosting.asking;
+    }
     const ours = (n) => { for (const [v, kept] of Object.entries(hosting.versions)) if (kept.n === n) return Number(v); return null; };
-    const live = data.live ? ours(data.live.number) : null;
+    const nameOf = (i, n) => { const v = named[i]; return v != null && hosting.versions[v]?.n === n ? Number(v) : ours(n); };
+    let live = null;
+    if (data.live) {
+      let at = -1;
+      for (let i = entries.length - 1; i >= 0; i--) if (entries[i].to === data.live.number) { at = i; break; }
+      live = at >= 0 ? nameOf(at, data.live.number) : ours(data.live.number);
+    }
     if (data.live && live == null) { this.log({ level: 'error', site: siteId, publisher: `the live Worker's record has version ${data.live.number} live, which no version of the site maps to` }); return; }
     hosting.live = live;
     const history = [];
-    for (const entry of data.history || []) { const v = ours(entry.to); if (v != null && !history.includes(v)) history.push(v); }
+    entries.forEach((entry, i) => { const v = nameOf(i, entry.to); if (v != null && !history.includes(v)) history.push(v); });
     hosting.history = history;
   }
 
@@ -294,6 +341,14 @@ export class GoLivePublisher {
     const previews = kind === PREVIEWS;
     if (!hosting.worker) hosting.worker = `aiws-${crypto.randomBytes(8).toString('hex')}`;
     if (!hosting.previewWorker) hosting.previewWorker = `aiwp-${crypto.randomBytes(16).toString('hex')}`;
+    // A Worker whose making was asked for, and whose answer never came: the
+    // module noted the try in its record before it asked, and from then on
+    // refuses a Worker of that name unless the settings say to take it up.
+    // The name is this site's own, made up here from random bits and stored
+    // with the site before the module was first asked, so a Worker of that
+    // name on this account is the one that try made. It is taken up; if
+    // there is none, the try made nothing, and the module makes it now.
+    const adopt = await this.#madeButUnanswered(siteId, kind, previews ? hosting.previewWorker : hosting.worker);
     const base = path.join(this.root, 'handlers', `${siteId}-${crypto.randomBytes(4).toString('hex')}`);
     fs.mkdirSync(base, { recursive: true });
     const raw = {
@@ -303,6 +358,7 @@ export class GoLivePublisher {
       previews, workersDev: !previews,
       compatibilityDate: this.compatibilityDate, htmlHandling: 'force-trailing-slash', notFoundHandling: '404-page', plan: this.plan,
     };
+    if (adopt) raw.adoptWorker = true;
     if (handler) { fs.writeFileSync(path.join(base, HANDLER), handler.source); raw.handler = `./${HANDLER}`; raw.handlerPaths = handler.paths; if (Object.keys(handler.form).length) raw.form = handler.form; }
     // The link to the lead store, on the live Worker alone: a preview's form
     // keeps nothing, and tells a visitor to write directly, as one with no
@@ -322,6 +378,16 @@ export class GoLivePublisher {
       }
     };
     return connectPublisher({ settings, stateDir: path.join(this.root, kind), apiBase: this.apiBase, env: this.env, fetch: this.fetch, clock: this.clock, sleep: this.sleep, onRecordWrite, log: (line) => this.log({ level: 'info', site: siteId, publisher: String(line).slice(0, 2000) }) });
+  }
+
+  async #madeButUnanswered(siteId, kind, workerName) {
+    const data = readJson(path.join(this.#local(siteId, kind), RECORD));
+    const tried = data?.workerTried;
+    if (data?.worker || !tried || tried.name !== workerName || tried.accountId !== this.accountId) return false;
+    const client = createCloudflareClient({ accountId: this.accountId, apiBase: this.apiBase ?? REAL_API_BASE, transport: createFetchTransport({ env: this.env, fetch: this.fetch, sleep: this.sleep }) });
+    const there = await this.#call(siteId, 'look up the Worker', () => client.getWorker(workerName));
+    if (there) this.log({ level: 'error', site: siteId, publisher: `an earlier try to make the ${kind === PREVIEWS ? 'preview' : 'live'} Worker never got its answer, and the Worker is there: it is taken up as the site's own` });
+    return Boolean(there);
   }
 
   // The site's write token for the lead store, set at the site's live Worker
@@ -404,6 +470,15 @@ export class GoLivePublisher {
       const got = await this.db.prepare('INSERT INTO publish_locks (site, holder, until) VALUES (?1, ?2, ?3) ON CONFLICT(site) DO UPDATE SET holder = ?2, until = ?3 WHERE publish_locks.until < ?4 OR (?5 = 1 AND substr(publish_locks.holder, 1, length(?6)) = ?6)')
         .bind(siteId, holder, now + this.leaseSeconds, now, takeOver ? 1 : 0, `${this.name}:`).run();
       if (got.meta.changes !== 1) throw new PublishError('Another change to the live site of this website is under way. Try again in a minute');
+      // The lease is renewed while the act runs, a third of its length at a
+      // time: an act that waits long on the host still holds it, and one of a
+      // server that died lapses within the length of one lease.
+      const renew = setInterval(() => {
+        const at = Math.floor((this.clock ? this.clock().getTime() : Date.now()) / 1000);
+        this.db.prepare('UPDATE publish_locks SET until = ? WHERE site = ? AND holder = ?').bind(at + this.leaseSeconds, siteId, holder).run()
+          .catch((e) => this.log({ level: 'error', site: siteId, publisher: `the lease could not be renewed: ${String(e?.message || e).slice(0, 200)}` }));
+      }, Math.max(1000, (this.leaseSeconds * 1000) / 3));
+      renew.unref?.();
       try {
         for (const kind of ['live', PREVIEWS]) await this.#bringDown(siteId, kind);
         const hosting = await this.#hosting(siteId);
@@ -443,6 +518,7 @@ export class GoLivePublisher {
           if (done && added) throw new PublishError('The record of what the host holds could not be stored, so this preview was not kept. Try again in a few minutes');
         }
       } finally {
+        clearInterval(renew);
         await this.db.prepare('DELETE FROM publish_locks WHERE site = ? AND holder = ?').bind(siteId, holder).run();
       }
     } finally { release(); if (this.turns.get(siteId) === chained) this.turns.delete(siteId); }
@@ -487,8 +563,10 @@ export class GoLivePublisher {
       if (!obj) continue;
       fs.mkdirSync(path.dirname(file), { recursive: true });
       const tmp = `${file}.${crypto.randomBytes(6).toString('hex')}.part`;
-      fs.writeFileSync(tmp, Buffer.from(await obj.arrayBuffer()));
+      const bytes = Buffer.from(await obj.arrayBuffer());
+      fs.writeFileSync(tmp, bytes);
       fs.renameSync(tmp, file);
+      if (rel !== RECORD && !rel.startsWith('blobs/')) this.sums.set(key, sha256(bytes));
     }
     if (!keys.has(`${prefix}${RECORD}`)) fs.rmSync(path.join(local, RECORD), { force: true });
   }
@@ -517,9 +595,18 @@ export class GoLivePublisher {
       if (!KEY.test(key)) { this.log({ level: 'error', site: siteId, publisher: `a file of the go-live record has a name the storage does not keep: ${rel.slice(0, 120)}` }); continue; }
       if (rel === RECORD) { record = { key, file }; continue; }
       // Blobs are named by their bytes, so one the storage has is the same.
-      // A build's own files are sent again if they differ from the stored.
-      if (known.has(key) && (rel.startsWith('blobs/') || !(await this.#differs(key, file)))) continue;
-      await this.bucket.put(key, fs.readFileSync(file));
+      // A build's own files are sent again if they differ from the stored:
+      // what the storage holds is known from when this server last read or
+      // wrote it (sums), so a record write reads nothing back.
+      if (known.has(key) && rel.startsWith('blobs/')) continue;
+      const bytes = fs.readFileSync(file);
+      const sum = sha256(bytes);
+      if (known.has(key)) {
+        if (this.sums.get(key) === sum) continue;
+        if (!this.sums.has(key) && !(await this.#differs(key, file))) { this.sums.set(key, sum); continue; }
+      }
+      await this.bucket.put(key, bytes);
+      this.sums.set(key, sum);
       known.add(key);
     }
     if (record) { await this.bucket.put(record.key, fs.readFileSync(record.file)); known.add(record.key); }
@@ -527,4 +614,5 @@ export class GoLivePublisher {
   }
 }
 
+function sha256(bytes) { return crypto.createHash('sha256').update(bytes).digest('hex'); }
 function readJson(file) { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } }
