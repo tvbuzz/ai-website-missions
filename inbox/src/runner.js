@@ -31,9 +31,11 @@
 //   db      the database (queue.js)
 //   files   the file storage, as an R2 binding: get(key) -> { text() } | null
 //   prepare how a job's site is made ready (below; local.js, or site control's inbox.js)
-//   goLive  publish(site, build) -> { version }, makeLive(site, version, { seen })
+//   goLive  publish(site, build) -> { version }, makeLive(site, version, { seen }) -> { head? }
 //           seen is build.liveSeen, what was live at the job's hold check,
-//           where prepare gives one; makeLive throws LiveMoved if that changed
+//           where prepare gives one; makeLive throws LiveMoved if that changed.
+//           head (on the answer, or on the LiveMoved) is the draft's version
+//           at that moment, for prepare's keep()
 //           build is { out, pub, version? }: the generator's output folder, its public/, and the store's version where save() made one
 //   now     seconds, as a function
 import crypto from 'node:crypto';
@@ -55,7 +57,13 @@ export class LiveMoved extends Error {}
 class LeaseLost extends Error {}
 
 // How a job's site is made ready (steps 1 to 4), passed in as `prepare`:
-//   prepare(job, { data, build, pendingBefore }) -> { articles, notes, built, buildError, hold?, save(), close() }
+//   prepare(job, { data, build, pendingBefore }) -> { articles, notes, built, buildError, hold?, save(), keep?(), close() }
+// keep({ version, head }), where given, runs after the go-live step: if the
+// client took the site back meanwhile and their draft no longer holds the
+// articles, it puts them back into it, or says why it could not
+// ({ held } | { put: version } | { lost: why }, and live where what is live
+// holds them). The receipt then says where the articles are, or that Yomli
+// must send them again (state "send_again", and the list send_again).
 // built may carry the version that save() made (site control's store); hold,
 // where set, says why nothing is sent though an article went live (the site's
 // draft is its client's: mcp-server/src/inbox.js). This file loads no part of
@@ -118,18 +126,73 @@ export function createRunner({ db, files, goLive, prepare, now = () => Math.floo
     await stillMine(job);
     const up = await goLive.publish(job.site, { ...site.built }, { message: `Yomli: ${wentLive.join(', ') || 'an earlier hand-over'}` });
     await stillMine(job);
+    let switched = null, moved = null;
     try {
-      await goLive.makeLive(job.site, up.version, { seen: site.built.liveSeen });
+      switched = await goLive.makeLive(job.site, up.version, { seen: site.built.liveSeen });
     } catch (e) {
       if (!(e instanceof LiveMoved)) throw e;
+      moved = e;
       // Nothing of this job is left for a later one to send over the client's choice.
       await clearPending(db, job.site, now());
-      result.note = short(noPaths(e.message));
+    }
+    if (!moved) await setSent(db, job.site, up.version, now());
+    // The client may have taken the site back while the build went up. Their
+    // take-back stands; the articles must not vanish with no word, so they are
+    // put back into the client's draft, or the receipt asks for them again.
+    const kept = await keepAfterTakeBack(site, { version: up.version, head: (moved ?? switched)?.head });
+    if (moved) return afterLiveMoved(result, kept, up.version);
+    result.published = { version: up.version };
+    if (kept.put != null) {
+      result.note = short(`its client took the draft back to an earlier version while the articles were being sent; they are live, and were put back into the client's new draft too (version ${kept.put}), so the client's next publish keeps them`);
+    } else if (kept.lost) {
+      sendAgain(result, `it is live, but ${kept.lost}; so the client's draft does not hold it, and their next publish would take it off`);
+    }
+    return result;
+  }
+
+  // What keep() says (prepare's, where it has one): { held }, { put }, or { lost: why }.
+  async function keepAfterTakeBack(site, at) {
+    if (typeof site.keep !== 'function') return { held: true };
+    try { return (await site.keep(at)) ?? { held: true }; } catch (e) {
+      log(`inbox: the articles could not be put back into the draft: ${short(e?.message || e)}`);
+      return { lost: 'they could not be put back into the client\'s draft' };
+    }
+  }
+
+  // The switch was refused: what is live is the client's choice, and stands.
+  function afterLiveMoved(result, kept, version) {
+    if (kept.lost) {
+      sendAgain(result, `it did not go live: its client took the site back to an earlier version while it was being sent, and ${kept.lost}`);
       return result;
     }
-    await setSent(db, job.site, up.version, now());
-    result.published = { version: up.version };
+    if (kept.live) {
+      result.note = 'what is live changed while the articles were being sent: its client published a version that holds them, so they are live with it';
+      return result;
+    }
+    for (const a of result.articles) {
+      if (WENT_LIVE.has(a.state)) {
+        a.state = 'held';
+        a.why = 'not live yet: its client changed what is live (a publish or a take-back) while it was being sent; it is in the client\'s draft, and goes live with their next publish';
+      }
+    }
+    result.note = short(`what is live changed while the articles were being sent (its client published or took a version back), so the inbox did not make its version ${version} live over that; the articles are in the client's draft${kept.put != null ? ` (put back into it as version ${kept.put})` : ''}, and go live with the client's next publish`);
     return result;
+  }
+
+  // Plainly, for Yomli: these articles are not kept anywhere they would go
+  // live from, and need sending again.
+  function sendAgain(result, why) {
+    const ids = [];
+    for (const a of result.articles) {
+      if (WENT_LIVE.has(a.state) || a.state === 'held') {
+        a.state = 'send_again';
+        a.why = short(noPaths(`${why}: send it again`));
+        ids.push(a.id);
+      }
+    }
+    result.send_again = ids;
+    const which = !ids.length ? 'the articles of an earlier hand-over, which had not gone live,' : ids.length === 1 ? 'the article of this hand-over' : `the ${ids.length} articles of this hand-over`;
+    result.note = short(noPaths(`not kept: ${which} must be sent again (${why})`), 600);
   }
 
   // Takes one job and runs it. Returns { receipt, state } or null when no job is due.

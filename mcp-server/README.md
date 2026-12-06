@@ -39,7 +39,7 @@ Chromium (the generator's check needs the same).
 ```sh
 npm ci                      # at the repository root: the generator
 cd mcp-server && npm ci
-npm test                    # 222 tests, about twenty minutes
+npm test                    # 227 tests, about twenty minutes
 
 node bin/seed.js  --data ./data --site larkfield --account acct-1 --timezone Europe/London --live
 node bin/serve.js --data ./data                    # http://localhost:8787/mcp
@@ -1818,10 +1818,22 @@ the articles go into the draft and out with the client's next publish. A
 version that only the inbox made since what is live (a send that stopped before
 its switch) is sent.
 
+A client's take-back stands. If the client takes the site back while the
+inbox's build goes up, the inbox does not make its version live over that. If
+the take-back left the articles out of the client's draft, they are put back
+into it as a version of the inbox's own that waits for the client's publish
+(`details.waits_for_client`; `get_site` lists it under `not_yet_public`), so
+later hand-overs go into the draft too until the client publishes. Where that
+would write over a file the take-back changed, or the client changed the draft
+again first, nothing is written and the receipt tells Yomli to send the
+articles again (`send_again`).
+
 `test/inbox.test.js` runs all of it in the hosted shape on this machine: a
 signed hand-over through the front, the version and the live page; a draft
 the inbox leaves alone; a held article released through the database route;
-the door that only the front reaches; and the inbox's own time limit.
+the door that only the front reaches; the inbox's own time limit; and a
+client's take-back during the upload, driven step by step: the article put
+into the client's new draft, or a receipt that says to send it again.
 
 Left for the owner: hosting site control, setting `INBOX_MASTER_SECRET` on the
 front, and giving Yomli its key id and secret for each site.

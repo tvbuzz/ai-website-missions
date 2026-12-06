@@ -24,11 +24,13 @@ import { readSite } from '../src/content.js';
 import { callTool } from '../src/tools.js';
 import { createWork } from '../src/work.js';
 import { InputError } from '../src/input-error.js';
-import { connectYomli, storePrepare, INBOX_BY } from '../src/inbox.js';
+import { connectYomli, storePrepare, storeGoLive, INBOX_BY } from '../src/inbox.js';
 import { setHold, probeCore } from '../src/rollout.js';
 import { siteSecret } from '../../inbox/src/sign.js';
 import { handOver } from '../../inbox/src/send.js';
-import { jobOf, sendState } from '../../inbox/src/queue.js';
+import { jobOf, sendState, addImport, newReceipt } from '../../inbox/src/queue.js';
+import { createRunner } from '../../inbox/src/runner.js';
+import { describeJob } from '../../inbox/src/receive.js';
 import { startFakeCloudflare } from '../../publisher/test/fake-cloudflare.js';
 import { madeUpKey, localOnlyFetch, noWait } from '../../publisher/test/helpers.js';
 import { tmp, rm, SAMPLE } from './helpers.js';
@@ -187,13 +189,200 @@ test('a take-back the client makes while the inbox uploads stands: the inbox doe
   assert.doesNotMatch((await w.livePage('/about/')).text, /A line the client later regrets/);
   // Nothing is left for a later hand-over to send on the client's behalf.
   assert.equal((await sendState(w.env.DB, 'north')).pending, false);
-  // A newer hand-over goes live on top of what the client chose, and keeps their take-back.
+  // The article is not lost: it was put back into the client's draft, and waits for their publish.
+  assert.equal(w.store.version(w.store.head()).details?.waits_for_client, true);
+  assert.deepEqual(job.result.articles.map((a) => [a.id, a.state]), [['9001', 'held']]);
+  // So a newer hand-over goes into the draft too, and sends nothing over the client's take-back.
   const next = await w.send([article({ id: '9002', title: 'A second note', slug: 'a-second-note' })]);
   const later = await jobOf(w.env.DB, next.body.receipt);
   assert.equal(later.state, 'done', JSON.stringify(later));
-  assert.ok(later.result.published, JSON.stringify(later.result));
-  assert.equal(w.store.live().how, 'yomli');
+  assert.equal(later.result.published, undefined, JSON.stringify(later.result));
+  assert.match(later.result.note, /not published, so nothing was sent/);
+  assert.notEqual(w.store.live().how, 'yomli');
+  // The client's own publish takes both articles out, and keeps their take-back.
+  await goLive({ store: w.store, publisher: w.server.publisher, check: buildOnlyCheck });
+  assert.match((await w.livePage(w.postPath())).text, /What a smart meter cannot tell you/);
   assert.doesNotMatch((await w.livePage('/about/')).text, /A line the client later regrets/);
+});
+
+// The race, driven step by step and not by timing: a runner made of site
+// control's own parts (as startInbox makes it), whose go-live step lets the
+// client's call finish first, after the inbox has kept its version and put its
+// build up, and before its switch. The job is written as the door writes it,
+// and only this runner takes it.
+async function raceWorld(t, w) {
+  const real = storeGoLive({ sites: w.server.sites, publisher: w.server.publisher, db: w.env.DB });
+  let between = null;
+  const runner = createRunner({
+    db: w.env.DB, files: w.env.FILES,
+    prepare: storePrepare({ sites: w.server.sites, work: w.server.env.work, holds: w.server.holds }),
+    goLive: {
+      publish: (...a) => real.publish(...a),
+      async makeLive(site, version, options) {
+        const step = between; between = null;
+        if (step) await step.before(version);
+        try { return await real.makeLive(site, version, options); } finally { if (step?.after) await step.after(version); }
+      },
+    },
+  });
+  // One hand-over, run to its end; `during(version)` is the client's call, made in
+  // full before the switch, and `after(version)` one made after it, before the
+  // runner looks at the draft.
+  return async (articles, during, after = null) => {
+    const receipt = newReceipt();
+    const bodyKey = `inbox/north/${receipt}.json`;
+    await w.env.FILES.put(bodyKey, JSON.stringify({ articles }));
+    await addImport(w.env.DB, { receipt, site: 'north', bodyKey, bodySha: crypto.randomBytes(32).toString('hex'), now: Math.floor(Date.now() / 1000) });
+    let ran = false;
+    between = { before: async (version) => { ran = true; await during(version); }, after };
+    const one = await runner.runOne();
+    assert.equal(one?.receipt, receipt);
+    assert.ok(ran, 'the client\'s call ran between the upload and the switch');
+    between = null;
+    return describeJob(await jobOf(w.env.DB, receipt));
+  };
+}
+
+const articleFile = `content/articles/${SLUG}.md`;
+
+test('an article that arrives while the client takes the site back (and live) is not lost: the take-back stands, and the article is put into the client\'s new draft, where it waits for their publish', async (t) => {
+  const w = await inboxWorld(t);
+  const race = await raceWorld(t, w);
+  assert.ok((await w.call('edit_page', { path: '/about/', eyebrow: 'A line the client later regrets' })).isError === undefined);
+  await goLive({ store: w.store, publisher: w.server.publisher, check: buildOnlyCheck });
+  assert.equal(w.store.live().version, 2);
+  let undone = null, inboxVersion = null;
+  const receipt = await race([article()], async (version) => {
+    inboxVersion = version;
+    assert.equal(w.store.version(version).tool, 'yomli');
+    undone = await w.call('undo', { to_version: 1, make_live: true });
+  });
+  // The client's take-back went through, and stands.
+  assert.equal(undone.isError, undefined, JSON.stringify(undone));
+  assert.match(undone.content[0].text, /back to the content of version 1/);
+  const takeBack = w.store.live();
+  assert.equal(takeBack.how, 'take_back');
+  assert.doesNotMatch((await w.livePage('/about/')).text, /A line the client later regrets/);
+  assert.equal((await w.livePage(w.postPath() || `/articles/${SLUG}/`)).status, 404);
+  // The receipt says where the article is: in the client's draft, not live.
+  assert.equal(receipt.state, 'done', JSON.stringify(receipt));
+  assert.equal(receipt.published, undefined);
+  assert.equal(receipt.send_again, undefined);
+  assert.deepEqual(receipt.articles.map((a) => [a.id, a.state]), [['9001', 'held']]);
+  assert.match(receipt.articles[0].why, /in the client's draft, and goes live with their next publish/);
+  assert.match(receipt.note, /in the client's draft/);
+  // The draft: the client's take-back, with the article put back as a version of its own.
+  const head = w.store.head();
+  assert.equal(head, takeBack.version + 1);
+  const put = w.store.version(head);
+  assert.equal(put.tool, 'yomli');
+  assert.equal(put.details.waits_for_client, true);
+  assert.equal(put.details.articles_of, inboxVersion);
+  assert.ok(w.store.has(head, articleFile));
+  assert.equal(w.store.readText(head, articleFile), w.store.readText(inboxVersion, articleFile));
+  for (const p of w.store.list(1, 'content/pages/')) assert.equal(w.store.tree(head)[p], w.store.tree(1)[p], p);
+  // get_site shows it as not yet public.
+  const site = (await w.call('get_site')).structuredContent;
+  assert.equal(site.draft_differs_from_live, true);
+  assert.ok(site.not_yet_public.some((l) => /put back into the draft after the client's take-back/.test(JSON.stringify(l))), JSON.stringify(site.not_yet_public));
+  // Nothing goes live by itself: the client's publish takes the article out, and keeps their take-back.
+  assert.equal((await sendState(w.env.DB, 'north')).pending, false);
+  await goLive({ store: w.store, publisher: w.server.publisher, check: buildOnlyCheck });
+  assert.equal(w.store.live().version, head);
+  assert.match((await w.livePage(w.postPath())).text, /What a smart meter cannot tell you/);
+  assert.doesNotMatch((await w.livePage('/about/')).text, /A line the client later regrets/);
+});
+
+test('an article that goes live while the client takes back only their draft is put into the new draft too, so their next publish keeps it', async (t) => {
+  const w = await inboxWorld(t);
+  const race = await raceWorld(t, w);
+  assert.ok((await w.call('edit_page', { path: '/about/', eyebrow: 'A line the client later regrets' })).isError === undefined);
+  await goLive({ store: w.store, publisher: w.server.publisher, check: buildOnlyCheck });
+  let undone = null, inboxVersion = null;
+  const receipt = await race([article()], async (version) => {
+    inboxVersion = version;
+    undone = await w.call('undo', { to_version: 1 });
+  });
+  assert.equal(undone.isError, undefined, JSON.stringify(undone));
+  // What is live did not change, so the inbox's version went live, as before.
+  assert.equal(receipt.state, 'done', JSON.stringify(receipt));
+  assert.equal(receipt.published.version, inboxVersion);
+  assert.deepEqual(receipt.articles.map((a) => [a.id, a.state]), [['9001', 'live']]);
+  assert.match(receipt.note, /put back into the client's new draft/);
+  // The draft is the client's take-back, with the article in it.
+  const head = w.store.head();
+  assert.equal(w.store.version(head).details?.waits_for_client, true);
+  assert.equal(w.store.readText(head, articleFile), w.store.readText(inboxVersion, articleFile));
+  // Their next publish keeps the article, and makes their take-back public.
+  await goLive({ store: w.store, publisher: w.server.publisher, check: buildOnlyCheck });
+  assert.match((await w.livePage(w.postPath())).text, /What a smart meter cannot tell you/);
+  assert.doesNotMatch((await w.livePage('/about/')).text, /A line the client later regrets/);
+});
+
+test('where the article cannot be put into the draft safely, nothing is written over the client\'s take-back and the receipt says plainly to send it again', async (t) => {
+  const w = await inboxWorld(t);
+  const race = await raceWorld(t, w);
+  // The article went live last week (version 2).
+  const first = await race([article()], async () => {});
+  assert.equal(first.published.version, 2);
+  const lastWeek = w.store.readText(2, articleFile);
+  // Its update arrives while the client takes the site back to before the article (version 1).
+  let undone = null;
+  const receipt = await race([article({ title: 'What a smart meter cannot tell you, revised', updated_at: '2026-12-05 09:00:00' })], async () => {
+    undone = await w.call('undo', { to_version: 1, make_live: true });
+  });
+  assert.equal(undone.isError, undefined, JSON.stringify(undone));
+  // The take-back stands: the article is off the live site and out of the draft, and nothing was written after it.
+  const head = w.store.head();
+  assert.equal(w.store.version(head).tool, 'undo');
+  assert.equal(w.store.live().version, head);
+  assert.equal(w.store.has(head, articleFile), false);
+  assert.ok(lastWeek);
+  // The receipt says so, plainly.
+  assert.equal(receipt.state, 'done', JSON.stringify(receipt));
+  assert.equal(receipt.published, undefined);
+  assert.deepEqual(receipt.send_again, ['9001']);
+  assert.deepEqual(receipt.articles.map((a) => [a.id, a.state]), [['9001', 'send_again']]);
+  assert.match(receipt.articles[0].why, /send it again$/);
+  assert.match(receipt.note, /must be sent again/);
+  assert.doesNotMatch(JSON.stringify(receipt), /\/(tmp|home|root|var)\//);
+});
+
+test('if the client changes the draft again before the article is put back, nothing is written over it and the receipt says to send the article again', async (t) => {
+  const w = await inboxWorld(t);
+  const race = await raceWorld(t, w);
+  assert.ok((await w.call('edit_page', { path: '/about/', eyebrow: 'A line the client later regrets' })).isError === undefined);
+  await goLive({ store: w.store, publisher: w.server.publisher, check: buildOnlyCheck });
+  let edited = null;
+  // The client takes the draft back before the switch, and edits it again right after.
+  const receipt = await race([article()], async () => {
+    assert.equal((await w.call('undo', { to_version: 1 })).isError, undefined);
+  }, async () => {
+    edited = await w.call('edit_page', { path: '/about/', eyebrow: 'A newer line' });
+  });
+  assert.equal(edited.isError, undefined, JSON.stringify(edited));
+  // The client's newest draft is as they left it.
+  const head = w.store.head();
+  assert.equal(w.store.version(head).tool, 'edit_page');
+  assert.equal(w.store.has(head, articleFile), false);
+  // The article is live, but the client's next publish would take it off: the receipt says so.
+  assert.equal(receipt.state, 'done', JSON.stringify(receipt));
+  assert.ok(receipt.published);
+  assert.deepEqual(receipt.send_again, ['9001']);
+  assert.equal(receipt.articles[0].state, 'send_again');
+  assert.match(receipt.articles[0].why, /^it is live, but its client changed the draft again/);
+});
+
+test('a client change after the switch is theirs, as after any hand-over: the receipt stays as it was', async (t) => {
+  const w = await inboxWorld(t);
+  const race = await raceWorld(t, w);
+  const receipt = await race([article()], async () => {}, async () => {
+    assert.equal((await w.call('undo', { to_version: 1 })).isError, undefined);
+  });
+  assert.deepEqual(receipt.articles.map((a) => [a.id, a.state]), [['9001', 'live']]);
+  assert.equal(receipt.send_again, undefined);
+  assert.equal(receipt.note, undefined);
+  assert.equal(w.store.version(w.store.head()).tool, 'undo');
 });
 
 test('an article that waits for the client\'s yes is listed by get_site and goes live on release_articles, through the database route that refuses the word "release" in a statement', async (t) => {
