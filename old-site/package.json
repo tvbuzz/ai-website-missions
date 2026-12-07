@@ -1,0 +1,12 @@
+{
+  "name": "@ai-website/old-site",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Reads a client's old site: drafts the facts part of a brief from it, each fact marked for the client to confirm, and maps every old address to a page of the new site with a permanent redirect.",
+  "type": "module",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "test": "node --test --test-concurrency=1 \"test/*.test.js\""
+  },
+  "license": "UNLICENSED"
+}
