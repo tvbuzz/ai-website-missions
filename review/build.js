@@ -33,6 +33,7 @@ import { pageForDisk } from '../core/handover.js';
 import { loadSite } from '../core/foundation/load.js';
 import { BuildError } from '../core/foundation/util.js';
 import { countVerdict } from '../core/foundation/rules.js';
+import { pointAt, sayValue, answersAt } from './src/facts.js';
 import { tasteLeaves } from '../core/theme/resolve.js';
 import { roundsOf } from '../core/theme/versions.js';
 import { directionsBuilt } from '../core/theme/samples.js';
@@ -198,7 +199,11 @@ export function factsOf(brief, settings, versions) {
       facts.push({ id: f.id, from: 'person', kind: 'person', says: [person.name, person.job_title].filter(Boolean).join(', '), may: ['confirm', 'drop'], on: where(f.id) });
     } else if (f.origin === 'settings') {
       const entry = (settings.unconfirmed || []).find((e) => e.id === f.id);
-      facts.push({ id: `settings:${f.id}`, from: 'settings', kind: 'fact', says: entry.words.join(' · '), may: ['confirm', 'drop'], on: where(f.id) });
+      // A fact the brief holds and nobody at the client has said yet (one drawn from their old
+      // site): shown as the brief has it, where it was drawn from, and answered in the brief.
+      const may = entry.field ? answersAt(brief, entry.field) : null;
+      if (may) facts.push({ id: `settings:${f.id}`, from: 'settings', kind: 'old_site_fact', says: sayValue(pointAt(brief, entry.field).value).slice(0, 1200) || entry.words.join(' · '), may, on: where(f.id), field: entry.field, ...(entry.source ? { source: entry.source } : {}) });
+      else facts.push({ id: `settings:${f.id}`, from: 'settings', kind: 'fact', says: entry.words.join(' · '), may: ['confirm', 'drop'], on: where(f.id), ...(entry.source ? { source: entry.source } : {}) });
     }
   }
   return facts;

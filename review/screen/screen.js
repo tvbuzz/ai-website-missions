@@ -331,6 +331,7 @@
           onclick: () => { if (answer === 'correct') { ui.correcting = editing ? null : f.id; ui.correctDraft = a?.words ?? f.says; render(); document.querySelector('.fact__fix input')?.focus(); } else send(answer); } }, label);
         return h('li', { class: 'fact', 'data-fact': f.id },
           h('p', { class: 'fact__says' }, f.says),
+          f.source ? h('p', { class: 'fact__source' }, 'From your old site: ', h('span', { class: 'fact__address' }, f.source)) : null,
           h('p', { class: 'fact__where' }, f.from === 'person' ? 'A person the site names. ' : '', f.on?.length ? `On: ${[...new Set(f.on.map(placeOf))].join(', ')}.` : 'Not on the pages offered here.'),
           a ? h('p', { class: `fact__answer fact__answer--${a.answer}` }, a.answer === 'correct' ? ['Corrected to: ', h('q', {}, a.words)] : ANSWERED[a.answer]) : null,
           h('div', { class: 'choices', role: 'group', 'aria-label': `Answer: ${f.says.slice(0, 80)}` },

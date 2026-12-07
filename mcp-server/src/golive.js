@@ -252,6 +252,21 @@ export class GoLivePublisher {
     }, { takeOver: true });
   }
 
+  // Routes the site's host names to its live Worker (the go-live module's
+  // attachHosts): the site's own host and its twin with or without "www.", so
+  // that the old site's addresses on either host reach the site's redirects.
+  // Answers { hosts }; the site's entry keeps them.
+  async attachHosts(siteId, hosts) {
+    this.#site(siteId);
+    return this.#act(siteId, async (hosting) => {
+      if (hosting.live == null) throw new PublishError('Nothing of this site is live yet, so no host name is routed to it');
+      const publisher = await this.#publisher(siteId, hosting, 'live', null);
+      const out = await this.#call(siteId, 'attach hosts', () => publisher.attachHosts(hosts));
+      hosting.hosts = [...new Set([...(hosting.hosts || []), ...out.hosts])];
+      return { hosts: out.hosts };
+    });
+  }
+
   async liveVersion(siteId) { return (await this.#hosting(siteId)).live ?? null; }
   async liveUrl(siteId) { return this.liveAddress(await this.#hosting(siteId)); }
   liveAddress(hosting) { return hosting.worker ? `https://${hosting.worker}.${this.subdomain}.workers.dev/` : null; }

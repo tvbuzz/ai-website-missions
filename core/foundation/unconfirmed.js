@@ -65,7 +65,26 @@ export const folded = (t) => fold(String(t ?? '')).s.trim();
 // "-fold") is the number's unit. Thousands are the same number however they are grouped
 // ("2,400", "2.400", "2 400" with a space that does not break), and so is an ordinal ("400th").
 const NUMBER = /(?<![\p{L}\p{N}.,'’])([£$€])?(\d{1,3}(?:[\u00a0\u202f]\d{3})+(?:[.,]\d+)?|\d(?:[\d.,]*\d)?)(?:st|nd|rd|th)?(?:\s?(%)|\s(percent|per cent)(?!\p{L})|(x|×|k|m|bn)(?![\p{L}\p{N}])|[\s-](times|fold)(?!\p{L}))?(?![\p{L}\p{N}])/giu;
-const numberOf = (m) => ({ core: m[2].replace(/[,.\u00a0\u202f](?=\d{3}(?!\d))/g, ''), unit: Boolean(m[1] || m[3] || m[4] || m[5] || m[6]), words: m[0], end: m.index + m[0].length });
+// A figure that counts time says in what ("30+ years", "30 minutes", "a 30-minute call"): the
+// time word that follows it is its `per`. Two figures are the same fact only with the same time
+// word, or where one of them has none: "30 minutes" says nothing of "30+ years", while "30+" and
+// "30 years" still may.
+const TIME = /^\+?[\s\u00a0-]*(?:more\s+|full\s+)?(years?|yrs?|months?|weeks?|days?|hours?|hrs?|minutes?|mins?|seconds?|secs?)(?![\p{L}\p{N}])/iu;
+const TIME_NAMES = { yr: 'year', hr: 'hour', min: 'minute', sec: 'second' };
+const timeAfter = (rest) => {
+  const m = TIME.exec(rest);
+  if (!m) return null;
+  const w = m[1].toLowerCase().replace(/s$/, '');
+  return TIME_NAMES[w] || w;
+};
+const numberOf = (m) => {
+  const end = m.index + m[0].length;
+  const per = m.input === undefined ? null : timeAfter(m.input.slice(end, end + 24));
+  return { core: m[2].replace(/[,.\u00a0\u202f](?=\d{3}(?!\d))/g, ''), unit: Boolean(m[1] || m[3] || m[4] || m[5] || m[6]), ...(per ? { per } : {}), words: m[0], end };
+};
+// Whether a figure written in a text can be the figure that waits: with its unit where the
+// waiting one has one, and with the same time word where both have one.
+const sameFigure = (waits, written) => (!waits.unit || written.unit) && !(waits.per && written.per && waits.per !== written.per);
 export const numbersOf = (text) => [...String(text ?? '').matchAll(NUMBER)].map(numberOf);
 // A number is told apart from chance when it has two digits or more, or carries its unit
 // ("6%", "$5"). A bare "3" or "7" is in too many sentences to mean one fact.
@@ -204,6 +223,7 @@ export function waitingFacts(brief, settings = {}) {
     if (e.id && ids.has(e.id)) problems.push(`${at}: the name "${e.id}" is used twice`);
     if (e.id) ids.add(e.id);
     if (e.instead && !e.proof) problems.push(`${at}: "instead" belongs to an entry that names a proof line: it replaces what the build takes from that line`);
+    if (e.field && !e.id) problems.push(`${at}: "field" belongs to an entry that names a fact of its own (id): it says where in the brief that fact stands`);
     for (const w of e.words) if (folded(w).length < 2) problems.push(`${at}: "${w}" has no letters or digits to look for`);
   });
   if (problems.length) return { facts, problems, notes };
@@ -233,7 +253,7 @@ export function waitingFacts(brief, settings = {}) {
       if (NAMES.has(p.type)) for (const name of namesIn(p.text)) phrases.add(name);
       // A figure the line gives with its unit ("16x", "$5", "17%") is looked for with a unit:
       // "16 months" on another page is then no find. One the line gives bare ("400 buildings") is found anywhere.
-      numbers = [...numbers, ...numbersOf(p.text.replace(IDIOM, ' ')).filter((n) => !sure.has(n.core) && telling(n)).map((n) => ({ core: n.core, unit: n.unit }))];
+      numbers = [...numbers, ...numbersOf(p.text.replace(IDIOM, ' ')).filter((n) => !sure.has(n.core) && telling(n)).map((n) => ({ core: n.core, unit: n.unit, ...(n.per ? { per: n.per } : {}) }))];
       dates = [...dates, ...datesOf(p.text).filter((d) => d.d !== null && !sureDays.has(dayKey(d))).map((d) => ({ y: d.y, m: d.m, d: d.d, text: d.words }))];
     }
     facts.push(fact({ id: p.id, state: p.may_show, what: `line ${p.id} of the brief's proof`, origin: 'proof', phrases: [...phrases], numbers, dates: shielded(dates), narrowed }, notes));
@@ -260,7 +280,7 @@ function fact(f, notes) {
     const first = String(text).trim()[0];
     phrases.push({ text: String(text).trim(), f: ` ${words} `, capital: !words.includes(' ') && first !== first.toLowerCase() });
   }
-  const numbers = [...new Map(f.numbers.map((n) => [`${n.core}|${n.unit}`, n])).values()];
+  const numbers = [...new Map(f.numbers.map((n) => [`${n.core}|${n.unit}|${n.per || ''}`, n])).values()];
   const dates = [...new Map(f.dates.map((d) => [dayKey(d), d])).values()];
   return { ...f, phrases, numbers, dates };
 }
@@ -278,7 +298,7 @@ export function watcher(facts) {
   const phrases = [];
   const dates = [];
   for (const f of facts) {
-    for (const n of f.numbers) numbers.set(n.core, [...(numbers.get(n.core) || []), { fact: f, unit: n.unit }]);
+    for (const n of f.numbers) numbers.set(n.core, [...(numbers.get(n.core) || []), { fact: f, unit: n.unit, per: n.per }]);
     for (const p of f.phrases) phrases.push({ ...p, fact: f });
     for (const d of f.dates || []) dates.push({ ...d, fact: f });
   }
@@ -305,7 +325,7 @@ export function watcher(facts) {
     if (numbers.size && /\d/.test(t)) {
       for (const m of t.matchAll(NUMBER)) {
         const n = numberOf(m);
-        for (const w of numbers.get(n.core) || []) if (!w.unit || n.unit) out.push({ fact: w.fact, words: n.words.trim(), end: n.end });
+        for (const w of numbers.get(n.core) || []) if (sameFigure(w, n)) out.push({ fact: w.fact, words: n.words.trim(), end: n.end });
       }
     }
     if (phrases.length) {

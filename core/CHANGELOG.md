@@ -4,6 +4,15 @@ Every site records the core version it was built with, in its `build.json` and i
 
 How versions move: a patch for a fix that changes no page's meaning; a minor version for something added to every site (a schema type, a head tag, a check); a major version when a site's folder must change to build again.
 
+## 0.16.0
+
+A client's old site comes into the client's own path: its drafted facts wait in the brief and the settings until the client answers them on the review screen. The core gains two optional words on an entry of the settings' list of what is unconfirmed, and a mend to how that list's figures are compared.
+
+- `site.json`'s `unconfirmed` entries may carry `field`, the place in the brief that holds a fact of its own (`/company/since`, `/offers/o2`, `/company/person`; a step into a list names an item by its id), and `source`, the address the words were drawn from. Both are for the review screen, which asks the client to confirm, correct or drop such a fact and writes the answer at that place. The build reads the entry's words as before; `field` without `id` is refused by name.
+- A figure that counts time is the same fact only in the same time. A waiting line's "30+ years" was found in "a 30-minute call", so a draft marked and a build to publish stopped on a sentence that said nothing of it. A figure now carries the time word that follows it (years, months, weeks, days, hours, minutes, seconds, also as "30-minute" or "30 min"), and two figures that both carry one must carry the same. A figure with no time word on either side is found as before.
+
+A minor version, for the added words; the mend is a fix inside it. No site's folder has to change to build again, and a site builds the same pages, bar the core's version and digest, and a find that was a figure in another time.
+
 ## 0.15.0
 
 The ninth round of work, built apart on the eighth join's 0.14.0, is one core here: a review round may change how a version is put together (the review-structure line), a second arrangement for every family with one version said plainly where none can be (the agreed-versions line, continued), and a mend to the logo line's SVG check. Each line's entry stands below, under a heading that says which line wrote it. On its own branch only the review-structure line numbered itself 0.15.0; the agreed-versions line kept 0.14.0 and the mend came at the join, so the ninth join gives the three this one version. One other piece of the round changes no file of the core: the taste panels, invented clients with a hidden taste run end to end through the brief and the review.

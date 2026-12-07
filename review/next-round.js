@@ -21,7 +21,7 @@ import { validate } from '../core/foundation/load.js';
 import { parseVersion, roundsOf, versionOf } from '../core/theme/versions.js';
 import { OUTCOME_FORMAT } from './src/outcome.js';
 import { workingDaysAfter } from './src/days.js';
-import { FACT_FROM, FACT_WORDS, folded } from './src/facts.js';
+import { FACT_FROM, FACT_WORDS, FACT_FIELD, folded, pointAt, sayValue, answersAt } from './src/facts.js';
 import { personText } from './src/vocab.js';
 
 const seconds = (iso) => Math.floor(Date.parse(iso) / 1000);
@@ -53,6 +53,8 @@ function applyFacts(next, outcome, bad) {
     seen.add(f.id);
     if (f.by !== outcome.decision.by) bad(`the fact ${f.id} was answered by ${f.by}, who did not decide this round`);
     if (!/^\d{4}-\d{2}-\d{2}T/.test(String(f.at))) bad(`the fact ${f.id} has no time it was answered`);
+    if (f.from === 'settings' && f.field != null) { applyField(next, f, outcome, bad); continue; }
+    if (f.from === 'settings' && f.answer === 'correct') bad(`the fact ${f.id} is corrected and names no place in the brief to write the words`);
     if (f.from !== 'proof') continue;
     const line = next.proof.find((p) => p.id === f.id);
     if (!line) bad(`the brief has no proof line ${f.id}`);
@@ -81,6 +83,31 @@ function applyFacts(next, outcome, bad) {
   }
 }
 
+// A fact the brief holds that nobody at the client had said yet (one drawn from their old
+// site), answered: confirmed, it stands; corrected, the brief takes the decision-maker's words;
+// dropped, it leaves the brief (a price line takes its prices with it, and a part left empty
+// goes too). Its entry in site.json is applySettingsFacts's.
+function applyField(next, f, outcome, bad) {
+  if (typeof f.field !== 'string' || !FACT_FIELD.test(f.field)) bad(`the fact ${f.id} names a place in the brief that is not one`);
+  const at = pointAt(next, f.field);
+  if (!at) bad(`the brief has nothing at ${f.field} any more, which the fact ${f.id} answered`);
+  if (sayValue(at.value) !== f.was) bad(`the brief at ${f.field} now says "${sayValue(at.value)}", and the decision-maker answered it as "${f.was}"`);
+  const may = answersAt(next, f.field);
+  if (!may.includes(f.answer)) bad(`the fact ${f.id} cannot be ${f.answer === 'drop' ? 'dropped' : 'corrected'}: the brief ${f.answer === 'drop' ? 'needs it' : 'holds no words there'}`);
+  if (f.answer === 'correct') {
+    const w = personText(f.words, FACT_WORDS, { lines: false });
+    if (!w.ok || !w.value || w.value !== f.words || !folded(w.value)) bad(`the corrected words of ${f.id} are not words this takes${w.ok ? '' : `: they ${w.reason}`}`);
+    if (folded(w.value) === folded(at.value)) bad(`the corrected words of ${f.id} are the words as they stand`);
+    at.parent[at.key] = w.value;
+  } else if (f.answer === 'drop') {
+    if (f.field === '/buying/pricing/line') delete next.buying.pricing;
+    else if (Array.isArray(at.parent)) at.parent.splice(at.key, 1);
+    else delete at.parent[at.key];
+    for (const part of ['contact', 'pricing']) if (next.buying?.[part] && !Object.keys(next.buying[part]).length) delete next.buying[part];
+    if (next.buying && !Object.keys(next.buying).length) delete next.buying;
+  }
+}
+
 // The answers to facts of the site's settings, into site.json: a person confirmed loses
 // to_confirm; a fact of its own confirmed leaves the list of what is unconfirmed. A dropped
 // person keeps to_confirm, so that a build to publish leaves them out, as it does while they
@@ -103,7 +130,17 @@ export function applySettingsFacts(settings, outcome) {
       const i = (next.unconfirmed || []).findIndex((e) => e.id === id);
       if (i < 0) { left.push(`site.json's list of what is unconfirmed has no "${id}" any more: its answer (${f.answer}) is not written`); continue; }
       if (f.answer === 'confirm') next.unconfirmed.splice(i, 1);
-      else {
+      else if (next.unconfirmed[i].field) {
+        // A fact of the brief's own place, corrected or dropped: the brief has the answer, and the
+        // words as they stood stay held, under a name of their own, so that a build to publish
+        // stops where a page still says them (a page carried over from the old site, say). Not
+        // where the new words hold the old ones: they would stop every build.
+        const e = next.unconfirmed[i];
+        const kept = f.answer === 'correct' ? e.words.filter((w) => !` ${folded(f.words)} `.includes(` ${folded(w)} `)) : e.words;
+        const oldId = `${id}-old-r${outcome.round}`;
+        next.unconfirmed.splice(i, 1, ...(kept.length && !next.unconfirmed.some((x) => x.id === oldId) ? [{ id: oldId, words: kept, ...(e.source ? { source: e.source } : {}), note: `The words of ${e.field} before ${f.by} ${f.answer === 'correct' ? 'corrected' : 'dropped'} them at review round ${outcome.round}, ${day(f.at)}. A build to publish stops where a page still says them: take them out of the copy, then this entry out of the list.` }] : []));
+        if (kept.length) left.push(`"${id}" was ${f.answer === 'correct' ? 'corrected' : 'dropped'} by ${f.by}: a build to publish stops while a page still says ${kept.map((w) => `"${w}"`).join(', ')}. Take the words out of the copy, then the entry "${oldId}" out of site.json`);
+      } else {
         const e = next.unconfirmed[i];
         const said = `Dropped by ${f.by} at review round ${outcome.round}, ${day(f.at)}: take these words out of the copy, then this entry out of the list.`;
         if (!String(e.note ?? '').includes(said)) e.note = [e.note, said].filter(Boolean).join(' ');

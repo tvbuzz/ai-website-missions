@@ -83,6 +83,24 @@ npm test        # three tests, about fifteen seconds: the whole journey, the sam
    both and the tie between their ids, and the client's tools answer the same whether or not
    sign-up can be reached. The cost is up to one tick of delay either way.
 
+## A client's old site
+
+When the brief names the client's present site (`company.current_site`, by chat or in a pasted
+brief), and the host gives `oldSite: { read, keep }`, the conductor reads it once (the old-site
+module's reader; the reading is kept in its data folder, so a later tick does not read it
+again), folds what it says into the site folder and maps every old address to a permanent
+redirect (old-site/README.md, "Into a client's own site"), before round 1. The round-1 mail
+says so. Round 1 lists each fact with the page it came from; the answers go into the brief.
+Before the approved site goes live its redirects are mapped again and checked; a wrong one
+stops going live, for a person. A site that cannot be read is passed over, and the round-1
+mail says so.
+
+Once the site is live, the conductor routes its host names to it: the new site's own (its
+origin, from the studio's words) and the old site's, each with and without "www.". A refusal
+(the domain is not on the Cloudflare account, another Worker holds it) is written into the
+record and asked again at the next tick; the site stays live on its own address meanwhile.
+`test/old-site.test.js` walks one invented client through all of it.
+
 ## What it does not do yet
 
 - **Mail.** Every mail to the client goes through a function the host gives; no mail service
