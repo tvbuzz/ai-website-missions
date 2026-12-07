@@ -40,6 +40,14 @@ const str = (v, max) => typeof v === 'string' && v.length > 0 && v.length <= max
 // built before they were listed has none.
 const checkCannot = (list) => list === undefined || (Array.isArray(list) && list.length <= 20 && list.every((r) => r && NAME.test(r.id ?? '') && str(r.text, 600) && str(r.what, 200) && str(r.why, 600)
   && Array.isArray(r.instead) && r.instead.length >= 1 && r.instead.length <= 3 && r.instead.every((i) => i && NAME.test(i.id ?? '') && i.id !== 'leave_out' && str(i.text, 300))));
+// A version's earlier accepted changes, from the brief's own rounds: a line that would put one
+// back is held for the decision-maker (lines.js). A change to the home page's order holds two
+// lists of plain names; any other, a setting's value, small.
+const SETTING = /^\/[a-z0-9_]+(\/[a-z0-9_]+){0,5}$/;
+const small = (x) => { try { return JSON.stringify(x ?? null).length <= 2000; } catch { return false; } };
+const checkHistory = (list) => list === undefined || (Array.isArray(list) && list.length <= 80 && list.every((h) => h && Number.isInteger(h.round) && h.round >= 1 && str(h.what, 600)
+  && typeof h.setting === 'string' && SETTING.test(h.setting) && 'from' in h && 'to' in h
+  && (h.setting === '/section_order' ? [h.from, h.to].every((o) => Array.isArray(o) && o.length <= 40 && o.every((x) => NAME.test(x))) : small(h.from) && small(h.to))));
 function checkDefinition(d) {
   const bad = [];
   const need = (ok, what) => { if (!ok) bad.push(what); };
@@ -61,8 +69,7 @@ function checkDefinition(d) {
     need(v.only_one === undefined || (str(v.only_one, 600) && d.versions.length === 1), `version ${v.id} may say why it is the only one, in up to 600 characters, only where it is the round's one version`);
     need(v.addable === undefined || (Array.isArray(v.addable) && v.addable.length <= 40 && v.addable.every((s) => NAME.test(s))), `version ${v.id}'s parts to add must be a list of plain names`);
     need(v.origin === undefined || (v.origin && typeof v.origin === 'object' && !Array.isArray(v.origin) && (v.origin.section_order === undefined || (Array.isArray(v.origin.section_order) && v.origin.section_order.every((s) => NAME.test(s))))), `version ${v.id}'s first form must be its settings and home page's order`);
-    need(v.order_history === undefined || (Array.isArray(v.order_history) && v.order_history.length <= 40 && v.order_history.every((h) => h && Number.isInteger(h.round) && h.round >= 1 && str(h.what, 600)
-      && [h.from, h.to].every((o) => Array.isArray(o) && o.length <= 40 && o.every((x) => NAME.test(x))))), `version ${v.id}'s earlier changes to its home page's order must each be a round, the order before and after, and what was asked`);
+    need(checkHistory(v.history), `version ${v.id}'s earlier changes must each be a round, a setting, the value before and after, and what was asked`);
     need(v.looks === undefined || (v.looks && typeof v.looks === 'object' && !Array.isArray(v.looks)), `version ${v.id}'s looks must be a group of fields`);
     need(v.arrangement === undefined || (v.arrangement && typeof v.arrangement === 'object' && !Array.isArray(v.arrangement)), `version ${v.id}'s arrangement must be a group of fields`);
     need(v.earlier === undefined || (v.earlier === true && v.choosable === false), `version ${v.id} can be shown from an earlier round only to compare`);
