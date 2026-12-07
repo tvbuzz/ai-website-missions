@@ -64,6 +64,13 @@ export function linesFor(def, marks, borrows, base) {
     const way = m.verdict === 'change' ? ASPECTS[m.aspect]?.ways?.[m.way] : null;
     if (way?.step) {
       const from = version.settings[way.step.setting];
+      // A page colour the brief's own colours already fix (it names the page's background) is
+      // not stepped by the build: the colours would pull against it. A person decides.
+      const fixed = way.step.setting === '/taste/colour/scheme' && version.settings['/taste/colour/palette']?.background != null;
+      if (fixed) {
+        add(line(`note:${m.page}:${m.part}:${m.aspect}:${m.way}`, () => ({ kind: 'record', what: `${where(m)}: ${ASPECTS[m.aspect].label}, ${way.label.toLowerCase()}. The page colour comes with the brief's own colours, so a person decides what to do`, changes: [] })), m);
+        continue;
+      }
       const to = stepFrom(way.step, from);
       if (to !== undefined) {
         add(line(`set:${way.step.setting}:${canon(to)}`, () => ({ kind: 'setting', what: `${way.label}: ${settingLabel(way.step.setting)} from ${sayValue(way.step.setting, from)} to ${sayValue(way.step.setting, to)}, on every page`, changes: [{ setting: way.step.setting, from, to }] })), m);

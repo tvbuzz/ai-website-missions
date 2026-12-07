@@ -1,0 +1,13 @@
+{
+  "name": "@ai-website/taste-panels",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Invented client panels with a hidden taste, run end to end: the brief by chat or paste, the generator's versions, the review screen, rounds to approval. Measures how close the approved site comes to each person's hidden taste. Rule-based and repeatable; it calls no model and spends nothing.",
+  "type": "module",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "test": "node --test --test-concurrency=1 --disable-warning=ExperimentalWarning \"test/*.test.js\"",
+    "panels": "node --disable-warning=ExperimentalWarning bin/run.js"
+  },
+  "license": "UNLICENSED"
+}

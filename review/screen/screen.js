@@ -23,9 +23,10 @@
     words: ['Words', { shorter: 'Shorter', plainer: 'Plainer', other: 'Another way' }],
     layout: ['Layout', { move_up: 'Higher on the page', move_down: 'Lower on the page', other: 'Another way' }],
     pictures: ['Pictures', { fewer: 'Fewer pictures', more: 'More pictures', other: 'Another way' }],
-    colour: ['Colour', { calmer: 'Calmer colours', stronger: 'Stronger colours', other: 'Another way' }],
+    colour: ['Colour', { calmer: 'Calmer colours', stronger: 'Stronger colours', lighter: 'A lighter page', darker: 'A darker page', other: 'Another way' }],
     type: ['Type', { quieter: 'Quieter headings', bolder: 'Bolder headings', larger: 'Larger text', smaller: 'Smaller text', other: 'Another way' }],
     space: ['Space', { more_room: 'More room', tighter: 'Tighter', other: 'Another way' }],
+    shape: ['Shape', { rounder: 'Rounder corners', squarer: 'Squarer corners', other: 'Another way' }],
     other: ['Something else', { other: 'Say what, below' }],
   };
   const SETS = { colour: 'Colours', type: 'Type', shape: 'Shapes', voice: 'Voice' };

@@ -13,7 +13,7 @@
     "serve": "node bin/serve.js dist/sample",
     "check": "node bin/check.js sites/sample",
     "test": "node --test \"test/*.test.js\"",
-    "test:all": "npm test && npm --prefix publisher test && npm --prefix mcp-server test && npm --prefix review test && npm --prefix samples test && npm --prefix brief-chat test && npm --prefix signup test && npm --prefix journey test",
+    "test:all": "npm test && npm --prefix publisher test && npm --prefix mcp-server test && npm --prefix review test && npm --prefix samples test && npm --prefix brief-chat test && npm --prefix signup test && npm --prefix journey test && npm --prefix taste-panels test",
     "review": "node bin/review.js sites/sample --as-of-round 1",
     "review:serve": "node bin/review-serve.js dist/sample-review",
     "samples": "node bin/samples.js sites/sample --before-first-look",
