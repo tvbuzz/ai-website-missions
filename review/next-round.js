@@ -192,6 +192,13 @@ export function applyOutcome(brief, outcome) {
   if (d.kind === 'approved') {
     if (!d.viewed?.desktop || !d.viewed?.phone) bad('the version was not seen at both widths');
     if (!d.checks?.must_haves_met || !d.checks?.must_nots_clear || !d.checks?.proof_confirmed) bad('its checks do not all hold');
+    // A must-have we can't build stays in the brief as the client said it: the choice made for it
+    // is in the approval's words, and must be about a must-have this brief still holds.
+    for (const c of d.cannot_build || []) {
+      const r = (brief.must_haves || []).find((x) => x.id === c.rule);
+      if (!r || r.text !== c.text) bad(`the choice for "${String(c.text).slice(0, 80)}", a must-have we can't build, is about a must-have this brief does not hold in those words`);
+      if (!String(d.statement || '').includes(`"${c.text}"`)) bad(`the approval's words do not name "${String(c.text).slice(0, 80)}", a must-have we can't build, and the choice made for it`);
+    }
     // The account that pressed is the decision-maker's own. A brief that knows their account
     // already must know this one; one that does not, learns it here.
     if (decider.account && decider.account !== d.account) bad(`the approval came from ${d.account}, and the decision-maker's own account is ${decider.account}`);
@@ -213,4 +220,12 @@ export function applyOutcome(brief, outcome) {
     return held(next, d.version, bad);
   }
   return bad(`it decides nothing this knows: ${d.kind}`);
+}
+
+// What the team does for each must-have we can't build, as the decision-maker chose: add what
+// was chosen in its place, or nothing, as it is left out. The must-have stays in the brief.
+export function cannotBuildLeft(outcome) {
+  return (outcome.decision?.cannot_build || []).map((c) => (c.instead
+    ? `"${c.text}" can't be built (${c.what.toLowerCase()}); ${c.by} chose, in its place: ${c.instead.charAt(0).toLowerCase()}${c.instead.slice(1)}. Add it to the site`
+    : `"${c.text}" can't be built (${c.what.toLowerCase()}); ${c.by} chose to leave it out. Nothing to add`));
 }
