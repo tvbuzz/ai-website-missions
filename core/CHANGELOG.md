@@ -6,9 +6,25 @@ How versions move: a patch for a fix that changes no page's meaning; a minor ver
 
 ## 0.15.0
 
+The ninth round of work, built apart on the eighth join's 0.14.0, is one core here: a review round may change how a version is put together (the review-structure line), a second arrangement for every family with one version said plainly where none can be (the agreed-versions line, continued), and a mend to the logo line's SVG check. Each line's entry stands below, under a heading that says which line wrote it. On its own branch only the review-structure line numbered itself 0.15.0; the agreed-versions line kept 0.14.0 and the mend came at the join, so the ninth join gives the three this one version. One other piece of the round changes no file of the core: the taste panels, invented clients with a hidden taste run end to end through the brief and the review.
+
+The brief's format changes in `brief.schema.json` alone (the agreed-versions line's `only_one`); `taste-tokens.json` and `marks.json` are as at 0.14.0. Its lock (`core/schema/format.lock.json`) is written anew for it, and the intake's copy of the format is renewed with it.
+
+A minor version, as each part below is one; the mend is a fix inside it. No site's folder has to change to build again. A site builds as before, bar the core's version and digest, an SVG asset served as its checked copy (byte for byte the same where the file was already a plain drawing, as every SVG in this repository is), and a different structure where a direction centres its words on a proof-led or journal first screen, or a review round gives a version its own arrangement.
+
+### The build serves the checked copy of an SVG (the logo line, mended)
+
+A separate review of the eighth join found two ways past the build's SVG check. An element whose name carried a prefix the reading drops (`x:script`, `i:script`), or that sat inside `metadata`, was dropped rather than refused, and the build then served the file as it was, so a script so hidden ran when the picture was opened by itself at the site's address. And a style written with CSS escapes (`u\72l(...)`) passed the check for an outside address.
+
+- `cleanSvg` refuses an element of the refused list by its own name after any prefix, in any namespace, also inside what it drops; a handler under any prefix; and a default namespace other than SVG's.
+- CSS is read the way a browser reads it before an address is judged (`cssText`: escapes decoded, comments removed), in a style element, a style attribute and every other attribute. Besides an outside `url()` (now also one with spaces before a quoted address) and `@import`, the check refuses `image-set()`, `image()`, `cross-fade()`, `element()`, `src()` and `@font-face`, the other ways CSS fetches.
+- The build serves, for every SVG in a site's assets, the copy `cleanSvg` writes, never the file as it was, as the intake already kept. Nothing the reading drops reaches a browser.
+
+The brief's format is unchanged by the mend. No SVG in this repository changes: each was a plain drawing already.
+
 ### A version's own arrangement (the review-structure line)
 
-Built on 0.14.0 (the agreed-versions line). On its own branch; a join that meets another 0.15.0 renumbers one.
+Built on 0.14.0 (the agreed-versions line).
 
 A review round may now change how a version is put together, one choice at a time: the kind of first screen, and the way lists are set out. Before, a person could ask for neither, and the ask became a note nobody built.
 
@@ -19,6 +35,20 @@ A review round may now change how a version is put together, one choice at a tim
 The brief's format is as it was: a round's changes already take any setting name, and `format.lock.json` is unchanged. A minor version. No site's folder has to change to build again, and a direction or version with no arrangement builds the same pages as before.
 
 Outside the core: the review screen offers the first screen, the lists, the heading typeface (chosen by name) and adding a part to the home page; at most two structural changes from a version's direction as first shown are built, and a third is kept for a person. Asks made on a version the decision-maker did not choose reach them as lines on the one they chose, and later rounds still show the other first directions, to take a set from.
+
+### A second arrangement for every family, and one version where none can be (the agreed-versions line, continued)
+
+Built on the first part's 0.14.0.
+
+On a test set of 80 agreed briefs the first part gave 52 two directions. Proof-led sites (the evidence family) drew the same first screen whatever was left free, a journal's moved only with the density, and a home page of four sections had no list to set out differently. Such a brief got one direction, and the review refused every choice on it. Now:
+
+- Centred words reach every family, from the core's fixed blocks. A site whose words are centred carries its name large over the menu, its standing line and its menu centred under it (the masthead, centred: `site-header--centred`), where the menu is full; the smallest header stays the smallest. Proof-led and centred, the first screen is a customer's words wide under the words (`quote-wide`), else the names behind the company in a row under them (`names-wide`), where set to the left it is one result beside them (else a quote, else names); its case studies follow the grid, the figure no longer first. A journal centred (unless airy) opens with its newest articles side by side under the words (`row`, two or more; with fewer the words stand alone), where set to the left it opens with a front page or one lead article. Fourteen first screens, from eleven. No brief in this repository, and neither customer draft, centres a direction.
+- With these the same 80 briefs give 78 two directions. The two left are a journal whose grid is agreed and whose home page has four sections: its two first screens never meet, which counts twice, and nothing else free changes.
+- A brief's only direction may say why it is alone: `only_one` (`{ why }`), the client's words for it. The brief's format (`brief.schema.json`) takes a brief with one direction at `directions_shown` and `approved` only where that direction says so, and lets no direction say so beside another. The core's check refuses `only_one` on a brief that is not agreed on too much for the dials rule (`directionsDistinct`).
+
+The brief's format changes in `brief.schema.json` alone (`$defs.direction.only_one`; `directions` with it holds one; the rule for `directions_shown` and `approved`); `taste-tokens.json` and `marks.json` are as the first part left them. The lock is written anew, and the intake's copy of the format is renewed with it.
+
+Outside the core: the brief by chat writes `only_one` on the one direction it makes, and names two of one family by the new first screens ("The Evidence, result first" and "The Evidence, a customer's words first"; "The Journal, as a front page" and "The Journal, the newest side by side"). The review carries the reason to the screen, which shows it beside the version, in its panel and where the decision-maker decides, and takes an approval of the one version, or changes to it, into the brief.
 
 ## 0.14.0
 
@@ -54,20 +84,6 @@ No step of the brief asked for the company's logo, so the intake's site writer g
 A minor version. A site with a logo builds as before, bar the core's version and digest. A site without one shows its icon beside its name and states the icon as its logo.
 
 Outside the core: the brief by chat asks for the file after question 7 and after a pasted brief that doesn't say there is none, and its new tool `send_logo` gives the person an upload page of their own (one file, for a day) or takes an SVG's text; the merged brief's logo is the decision-maker's, else the first sent; the export writes it beside `brief.json`; the site writer puts it in the site, checked again, and draws the icon and the social card from the name, in the brief's own colours, in place of the test fixture's pictures. The logo line leaves the brief's format unchanged.
-
-### A second arrangement for every family, and one version where none can be (the agreed-versions line, second part)
-
-Built on the first part's 0.14.0, on its own branch, and keeps that number; the join renumbers.
-
-On a test set of 80 agreed briefs the first part gave 52 two directions. Proof-led sites (the evidence family) drew the same first screen whatever was left free, a journal's moved only with the density, and a home page of four sections had no list to set out differently. Such a brief got one direction, and the review refused every choice on it. Now:
-
-- Centred words reach every family, from the core's fixed blocks. A site whose words are centred carries its name large over the menu, its standing line and its menu centred under it (the masthead, centred: `site-header--centred`), where the menu is full; the smallest header stays the smallest. Proof-led and centred, the first screen is a customer's words wide under the words (`quote-wide`), else the names behind the company in a row under them (`names-wide`), where set to the left it is one result beside them (else a quote, else names); its case studies follow the grid, the figure no longer first. A journal centred (unless airy) opens with its newest articles side by side under the words (`row`, two or more; with fewer the words stand alone), where set to the left it opens with a front page or one lead article. Fourteen first screens, from eleven. No brief in this repository, and neither customer draft, centres a direction.
-- With these the same 80 briefs give 78 two directions. The two left are a journal whose grid is agreed and whose home page has four sections: its two first screens never meet, which counts twice, and nothing else free changes.
-- A brief's only direction may say why it is alone: `only_one` (`{ why }`), the client's words for it. The brief's format (`brief.schema.json`) takes a brief with one direction at `directions_shown` and `approved` only where that direction says so, and lets no direction say so beside another. The core's check refuses `only_one` on a brief that is not agreed on too much for the dials rule (`directionsDistinct`).
-
-The brief's format changes in `brief.schema.json` alone (`$defs.direction.only_one`; `directions` with it holds one; the rule for `directions_shown` and `approved`); `taste-tokens.json` and `marks.json` are as the first part left them. The lock is written anew, and the intake's copy of the format is renewed with it.
-
-Outside the core: the brief by chat writes `only_one` on the one direction it makes, and names two of one family by the new first screens ("The Evidence, result first" and "The Evidence, a customer's words first"; "The Journal, as a front page" and "The Journal, the newest side by side"). The review carries the reason to the screen, which shows it beside the version, in its panel and where the decision-maker decides, and takes an approval of the one version, or changes to it, into the brief.
 
 ## 0.13.0
 

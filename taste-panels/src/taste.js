@@ -108,7 +108,7 @@ export function blendOf(people, features) {
 // could not fill gives way to another; this is the one drawn, not the one asked for.
 // A sentence with the client's picture drawn beside it looks like a picture beside words, and is
 // counted as what it looks like: that is what the client gets.
-const DRAWN_HERO = { statement: 'statement', 'statement-drawing': 'split_media', split: 'split_media', stacked: 'split_media', panel: 'data_led', band: 'data_led', front: 'editorial_lead', side: 'editorial_lead', result: 'proof_led', quote: 'proof_led', names: 'proof_led' };
+const DRAWN_HERO = { statement: 'statement', 'statement-drawing': 'split_media', split: 'split_media', stacked: 'split_media', panel: 'data_led', band: 'data_led', front: 'editorial_lead', side: 'editorial_lead', row: 'editorial_lead', result: 'proof_led', quote: 'proof_led', names: 'proof_led', 'quote-wide': 'proof_led', 'names-wide': 'proof_led' };
 // The offers as drawn, as the grid setting that would draw them so.
 const DRAWN_LIST = { cards: 'cards', ruled: 'ruled_columns', rows: 'single_column', feature: 'asymmetric' };
 

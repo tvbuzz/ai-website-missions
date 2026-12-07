@@ -118,8 +118,9 @@ export function structureOf(settings = {}, limits = {}) {
 // ---------------------------------------------------------------------------------------------
 
 // What each first screen looks like, by the first-screen value whose look it is. A sentence with
-// a drawing beside it looks like words beside a picture.
-export const LOOK_OF_SCREEN = { statement: 'statement', 'statement-drawing': 'split_media', split: 'split_media', stacked: 'split_media', panel: 'data_led', band: 'data_led', front: 'editorial_lead', side: 'editorial_lead', result: 'proof_led', quote: 'proof_led', names: 'proof_led' };
+// a drawing beside it looks like words beside a picture. Every first screen in FIRST_SCREENS has
+// one, the centred ones too (a journal's newest side by side, a customer's words or names wide).
+export const LOOK_OF_SCREEN = { statement: 'statement', 'statement-drawing': 'split_media', split: 'split_media', stacked: 'split_media', panel: 'data_led', band: 'data_led', front: 'editorial_lead', side: 'editorial_lead', row: 'editorial_lead', result: 'proof_led', quote: 'proof_led', names: 'proof_led', 'quote-wide': 'proof_led', 'names-wide': 'proof_led' };
 // How lists look, by the grid value whose look it is: the offers, case studies and articles.
 const LISTS = {
   cards: { offers: 'cards', cases: 'cards', insights: 'cards' },
