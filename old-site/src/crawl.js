@@ -31,15 +31,33 @@ export function crawlDelayOf(robotsText) {
   return null;
 }
 
-// <loc> and <lastmod> of a sitemap or a sitemap index, read without a parser.
+// <loc> and <lastmod> of a sitemap or a sitemap index, read without a parser. Read forward
+// only, each stretch once: an entry or a <loc> that never closes ends the reading, so a hostile
+// sitemap costs no more than its length.
+const findFrom = (text, re, from) => { re.lastIndex = from; return re.exec(text); };
+const between = (body, name) => {
+  const open = findFrom(body, new RegExp(`<${name}>`, 'gi'), 0);
+  if (!open) return null;
+  const close = findFrom(body, new RegExp(`</${name}\\s*>`, 'gi'), open.index + open[0].length);
+  return close ? body.slice(open.index + open[0].length, close.index) : null;
+};
 export function readSitemap(xml) {
   const text = String(xml || '');
   const kind = /<sitemapindex[\s>]/i.test(text) ? 'index' : /<urlset[\s>]/i.test(text) ? 'urlset' : null;
   const entries = [];
-  for (const m of text.matchAll(/<(url|sitemap)\b[^>]*>([\s\S]*?)<\/\1>/gi)) {
-    const loc = /<loc>\s*(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?\s*<\/loc>/i.exec(m[2]);
-    const lastmod = /<lastmod>\s*([^<]*?)\s*<\/lastmod>/i.exec(m[2]);
-    if (loc) entries.push({ loc: loc[1].replace(/&amp;/g, '&').trim(), lastmod: lastmod ? lastmod[1] : null });
+  const start = /<(url|sitemap)(?=[\s>\/])/gi;
+  for (let at = 0; ;) {
+    const m = findFrom(text, start, at);
+    if (!m) break;
+    const gt = text.indexOf('>', m.index);
+    if (gt === -1) break;
+    const close = findFrom(text, new RegExp(`</${m[1]}\\s*>`, 'gi'), gt + 1);
+    if (!close) break;
+    const body = text.slice(gt + 1, close.index);
+    at = close.index + close[0].length;
+    const loc = between(body, 'loc');
+    const lastmod = between(body, 'lastmod');
+    if (loc != null) entries.push({ loc: loc.trim().replace(/^<!\[CDATA\[([\s\S]*)\]\]>$/, '$1').replace(/&amp;/g, '&').trim(), lastmod: lastmod != null && !lastmod.includes('<') ? lastmod.trim() : null });
   }
   return { kind, entries };
 }
@@ -109,7 +127,22 @@ export function rereadCrawl(crawl, page) {
   return crawl;
 }
 
-export async function crawlSite({ start, delayMs = 1000, maxPages = 3000, maxPerPath = 25, fetcher = httpGet, log = () => {}, now = () => Date.now(), keep = null } = {}) {
+// The start address is on the public web or on this machine (where the tests serve their
+// invented site). A redirect from the public web to this machine, to a private name or to an
+// address by number, or from https to plain http, is not followed: the reading stays where the
+// start address put it. (A public name that leads to a private address is not looked up here.)
+const LOCAL_NAME = /^(localhost|.+\.localhost|.+\.local|.+\.internal|.+\.lan|.+\.home\.arpa|[^.]+)$/i;
+const byNumber = (host) => /^\d+\.\d+\.\d+\.\d+$/.test(host) || host.startsWith('[');
+const offPublic = (u) => byNumber(u.hostname) || LOCAL_NAME.test(u.hostname);
+export function mayFollow(from, to, start) {
+  if (to.protocol !== 'https:' && to.protocol !== 'http:') return false;
+  if (from.protocol === 'https:' && to.protocol !== 'https:') return false;
+  if (to.username || to.password) return false;
+  return offPublic(start) || !offPublic(to);
+}
+
+// maxMs: the whole reading stops after this long, whatever is left, and says so (timedOut).
+export async function crawlSite({ start, delayMs = 1000, maxPages = 3000, maxPerPath = 25, maxMs = 3 * 60 * 60 * 1000, fetcher = httpGet, log = () => {}, now = () => Date.now(), keep = null } = {}) {
   const startedAt = new Date(now()).toISOString();
   const t0 = now();
   let requests = 0;
@@ -126,14 +159,18 @@ export async function crawlSite({ start, delayMs = 1000, maxPages = 3000, maxPer
   // The home page settles the site's host: follow the start address's redirects on the
   // start host and its twin, and on nothing else.
   let home = new URL(start);
+  const startUrl = new URL(start);
   const hosts = new Set([home.host, twin(home.host)]);
   const startChain = [];
+  let refused = null; // a redirect of the start address that was not followed, and why
   const cached = new Map(); // the home page's answer, read once
   for (let n = 0; n < 6; n++) {
     const r = await fetchOne(home.href);
     if (r.status === 200) cached.set(home.href, r);
     if (r.status >= 300 && r.status < 400 && r.location) {
-      const next = new URL(r.location, home);
+      let next;
+      try { next = new URL(r.location, home); } catch { break; }
+      if (!mayFollow(home, next, startUrl)) { refused = { from: home.href, status: r.status, to: next.href.slice(0, 300), why: 'it leaves the public web, or https' }; break; }
       startChain.push({ from: home.href, status: r.status, to: next.href });
       if (!hosts.has(next.host) && n > 0) break;
       hosts.add(next.host); hosts.add(twin(next.host));
@@ -150,7 +187,7 @@ export async function crawlSite({ start, delayMs = 1000, maxPages = 3000, maxPer
     const o = await fetchOne(other.href);
     twinHost = { url: other.href, status: o.status ?? null, error: o.error || null, to: o.location ? new URL(o.location, other).href : null };
   }
-  const site = { start, home: home.href, origin, hosts: [...hosts], startChain, twinHost };
+  const site = { start, home: home.href, origin, hosts: [...hosts], startChain, twinHost, ...(refused ? { refused } : {}) };
 
   const keyOf = keyMaker(hosts, origin);
   const full = (path) => `${origin}${path}`;
@@ -210,8 +247,10 @@ export async function crawlSite({ start, delayMs = 1000, maxPages = 3000, maxPer
 
   let read = 0;
   let capped = false;
+  let timedOut = false;
   while (queue.length) {
     if (read >= maxPages) { capped = true; break; }
+    if (now() - t0 > maxMs) { timedOut = true; break; }
     // Breadth first by depth, so that a cap cuts the deepest pages first; sitemap entries no link reached come last.
     queue.sort((a, b) => (records.get(a).depth ?? 99) - (records.get(b).depth ?? 99));
     const path = queue.shift();
@@ -246,7 +285,7 @@ export async function crawlSite({ start, delayMs = 1000, maxPages = 3000, maxPer
     tool: 'old-site 0.1', startedAt, endedAt: new Date(t1).toISOString(), ms: t1 - t0, requests, delayMs: delay,
     site, robots: { status: robotsRes.status ?? robotsRes.error, text: robotsText.slice(0, 20000), sitemaps: robots.sitemaps, crawlDelay },
     sitemap: { files: sitemap.files, entries: sitemap.entries.length },
-    maxPages, capped, unread, skipped: { robots: skipped.robots.length, robotsPaths: skipped.robots.slice(0, 200), limit: skipped.limit.length, offsite: skipped.offsite, traps: skipped.traps.length },
+    maxPages, capped, timedOut, unread, skipped: { robots: skipped.robots.length, robotsPaths: skipped.robots.slice(0, 200), limit: skipped.limit.length, offsite: skipped.offsite, traps: skipped.traps.length },
     addresses: [...records.values()],
   };
 }

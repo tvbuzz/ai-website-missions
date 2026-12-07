@@ -8,6 +8,7 @@
 // Each finder is a rule about where a kind of fact stands on a small business's site, in the
 // order a person would look. None invents: a value is the words of the page, or a part of them
 // (a name, a year, an address). What no rule finds is listed as missing, never guessed.
+import crypto from 'node:crypto';
 import { nodesOf, typesOf, squash } from './html.js';
 import { oldKind } from './map.js';
 
@@ -50,9 +51,16 @@ export function draftFacts(crawl) {
   if (!home) return { site: crawl.site.home, mark: MARK, facts: [], missing: ['the whole brief: no page of the site could be read'], draft: {}, people: [] };
   const facts = [];
   const missing = [];
-  let n = 0;
+  // A fact's id is drawn from what it says and where it was read, never from its place in the
+  // list: answers given to one reading still name the same facts when the site is read again,
+  // and a fact that changed is a new one, left unanswered.
+  const ids = new Set();
   const add = (pointer, value, page, quote, how, extra = {}) => {
-    const f = { id: `f${++n}`, pointer, value, from: { url: url(page.path), words: clip(squash(quote), 400) }, how, mark: MARK, ...extra };
+    const stem = `f-${crypto.createHash('sha1').update(JSON.stringify([pointer, value, url(page.path)])).digest('hex').slice(0, 10)}`;
+    let id = stem;
+    for (let k = 2; ids.has(id); k++) id = `${stem}-${k}`;
+    ids.add(id);
+    const f = { id, pointer, value, from: { url: url(page.path), words: clip(squash(quote), 400) }, how, mark: MARK, ...extra };
     facts.push(f);
     return f;
   };

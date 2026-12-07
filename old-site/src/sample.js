@@ -21,6 +21,14 @@ const pathOf = (u) => { try { return new URL(u).pathname; } catch { return null;
 // otherPages: also carry every other page of words (documentation, landing pages, policies) as a
 // plain page at its old address, as a move that keeps the old site's content would.
 export function writeSampleSite(dir, { facts, crawl, base = BASE, updated = new Date().toISOString().slice(0, 10), otherPages = true } = {}) {
+  // The folder is emptied before the site is written: only a folder that is missing, empty, or a
+  // test site folder this step wrote before (its brief's id says so) is ever emptied.
+  if (fs.existsSync(dir)) {
+    const st = fs.statSync(dir);
+    let mine = false;
+    try { mine = String(JSON.parse(fs.readFileSync(path.join(dir, 'brief.json'), 'utf8')).brief_id || '').startsWith('old-site-sample-'); } catch { mine = false; }
+    if (!st.isDirectory() || (fs.readdirSync(dir).length && !mine)) throw new Error(`${dir} is not empty and is not a test site folder written by this step: name a new folder, or empty it yourself.`);
+  }
   const draft = facts.draft;
   if (!draft.company?.name || !draft.company?.one_liner || !draft.offers?.length) throw new Error('The drafted facts lack a name, a one-line description or an offer: the generator needs all three.');
   const host = new URL(crawl.site.home).host;

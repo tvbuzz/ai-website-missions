@@ -20,7 +20,7 @@ A reading of a real client's site holds their words and their customers' names. 
 
 ## Reading the old site (`crawl`)
 
-One request at a time, with a pause between requests (a second by default, longer if the robots file asks for it), and a user agent that names the tool and nothing about who runs it. The robots file is read first and kept to. Then the sitemaps, then every page the home page leads to by links, and every address the sitemaps list. The site is one site on both its host names (with and without "www") and on any host the start address redirects to.
+One request at a time, with a pause between requests (a second by default, longer if the robots file asks for it), and a user agent that names the tool and nothing about who runs it. The robots file is read first and kept to. Then the sitemaps, then every page the home page leads to by links, and every address the sitemaps list. The site is one site on both its host names (with and without "www") and on any host the start address redirects to, unless that redirect leaves https, or leaves the public web for this machine, a private name or an address by number: such a redirect is not followed, and the reading says so (`site.refused`). A public name that leads to a private address is not looked up. A reading stops after three hours, whatever is left (`timedOut`), and each page and sitemap is read in time that grows with its length alone.
 
 No redirect is followed blindly: each answer is kept as it came (a page with its words, headings, links, pictures and data; a file with its type and length; a redirect with where it pointed; a 404). Pages are kept compressed beside the reading, so that a better reader can read them again (`reread`) without asking the site anything.
 
@@ -32,7 +32,7 @@ Who the business is (name, legal name, one line, a fuller description, where it 
 
 Every line of evidence is drafted as `confirm_first`: a build shows none of it, and a public build refuses page words that state it, until someone at the client confirms it.
 
-`confirm` takes their answers (`"confirm"`, `"drop"`, or `{ "correct": ... }` for each fact) and gives the brief's parts, each as their word, with who said so and when. A fact with no answer is left out, never taken as a yes. The parts are checked against the brief's schema.
+`confirm` takes their answers (`"confirm"`, `"drop"`, or `{ "correct": ... }` for each fact) and gives the brief's parts, each as their word, with who said so and when. A fact with no answer is left out, never taken as a yes. The parts are checked against the brief's schema. A fact's id comes from what it says and where it was read, not from its place in the list, so answers still name the same facts after a fresh reading; a fact that changed is new, and its old answer is listed as unknown.
 
 ## The move (`map`, `join`)
 
@@ -50,13 +50,14 @@ It writes `map.json` (every address, where it goes and why), `map.md` (the same 
 
 - **Queries.** A static `_redirects` file matches the path only. Addresses that differ only after "?" share one rule; the map names the ones that land somewhere less precise because of it. Sending each to its own page needs a route in the Worker.
 - **410.** The file has no "gone for good". An address with no rule gets the 404 page.
+- **Patterns.** In the file `*` matches any path and `:name` any part of one, so an old address that holds either gets no rule: `/* / 301` would send every address, the new home page too, round and round. An old redirect to another site keeps its kind: a temporary one (302, 303, 307) becomes a 302, not a permanent 301.
 - **Limits.** 2,000 static rules, 100 with a wildcard, 1,000 characters a line. The map counts its rules against them.
 - **Both host names.** The rules hold on whichever host serves the new site. The old "www" host (or the bare one) must be routed to the same Worker at go-live, or its addresses break.
 - **Letter case.** Rules match the path as written. An old address that differs from another only in capitals is mapped, but whether the host matches it in capitals was not tested.
 
 ## The sample (`sample`)
 
-A test site folder from a reading, to see whether the generator takes what the old site gave and how the move scores. The brief is an invented test brief with the drafted company, offers, buying and proof put in (still unconfirmed, and said so in its provenance); the words of the pages are the old site's own: about, contact, a page per offer at its old address, the articles of its main article folder (`carry`), and with no `--brief-only` every other page of words at its old address. Its facts are unconfirmed, so it builds only as a draft:
+A test site folder from a reading, to see whether the generator takes what the old site gave and how the move scores. The brief is an invented test brief with the drafted company, offers, buying and proof put in (still unconfirmed, and said so in its provenance); the words of the pages are the old site's own: about, contact, a page per offer at its old address, the articles of its main article folder (`carry`), and with no `--brief-only` every other page of words at its old address. Its facts are unconfirmed, so it builds only as a draft. The `--out` folder is emptied first, so it must be missing, empty, or a sample written before:
 
 ```
 node bin/old-site.js sample <reading> --out <site folder>
