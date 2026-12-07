@@ -15,7 +15,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildSite } from '../core/index.js';
-import { waitingFacts, watcher, watchList } from '../core/foundation/unconfirmed.js';
+import { waitingFacts, watcher, watchList, statedByProof } from '../core/foundation/unconfirmed.js';
 import { sample, tmp, copyOf, read } from './helpers.js';
 
 const build = (siteDir, options = {}) => buildSite({ siteDir, outDir: tmp('cleared'), quiet: true, ...options });
@@ -79,7 +79,10 @@ test('only the same figure is cleared: with its unit where the waiting one has o
   assert.deepEqual(by['old-site-since'].figures_cleared_by_proof, ['c1']);
   assert.deepEqual(by['old-site-share'].figures, ['47 with its unit'], '"47%" is not "47 staff"');
   assert.equal('figures_cleared_by_proof' in by['old-site-share'], false);
-  assert.deepEqual(by['old-site-cut'].figures, [], '"12%" beside "12%"');
+  // A place with no sense a line can be read for: the same figure in a cleared line may say
+  // something else, so it waits for the client's answer.
+  assert.deepEqual(by['old-site-cut'].figures, ['12 with its unit'], '"12%" beside "12%", but for a one-liner');
+  assert.equal('figures_cleared_by_proof' in by['old-site-cut'], false);
   assert.deepEqual(by['old-site-line'].words, ['Kitchens fitted since 1994'], 'words still wait');
   // A figure only a waiting line gives is no figure the client cleared.
   assert.deepEqual(by['old-site-count'].figures, ['900']);
@@ -88,4 +91,25 @@ test('only the same figure is cleared: with its unit where the waiting one has o
   assert.deepEqual(found('Trading since 1994, with 47 staff.'), []);
   assert.deepEqual(found('Kitchens fitted since 1994 across the county.'), ['old-site-line:Kitchens fitted since 1994']);
   assert.deepEqual(found('47% of our work is repeat business.'), ['old-site-share:47%']);
+});
+
+// The same figure is the same fact only where the cleared line says it in the place's sense: a
+// year a company started is "since 2011", "founded in 2011", "est. 2011". The same four digits
+// in an award, a count or a date say something else, and the drafted year waits. So does an
+// entry that names no place, like the old words a review held back after a correction.
+test('a cleared line states a drafted year only in its sense: not an award\'s year, a count, a date, or an entry with no place', () => {
+  const run = (text, entry = drafted('old-site-since', '/company/since', ['2011'])) => {
+    const w = waitingFacts({ proof: [{ id: 'c1', type: 'statistic', text, may_show: 'yes' }] }, { unconfirmed: [entry] });
+    assert.deepEqual(w.problems, []);
+    return { figures: watchList(w.facts)[0].figures, stated: statedByProof(w.facts[0]) };
+  };
+  for (const text of ['Trading since 2011', 'Founded in 2011 by two surveyors', 'Est. 2011', 'Established 2011, still independent']) {
+    assert.deepEqual(run(text), { figures: [], stated: ['c1'] }, text);
+  }
+  for (const text of ['Winner, 2011 regional business award', 'Over 2,011 surveys completed', 'Opened our second office on 4 May 2011', 'A 2011 report named us']) {
+    assert.deepEqual(run(text), { figures: ['2011'], stated: null }, text);
+  }
+  // The old words a correction held back name no place: the client's line clears none of them.
+  const held = { id: 'old-site-since-old-r1', source: 'https://old.larkfield.example/about/', words: ['2011'], note: 'held' };
+  assert.deepEqual(run('Trading since 2011', held), { figures: ['2011'], stated: null });
 });

@@ -28,7 +28,7 @@ import { linesFor } from './lines.js';
 import { personState, passedOverAt, deciderOf, toScore, sendGate, approveGate, approvalStatement } from './gates.js';
 import { outcomeOf } from './outcome.js';
 import { workingDaysAfter } from './days.js';
-import { checkFacts, factAnswer } from './facts.js';
+import { checkFacts, checkStated, factAnswer } from './facts.js';
 
 const MAX_DEFINITION = 256 * 1024;
 const API = '/api/review/';
@@ -69,6 +69,7 @@ function checkDefinition(d) {
   need(Array.isArray(d.locked ?? []) && Array.isArray(d.rules ?? []), 'locked and rules must be lists');
   need(Number.isInteger(d.conflicts_open ?? 0), 'conflicts_open must be a whole number');
   bad.push(...checkFacts(d.facts));
+  bad.push(...checkStated(d.stated, d.facts));
   return bad;
 }
 
@@ -245,7 +246,7 @@ export function createReviewStore({ clock = Date.now, log = (line) => console.er
       const lines = round.base ? countedLines(round) : [];
       out.decide = {
         lines, answers: round.answers, ticks: round.ticks,
-        facts: { list: round.def.facts || [], answers: round.facts },
+        facts: { list: round.def.facts || [], answers: round.facts, stated: round.def.stated || [] },
         send: sendGate(round, lines, at),
         approve: Object.fromEntries(round.def.versions.filter((v) => v.choosable).map((v) => [v.id, { why: approveGate(round, lines, v.id, at), statement: approvalStatement(v), human: v.checks?.human || [] }])),
       };

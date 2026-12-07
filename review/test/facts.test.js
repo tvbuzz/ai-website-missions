@@ -10,7 +10,7 @@ import { applyOutcome, applySettingsFacts } from '../next-round.js';
 import { buildSite } from '../../core/build.js';
 import { loadSite } from '../../core/foundation/load.js';
 import { serveReview } from '../serve.js';
-import { makeStore, scoreAll, sample, siteCopy, tmp, readBrief, writeBrief, browser } from './helpers.js';
+import { ADMIN, makeStore, scoreAll, sample, siteCopy, tmp, readBrief, writeBrief, browser } from './helpers.js';
 
 const all = [['d1', 4], ['d2', 3], ['d3', 2]];
 const PRINT_WORKS = 'Print works, Bradford (roof insulation): gas use down 17% over the first year.';
@@ -341,6 +341,173 @@ test('on the screen: the decision-maker sees each fact beside approval, confirms
     await other.locator('.bar').waitFor();
     assert.equal(await other.getByRole('button', { name: 'Decide' }).count(), 0);
     assert.deepEqual(errors, [], 'no error, and nothing the screen\'s policy refused');
+    await ctx.close();
+  } finally {
+    await chrome.close();
+    await served.close();
+  }
+});
+
+// A fact the draft drew from the client's old site that the client's own line of proof, cleared
+// to show, states whole: the screen shows it as confirmed by that line, and asks nothing. The
+// build's gate goes by the same rule (core/foundation/unconfirmed.js), so screen and gate agree.
+// The sample's cleared line p1 is "Surveying commercial buildings since 2012"; the entries here,
+// their addresses and every other figure are made up.
+const OLD_SITE = 'https://www.larkfield-old.example.com';
+const DRAFTED = (id, words, more = {}) => ({ id, words, source: `${OLD_SITE}/about.html`, note: 'From your old site, please confirm: drafted from its pages.', ...more });
+
+test('a drafted fact the client\'s cleared line states is shown as confirmed by that line, not asked again', async () => {
+  const r = await roundOne((s) => {
+    s.unconfirmed = [
+      DRAFTED('old-site-since', ['2012'], { field: '/company/since' }),
+      DRAFTED('old-site-surveys', ['1,400 surveys']),
+    ];
+    return s;
+  });
+  // The year the old site gave is the year the client's own line gives: nothing to answer.
+  assert.deepEqual(r.r1.definition.stated, [{
+    id: 'settings:old-site-since',
+    says: 'Surveying since 2012, as a company a little later',
+    by: [{ id: 'p1', says: 'Surveying commercial buildings since 2012' }],
+    field: '/company/since',
+    source: `${OLD_SITE}/about.html`,
+  }]);
+  // What no cleared line gives is still the client's to answer.
+  assert.deepEqual(r.r1.definition.facts.map((f) => f.id), ['p7', 'p9', 'settings:old-site-surveys']);
+  assert.deepEqual(r.r1.record.stated, [{ id: 'settings:old-site-since', by: ['p1'] }]);
+  // And approval waits only on what is still asked, by name.
+  const why = (await r.md.state()).data;
+  assert.equal(why.decide, undefined, 'before the people hand in, nobody decides');
+  await handAllIn(r.md, r.assessor, r.office);
+  const open = (await r.md.state()).data.decide;
+  assert.deepEqual(open.facts.stated.map((f) => f.id), ['settings:old-site-since']);
+  assert.match(open.approve.d1.why.join(' '), /confirm, correct or drop each of the 3 under "Facts to confirm"/);
+  assert.doesNotMatch(open.approve.d1.why.join(' '), /2012/, 'the client is not asked about their own words');
+  // The store takes no answer to it: it is not a fact of this round.
+  const no = await r.md.put('fact', { fact: 'settings:old-site-since', answer: 'confirm' });
+  assert.equal(no.status, 422, no.text);
+  for (const [fact, answer] of [['p7', 'confirm'], ['p9', 'confirm'], ['settings:old-site-surveys', 'confirm']]) {
+    assert.equal((await r.md.put('fact', { fact, answer })).status, 200, fact);
+  }
+  assert.deepEqual((await r.md.state()).data.decide.approve.d1.why.filter((w) => /Facts to confirm/.test(w)), []);
+});
+
+test('once the client\'s line waits again, the drafted fact is asked like any other', async () => {
+  const r = await roundOne((s) => { s.unconfirmed = [DRAFTED('old-site-since', ['2012'], { field: '/company/since' })]; return s; },
+    (b) => { b.proof.find((p) => p.id === 'p1').may_show = 'confirm_first'; });
+  assert.equal(r.r1.definition.stated, undefined);
+  assert.ok(r.r1.definition.facts.some((f) => f.id === 'settings:old-site-since'), r.r1.definition.facts.map((f) => f.id).join());
+});
+
+test('the same digits in a cleared line that says something else state nothing: the drafted year is asked', async () => {
+  const r = await roundOne((s) => { s.unconfirmed = [DRAFTED('old-site-since', ['2012'], { field: '/company/since' })]; return s; },
+    (b) => { b.proof.find((p) => p.id === 'p1').text = 'Shortlisted for a 2012 regional energy award'; });
+  assert.equal(r.r1.definition.stated, undefined);
+  assert.ok(r.r1.definition.facts.some((f) => f.id === 'settings:old-site-since'), 'an award\'s year is not the year they started');
+});
+
+test('a round whose stated list is not the store\'s to keep is refused', async () => {
+  const s = await makeStore();
+  const def = structuredClone((await roundOne()).r1.definition);
+  const bad = async (stated, why, over = {}) => {
+    const refused = await s.call(ADMIN, 'POST', '/v1/rounds', { ...def, ...over, stated });
+    assert.equal(refused.status, 422, refused.text);
+    assert.match(refused.text, why);
+  };
+  const line = { id: 'p1', says: 'Surveying commercial buildings since 2012' };
+  await bad([{ id: 'p1', says: 'Surveying since 2012', by: [line] }], /needs an id: settings:<id>/);
+  await bad([{ id: 'settings:old-site-since', says: 'Surveying since 2012', by: [] }], /must name the client's lines that state it/);
+  await bad([{ id: 'settings:old-site-since', says: '', by: [line] }], /needs the words it says/);
+  await bad([{ id: 'settings:old-site-since', says: 'x', by: [line], source: 'not an address' }], /not a web address/);
+  // The same fact cannot be both the client's own word and a question for them.
+  const asked = { id: 'settings:old-site-since', from: 'settings', says: 'x', may: ['confirm', 'drop'], on: [] };
+  await bad([{ id: 'settings:old-site-since', says: 'x', by: [line] }], /is also listed to confirm/, { facts: [...def.facts, asked] });
+});
+
+test('on the screen: a fact the client\'s own line states is shown as confirmed by that line, with nothing to answer', { skip: browser.skip }, async () => {
+  browser.need();
+  const site = siteCopy(sample, (b) => briefAsOf(b, 1));
+  const file = path.join(site, 'site.json');
+  const settings = JSON.parse(fs.readFileSync(file, 'utf8'));
+  settings.unconfirmed = [DRAFTED('old-site-since', ['2012'], { field: '/company/since' }), DRAFTED('old-site-surveys', ['1,400 surveys'])];
+  fs.writeFileSync(file, `${JSON.stringify(settings, null, 2)}\n`);
+  const out = tmp('stated-screen');
+  await buildReview({ siteDir: site, outDir: out, browser: false, quiet: true });
+  const served = await serveReview({ dir: out });
+  const chrome = await browser.chromium.launch();
+  try {
+    const ctx = await chrome.newContext({ viewport: { width: 1280, height: 900 } });
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.goto(served.links.s1);
+    await page.locator('.bar').waitFor();
+    for (const [name, n] of [['Measured', '5'], ['On site', '3'], ['Briefing', '2']]) {
+      await page.getByRole('radiogroup', { name: `If ${name} were our site: a score from 1 to 5` }).getByRole('radio', { name: n }).click();
+      await page.getByRole('radiogroup', { name: `If ${name} were our site: a score from 1 to 5` }).locator('[aria-checked="true"]').waitFor();
+    }
+    await page.getByRole('button', { name: 'Hand in my marks' }).click();
+    await page.locator('.pill--done', { hasText: 'Handed in' }).waitFor();
+    await page.getByRole('button', { name: 'Decide' }).click();
+    const box = page.getByRole('region', { name: 'Facts to confirm' });
+    await box.waitFor();
+    // The drafted year is there as the client's own word, with the line that says it, and no choice.
+    const stated = box.locator('[data-stated="settings:old-site-since"]');
+    await stated.waitFor();
+    assert.equal(await stated.locator('.fact__says').innerText(), 'Surveying since 2012, as a company a little later');
+    assert.equal(await stated.locator('.fact__answer').innerText(), 'Confirmed by your own line: Surveying commercial buildings since 2012');
+    assert.equal(await stated.locator('.fact__answer q').innerText(), 'Surveying commercial buildings since 2012', 'their line, quoted');
+    assert.match(await stated.locator('.fact__source').innerText(), /From your old site: https:\/\/www\.larkfield-old\.example\.com\/about\.html/);
+    assert.equal(await stated.getByRole('button').count(), 0, 'nothing to answer');
+    // The three that do wait are the three asked, and the year is not among them.
+    assert.equal(await box.locator('.facts__left').innerText(), '3 of 3 still to answer.');
+    assert.equal(await box.locator('[data-fact] .fact__says').count(), 3);
+    assert.doesNotMatch(await box.locator('ol').innerText(), /as a company a little later/);
+    assert.doesNotMatch(await page.locator('.approve__one').first().innerText(), /as a company a little later/);
+    assert.deepEqual(errors, [], 'no error, and nothing the screen\'s policy refused');
+    await ctx.close();
+  } finally {
+    await chrome.close();
+    await served.close();
+  }
+});
+
+test('on the screen: with nothing left to ask, the box only says what the company has said already, and approval waits on no fact', { skip: browser.skip }, async () => {
+  browser.need();
+  const site = siteCopy(sample, (b) => { const x = briefAsOf(b, 1); for (const p of x.proof) if (p.may_show === 'confirm_first') p.may_show = 'yes'; return x; });
+  const file = path.join(site, 'site.json');
+  const settings = JSON.parse(fs.readFileSync(file, 'utf8'));
+  settings.unconfirmed = [DRAFTED('old-site-since', ['2012'], { field: '/company/since' })];
+  fs.writeFileSync(file, `${JSON.stringify(settings, null, 2)}\n`);
+  const out = tmp('stated-only-screen');
+  const built = await buildReview({ siteDir: site, outDir: out, browser: false, quiet: true });
+  assert.deepEqual(built.definition.facts, []);
+  assert.deepEqual(built.definition.stated.map((f) => f.id), ['settings:old-site-since']);
+  for (const v of built.definition.versions) assert.equal(v.checks.proof_confirmed, true, `${v.id}: nothing waits`);
+  const served = await serveReview({ dir: out });
+  const chrome = await browser.chromium.launch();
+  try {
+    const ctx = await chrome.newContext({ viewport: { width: 1280, height: 900 } });
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.goto(served.links.s1);
+    await page.locator('.bar').waitFor();
+    for (const [name, n] of [['Measured', '5'], ['On site', '3'], ['Briefing', '2']]) {
+      await page.getByRole('radiogroup', { name: `If ${name} were our site: a score from 1 to 5` }).getByRole('radio', { name: n }).click();
+      await page.getByRole('radiogroup', { name: `If ${name} were our site: a score from 1 to 5` }).locator('[aria-checked="true"]').waitFor();
+    }
+    await page.getByRole('button', { name: 'Hand in my marks' }).click();
+    await page.locator('.pill--done', { hasText: 'Handed in' }).waitFor();
+    await page.getByRole('button', { name: 'Decide' }).click();
+    const box = page.getByRole('region', { name: 'Facts you have confirmed already' });
+    await box.waitFor();
+    assert.equal(await box.locator('.facts__left').count(), 0, 'nothing to count down');
+    assert.equal(await box.getByRole('button').count(), 0, 'nothing to answer');
+    assert.equal(await box.locator('[data-stated="settings:old-site-since"] .fact__answer q').innerText(), 'Surveying commercial buildings since 2012');
+    assert.doesNotMatch(await page.locator('.approve__one').first().innerText(), /Facts to confirm|wait for the company/);
+    assert.deepEqual(errors, []);
     await ctx.close();
   } finally {
     await chrome.close();

@@ -10,7 +10,10 @@
 //     and waits in site.json's list of what is unconfirmed, with that place (field) and the
 //     address it was drawn from (source). The review lists it the same way, and writes the
 //     answer into the brief. What the client said themselves always wins: a drafted fact never
-//     replaces it, and the report says which ones were kept so.
+//     replaces it, and the report says which ones were kept so. Where a line of the client's own
+//     proof, cleared to show, states a drafted fact whole ("Trading since 1998" beside a drafted
+//     1998), the report names that line (stated_by), by the build's own rule: the review then
+//     shows that fact as confirmed by their own words and asks nothing.
 //   - The old site's articles become articles of the new site, and, if the client keeps them
 //     (keep: "all"), its other pages of words become plain pages at their old addresses. Every
 //     page carried that no menu reaches is listed on a page of its own (the site index), which
@@ -24,6 +27,7 @@ import { MARK } from './facts.js';
 import { carryArticles, carryPages } from './carry.js';
 import { readNewSite, mapAddresses, checkRedirects, joinRedirects, oldKind } from './map.js';
 import { squash } from './html.js';
+import { waitingFacts, statedByProof } from '../../core/foundation/unconfirmed.js';
 
 export const SITE_INDEX = '/site-index/';
 const ARTICLE_TOPIC = 'from-the-old-site';
@@ -80,8 +84,14 @@ export function foldIntoSite(siteDir, { crawl, facts, keep = 'articles', today =
     let name = `old-site-${id}`;
     for (let n = 2; taken.has(name); n++) name = `old-site-${id}-${n}`;
     taken.add(name);
-    entries.push({ id: name, field, source: f.from.url, words, note: `${MARK}. Drawn from ${f.from.url} (${f.how}): "${clip(f.from.words, 200)}".` });
-    added.push({ id: name, field, source: f.from.url });
+    const e = { id: name, field, source: f.from.url, words, note: `${MARK}. Drawn from ${f.from.url} (${f.how}): "${clip(f.from.words, 200)}".` };
+    entries.push(e);
+    // Where the client's own lines, cleared to show, state it whole ("Trading since 1998" beside
+    // a drafted 1998), it is their word: the build's rule says so (statedByProof), and so does the
+    // report. The entry stays, with the place it fills and where it came from, so that it waits
+    // again the day that line does: the review then asks, and the build looks for it.
+    const stated = statedByProof(waitingFacts(brief, { unconfirmed: [e] }).facts.find((x) => x.id === name));
+    added.push({ id: name, field, source: f.from.url, ...(stated ? { stated_by: stated } : {}) });
   };
   const setAt = (field, value) => {
     const steps = field.split('/').slice(1);
@@ -151,8 +161,14 @@ export function foldIntoSite(siteDir, { crawl, facts, keep = 'articles', today =
   // ---- where it came from -----------------------------------------------------------------------------
   const sources = brief.provenance.sources || [];
   const byUrl = new Map();
-  for (const a of added) byUrl.set(a.source, [...(byUrl.get(a.source) || []), a.field.replace(/^\/offers\/.*/, '/offers')]);
-  for (const [url, fields] of byUrl) if (!sources.some((s) => s.url === url)) sources.push({ url, what: `drawn from the old site, waiting for the client to confirm: ${[...new Set(fields)].join(', ')}` });
+  for (const a of added) byUrl.set(a.source, [...(byUrl.get(a.source) || []), { field: a.field.replace(/^\/offers\/.*/, '/offers'), stated: Boolean(a.stated_by) }]);
+  const listOf = (xs) => [...new Set(xs.map((x) => x.field))].join(', ');
+  for (const [url, fields] of byUrl) {
+    if (sources.some((s) => s.url === url)) continue;
+    const waiting = fields.filter((x) => !x.stated), stated = fields.filter((x) => x.stated);
+    const what = [waiting.length ? `waiting for the client to confirm: ${listOf(waiting)}` : null, stated.length ? `stated already in the client's own proof, cleared to show: ${listOf(stated)}` : null].filter(Boolean).join('; ');
+    sources.push({ url, what: `drawn from the old site, ${what}` });
+  }
   brief.provenance.sources = sources;
   if (entries.length) settings.unconfirmed = entries; else delete settings.unconfirmed;
   writeJson(briefFile, brief);

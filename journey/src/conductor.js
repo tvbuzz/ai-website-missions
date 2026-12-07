@@ -192,7 +192,7 @@ export function createConductor({
     log({ journey: 'old site carried', site: rec.site, facts: folded.added.length, rules: mapped.rules.length });
     return {
       address, read: true, origin: crawl.site.origin, hosts: crawl.site.hosts,
-      facts_waiting: folded.added.length, kept_as_said: folded.kept.length,
+      facts_waiting: folded.added.filter((a) => !a.stated_by).length, facts_stated_by_client: folded.added.filter((a) => a.stated_by).length, kept_as_said: folded.kept.length,
       articles: folded.carried.articles.length, pages: folded.carried.pages.length,
       rules: mapped.rules,
     };
