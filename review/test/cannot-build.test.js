@@ -210,3 +210,23 @@ test('a must-have we can\'t build is chosen for only where a version that can be
   assert.equal(r.status, 422);
   assert.match(r.data.message, /no such must-have/);
 });
+
+// From the tenth join's separate look: must-haves we build were read as ones we can't. A must-have
+// is read clause by clause; a feed's word must stand next to the network's name; a booking needs
+// its free times or a calendar to book in; words about what the client doesn't do ask for words.
+test('must-haves we build are not read as ones we can\'t', () => {
+  for (const text of [
+    'A table of our live music nights', 'Our calendar of events, and how to book a table by phone',
+    'Our latest case studies, and our LinkedIn', 'Say plainly that we don\'t sell online', 'A page on how we keep your passwords safe',
+    'Our latest news and our Facebook page', 'Explain that we have no online shop', 'No login needed to read anything',
+    'Our latest projects, plus our Instagram handle', 'A calendar of upcoming workshops', 'Live music on Fridays, and how to book',
+  ]) assert.equal(cannotBuild({ text }), null, text);
+  for (const [text, kind] of [
+    ['Show our latest LinkedIn posts', 'social_feed'], ['Latest posts from Instagram and Facebook', 'social_feed'],
+    ['Our LinkedIn feed, and a contact form', 'social_feed'], ['A booking calendar', 'booking'],
+    ['Clients book appointments in a calendar that shows free slots', 'booking'], ['Table reservations with real-time availability', 'booking'],
+    ['We sell online and ship worldwide', 'shop'], ['A password-protected area for trade customers', 'accounts'],
+  ]) assert.equal(cannotBuild({ text })?.kind, kind, text);
+  // What is shown names the clause that asks for it.
+  assert.equal(cannotBuild({ text: 'Our case studies, and our latest Instagram posts' }).what, 'A live feed of posts from Instagram');
+});

@@ -30,12 +30,28 @@ const SOCIAL = /\b(instagram|insta|facebook|tiktok|twitter|linkedin|pinterest|th
 // A rule that asks for a link, a button or an address of the thing asks for what we build.
 const ONLY_A_LINK = /\b(?:links?|button|handle|icon|address|url)\s+(?:to|for|of|through\s+to|that\s+goes\s+to|leading\s+to)\b|\blinked\b|\blinks?\s+(?:out|across)\b/i;
 
+// A must-have is read clause by clause: "our latest case studies, and our LinkedIn" asks for two
+// things, neither a feed. A clause ends at ";", at a full stop, or at a comma before "and" or "plus".
+const clauses = (t) => t.split(/[;.](?:\s|$)|,\s*(?=(?:and|plus|as\s+well\s+as)\b)/i).map((c) => c.trim()).filter(Boolean);
+// Words said of something the client does not do ("say that we don't sell online") ask for words,
+// not for the thing: a trigger with "not", "never", "no" or "without" up to two words before it
+// is not asked for.
+const NOT_BEFORE = /\b(?:don['’]?t|doesn['’]?t|do\s+not|does\s+not|won['’]?t|will\s+not|can['’]?t|cannot|isn['’]?t|aren['’]?t|never|not|no|without)\s+(?:[\w'’-]+\s+){0,2}$/i;
+const asked = (clause, re) => {
+  const g = new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`);
+  for (const m of clause.matchAll(g)) if (!NOT_BEFORE.test(clause.slice(0, m.index))) return true;
+  return false;
+};
+// Two words near each other in one clause: at most two words between them, either way round.
+const near = (clause, a, b) => new RegExp(`\\b(?:${a})\\b(?:\\s+[\\w'’-]+){0,2}\\s+(?:${b})\\b|\\b(?:${b})\\b(?:\\s+[\\w'’-]+){0,2}\\s+(?:${a})\\b`, 'i').test(clause);
+
 const OUTSIDE_SCRIPT = 'A site built here runs no other company\'s code: that is what keeps it fast, private for its visitors and hard to break into.';
 
 export const CANNOT_BUILD = [
   {
     id: 'social_feed',
-    test: (t) => SOCIAL.test(t) && /\b(feeds?|posts?|grid|wall|stream|timeline|widget|embed(?:ded)?|latest|live|pictures?\s+from|photos?\s+from|stories)\b/i.test(t),
+    // The feed's word next to the network's own name: "our latest TikTok videos", "Instagram feed".
+    test: (t) => SOCIAL.test(t) && near(t, SOCIAL.source.slice(3, -3), "feeds?|posts?|grid|wall|stream|timeline|widget|embed(?:ded)?|latest|live|pictures?\\s+from|photos?\\s+from|stories|reels|videos|photos|pictures"),
     what: (t) => `A live feed of posts from ${networkIn(t) || 'a social network'}`,
     why: (t) => `A live feed is a piece of ${networkIn(t) || 'that network'}'s own code that runs in each visitor's browser, follows them and slows the page. ${OUTSIDE_SCRIPT}`,
     instead: (t) => [
@@ -62,7 +78,7 @@ export const CANNOT_BUILD = [
   },
   {
     id: 'shop',
-    test: (t) => /\b(online\s+(?:shop|store|ordering|orders?|sales|payments?|checkout)|e-?commerce|web\s?shop|shopping\s+(?:cart|basket)|checkout|take\s+payments?|pay\s+online|(?:order|buy|sell|purchase)(?:ing|s)?\s+(?:[\w'’-]+\s+){0,3}online|(?:add|put)\s+to\s+(?:cart|basket))\b/i.test(t),
+    test: (t) => asked(t, /\b(online\s+(?:shop|store|ordering|orders?|sales|payments?|checkout)|e-?commerce|web\s?shop|shopping\s+(?:cart|basket)|checkout|take\s+payments?|pay\s+online|(?:order|buy|sell|purchase)(?:ing|s)?\s+(?:[\w'’-]+\s+){0,3}online|(?:add|put)\s+to\s+(?:cart|basket))\b/i),
     what: () => 'Taking orders and payments on the site',
     why: () => 'Orders and payments need a shop behind the site: stock, a basket, a payment company and someone to keep it all safe. A site built here is plain pages with one enquiry form, so it can\'t take an order or a payment itself.',
     instead: () => [
@@ -72,7 +88,11 @@ export const CANNOT_BUILD = [
   },
   {
     id: 'booking',
-    test: (t) => /\b(book(?:ing)?|reserv(?:e|ation|ations)|appointments?|tables?)\b/i.test(t) && /\b(calendar|availability|available\s+(?:times|slots|dates)|free\s+(?:times|slots)|time\s*slots?|real[- ]time|instant(?:ly)?|live|confirmed\s+(?:at\s+once|straight\s+away|instantly)|booking\s+system|reservation\s+system)\b/i.test(t),
+    // A booking on the site itself, with its free times: a "table" is a booking only as "book a
+    // table" or "table bookings", "live" only of times or bookings, a calendar only one to book in.
+    // Words on how to book by phone or by email are something we build.
+    test: (t) => /\b(book(?:ings?|ed)?|reserv(?:e|ation|ations)|appointments?)\b/i.test(t)
+      && asked(t, /\b(?:(?:booking|reservation|appointment)s?\s+(?:calendar|diary|system|widget)|calendar\s+(?:to|for|where|that)\s+(?:[\w'’-]+\s+){0,4}(?:book|reserv)|availability|available\s+(?:times|slots|dates)|free\s+(?:times|slots|dates)|time\s*slots?|(?:real[- ]time|instant(?:ly)?|live)\s+(?:availability|bookings?|reservations?|booking|times|slots|diary|calendar)|book(?:ed|ings?)?\s+(?:[\w'’-]+\s+){0,3}(?:instantly|in\s+real[- ]time|straight\s+away)|confirmed\s+(?:at\s+once|straight\s+away|instantly))\b/i),
     what: () => 'Booking with live free times',
     why: () => 'Showing which times are free, and holding one for a visitor, needs a booking system behind the site that knows your diary. A site built here is plain pages with one enquiry form, so it can\'t show your free times or confirm a booking itself.',
     instead: () => [
@@ -91,7 +111,7 @@ export const CANNOT_BUILD = [
   },
   {
     id: 'accounts',
-    test: (t) => /\b(log\s?-?ins?|sign\s?-?ins?|members?(?:'|’)?\s*(?:area|section|only|portal)|client\s+(?:portal|area|log\s?-?in)|customer\s+(?:accounts?|portal|area|log\s?-?in)|user\s+accounts?|passwords?)\b/i.test(t),
+    test: (t) => asked(t, /\b(log\s?-?ins?|sign\s?-?ins?|members?(?:'|’)?\s*(?:area|section|only|portal)|client\s+(?:portal|area|log\s?-?in)|customer\s+(?:accounts?|portal|area|log\s?-?in)|user\s+accounts?|password[- ]protected)\b/i),
     what: () => 'Accounts that people log in to',
     why: () => 'Accounts mean keeping people\'s passwords and private pages behind the site, and keeping them safe. A site built here is the same plain pages for everyone, with nothing behind them to log in to.',
     instead: () => [
@@ -115,9 +135,10 @@ export function cannotBuild(rule, list = rule?.list ?? 'must_have') {
   if (list !== 'must_have') return null;
   const text = String(rule?.text ?? '');
   if (!text || ONLY_A_LINK.test(text)) return null;
-  const e = CANNOT_BUILD.find((x) => x.test(text));
+  const part = clauses(text).find((c) => !ONLY_A_LINK.test(c) && CANNOT_BUILD.some((x) => x.test(c)));
+  const e = part && CANNOT_BUILD.find((x) => x.test(part));
   if (!e) return null;
-  return { kind: e.id, what: e.what(text), why: e.why(text), instead: e.instead(text) };
+  return { kind: e.id, what: e.what(part), why: e.why(part), instead: e.instead(part) };
 }
 
 // The choices the decision-maker has for one such must-have: each way we can do instead, by its
