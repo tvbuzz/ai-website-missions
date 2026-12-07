@@ -81,6 +81,9 @@ test('a choice made in round 1 holds through round 2\'s approval: not asked agai
   const approved = applyOutcome(brief, outcome2).brief;
   assert.equal(approved.approval.state, 'approved');
   assert.deepEqual(approved.approval.cannot_build.map((c) => [c.rule, c.choice, c.round]), [['m8', 'link', 1]]);
+  // Round 2 looked at again starts from the choice made in round 1, as it did; round 1 from none.
+  assert.deepEqual(briefAsOf(approved, 2).approval.cannot_build.map((c) => [c.rule, c.round]), [['m8', 1]]);
+  assert.equal(briefAsOf(approved, 1).approval.cannot_build, undefined);
   // The history says the choice came from round 1, and that nobody chose again.
   const history = (await s.manage(opened.manage).get('round')).data.history;
   assert.deepEqual(history.filter((h) => h.act === 'cannot-carried').map((h) => h.body), [{ rule: 'm8', choice: 'link', by: 's1', round: 1 }]);
