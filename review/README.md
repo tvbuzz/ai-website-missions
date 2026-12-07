@@ -41,7 +41,20 @@ They mark and hand in like everyone, first. Then:
 - They answer each line: accept, decline, or after launch. A line that would change a setting the brief locked, or one the people settled between them, or break a must-have or a must-not, is accepted only as an agreement to reopen that point: it goes to the brief as a record, never made by the build, and the team takes it back to the brief, as the merge rules say.
 - They send the accepted changes, which ends the round: the next drafts are built from them. Or they approve a version as it is.
 
-**Approval** is the decision-maker's own act, from their own link. The button stays off until: they opened that version at a desktop's width and at a phone's; every must-have holds and every must-not is clear (the rules that need a browser are counted in one when the round is built, as the check counts them); every fact the drafts mark "to confirm" is answered (below); they ticked each rule only a person can check; and no change to that version is still accepted. The press carries the sentence it was shown with, with the version's number in it. Silence, a remark, another person's press, the end of a window and a payment approve nothing.
+**Approval** is the decision-maker's own act, from their own link. The button stays off until: they opened that version at a desktop's width and at a phone's; every must-have holds and every must-not is clear (the rules that need a browser are counted in one when the round is built, as the check counts them); every fact the drafts mark "to confirm" is answered (below); they chose what to do about each must-have we can't build (below); they ticked each rule only a person can check, a must-have as seen and a must-not as absent; and no change to that version is still accepted. The press carries the sentence it was shown with, with the version's number in it. Silence, a remark, another person's press, the end of a window and a payment approve nothing.
+
+## What we can't build, and what is banned
+
+Clients ask for things no site built here can have: a live Instagram feed, a video player or a map from another site, a shop or a booking calendar, a chat window, log-ins, comments. Each site is plain pages with one enquiry form, and its security header lets a page run code only from its own host. Before, such a must-have was a box "only a person can check", which no version could honestly be ticked for, so approval waited for good.
+
+`src/cannot-build.js` lists these, each with what it is, why we can't build it in plain words, and one to three things we can do instead (a link to the profile, a button to the shop or booking service they already use, the enquiry form). A must-have is matched by its words, and only where they ask for the thing itself: "a link to our Instagram" is something we build, and is never matched. A must-not is never matched. The brief by chat says the same as soon as the must-have is given (`brief-chat/src/cannot-build.js`).
+
+- **The round** lists each such must-have under the version's `checks.cannot`, with `what`, `why` and `instead`. It is neither a failure of the version nor a box to tick.
+- **The decision-maker chooses**, under "What we can't build" on the screen, one of the things we can do instead, or to leave it out (`PUT /api/review/cannot` with `{ rule, choice }`; `DELETE` clears it). One choice a must-have for the round, the last one counting, every one in the history; a new decision-maker chooses again (`migrations/0005_cannot_build.sql`). Approval waits until each is chosen.
+- **The approval's sentence says what was chosen**: "It does not have what can't be built here, as I chose: "Our Instagram feed on the home page" (in its place: a link to your Instagram page…)." The outcome carries each choice (`decision.cannot_build`). `next-round.js` keeps the must-have in the brief as the client said it, writes the sentence into the brief's approval, refuses a choice about words the brief does not hold, and tells the team what to add.
+- **A ban is asked as a ban.** Ticks are split: "Must have: tick each once you have seen it", and "Must never be on the site: confirm each is absent", each line marked "Banned" and read as "I checked, it is not on this version". The gate's words differ the same way. Each rule to tick carries its list (`checks.human[].list`); a round built before that finds it in the round's rules, else by the brief's own ids (`n1`, `n2`… are must-nots).
+
+The brief's format has no place for the choice itself, so it lives in the approval's words and in the outcome, as the changes kept for after launch do.
 
 ## Facts to confirm
 
@@ -82,7 +95,7 @@ Decided by the token alone, never by anything in a body or an address. No token 
 
 ## Where things are kept
 
-One D1 database for every site's rounds (`migrations/0001_init.sql`, and `0004_facts.sql` for the answers to facts): the round and its definition, its people, marks (one per person, version, page and part: the last one counts), scores, views, sets taken, the decision-maker's answers, ticks and answers to facts, and the history of every act as it came, so nothing a person did is lost when they change their mind. A round reads back in one batch; every statement binds the round its token names; a write is one batch, as one transaction: the change, its line in the history, and the round's count of acts (at most 6,000 a round, 600 marks a person).
+One D1 database for every site's rounds (`migrations/0001_init.sql`, `0004_facts.sql` for the answers to facts, and `0005_cannot_build.sql` for the choices about what we can't build): the round and its definition, its people, marks (one per person, version, page and part: the last one counts), scores, views, sets taken, the decision-maker's answers, ticks and answers to facts, and the history of every act as it came, so nothing a person did is lost when they change their mind. A round reads back in one batch; every statement binds the round its token names; a write is one batch, as one transaction: the change, its line in the history, and the round's count of acts (at most 6,000 a round, 600 marks a person).
 
 ## How the outcome reaches the next build
 

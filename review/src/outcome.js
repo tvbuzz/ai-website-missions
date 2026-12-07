@@ -6,7 +6,8 @@
 //                picture, a point the brief must reopen) names none, and is a record.
 //   approved     the version approved as it is, with what the brief's approval keeps: who,
 //                from which link, when, the two widths it was seen at, the checks, the ticks
-//                a person gave, and the sentence they approved with.
+//                a person gave, the choice made for each must-have no site here can have
+//                (`cannot_build`), and the sentence they approved with.
 //
 // Both say how the person who decided came to decide: `link` is where their link came from
 // (the round's opening, or the account holder's naming of a new decision-maker), and `moves`
@@ -22,6 +23,7 @@
 // first look and the end.
 import { SECTION_ORDER, moved } from './lines.js';
 import { factsOutcome } from './facts.js';
+import { choicesFor, LEAVE_OUT } from './cannot-build.js';
 
 export const OUTCOME_FORMAT = 'review-outcome/1';
 const day = (iso) => iso.slice(0, 10);
@@ -31,6 +33,16 @@ function said(line, roleOf) {
   return `${line.what} (asked by ${who}${line.late ? ', late' : ''})`;
 }
 const problemOf = (line, roleOf) => line.comments.map((c) => `${roleOf(c.by)}: ${c.text}`).join(' · ').slice(0, 1200) || undefined;
+
+// The approved version's must-haves we can't build, each with the choice made for it.
+function cannotOf(round, versionId) {
+  const v = round.def.versions.find((x) => x.id === versionId);
+  return (v?.checks?.cannot || []).filter((r) => round.cannot?.[r.id]).map((r) => {
+    const c = round.cannot[r.id];
+    const picked = choicesFor(r).find((x) => x.id === c.choice);
+    return { rule: r.id, text: r.text, what: r.what, why: r.why, choice: c.choice, ...(c.choice !== LEAVE_OUT && picked ? { instead: picked.text } : {}), by: c.by, at: day(new Date(c.at * 1000).toISOString()) };
+  });
+}
 
 export function outcomeOf(round, lines, decision) {
   const roleOf = (id) => round.people.find((p) => p.id === id)?.role ?? id;
@@ -80,6 +92,9 @@ export function outcomeOf(round, lines, decision) {
         checks: { must_haves_met: true, must_nots_clear: true, proof_confirmed: true },
         human_checks: round.ticks.filter((t) => t.version === decision.version).map((t) => ({ rule: t.rule, by: t.by, at: day(new Date(t.at * 1000).toISOString()) })),
         statement: decision.statement,
+        // Each must-have no site here can have, as the decision-maker chose for it: the rule
+        // stays in the brief, and this says what the site does in its place, or that it is left out.
+        ...(cannotOf(round, decision.version).length ? { cannot_build: cannotOf(round, decision.version) } : {}),
       } : {}),
     },
     changes,

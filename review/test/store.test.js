@@ -226,7 +226,7 @@ test('the decision-maker approves a version as it is: seen at both widths, what 
   assert.equal((await md.post('approve', { version: 'd1', statement: 'x' })).status, 409);
   await md.post('hand-in');
   const why = (await md.state()).data.decide.approve.d1;
-  assert.deepEqual(why.why, ["Open Measured at a desktop's width first.", "Open Measured at a phone's width first.", 'Tick what only a person can check: "No stock photographs of handshakes".']);
+  assert.deepEqual(why.why, ["Open Measured at a desktop's width first.", "Open Measured at a phone's width first.", 'Confirm that each thing banned is not on this version: "No stock photographs of handshakes".']);
   assert.equal(why.statement, 'I approve version d1 of Measured as the design of our site. The full site will now be built from it.');
   assert.match((await md.state()).data.decide.approve.d3.why.join(' '), /Some facts on the pages still wait for the company to confirm them \(line p7 of the brief's proof\)/);
   await md.post('view', { version: 'd1', width: 'desktop' });

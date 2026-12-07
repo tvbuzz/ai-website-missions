@@ -30,6 +30,7 @@ import { countVerdict } from '../core/foundation/rules.js';
 import { tasteLeaves } from '../core/theme/resolve.js';
 import { roundsOf } from '../core/theme/versions.js';
 import { directionsBuilt } from '../core/theme/samples.js';
+import { cannotBuild } from './src/cannot-build.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -131,11 +132,19 @@ async function browserRules(built, rules, playwright) {
 }
 
 // What a version's approval needs, from its build.
+//
+// A must-have no site built here can ever have (src/cannot-build.js) is neither a failure nor a
+// box to tick: it is listed under `cannot`, with why and what we can do instead, and the
+// decision-maker chooses for each before approving. A must-not stays a box to tick, marked as
+// one (`list`), which confirms that the thing is absent.
 function checksOf(built, rules) {
-  const of = (list) => rules.filter((r) => r.list === list);
+  const cannot = rules.filter((r) => r.list === 'must_have' && ['person', 'fail'].includes(r.result) && cannotBuild(r)).map((r) => ({ id: r.id, text: r.text, ...cannotBuild(r) }));
+  const out = new Set(cannot.map((r) => r.id));
+  const of = (list) => rules.filter((r) => r.list === list && !out.has(r.id));
   const unsure = (r) => r.result === 'browser';
   const reasons = [];
   for (const r of rules) {
+    if (out.has(r.id)) continue;
     if (r.result === 'fail') reasons.push(`${r.list === 'must_have' ? 'Must have' : 'Must not'}: "${r.text}" does not hold (${r.detail})`);
     if (unsure(r)) reasons.push(`"${r.text}" needs a browser to test, and none was at hand when this round was built`);
   }
@@ -146,7 +155,8 @@ function checksOf(built, rules) {
     proof_confirmed: waiting.length === 0,
     reasons, waiting,
     // What only a person can check: the decision-maker ticks each, for this version.
-    human: rules.filter((r) => r.result === 'person').map((r) => ({ id: r.id, text: r.text })),
+    human: rules.filter((r) => r.result === 'person' && !out.has(r.id)).map((r) => ({ id: r.id, list: r.list, text: r.text })),
+    cannot,
     rules: rules.map((r) => ({ id: r.id, list: r.list, text: r.text, result: r.result })),
   };
 }
@@ -306,7 +316,7 @@ export async function buildReview({ siteDir, outDir, asOfRound, browser = true, 
       }
       const own = fs.existsSync(path.join(built.pub, '_headers')) ? fs.readFileSync(path.join(built.pub, '_headers'), 'utf8') : '';
       headers.push('', `# Version ${def.id}: the site's own policy, shown in the review's frames, sending nothing.`, `/v/${def.id}/*`, `  Content-Security-Policy: ${framedPolicy(own)}`, '  X-Content-Type-Options: nosniff', '  Referrer-Policy: no-referrer', '  X-Robots-Tag: noindex, nofollow');
-      found.push({ version: def.id, name: def.name, choosable: def.choosable, pages: def.pages.length, draft_mark: built.manifest.draft_mark, checks: { must_haves_met: def.checks.must_haves_met, must_nots_clear: def.checks.must_nots_clear, proof_confirmed: def.checks.proof_confirmed, human: def.checks.human.length, reasons: def.checks.reasons, waiting: def.checks.waiting }, warnings: built.warnings });
+      found.push({ version: def.id, name: def.name, choosable: def.choosable, pages: def.pages.length, draft_mark: built.manifest.draft_mark, checks: { must_haves_met: def.checks.must_haves_met, must_nots_clear: def.checks.must_nots_clear, proof_confirmed: def.checks.proof_confirmed, human: def.checks.human.length, cannot_build: def.checks.cannot.map((r) => r.text), reasons: def.checks.reasons, waiting: def.checks.waiting }, warnings: built.warnings });
     }
     write('public/_headers', `${headers.join('\n')}\n`);
     const record = { round: plan.n, site: siteId, brief_id: brief.brief_id, as_of_round: asOfRound ?? null, browser_rules: playwright ? 'counted in a browser' : 'not tested: no browser', versions: found, people: people.map((p) => ({ id: p.id, role: p.role, decider: p.decider })), facts: definition.facts.map((f) => ({ id: f.id, from: f.from, on: f.on })) };

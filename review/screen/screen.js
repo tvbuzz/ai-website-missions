@@ -256,6 +256,7 @@
         h('button', { type: 'button', class: 'btn btn--primary', disabled: d.send.length > 0, onclick: () => call('POST', 'send', {}).then(() => say('Sent: the next drafts will be built from your choice and the changes you accepted.')).catch(() => {}) }, `Send the accepted changes for the next drafts`),
         d.send.length ? h('ul', { class: 'why' }, d.send.map((w) => h('li', {}, w))) : null) : null,
       factsBox(d),
+      cannotBox(d),
       approveBox(d),
       state.outcome ? h('p', { class: 'done' }, state.outcome.decision.kind === 'approved' ? `Approved: version ${state.outcome.decision.version}.` : `Decided: the next drafts are built from ${v(state.outcome.decision.version)?.name ?? state.outcome.decision.version}, with ${state.outcome.changes.length} change${state.outcome.changes.length === 1 ? '' : 's'}.`) : null);
   }
@@ -316,16 +317,51 @@
       })));
   }
 
+  // Must-haves no site here can have: named, with why in plain words, and what we can do in their
+  // place. The decision-maker chooses for each; the must-have stays in the brief either way, and
+  // the approval's sentence says what they chose. One list for the round: no version can have them.
+  function cannotBox(d) {
+    const seen = new Map();
+    for (const a of Object.values(d.approve)) for (const r of a.cannot || []) if (!seen.has(r.id)) seen.set(r.id, r);
+    const list = [...seen.values()];
+    if (!list.length) return null;
+    const open = state.round.state === 'open';
+    const left = list.filter((r) => !r.choices.some((c) => c.id === d.cannot?.[r.id]?.choice)).length;
+    return h('section', { class: 'cannot', 'aria-labelledby': 'cannot-title' },
+      h('h3', { id: 'cannot-title' }, 'What we can\'t build'),
+      h('p', { class: 'hint' }, 'Your brief asks for these, and no site we build can have them. Nothing is taken out of your brief: choose what the site does in their place, or leave them out. Your approval will say what you chose.'),
+      h('p', { class: 'facts__left' }, left ? `${left} of ${list.length} still to choose.` : `All ${list.length} chosen.`),
+      h('ol', {}, list.map((r) => {
+        const mine = d.cannot?.[r.id]?.choice;
+        return h('li', { class: 'cannot__one', 'data-cannot': r.id },
+          h('p', { class: 'cannot__asked' }, 'You asked for: ', h('q', {}, r.text)),
+          h('p', { class: 'cannot__why' }, h('strong', {}, `${r.what}: we can't build it. `), r.why),
+          h('div', { class: 'choices choices--stack', role: 'group', 'aria-label': `Instead of: ${r.text.slice(0, 80)}` },
+            r.choices.map((c) => h('button', { type: 'button', class: `choice choice--${c.id === 'leave_out' ? 'drop' : 'keep'}`, 'aria-pressed': mine === c.id ? 'true' : 'false', disabled: !open, 'data-key': `cannot:${r.id}:${c.id}`,
+              onclick: () => call('PUT', 'cannot', { rule: r.id, choice: c.id }).then(() => say(`Chosen for "${r.text.slice(0, 60)}": ${c.text}`)).catch(() => {}) }, c.id === 'leave_out' ? c.text : `Instead: ${c.text}`)),
+            mine && open ? h('button', { type: 'button', class: 'btn btn--quiet', onclick: () => call('DELETE', 'cannot', { rule: r.id }).catch(() => {}) }, 'Clear my choice') : null));
+      })));
+  }
+
+  // A tick on a must-have says it is there; a tick on a must-not says it is absent. The two are
+  // asked apart, in those words, so that nobody seems to approve a thing they banned.
+  function ticksOf(d, id, a, list, legend, hint, label) {
+    const rules = a.human.filter((r) => (r.list === 'must_not') === (list === 'must_not'));
+    if (!rules.length) return null;
+    return h('fieldset', { class: `ticks ticks--${list}` }, h('legend', {}, legend), h('p', { class: 'hint' }, hint),
+      rules.map((r) => {
+        const on = d.ticks.some((t) => t.version === id && t.rule === r.id);
+        return h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: on, onchange: (e) => call('PUT', 'tick', { version: id, rule: r.id, ticked: e.target.checked }).catch(() => {}) }), ' ', label(r));
+      }));
+  }
+
   function approveBox(d) {
     return h('section', { class: 'approve' }, h('h3', {}, 'Approve a version as it is'),
       h('p', { class: 'hint' }, 'Approving does not freeze the site: after it is built you can still change it by asking. Approving is not accepting terms or signing anything.'),
       Object.entries(d.approve).map(([id, a]) => h('div', { class: 'approve__one' },
         h('h4', {}, v(id).name, ` (version ${id})`),
-        a.human.length ? h('fieldset', {}, h('legend', {}, 'Only a person can check these'),
-          a.human.map((r) => {
-            const on = d.ticks.some((t) => t.version === id && t.rule === r.id);
-            return h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: on, onchange: (e) => call('PUT', 'tick', { version: id, rule: r.id, ticked: e.target.checked }).catch(() => {}) }), ` ${r.text}`);
-          })) : null,
+        ticksOf(d, id, a, 'must_have', 'Must have: tick each once you have seen it', 'Only a person can check these on the pages.', (r) => r.text),
+        ticksOf(d, id, a, 'must_not', 'Must never be on the site: confirm each is absent', 'Your brief bans these. Tick each once you have looked and it is not on this version.', (r) => [h('span', { class: 'ban' }, 'Banned'), h('span', {}, h('span', { class: 'ban__what' }, r.text), ': I checked, it is not on this version')]),
         a.why.length ? h('ul', { class: 'why' }, a.why.map((w) => h('li', {}, w))) : null,
         h('p', { class: 'statement' }, a.statement),
         h('button', { type: 'button', class: 'btn btn--primary', disabled: a.why.length > 0, onclick: () => call('POST', 'approve', { version: id, statement: a.statement }).then(() => say(`Approved: version ${id}.`)).catch(() => {}) }, `Approve version ${id}`))));
