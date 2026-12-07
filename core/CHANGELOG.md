@@ -4,6 +4,17 @@ Every site records the core version it was built with, in its `build.json` and i
 
 How versions move: a patch for a fix that changes no page's meaning; a minor version for something added to every site (a schema type, a head tag, a check); a major version when a site's folder must change to build again.
 
+## 0.19.1
+
+A mend to 0.18.1's cleared figures, built apart over 0.18.1's own branch, where it wrote itself into the 0.16.0 entry; the twelfth join numbers it 0.19.1.
+
+### A cleared figure counts only in its place's sense, and the review shows it as stated (the old-site line, mended again)
+
+- A cleared line clears such a figure only in the sense of the place the entry fills: the entry must name its place (`field`), and that place must be one whose figure a line can be read for. Only `/company/since` is, read where the words right before the figure say it ("since 2011", "founded in 2011", "est. 2011"). The same digits in an award ("Winner, 2011 regional award"), a count ("2,011 surveys") or a date said something else, and had cleared a drafted founding year nobody confirmed; they no longer do. An entry that names no place (like the old words a review holds back after a correction) and any other place are cleared by no line: their figures wait until the client answers.
+- `statedByProof(fact)`, for a reader of the waiting facts (the review's build): the lines that state a fact of its own whole, where every figure it waits by is cleared as above and it has no words or dates left that wait, or `null`. The gate already looked for nothing of such a fact; the review screen now shows it as confirmed by the client's own line in place of asking them to confirm it, and the two agree by this one rule.
+
+A patch: the build refuses more, never less, than at 0.18.1, and no site's folder has to change to build again. A site builds the same pages, bar the core's version and digest.
+
 ## 0.19.0
 
 Built apart on the eleventh join's base, where it numbered itself 0.17.0 over the carried choices' 0.16.0; the twelfth join numbers it 0.19.0, above 0.18.3. The facts that the site's schema data needs and only the company can give are now asked for before approval, and the review screen says which are still missing and what each costs on the schema score: the company's own pages elsewhere (sameAs), the day each case study was first published and who wrote it, and who writes the articles, by name.

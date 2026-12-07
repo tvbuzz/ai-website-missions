@@ -263,16 +263,23 @@ export function waitingFacts(brief, settings = {}) {
     if (person.to_confirm === true) facts.push(fact({ id: `person:${person.id}`, state: 'confirm_first', what: `the entry "${person.id}" under people in site.json (marked to_confirm)`, origin: 'person', phrases: [person.name], numbers: [], dates: [] }, notes));
   }
   // A figure of a fact of its own (a year drafted from an old site, "1994") that a line the
-  // client cleared to show also gives ("Trading since 1994") is the client's own word: it is
-  // shown wherever that line is (the proof on the home page, llms.txt), and is no find. Only the
-  // same figure counts: with a unit where the waiting one has one ("47%" waits on beside "47
-  // staff"). Its words and its other figures still wait.
-  const cleared = brief.proof.filter((p) => p.may_show === 'yes').flatMap((p) => numbersOf(p.text.replace(IDIOM, ' ')).map((n) => ({ ...n, line: p.id })));
+  // client cleared to show also gives in the same sense ("Trading since 1994") is the client's
+  // own word: it is shown wherever that line is (the proof on the home page, llms.txt), and is no
+  // find. Only the same figure counts, with a unit where the waiting one has one, and only where
+  // the entry names the place it fills (field) and that place has a sense a line can be read for
+  // (SENSES): a bare "2011" beside "Winner, 2011 regional award" or "2,011 surveys" is another
+  // fact, and still waits. Its words and its other figures still wait too, and so does every
+  // figure of an entry with no such place, like the old words a review held back.
+  const cleared = brief.proof.filter((p) => p.may_show === 'yes').flatMap((p) => {
+    const text = p.text.replace(IDIOM, ' ');
+    return numbersOf(text).map((n) => ({ ...n, line: p.id, before: text.slice(0, n.end - n.words.length) }));
+  });
   for (const e of extra.filter((x) => x.id)) {
     const given = typed(e.words);
     const by = new Set();
+    const sense = SENSES[e.field];
     const numbers = given.numbers.filter((n) => {
-      const said = cleared.filter((c) => c.core === n.core && sameFigure(n, c));
+      const said = sense ? cleared.filter((c) => c.core === n.core && sameFigure(n, c) && sense.test(c.before)) : [];
       for (const c of said) by.add(c.line);
       return !said.length;
     });
@@ -280,6 +287,21 @@ export function waitingFacts(brief, settings = {}) {
   }
   return { facts, problems, notes };
 }
+
+// The places in the brief whose drafted figure a cleared line can state, each with the words
+// that must stand right before the figure in that line for it to say the same thing: the year a
+// company started is "since 1998", "founded in 1998", "est. 1998". Any other place, and an entry
+// that names none, is never cleared by a line: its figures wait until the client answers them.
+const SENSES = {
+  '/company/since': /(?:^|[^\p{L}\p{N}])(?:since|founded|established|est\.?|trading|started|began|opened|incorporated)\s+(?:in\s+)?$/iu,
+};
+
+// A fact of its own that the client's cleared lines state whole: every figure it waits by is
+// one such a line also gives (the rule above), and it has no words or dates left that wait. It
+// is the client's own word, and nobody is asked for it again: the lines' ids, or null. The
+// review lists it as confirmed by those lines, and a build looks for nothing of it, so the two
+// agree. A fact with anything still waiting is no such fact, whatever a line clears of it.
+export const statedByProof = (f) => (f?.origin === 'settings' && f.cleared?.length && !f.phrases.length && !f.numbers.length && !f.dates.length ? [...f.cleared] : null);
 
 function fact(f, notes) {
   const seen = new Set();

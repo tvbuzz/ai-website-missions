@@ -175,3 +175,34 @@ test('a year the client\'s cleared line also gives stops no build to publish; a 
   fs.appendFileSync(path.join(dir, 'content', 'pages', 'about.md'), '\nWe have surveyed homes in the Vale since 1998.\n');
   await assert.rejects(buildSite({ siteDir: dir, outDir: path.join(tmp, 'cleared-year-stop'), quiet: true }), (e) => new RegExp(`"${since.id}" in site\\.json's list of what is unconfirmed holds, which waits to be confirmed: "1998"`).test((e.problems || [e.message]).join('\n')));
 });
+
+// The year the old site gives is the year the client's own line of proof gives, cleared to show.
+// The fact still fills the place in the brief, and the entry stays (so that it waits again the
+// day that line does), but the report names the line that states it: the review then shows it as
+// confirmed by the client's own words instead of asking them to confirm what they told us.
+test('a drafted fact the client\'s cleared line states: the report names that line; one no line states still waits', () => {
+  const dir = path.join(tmp, 'stated-by-proof');
+  const brief = clientBrief(`${old.url}/`);
+  brief.proof.push({ id: 'p2', type: 'years_in_business', text: 'Trading since 1998', may_show: 'yes' });
+  writeSite(dir, brief, SITE('https://www.pellowbrook-surveyors.example'));
+  const out = foldIntoSite(dir, { crawl, facts, keep: 'none', today: '2026-12-07' });
+  const at = (field) => out.added.find((a) => a.field === field);
+  // The drafted year: in the brief, in the list, and the client's own line states it.
+  assert.equal(read(dir, 'brief.json').company.since, '1998');
+  assert.deepEqual(at('/company/since').stated_by, ['p2']);
+  assert.ok(read(dir, 'site.json').unconfirmed.some((e) => e.field === '/company/since'), 'the entry stays, for the day their line waits again');
+  // Everything else the old site gave is still theirs to answer.
+  const asked = out.added.filter((a) => !a.stated_by).map((a) => a.field);
+  assert.ok(asked.includes('/company/based_in') && asked.includes('/buying/contact/phone'), asked.join(', '));
+  assert.equal(out.added.filter((a) => a.stated_by).length, 1);
+  // Where it came from says which of the two it is, by page.
+  const sources = read(dir, 'brief.json').provenance.sources.filter((s) => s.url.startsWith(old.url));
+  assert.ok(sources.some((s) => /stated already in the client's own proof, cleared to show: \/company\/since/.test(s.what)), JSON.stringify(sources));
+  assert.ok(sources.some((s) => /waiting for the client to confirm/.test(s.what)));
+  // Without their line, the same year is theirs to confirm: nothing is stated for them.
+  const plain = path.join(tmp, 'stated-by-nothing');
+  writeSite(plain, clientBrief(`${old.url}/`), SITE('https://www.pellowbrook-surveyors.example'));
+  const bare = foldIntoSite(plain, { crawl, facts, keep: 'none', today: '2026-12-07' });
+  assert.equal(bare.added.find((a) => a.field === '/company/since').stated_by, undefined);
+  assert.deepEqual(bare.added.filter((a) => a.stated_by), []);
+});

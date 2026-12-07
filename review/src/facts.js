@@ -65,6 +65,26 @@ export function checkFacts(facts) {
   return bad;
 }
 
+// What the round shows as said already (stated): a fact of the settings that the client's own
+// lines, cleared to show, state whole. Shown with those lines' words, and answered by nobody.
+const PROOF_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+export function checkStated(stated, facts = []) {
+  if (stated === undefined) return [];
+  if (!Array.isArray(stated) || stated.length > 60) return ['stated must list at most 60 facts'];
+  const bad = [];
+  for (const f of stated) {
+    const at = `stated fact ${String(f?.id).slice(0, 40)}`;
+    if (typeof f?.id !== 'string' || !f.id.startsWith('settings:') || !FACT_ID.test(f.id)) { bad.push('a stated fact needs an id: settings:<id>'); continue; }
+    if (typeof f.says !== 'string' || !f.says.length || f.says.length > 1200) bad.push(`${at} needs the words it says`);
+    if (!Array.isArray(f.by) || !f.by.length || f.by.length > 5 || f.by.some((l) => !PROOF_ID.test(l?.id ?? '') || typeof l.says !== 'string' || !l.says.length || l.says.length > 1200)) bad.push(`${at} must name the client's lines that state it, each with its words`);
+    if (f.field != null && (typeof f.field !== 'string' || !FACT_FIELD.test(f.field))) bad.push(`${at} names a place in the brief that is not one`);
+    if (f.source != null && (typeof f.source !== 'string' || !FACT_SOURCE.test(f.source))) bad.push(`${at} names where it was drawn from as something that is not a web address`);
+    if ((facts || []).some((x) => x?.id === f.id)) bad.push(`${at} is also listed to confirm`);
+  }
+  if (new Set(stated.map((f) => f?.id)).size !== stated.length) bad.push('two stated facts share an id');
+  return bad;
+}
+
 // One answer, as the decision-maker sends it: { ok, kept } or { ok: false, reason }.
 export function factAnswer(fact, body) {
   if (!fact) return { ok: false, reason: 'This round lists no such fact.' };

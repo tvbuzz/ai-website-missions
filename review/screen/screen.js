@@ -317,14 +317,34 @@
   const ANSWERED = { confirm: 'Confirmed', correct: 'Corrected', drop: 'Dropped' };
   function factsBox(d) {
     const list = d.facts?.list ?? [];
-    if (!list.length) return null;
+    const stated = d.facts?.stated ?? [];
+    if (!list.length && !stated.length) return null;
     const open = state.round.state === 'open';
     const left = list.filter((f) => !d.facts.answers[f.id]).length;
     return h('section', { class: 'facts', 'aria-labelledby': 'facts-title' },
-      h('h3', { id: 'facts-title' }, 'Facts to confirm'),
-      h('p', { class: 'hint' }, 'The drafts mark these "to confirm": nobody at the company has said yet that they are right and may be shown. Only you answer them. Confirm what is right, correct what is wrong, drop what should not be on the site. The next build follows your answers: a confirmed fact loses its mark, a corrected one shows your words, a dropped one is gone.'),
-      h('p', { class: 'facts__left' }, left ? `${left} of ${list.length} still to answer.` : `All ${list.length} answered.`),
-      h('ol', {}, list.map((f) => {
+      h('h3', { id: 'facts-title' }, list.length ? 'Facts to confirm' : 'Facts you have confirmed already'),
+      list.length ? [
+        h('p', { class: 'hint' }, 'The drafts mark these "to confirm": nobody at the company has said yet that they are right and may be shown. Only you answer them. Confirm what is right, correct what is wrong, drop what should not be on the site. The next build follows your answers: a confirmed fact loses its mark, a corrected one shows your words, a dropped one is gone.'),
+        h('p', { class: 'facts__left' }, left ? `${left} of ${list.length} still to answer.` : `All ${list.length} answered.`),
+        factsList(d, list, open)] : null,
+      stated.length ? statedList(stated, list.length > 0) : null);
+  }
+
+  // What the drafts took from elsewhere (the old site) and the company's own words say already,
+  // in a line of the brief cleared to show: confirmed by that line, and nothing to answer.
+  function statedList(stated, after) {
+    return h('div', { class: 'stated' },
+      after ? h('h4', {}, 'Confirmed already, by your own words') : null,
+      h('p', { class: 'hint' }, stated.length === 1 ? 'We drew this from elsewhere, and your company has said it already, in words you cleared to show. There is nothing to answer.' : 'We drew these from elsewhere, and your company has said each already, in words you cleared to show. There is nothing to answer.'),
+      h('ul', {}, stated.map((f) => h('li', { class: 'fact fact--stated', 'data-stated': f.id },
+        h('p', { class: 'fact__says' }, f.says),
+        f.source ? h('p', { class: 'fact__source' }, 'From your old site: ', h('span', { class: 'fact__address' }, f.source)) : null,
+        h('p', { class: 'fact__answer fact__answer--confirm' }, f.by.length === 1 ? 'Confirmed by your own line: ' : 'Confirmed by your own lines: ',
+          f.by.flatMap((l, i) => [i ? ' and ' : null, h('q', {}, l.says)]))))));
+  }
+
+  function factsList(d, list, open) {
+    return h('ol', {}, list.map((f) => {
         const a = d.facts.answers[f.id];
         const editing = ui.correcting === f.id;
         const send = (answer, words) => call('PUT', 'fact', { fact: f.id, answer, ...(words != null ? { words } : {}) })
@@ -347,7 +367,7 @@
             h('div', { class: 'editor__actions' },
               h('button', { type: 'button', class: 'btn btn--primary', onclick: () => send('correct', ui.correctDraft ?? '') }, 'Save the correction'),
               h('button', { type: 'button', class: 'btn btn--quiet', onclick: () => { ui.correcting = null; render(); } }, 'Cancel'))) : null);
-      })));
+      }));
   }
 
   // What the site's schema data lacks that only the company can give: its pages elsewhere, a case

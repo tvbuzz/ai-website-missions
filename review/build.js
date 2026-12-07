@@ -40,6 +40,7 @@ import { loadSite } from '../core/foundation/load.js';
 import { BuildError } from '../core/foundation/util.js';
 import { countVerdict } from '../core/foundation/rules.js';
 import { pointAt, sayValue, answersAt } from './src/facts.js';
+import { statedByProof } from '../core/foundation/unconfirmed.js';
 import { tasteLeaves } from '../core/theme/resolve.js';
 import { parseVersion, roundsOf } from '../core/theme/versions.js';
 import { directionsBuilt } from '../core/theme/samples.js';
@@ -194,7 +195,8 @@ function checksOf(built, rules) {
     if (r.result === 'fail') reasons.push(`${r.list === 'must_have' ? 'Must have' : 'Must not'}: "${r.text}" does not hold (${r.detail})`);
     if (unsure(r)) reasons.push(`"${r.text}" needs a browser to test, and none was at hand when this round was built`);
   }
-  const waiting = (built.waiting || []).filter((f) => f.state === 'confirm_first').map((f) => f.what);
+  // A fact the client's own cleared lines state whole waits for nobody (statedByProof).
+  const waiting = (built.waiting || []).filter((f) => f.state === 'confirm_first' && !statedByProof(f)).map((f) => f.what);
   return {
     must_haves_met: of('must_have').every((r) => r.result === 'pass' || r.result === 'person'),
     must_nots_clear: of('must_not').every((r) => r.result === 'pass' || r.result === 'person'),
@@ -235,7 +237,10 @@ export function schemaFactsFor(brief, versions) {
 
 // What the drafts mark "to confirm", once for the round: each fact that waits for the company,
 // as the brief or the settings word it, and where each version's draft marks it.
-export function factsOf(brief, settings, versions) {
+export function factsOf(brief, settings, versions, stated = statedOf(brief, settings, versions)) {
+  // A fact the round shows as stated is not asked. One the rule calls stated but that cannot be
+  // shown so (no entry, no line to quote) is asked like any other, never left out of both.
+  const said = new Set(stated.map((f) => f.id));
   const facts = [];
   const where = (id) => {
     const on = new Set();
@@ -248,7 +253,7 @@ export function factsOf(brief, settings, versions) {
     return [...on].slice(0, 40);
   };
   for (const f of versions[0]?.built.waiting || []) {
-    if (f.state !== 'confirm_first') continue;
+    if (f.state !== 'confirm_first' || said.has(`settings:${f.id}`)) continue;
     if (f.origin === 'proof') {
       const line = brief.proof.find((p) => p.id === f.id);
       facts.push({ id: f.id, from: 'proof', kind: line.type, says: line.text, may: ['confirm', 'correct', 'drop'], on: where(f.id) });
@@ -265,6 +270,25 @@ export function factsOf(brief, settings, versions) {
     }
   }
   return facts;
+}
+
+// What a draft drew in and the client has said already: a fact of its own (a year drafted from
+// their old site) that a line of their proof, cleared to show, states whole, by the build's own
+// rule (statedByProof). Nobody is asked for it again: the round shows it as confirmed by that
+// line, in the line's own words. A fact with anything left that waits is asked, in factsOf.
+export function statedOf(brief, settings, versions) {
+  const stated = [];
+  for (const f of versions[0]?.built.waiting || []) {
+    const lines = f.state === 'confirm_first' ? statedByProof(f) : null;
+    if (!lines) continue;
+    const entry = (settings.unconfirmed || []).find((e) => e.id === f.id);
+    if (!entry) continue;
+    const at = entry.field ? pointAt(brief, entry.field) : null;
+    const by = lines.map((id) => brief.proof.find((p) => p.id === id)).filter(Boolean).map((p) => ({ id: p.id, says: p.text.slice(0, 1200) }));
+    if (!by.length) continue;
+    stated.push({ id: `settings:${f.id}`, says: ((at && sayValue(at.value)) || entry.words.join(' · ')).slice(0, 1200), by, ...(at ? { field: entry.field } : {}), ...(entry.source ? { source: entry.source } : {}) });
+  }
+  return stated;
 }
 
 // The site's own policy for one version's pages, with what the review changes: its pages may
@@ -373,13 +397,17 @@ export async function buildReview({ siteDir, outDir, asOfRound, browser = true, 
       .map((r) => ({ id: r.id, list: r.list, text: r.text, check: r.check }));
     const people = (brief.stakeholders || []).filter((s) => s.status !== 'passed_over').map((s) => ({ id: s.id, role: s.role, decider: s.is_decider === true }));
     if (people.filter((p) => p.decider).length !== 1) throw new BuildError('The brief must name exactly one decision-maker (is_decider) among the people who review');
+    const siteSettings = JSON.parse(fs.readFileSync(path.join(from, 'site.json'), 'utf8'));
+    // A drafted fact the client's own cleared line states whole is shown as stated, not asked.
+    const stated = statedOf(brief, siteSettings, versions);
     const definition = {
       site: siteId, brief_id: brief.brief_id, company: brief.company?.name ?? siteId, n: plan.n,
       versions: versions.map((x) => x.def), people, locked, rules,
       conflicts_open: (brief.conflicts || []).filter((c) => (c.resolution?.state ?? 'open') === 'open').length,
-      facts: factsOf(brief, JSON.parse(fs.readFileSync(path.join(from, 'site.json'), 'utf8')), versions),
+      facts: factsOf(brief, siteSettings, versions, stated),
       schema_facts: schemaFactsFor(brief, versions),
     };
+    if (stated.length) definition.stated = stated;
     const carried = carriedChoices(brief, definition);
     if (carried.length) definition.cannot_chosen = carried;
 
@@ -409,7 +437,7 @@ export async function buildReview({ siteDir, outDir, asOfRound, browser = true, 
       found.push({ version: def.id, name: def.name, choosable: def.choosable, pages: def.pages.length, draft_mark: built.manifest.draft_mark, checks: { must_haves_met: def.checks.must_haves_met, must_nots_clear: def.checks.must_nots_clear, proof_confirmed: def.checks.proof_confirmed, human: def.checks.human.length, cannot_build: def.checks.cannot.map((r) => r.text), reasons: def.checks.reasons, waiting: def.checks.waiting }, warnings: built.warnings });
     }
     write('public/_headers', `${headers.join('\n')}\n`);
-    const record = { round: plan.n, site: siteId, brief_id: brief.brief_id, as_of_round: asOfRound ?? null, browser_rules: playwright ? 'counted in a browser' : 'not tested: no browser', versions: found, people: people.map((p) => ({ id: p.id, role: p.role, decider: p.decider })), facts: definition.facts.map((f) => ({ id: f.id, from: f.from, on: f.on })), schema_facts: definition.schema_facts.map((f) => ({ id: f.id, cost: f.cost, ...(f.not_given ? { not_given: f.not_given } : {}) })) };
+    const record = { round: plan.n, site: siteId, brief_id: brief.brief_id, as_of_round: asOfRound ?? null, browser_rules: playwright ? 'counted in a browser' : 'not tested: no browser', versions: found, people: people.map((p) => ({ id: p.id, role: p.role, decider: p.decider })), facts: definition.facts.map((f) => ({ id: f.id, from: f.from, on: f.on })), schema_facts: definition.schema_facts.map((f) => ({ id: f.id, cost: f.cost, ...(f.not_given ? { not_given: f.not_given } : {}) })), ...(definition.stated ? { stated: definition.stated.map((f) => ({ id: f.id, by: f.by.map((l) => l.id) })) } : {}) };
     write('review.json', `${JSON.stringify(record, null, 2)}\n`);
     if (!quiet) {
       console.log(`Built round ${plan.n} of the review of ${definition.company}: ${versions.map((x) => `${x.def.id} (${x.def.name}${x.def.choosable ? '' : x.def.earlier ? ', shown earlier' : ', to compare'})`).join(', ')} -> ${path.relative(process.cwd(), out) || out}`);
