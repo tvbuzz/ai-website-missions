@@ -49,6 +49,9 @@ function attrsOf(s) {
   return out;
 }
 
+// The first character of a name, as the tag pattern below takes it: [A-Za-z_].
+const isNameStart = (c) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95;
+
 // The element tree of an XML text: { name, attrs, children: [element | string] }.
 // Strings are character data, entities read. Throws FeedError on what it will not read.
 export function readXml(text) {
@@ -57,7 +60,8 @@ export function readXml(text) {
   const stack = [root];
   let count = 0;
   let i = 0;
-  const top = () => stack[stack.length - 1];
+  const lastGt = s.lastIndexOf('>');
+  const top =() => stack[stack.length - 1];
   const addText = (t) => { if (t) top().children.push(t); };
   while (i < s.length) {
     const lt = s.indexOf('<', i);
@@ -94,6 +98,16 @@ export function readXml(text) {
       }
       if (j >= s.length) throw new FeedError('a document type is not closed');
       i = j + 1;
+      continue;
+    }
+    // A "<" that starts neither an end tag nor a name is character data. It is told from its
+    // next character alone: looking for a ">" first, from every such "<" to the end of the
+    // text, read a feed of "<" in time that grew with the square of its length.
+    const next = s.charCodeAt(lt + 1);
+    if (next !== 47 /* / */ && !isNameStart(next)) {
+      if (lastGt < lt) throw new FeedError('a tag is not closed');
+      addText('<');
+      i = lt + 1;
       continue;
     }
     const gt = s.indexOf('>', lt);
