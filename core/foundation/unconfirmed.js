@@ -202,7 +202,8 @@ function typed(words) {
 //   site.json, unconfirmed:         other words for such a line (proof: p1), or a fact of
 //     its own (id). With "instead": true the words are looked for in place of what the
 //     build takes from the line itself: the way out when a figure such as "16" or a name
-//     such as "Harvest" is found in sentences that say something else.
+//     such as "Harvest" is found in sentences that say something else. A fact of its own
+//     waits by each of its words, bar a figure that a confirmed line also gives.
 //   site.json, a person to_confirm: the person's name.
 // And the dates that wait, which are held against every date the build writes (a time
 // element, the schema data, the head, the feeds):
@@ -261,9 +262,21 @@ export function waitingFacts(brief, settings = {}) {
   for (const person of settings.people || []) {
     if (person.to_confirm === true) facts.push(fact({ id: `person:${person.id}`, state: 'confirm_first', what: `the entry "${person.id}" under people in site.json (marked to_confirm)`, origin: 'person', phrases: [person.name], numbers: [], dates: [] }, notes));
   }
+  // A figure of a fact of its own (a year drafted from an old site, "1994") that a line the
+  // client cleared to show also gives ("Trading since 1994") is the client's own word: it is
+  // shown wherever that line is (the proof on the home page, llms.txt), and is no find. Only the
+  // same figure counts: with a unit where the waiting one has one ("47%" waits on beside "47
+  // staff"). Its words and its other figures still wait.
+  const cleared = brief.proof.filter((p) => p.may_show === 'yes').flatMap((p) => numbersOf(p.text.replace(IDIOM, ' ')).map((n) => ({ ...n, line: p.id })));
   for (const e of extra.filter((x) => x.id)) {
     const given = typed(e.words);
-    facts.push(fact({ id: e.id, state: 'confirm_first', what: `"${e.id}" in site.json's list of what is unconfirmed`, origin: 'settings', ...given, dates: shielded(given.dates) }, notes));
+    const by = new Set();
+    const numbers = given.numbers.filter((n) => {
+      const said = cleared.filter((c) => c.core === n.core && sameFigure(n, c));
+      for (const c of said) by.add(c.line);
+      return !said.length;
+    });
+    facts.push(fact({ id: e.id, state: 'confirm_first', what: `"${e.id}" in site.json's list of what is unconfirmed`, origin: 'settings', ...given, numbers, dates: shielded(given.dates), ...(by.size ? { cleared: [...by] } : {}) }, notes));
   }
   return { facts, problems, notes };
 }
@@ -287,7 +300,7 @@ function fact(f, notes) {
 
 // What the build looks for, for the build's record: a reader of build.json can see what
 // was watched, and what an entry of the settings narrowed.
-export const watchList = (facts) => facts.map((f) => ({ id: f.id, from: f.origin, state: f.state, words: f.phrases.map((p) => p.text), figures: f.numbers.map((n) => (n.unit ? `${n.core} with its unit` : n.core)), ...(f.dates.length ? { dates: f.dates.map((d) => d.text) } : {}), ...(f.narrowed ? { narrowed_in_settings: true } : {}) }));
+export const watchList = (facts) => facts.map((f) => ({ id: f.id, from: f.origin, state: f.state, words: f.phrases.map((p) => p.text), figures: f.numbers.map((n) => (n.unit ? `${n.core} with its unit` : n.core)), ...(f.dates.length ? { dates: f.dates.map((d) => d.text) } : {}), ...(f.narrowed ? { narrowed_in_settings: true } : {}), ...(f.cleared ? { figures_cleared_by_proof: f.cleared } : {}) }));
 
 // A function that reads one text and returns each place where a waiting fact stands in it:
 // { fact, words, end }, `end` being the place in the text right after the find. A find that

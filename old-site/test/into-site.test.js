@@ -136,3 +136,42 @@ test('every old address gets its permanent redirect, checked against the site se
   // A build to publish stops while the old site's facts wait.
   await assert.rejects(buildSite({ siteDir: dir, outDir: path.join(tmp, 'mapped-publish'), quiet: true }), (e) => /waits to be confirmed|unconfirmed/.test((e.problems || [e.message]).join('\n')));
 });
+
+// The client's own line of proof, cleared to show, gives the year the old site gives. The year
+// drafted into the brief waits, but the client's line that says it is no unconfirmed fact: once
+// the client has answered the rest, the build to publish goes through and shows their line.
+test('a year the client\'s cleared line also gives stops no build to publish; a year no line gives still does', async () => {
+  const dir = path.join(tmp, 'cleared-year');
+  const brief = clientBrief(`${old.url}/`);
+  brief.proof.push({ id: 'p2', type: 'years_in_business', text: 'Trading since 1998', may_show: 'yes' });
+  brief.content.home_sections.splice(1, 0, { type: 'proof_bar', required: true });
+  for (const d of brief.directions) d.section_order = ['hero', 'proof_bar', ...d.section_order.slice(1)];
+  writeSite(dir, brief, SITE('https://www.pellowbrook-surveyors.example'));
+  fs.writeFileSync(path.join(dir, 'content', 'home.md'), fs.readFileSync(path.join(dir, 'content', 'home.md'), 'utf8').replace('  cta_band:', '  proof_bar:\n    heading: Why buyers ask us first\n  cta_band:'));
+  foldIntoSite(dir, { crawl, facts, keep: 'none', today: '2026-12-07' });
+  const since = read(dir, 'site.json').unconfirmed.find((e) => e.field === '/company/since');
+  assert.deepEqual(since.words, ['1998'], 'the year waits, as drafted');
+  // The client answers every other drafted fact: those entries and the old site's lines go.
+  const answered = (keep) => {
+    const s = read(dir, 'site.json');
+    s.unconfirmed = s.unconfirmed.filter((e) => e.id === keep);
+    fs.writeFileSync(path.join(dir, 'site.json'), `${JSON.stringify(s, null, 2)}\n`);
+    const b = read(dir, 'brief.json');
+    b.proof = b.proof.filter((p) => !p.id.startsWith('os-p'));
+    fs.writeFileSync(path.join(dir, 'brief.json'), `${JSON.stringify(b, null, 2)}\n`);
+  };
+  answered(since.id);
+  const out = path.join(tmp, 'cleared-year-publish');
+  const b = await buildSite({ siteDir: dir, outDir: out, quiet: true });
+  assert.match(fs.readFileSync(path.join(out, 'public', 'index.html'), 'utf8'), /Trading since 1998/);
+  assert.deepEqual(b.manifest.unconfirmed.watched.find((w) => w.id === since.id).figures_cleared_by_proof, ['p2']);
+  // Without the client's line, the drafted year is theirs to confirm, and the build to publish
+  // stops where a page states it.
+  const b2 = read(dir, 'brief.json');
+  b2.proof = b2.proof.filter((p) => p.id !== 'p2');
+  b2.content.home_sections = b2.content.home_sections.filter((s) => s.type !== 'proof_bar');
+  for (const d of b2.directions) d.section_order = d.section_order.filter((t) => t !== 'proof_bar');
+  fs.writeFileSync(path.join(dir, 'brief.json'), `${JSON.stringify(b2, null, 2)}\n`);
+  fs.appendFileSync(path.join(dir, 'content', 'pages', 'about.md'), '\nWe have surveyed homes in the Vale since 1998.\n');
+  await assert.rejects(buildSite({ siteDir: dir, outDir: path.join(tmp, 'cleared-year-stop'), quiet: true }), (e) => new RegExp(`"${since.id}" in site\\.json's list of what is unconfirmed holds, which waits to be confirmed: "1998"`).test((e.problems || [e.message]).join('\n')));
+});
