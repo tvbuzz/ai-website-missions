@@ -370,8 +370,9 @@ export function createReviewStore({ clock = Date.now, log = (line) => console.er
     }
     if (path === 'cannot') {
       // A must-have no site here can have: the decision-maker chooses one of the ways we can do
-      // instead, or to leave it out. The must-have stays in the brief either way.
-      const rule = round.def.versions.flatMap((v) => v.checks?.cannot || []).find((r) => r.id === b.rule);
+      // instead, or to leave it out. The must-have stays in the brief either way. Only a version
+      // that can be chosen asks it: one shown from an earlier round, to compare, never does.
+      const rule = round.def.versions.filter((v) => v.choosable).flatMap((v) => v.checks?.cannot || []).find((r) => r.id === b.rule);
       if (!rule) return refuse(422, 'invalid', 'This round has no such must-have that we can\'t build.');
       if (request.method === 'DELETE') {
         if (!round.cannot[rule.id]) return refuse(404, 'no_answer', 'You have made no choice for that must-have.');

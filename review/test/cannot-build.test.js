@@ -190,3 +190,23 @@ test('the screen: what we can\'t build is named with why and a choice, bans are 
     await served.close();
   }
 });
+
+test('a must-have we can\'t build is chosen for only where a version that can be chosen lists it', async () => {
+  // From the second round on, earlier versions are shown to compare: they cannot be chosen or
+  // approved, so a must-have only one of them lists is never asked about, and a choice for it
+  // would be kept, shown nowhere and never reach the outcome. The tenth join's mend.
+  const def = definition();
+  const [d1, , d3] = def.versions;
+  d3.choosable = false;
+  d3.checks = { ...d3.checks, cannot: [{ id: 'm8', text: FEED, ...cannotBuild({ text: FEED }) }] };
+  assert.equal(d1.checks?.cannot, undefined);
+  const s = await makeStore();
+  const opened = await s.open(def);
+  const [md, assessor, office] = [s.as(opened.links.s1), s.as(opened.links.s2), s.as(opened.links.s3)];
+  for (const p of [assessor, office]) { await scoreAll(p, [['d1', 4], ['d2', 3]]); await p.post('hand-in'); }
+  await scoreAll(md, [['d1', 5], ['d2', 3]]);
+  await md.post('hand-in');
+  const r = await md.put('cannot', { rule: 'm8', choice: 'link' });
+  assert.equal(r.status, 422);
+  assert.match(r.data.message, /no such must-have/);
+});
