@@ -18,10 +18,11 @@ import { madeUpKey, localOnlyFetch, noWait } from '../../publisher/test/helpers.
 import { GoLivePublisher } from '../src/golive.js';
 import { startServer } from '../src/server.js';
 import { seedSite, goLive } from '../src/admin.js';
+import { waitingFacts, statedByProof } from '../../core/foundation/unconfirmed.js';
 import { buildOnlyCheck } from '../src/build.js';
 import { memoryMailer } from '../src/mail.js';
 import { createRequire } from 'node:module';
-import { coreRollout, probeCore, compareBuilds, rolloutReport, readHold, setHold, scoreBuilds, STOPPED_ITSELF, HOW } from '../src/rollout.js';
+import { coreRollout, probeCore, compareBuilds, rolloutReport, readHold, setHold, scoreBuilds, waitingFor, statedEntries, STOPPED_ITSELF, HOW } from '../src/rollout.js';
 import { inSiteLine } from '../src/tools.js';
 import { hostedOptions } from '../src/hosted.js';
 import { world, tool, tmp, rm, SAMPLE } from './helpers.js';
@@ -254,6 +255,94 @@ test('by default the build\'s own gate keeps a waiting fact off the page; holdWa
     }
     assert.equal(run.total, 0);
   } finally { await w.close(); }
+});
+
+// Every example below is made up. A copy of the sample whose proof lines are
+// all cleared, and whose settings list `unconfirmed`: the brief's p1 is the
+// client's own "Surveying commercial buildings since 2012", cleared to show.
+function sampleWith(unconfirmed) {
+  const dir = tmp('rollout-stated-');
+  fs.cpSync(SAMPLE, dir, { recursive: true });
+  const brief = JSON.parse(fs.readFileSync(path.join(dir, 'brief.json'), 'utf8'));
+  for (const p of brief.proof) if (p.may_show !== 'no') p.may_show = 'yes';
+  fs.writeFileSync(path.join(dir, 'brief.json'), `${JSON.stringify(brief, null, 2)}\n`);
+  const settings = JSON.parse(fs.readFileSync(path.join(dir, 'site.json'), 'utf8'));
+  settings.unconfirmed = unconfirmed;
+  fs.writeFileSync(path.join(dir, 'site.json'), `${JSON.stringify(settings, null, 2)}\n`);
+  return dir;
+}
+const SINCE_STATED = Object.freeze({ id: 'old-site-since', field: '/company/since', source: 'https://old.larkfield.example/about/', words: ['2012'] });
+const SINCE_OPEN = Object.freeze({ id: 'old-site-since', field: '/company/since', source: 'https://old.larkfield.example/about/', words: ['2009'] });
+
+test('waitingFor goes by the core\'s rule, read in a process of its own: an entry the client\'s cleared line states whole waits for nobody; anything else still waits', async () => {
+  const brief = JSON.parse(fs.readFileSync(path.join(SAMPLE, 'brief.json'), 'utf8'));
+  for (const p of brief.proof) if (p.may_show !== 'no') p.may_show = 'yes';
+  const said = async (unconfirmed, b = brief) => waitingFor(b, { unconfirmed }, await statedEntries(b, { unconfirmed }));
+  // The year the client's own cleared line gives in the same sense ("since 2012"): nothing waits,
+  // and the core's own rule says the same of it.
+  assert.deepEqual(await said([SINCE_STATED]), []);
+  assert.deepEqual(statedByProof(waitingFacts(brief, { unconfirmed: [SINCE_STATED] }).facts.find((f) => f.id === SINCE_STATED.id)), ['p1']);
+  // A year no cleared line gives waits.
+  assert.deepEqual(await said([SINCE_OPEN]), ['"old-site-since" in the settings\' list of what is unconfirmed']);
+  // The same digits in another place, or with no place named (old words a review held back), wait.
+  assert.equal((await said([{ ...SINCE_STATED, field: '/company/team_size' }])).length, 1);
+  const { field, ...noPlace } = SINCE_STATED;
+  assert.equal((await said([noPlace])).length, 1);
+  // Words beside the year still wait: only a fact stated whole waits for nobody.
+  assert.equal((await said([{ ...SINCE_STATED, words: ['Founded in 2012 by two surveyors'] }])).length, 1);
+  // The same digits in another sense in the cleared line ("Winner, 2012 ...") wait.
+  const award = { ...brief, proof: brief.proof.map((p) => (p.id === 'p1' ? { ...p, text: 'Winner, 2012 regional energy award' } : p)) };
+  assert.equal((await said([SINCE_STATED], award)).length, 1);
+  // The line no longer cleared: the year waits again, and so does the line.
+  const reopened = { ...brief, proof: brief.proof.map((p) => (p.id === 'p1' ? { ...p, may_show: 'confirm_first' } : p)) };
+  assert.deepEqual(await said([SINCE_STATED], reopened), ['proof line p1', '"old-site-since" in the settings\' list of what is unconfirmed']);
+  // Beside a stated entry, an open one is still named, and only that one.
+  assert.deepEqual(await said([SINCE_STATED, { ...SINCE_OPEN, id: 'old-site-team', field: '/company/team_size' }]), ['"old-site-team" in the settings\' list of what is unconfirmed']);
+  // Two entries with one name: the core reads no such list, so neither is freed by the other.
+  assert.equal((await said([SINCE_STATED, { ...SINCE_OPEN, field: '/company/team_size' }])).length, 2);
+  // Settings the core cannot read (an entry with no words) hold, as before: every entry waits.
+  assert.equal((await said([SINCE_STATED, { id: 'broken' }])).length, 2);
+  // A brief or settings that could not be read at all.
+  assert.deepEqual(waitingFor({}, { unconfirmed: [SINCE_STATED] }, await statedEntries({}, { unconfirmed: [SINCE_STATED] })), ['"old-site-since" in the settings\' list of what is unconfirmed']);
+  assert.deepEqual(waitingFor(undefined, undefined, await statedEntries(undefined, undefined)), []);
+  // Without the core's answer (no such entry is asked about, or the process fails), every entry waits.
+  assert.equal(waitingFor(brief, { unconfirmed: [SINCE_STATED] }).length, 1);
+  assert.deepEqual(await statedEntries(brief, { unconfirmed: [SINCE_STATED] }, { timeoutMs: 1 }), new Set());
+});
+
+test('holdWaitingSites holds no site whose only open fact the client\'s own cleared line states, and still holds one with a fact truly open', async () => {
+  const w = await world({ live: false });
+  const dirs = [];
+  try {
+    const { server } = w;
+    for (const [id, unconfirmed] of [['stated', [SINCE_STATED]], ['open', [SINCE_OPEN]], ['both', [SINCE_STATED, { ...SINCE_OPEN, id: 'old-site-founded-again' }]]]) {
+      const from = sampleWith(unconfirmed);
+      dirs.push(from);
+      const store = await seedSite(server, { id, account: `acct-${id}`, accountName: `Larkfield ${id}`, email: `${id}@example.test`, from, name: `Larkfield ${id}` });
+      const live = await goLive({ store, publisher: server.publisher, check: buildOnlyCheck });
+      assert.ok(live, `${id} went live`);
+    }
+    const check = async () => ({ ran: false, summary: 'nothing is built in this test' });
+    const strict = coreRollout({ sites: server.sites, db: server.db, publisher: server.publisher, check, core: { version: '9.2.0', digest: 'statedfacts' }, inSiteLine, policy: { holdWaitingSites: true, stopIfFirstWaveFails: false, stopAfterFailures: 99 } });
+    const { run } = await strict.run();
+    // Not held: it is in the run, and was tried.
+    assert.deepEqual(run.order, ['stated']);
+    assert.equal(run.total, 1);
+    assert.equal(run.sites.stated.outcome, 'failed');
+    assert.match(run.sites.stated.reason, /the check could not run: nothing is built in this test/);
+    // Held, each by what truly waits.
+    assert.equal(run.sites.open.outcome, 'skipped');
+    assert.equal(run.sites.open.reason, 'facts wait for its client: "old-site-since" in the settings\' list of what is unconfirmed');
+    assert.equal(run.sites.both.outcome, 'skipped');
+    assert.equal(run.sites.both.reason, 'facts wait for its client: "old-site-founded-again" in the settings\' list of what is unconfirmed');
+    // The same sites with the hold off: all three are tried.
+    const loose = coreRollout({ sites: server.sites, db: server.db, publisher: server.publisher, check, core: { version: '9.3.0', digest: 'statedfacts-loose' }, inSiteLine, policy: { stopIfFirstWaveFails: false, stopAfterFailures: 99 } });
+    const again = await loose.run();
+    assert.deepEqual([...again.run.order].sort(), ['both', 'open', 'stated']);
+  } finally {
+    for (const d of dirs) rm(d);
+    await w.close();
+  }
 });
 
 test('what a visitor sees is told apart from what only programs read', () => {
