@@ -13,6 +13,7 @@ node bin/old-site.js join <folder> --site <site folder>       # the map's rules 
 node bin/old-site.js confirm <folder> --answers <file> --by <stakeholder id> [--out <file>]
 node bin/old-site.js carry <folder> --site <site folder> [--topic <slug>]
 node bin/old-site.js sample <folder> --out <site folder> [--brief-only]
+node bin/old-site.js prospect <https address> --out <folder> [--reading <folder>] [--old-scores <file>]   # a one-page report for a prospect
 npm test                                                      # from this folder; also SKIP_RUNTIME_TESTS=1, which it never needs
 ```
 
@@ -73,6 +74,27 @@ node ../bin/scorecard.js sample=<built folder>
 ```
 
 Never publish a sample: it is a client's words in a test brief.
+
+## The prospect report (`prospect`)
+
+One command, from a site's address to a one-page report that a prospect can read before signing up:
+
+```
+node bin/old-site.js prospect <https address> --out <folder>
+node bin/old-site.js prospect <https address> --out <folder> --reading <folder> [--old-scores <scorecard json>]
+node bin/old-site.js prospect --test-site --out <folder>        # the invented old site of the tests, served here
+```
+
+It reads the site (or takes a reading made before, with `--reading`), drafts the facts, writes the sample site and builds it as a draft, maps and checks every old address, scores the old site (live, or from a saved scorecard with `--old-scores`) and the draft (served here) with the project's scorecard, and places the answers to the assistant test's buyer questions on each site. It writes `report.md`, and beside it every file the report draws on: `run.json` (each step's time, the counts, and the file each figure comes from), `facts.json` and `facts.md`, `map.json` and `map.md`, `_redirects`, `scorecard-old.json`, `scorecard-draft.json` and `scorecard.md`, `answers.json`, the draft's site folder and its build. `--runs` and `--speed-pages` set the speed measurement (3 and 6, as the scorecard's own defaults).
+
+What the report says, and how:
+
+- **Scores.** Both sites by the same scorecard. A draft is locked against search engines until the client confirms its facts, so its links score is held down: the report says how many of the points lost are the lock's, from the scorecard's own count, and names any other loss. A live old site's speed is measured over the network, the draft's on this machine: the report says so beside the speed.
+- **Old addresses.** How many keep a page of their own, go to a section or the home page, or were dead already, and how many answered as planned when asked of the draft served here.
+- **What an assistant could find.** For each of the assistant test's buyer questions (`check/assistant/questions/sample.json`, bar the three that a site should not answer), the facts drafted from the old site are looked for in each site's pages, read as a web fetch hands them over (title, description, words, email and telephone links; not structured data in scripts), by the same reader on both sides. An answer sits on the home page or in the site's `/llms.txt` (what an assistant reads first), only on a deeper page, or nowhere; where nothing was drafted (who the business is for, what sets it apart), there is nothing to look for. Every fact is shown as unconfirmed. No assistant is asked: this costs nothing and calls no outside model. The paid assistant test is the way to see what an assistant actually answers.
+- **Still needed.** The facts to confirm, the parts of a brief the old site does not give, carried pages that no link of the draft reaches yet, and both host names at go-live.
+
+The reading of a real business's site, and its report, hold its words: keep them outside this repository.
 
 ## Known limits
 

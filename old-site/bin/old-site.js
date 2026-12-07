@@ -9,6 +9,9 @@
 //   node bin/old-site.js confirm <folder> --answers <file> --by <stakeholder id> [--out <file>]
 //   node bin/old-site.js sample <folder> --out <site folder> [--brief-only]   a test site folder from the drafted facts
 //   node bin/old-site.js join <folder> --site <site folder>   the map's rules into the site folder's site.json, for its build
+//   node bin/old-site.js prospect <https address> --out <folder> [--reading <folder>] [--old-scores <file>] [--runs N] [--speed-pages N]
+//   node bin/old-site.js prospect --test-site --out <folder>   the same, on the invented old site of the tests, served here
+//                                                            from the address to a one-page report for a prospect: see README
 //
 // <folder> holds what one reading made: crawl.json, then facts.json and facts.md, then
 // map.json, redirects.json and _redirects. Nothing here publishes, deploys or sends anything;
@@ -25,17 +28,20 @@ const USAGE = `Usage:
   node bin/old-site.js carry <folder> --site <site folder> [--topic <slug>]
   node bin/old-site.js confirm <folder> --answers <file> --by <stakeholder id> [--out <file>]
   node bin/old-site.js sample <folder> --out <site folder> [--brief-only]
-  node bin/old-site.js join <folder> --site <site folder>`;
+  node bin/old-site.js join <folder> --site <site folder>
+  node bin/old-site.js prospect <https address> --out <folder> [--reading <folder>] [--old-scores <file>] [--delay-ms 1000] [--max-pages 3000] [--runs 3] [--speed-pages 6]
+  node bin/old-site.js prospect --test-site --out <folder> [same options]`;
 
 const { values: opt, positionals: [cmd, target] } = parseArgs({
   allowPositionals: true,
   options: {
     out: { type: 'string' }, 'delay-ms': { type: 'string' }, 'max-pages': { type: 'string' }, 'max-per-path': { type: 'string' },
     site: { type: 'string' }, 'form-path': { type: 'string' }, topic: { type: 'string' }, answers: { type: 'string' }, by: { type: 'string' }, help: { type: 'boolean' }, 'brief-only': { type: 'boolean' },
+    reading: { type: 'string' }, 'old-scores': { type: 'string' }, runs: { type: 'string' }, 'speed-pages': { type: 'string' }, 'test-site': { type: 'boolean' },
   },
 });
 const fail = (msg) => { console.error(msg); process.exit(1); };
-if (opt.help || !cmd || !target) fail(USAGE);
+if (opt.help || !cmd || (!target && !(cmd === 'prospect' && opt['test-site']))) fail(USAGE);
 const readJson = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
 const writeJson = (f, v) => fs.writeFileSync(f, `${JSON.stringify(v, null, 2)}\n`);
 
@@ -124,6 +130,33 @@ if (cmd === 'crawl') {
   const { joinRedirects } = await import('../src/map.js');
   const r = joinRedirects(opt.site, readJson(path.join(target, 'redirects.json')));
   console.log(`${r.added} redirect rules added to ${opt.site}/site.json (${r.kept} of its own kept, ${r.left} left out as already there or unfit). Build the site again to write them to its _redirects.`);
+} else if (cmd === 'prospect') {
+  if (!opt.out) fail('prospect needs --out <folder>');
+  if (opt['test-site'] && target) fail('prospect takes an address or --test-site, not both');
+  if (!opt['test-site'] && !/^https:\/\//.test(target)) fail('prospect takes a full https address, such as https://example.com/');
+  if (opt['test-site'] && opt.reading) fail('--test-site reads the invented site afresh: leave out --reading');
+  const whole = (k, d) => { const v = opt[k] ?? d; if (!/^\d+$/.test(String(v)) || (k !== 'delay-ms' && Number(v) < 1)) fail(`--${k} takes a whole number`); return Number(v); };
+  const { createRequire } = await import('node:module');
+  let chromium;
+  try { ({ chromium } = createRequire(import.meta.url)('playwright')); } catch { fail('prospect scores both sites in a browser: it needs Playwright with its Chromium, which is not installed here.'); }
+  const { prospectReport } = await import('../src/prospect.js');
+  let served = null;
+  let address = target;
+  if (opt['test-site']) {
+    const { serveLegacySite } = await import('../test/fixtures/legacy-site.js');
+    served = await serveLegacySite();
+    address = `${served.url}/`;
+  }
+  try {
+    const { run } = await prospectReport({
+      address, out: opt.out, reading: opt.reading, oldScores: opt['old-scores'], chromium,
+      delayMs: whole('delay-ms', 1000), maxPages: whole('max-pages', 3000), runs: whole('runs', 3), speedPages: whole('speed-pages', 6),
+      log: (m) => console.error(m),
+    });
+    console.log(`The report is in ${path.join(opt.out, 'report.md')}, with every file it draws on beside it; ${Math.round(run.ms / 1000)} s from start to report${run.reading.reused ? ', from a reading made before' : ''}.`);
+  } finally {
+    await served?.close();
+  }
 } else {
   fail(USAGE);
 }
