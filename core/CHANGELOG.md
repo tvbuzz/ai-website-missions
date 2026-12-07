@@ -4,6 +4,75 @@ Every site records the core version it was built with, in its `build.json` and i
 
 How versions move: a patch for a fix that changes no page's meaning; a minor version for something added to every site (a schema type, a head tag, a check); a major version when a site's folder must change to build again.
 
+## 0.15.1
+
+The tenth round of work, joined on the ninth join's 0.15.0. Two changes reach the core: a photo stored on its side is stated at the size it is shown (the image line), and a mend to the SVG check, at the join. The image line was built apart on the eighth join's 0.14.0 and numbered itself 0.14.1 there; the tenth join gives both this one version, above 0.15.0. The round's other pieces change no file of the core: an approval that names what can't be built and asks bans as bans (the review and the brief by chat), the old-site tool, expert articles picked up from a feed (the inbox and site control), and the journey showcase's script fixes.
+
+The brief's format is unchanged: `brief.schema.json`, `taste-tokens.json` and `marks.json` are byte for byte as at 0.15.0, so `format.lock.json` is too, and the intake's copy of the format, renewed with this version, holds the same files.
+
+### A photo stored on its side is stated as shown (the image line)
+
+A camera's photo stored on its side, with a note in the file to turn it (EXIF orientation 5 to 8), is shown turned by every browser. The image helper stated its width and height as stored, so the page held a box of the wrong shape until the picture came, and the picture then moved what stood below it. It now states the size of the picture as it is shown. A photo with no such note is stated as before.
+
+Outside the core: site control puts a photo in the home page's main picture space, swaps it and takes it out (swap_image with page "/", edit_page with sections.hero.image), and before each check the image script (`bin/render-assets.js --missing-photo-sizes`) draws a 640 and a 1280 pixel wide copy of each photo the pages show that has none, upright, so that the image helper offers those in the page's source set and a phone is not sent a camera's full-size file.
+
+A patch. No site's folder has to change to build again, and a site builds as before, bar the core's version and digest, and the stated size of a photo stored on its side.
+
+### A comment in an SVG's CSS starts where a browser starts one (the logo line, mended)
+
+A separate look at the ninth join found that the SVG check, reading CSS the way a browser does, removed `/* ... */` wherever it stood. In CSS a `/*` inside a quoted string, or inside an unquoted `url(...)`, starts no comment, so whatever stood between such a `/*` and a later `*/` was hidden from the check while a browser read it: an outside `url()` could pass, and a picture opened by itself at the site's address then fetched it (the security header every built site sends stopped it on the live host).
+
+- `cssText` reads strings and `url(...)` tokens as a browser does and removes comments only outside them. What an escape writes is never read again as a quote, a comment or a url, as in a browser, and a name after `#` or `@` never starts a url. A comment outside them is still read as nothing, and escapes are still decoded.
+- The check also reads each style a second way, with escapes decoded and every comment kept, and refuses what either reading shows: where its reading of strings, urls and comments could still differ from a browser's, nothing is hidden from the second one. A drawing whose comment holds an outside address is refused too.
+
+A patch: the check refuses more, never less. No SVG in this repository changes.
+
+## 0.15.0
+
+The ninth round of work, built apart on the eighth join's 0.14.0, is one core here: a review round may change how a version is put together (the review-structure line), a second arrangement for every family with one version said plainly where none can be (the agreed-versions line, continued), and a mend to the logo line's SVG check. Each line's entry stands below, under a heading that says which line wrote it. On its own branch only the review-structure line numbered itself 0.15.0; the agreed-versions line kept 0.14.0 and the mend came at the join, so the ninth join gives the three this one version. One other piece of the round changes no file of the core: the taste panels, invented clients with a hidden taste run end to end through the brief and the review.
+
+The brief's format changes in `brief.schema.json` alone (the agreed-versions line's `only_one`); `taste-tokens.json` and `marks.json` are as at 0.14.0. Its lock (`core/schema/format.lock.json`) is written anew for it, and the intake's copy of the format is renewed with it.
+
+A minor version, as each part below is one; the mend is a fix inside it. No site's folder has to change to build again. A site builds as before, bar the core's version and digest, an SVG asset served as its checked copy (byte for byte the same where the file was already a plain drawing, as every SVG in this repository is), and a different structure where a direction centres its words on a proof-led or journal first screen, or a review round gives a version its own arrangement.
+
+### The build serves the checked copy of an SVG (the logo line, mended)
+
+A separate review of the eighth join found two ways past the build's SVG check. An element whose name carried a prefix the reading drops (`x:script`, `i:script`), or that sat inside `metadata`, was dropped rather than refused, and the build then served the file as it was, so a script so hidden ran when the picture was opened by itself at the site's address. And a style written with CSS escapes (`u\72l(...)`) passed the check for an outside address.
+
+- `cleanSvg` refuses an element of the refused list by its own name after any prefix, in any namespace, also inside what it drops; a handler under any prefix; and a default namespace other than SVG's.
+- CSS is read the way a browser reads it before an address is judged (`cssText`: escapes decoded, comments removed), in a style element, a style attribute and every other attribute. Besides an outside `url()` (now also one with spaces before a quoted address) and `@import`, the check refuses `image-set()`, `image()`, `cross-fade()`, `element()`, `src()` and `@font-face`, the other ways CSS fetches.
+- The build serves, for every SVG in a site's assets, the copy `cleanSvg` writes, never the file as it was, as the intake already kept. Nothing the reading drops reaches a browser.
+
+The brief's format is unchanged by the mend. No SVG in this repository changes: each was a plain drawing already.
+
+### A version's own arrangement (the review-structure line)
+
+Built on 0.14.0 (the agreed-versions line).
+
+A review round may now change how a version is put together, one choice at a time: the kind of first screen, and the way lists are set out. Before, a person could ask for neither, and the ask became a note nobody built.
+
+- A round's change may name `/arrangement/first_screen` or `/arrangement/lists`, with the first-screen or grid value whose look it asks for (`statement`, `split_media`, `data_led`, `editorial_lead`, `proof_led`; `cards`, `ruled_columns`, `single_column`, `asymmetric`). `theme/versions.js` carries it from round to round as the version's `arrangement`, starting from none (`null`); a later round can set it back to none. It must say what it changes from, as every change does. It is refused where the brief locked the setting whose look it would change, unless it asks for the locked value's own look, and refused for a value the core does not draw.
+- `theme/structure.js` gains `arrange(structure, arrangement, settings, limits)`: the asked look's first screens come first, then the direction's own, for content that cannot fill the asked look; the offers, case studies and articles follow the asked lists. The family (header, method, proof bar, inside pages) stays the direction's, which keeps a version recognisably itself. Also new: `looksOf(structure)`, how a built version looks by the same names, and `LOOK_OF_SCREEN`, `ARRANGEMENT_VALUES`.
+- `resolveTheme` applies the arrangement, and the build's manifest says it (`theme.arrangement`) when there is one.
+
+This line leaves the brief's format as it was: a round's changes already take any setting name. On its own branch the lock was therefore unchanged; joined, 0.15.0's lock is the one written anew for the agreed-versions line's `only_one` (below). A minor version. No site's folder has to change to build again, and a direction or version with no arrangement builds the same pages as before.
+
+Outside the core: the review screen offers the first screen, the lists, the heading typeface (chosen by name) and adding a part to the home page; at most two structural changes from a version's direction as first shown are built, and a third is kept for a person. Asks made on a version the decision-maker did not choose reach them as lines on the one they chose, and later rounds still show the other first directions, to take a set from.
+
+### A second arrangement for every family, and one version where none can be (the agreed-versions line, continued)
+
+Built on the first part's 0.14.0.
+
+On a test set of 80 agreed briefs the first part gave 52 two directions. Proof-led sites (the evidence family) drew the same first screen whatever was left free, a journal's moved only with the density, and a home page of four sections had no list to set out differently. Such a brief got one direction, and the review refused every choice on it. Now:
+
+- Centred words reach every family, from the core's fixed blocks. A site whose words are centred carries its name large over the menu, its standing line and its menu centred under it (the masthead, centred: `site-header--centred`), where the menu is full; the smallest header stays the smallest. Proof-led and centred, the first screen is a customer's words wide under the words (`quote-wide`), else the names behind the company in a row under them (`names-wide`), where set to the left it is one result beside them (else a quote, else names); its case studies follow the grid, the figure no longer first. A journal centred (unless airy) opens with its newest articles side by side under the words (`row`, two or more; with fewer the words stand alone), where set to the left it opens with a front page or one lead article. Fourteen first screens, from eleven. No brief in this repository, and neither customer draft, centres a direction.
+- With these the same 80 briefs give 78 two directions. The two left are a journal whose grid is agreed and whose home page has four sections: its two first screens never meet, which counts twice, and nothing else free changes.
+- A brief's only direction may say why it is alone: `only_one` (`{ why }`), the client's words for it. The brief's format (`brief.schema.json`) takes a brief with one direction at `directions_shown` and `approved` only where that direction says so, and lets no direction say so beside another. The core's check refuses `only_one` on a brief that is not agreed on too much for the dials rule (`directionsDistinct`).
+
+The brief's format changes in `brief.schema.json` alone (`$defs.direction.only_one`; `directions` with it holds one; the rule for `directions_shown` and `approved`); `taste-tokens.json` and `marks.json` are as the first part left them. The lock is written anew, and the intake's copy of the format is renewed with it.
+
+Outside the core: the brief by chat writes `only_one` on the one direction it makes, and names two of one family by the new first screens ("The Evidence, result first" and "The Evidence, a customer's words first"; "The Journal, as a front page" and "The Journal, the newest side by side"). The review carries the reason to the screen, which shows it beside the version, in its panel and where the decision-maker decides, and takes an approval of the one version, or changes to it, into the brief.
+
 ## 0.14.0
 
 The eighth round of work, built apart on the seventh join's 0.13.0, is one core here: two versions when the brief's people agree (the agreed-versions line), and the client's logo with a site's own mark without one (the logo line). Each line's entry stands below, under a heading that says which line wrote it. On their own branches both numbered themselves 0.14.0; the eighth join gives the two this one version. Two other pieces of the round change no file of the core: the review screen lists the facts a draft marks "to confirm" for the decision-maker to confirm, correct or drop, and the assistant test's stripped copy keeps only the host of another site's address.

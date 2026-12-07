@@ -22,10 +22,14 @@
   const ASPECTS = {
     words: ['Words', { shorter: 'Shorter', plainer: 'Plainer', other: 'Another way' }],
     layout: ['Layout', { move_up: 'Higher on the page', move_down: 'Lower on the page', other: 'Another way' }],
+    first_screen: ['First screen', { statement: 'One strong sentence', picture: 'A picture beside the words', figures: 'Led by figures', articles: 'Led by articles, like a journal', proof: "Led by a client's result", other: 'Another way' }],
+    lists: ['Lists', { cards: 'As cards', ruled: 'In ruled columns', rows: 'One under another', feature: 'The first one large', other: 'Another way' }],
     pictures: ['Pictures', { fewer: 'Fewer pictures', more: 'More pictures', other: 'Another way' }],
-    colour: ['Colour', { calmer: 'Calmer colours', stronger: 'Stronger colours', other: 'Another way' }],
+    colour: ['Colour', { calmer: 'Calmer colours', stronger: 'Stronger colours', lighter: 'A lighter page', darker: 'A darker page', other: 'Another way' }],
     type: ['Type', { quieter: 'Quieter headings', bolder: 'Bolder headings', larger: 'Larger text', smaller: 'Smaller text', other: 'Another way' }],
+    typeface: ['Heading typeface', { serif_classic: 'A classic serif', serif_modern: 'A modern serif', slab: 'A slab serif', sans_humanist: 'A warm sans-serif', sans_grotesque: 'A plain sans-serif', sans_geometric: 'A geometric sans-serif', mono: 'A typewriter face', other: 'Another way' }],
     space: ['Space', { more_room: 'More room', tighter: 'Tighter', other: 'Another way' }],
+    shape: ['Shape', { rounder: 'Rounder corners', squarer: 'Squarer corners', other: 'Another way' }],
     other: ['Something else', { other: 'Say what, below' }],
   };
   const SETS = { colour: 'Colours', type: 'Type', shape: 'Shapes', voice: 'Voice' };
@@ -38,7 +42,9 @@
   const KINDS = { home: 'Home page', service: 'A service page', about: 'About us', case_study: 'A case study', case_studies: 'All case studies', article: 'An article', listing: 'All articles', contact: 'Contact', landing: 'A download page', page: 'A plain page' };
   const partLabel = (p) => PARTS[p] || String(p).replace(/[_-]+/g, ' ').replace(/^./, (c) => c.toUpperCase());
   const VERDICT = { keep: 'Keep', change: 'Change', drop: 'Drop' };
-  const markSays = (m) => (m.verdict === 'change' ? `Change · ${ASPECTS[m.aspect]?.[0] ?? ''}${m.way && m.way !== 'other' ? `: ${ASPECTS[m.aspect]?.[1][m.way]}` : ''}` : VERDICT[m.verdict]);
+  // Parts added to the home page are marked from their own box (they are not on the page yet).
+  const ADD = { add_high: 'Add under the first screen', add_low: 'Add lower down' };
+  const markSays = (m) => (ADD[m.way] ? ADD[m.way] : m.verdict === 'change' ? `Change · ${ASPECTS[m.aspect]?.[0] ?? ''}${m.way && m.way !== 'other' ? `: ${ASPECTS[m.aspect]?.[1][m.way]}` : ''}` : VERDICT[m.verdict]);
 
   // --- a small element builder: text is always text ------------------------------------------
   function h(tag, attrs = {}, ...kids) {
@@ -133,9 +139,13 @@
     return h('div', { class: 'scorebox' }, group, line('works', 'One thing that works'), line('turn_down', 'One thing that would make you turn it down'));
   }
 
+  // Why a round shows one version, where the merge made one alone: said plainly, in the brief's
+  // own words for it, so that nobody waits for a second that will not come.
+  const onlyOne = (x) => (x.only_one ? h('p', { class: 'only-one', role: 'note' }, h('strong', {}, 'The one version. '), x.only_one) : null);
+
   // --- side by side -------------------------------------------------------------------------
   function compare() {
-    const shown = state.versions;
+    const shown = state.versions.filter((x) => !x.earlier);
     const room = Math.max(260, Math.floor((Math.min(window.innerWidth, 1800) - 48 - (shown.length - 1) * 20) / shown.length));
     const kinds = pagesOf(shown[0].id);
     return h('section', { class: 'compare', 'aria-label': 'The versions side by side', 'data-view': 'compare' },
@@ -145,8 +155,9 @@
         h('p', { class: 'hint' }, 'Click any part of a page to mark it. Score each version below it.')),
       h('div', { class: 'columns', style: `grid-template-columns:repeat(${shown.length}, minmax(0, 1fr))` },
         shown.map((x) => h('article', { class: 'column' },
-          h('h2', {}, x.name, x.choosable ? null : h('span', { class: 'pill' }, 'Before')),
+          h('h2', {}, x.name, x.choosable ? null : h('span', { class: 'pill' }, x.earlier ? 'Shown earlier' : 'Before')),
           x.idea ? h('p', { class: 'idea' }, x.idea) : null,
+          onlyOne(x),
           frame(x.id, pageOf(x.id, ui.page)?.path ?? '/', 1280, room, 'scaled down'),
           h('div', { 'data-slot': `score:${x.id}` },
             x.choosable ? scoreRow(x.id) : h('p', { class: 'hint' }, 'Shown to compare: the changes since are in the version beside it.'),
@@ -176,7 +187,8 @@
     const others = state.others?.marks.filter((m) => m.version === x.id && m.page === page.path) ?? [];
     return [
       h('h2', {}, x.name, ': ', KINDS[page.kind] ?? page.title),
-      x.choosable ? scoreRow(x.id) : h('p', { class: 'hint' }, 'Shown to compare only.'),
+      onlyOne(x),
+      x.choosable ? scoreRow(x.id) : h('p', { class: 'hint' }, x.earlier ? 'Shown in an earlier round: you can take its colours, type, shapes or voice into the version you work on.' : 'Shown to compare only.'),
       h('h3', {}, 'Parts of this page'),
       h('p', { class: 'hint' }, 'Mark what to keep, change or drop. Click a part in the page, or choose it here.'),
       h('ul', { class: 'parts' }, page.parts.map((part) => {
@@ -189,8 +201,26 @@
           theirs.length ? h('p', { class: 'theirs' }, theirs.map((m) => `${roleOf(m.by)}: ${markSays(m)}${m.comment ? ` ("${m.comment}")` : ''}`).join(' · ')) : null,
           open ? editor() : null);
       })),
+      x.choosable && page.kind === 'home' && (x.addable || []).length ? addBox(x, page) : null,
       x.choosable && state.versions.length > 1 ? borrowBox(x) : null,
     ];
+  }
+
+  // Parts the home page can take that this version does not show yet.
+  function addBox(x, page) {
+    return h('section', { class: 'borrow' },
+      h('h3', {}, 'Add a part to the home page'),
+      h('p', { class: 'hint' }, 'Parts your content already has, which this version leaves off its home page.'),
+      x.addable.map((part) => {
+        const mine = myMark(x.id, page.path, part);
+        return h('div', { class: 'choices' },
+          h('span', { class: 'choices__label' }, `${partLabel(part)}:`),
+          Object.entries(ADD).map(([way, label]) => {
+            const on = mine?.way === way;
+            return h('button', { type: 'button', class: 'choice', 'aria-pressed': on ? 'true' : 'false', disabled: frozen(),
+              onclick: () => (on ? call('DELETE', 'mark', { version: x.id, page: page.path, part }) : call('PUT', 'mark', { version: x.id, page: page.path, part, verdict: 'change', aspect: 'layout', way, comment: '' })).catch(() => {}) }, label);
+          }));
+      }));
   }
 
   function editor() {
@@ -226,7 +256,7 @@
     const mine = state.mine.borrows.filter((b) => b.into === x.id);
     return h('section', { class: 'borrow' },
       h('h3', {}, 'Take a whole set from another version'),
-      h('p', { class: 'hint' }, `${x.name} keeps its own layout. It can take all the colours, all the type, the shapes or the voice of another.`),
+      h('p', { class: 'hint' }, `${x.name} keeps its own layout as a whole (change its first screen or lists by marking a part). It can take all the colours, all the type, the shapes or the voice of another version, also one shown in an earlier round.`),
       state.versions.filter((y) => y.id !== x.id).map((y) => h('div', { class: 'choices' },
         h('span', { class: 'choices__label' }, `From ${y.name}:`),
         Object.entries(SETS).map(([set, label]) => {
@@ -249,6 +279,7 @@
         h('caption', {}, 'Scores, from 1 to 5: "if this were our site"'),
         h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Version'), [{ id: state.me.id, role: `${state.me.role} (you)` }, ...people].map((p) => h('th', { scope: 'col' }, p.role)))),
         h('tbody', {}, choosable.map((x) => h('tr', {}, h('th', { scope: 'row' }, x.name), [state.me, ...people].map((p) => h('td', {}, String(scoreOf(p.id, x.id)?.score ?? '–'))))))),
+      choosable.length === 1 ? onlyOne(choosable[0]) : null,
       h('fieldset', { class: 'base' }, h('legend', {}, 'The version to work from'),
         choosable.map((x) => h('label', { class: 'radio' }, h('input', { type: 'radio', name: 'base', value: x.id, checked: state.round.base === x.id, onchange: () => call('PUT', 'base', { version: x.id }).catch(() => {}) }), ` ${x.name}`))),
       state.round.base ? lines(d) : null,
@@ -256,6 +287,7 @@
         h('button', { type: 'button', class: 'btn btn--primary', disabled: d.send.length > 0, onclick: () => call('POST', 'send', {}).then(() => say('Sent: the next drafts will be built from your choice and the changes you accepted.')).catch(() => {}) }, `Send the accepted changes for the next drafts`),
         d.send.length ? h('ul', { class: 'why' }, d.send.map((w) => h('li', {}, w))) : null) : null,
       factsBox(d),
+      cannotBox(d),
       approveBox(d),
       state.outcome ? h('p', { class: 'done' }, state.outcome.decision.kind === 'approved' ? `Approved: version ${state.outcome.decision.version}.` : `Decided: the next drafts are built from ${v(state.outcome.decision.version)?.name ?? state.outcome.decision.version}, with ${state.outcome.changes.length} change${state.outcome.changes.length === 1 ? '' : 's'}.`) : null);
   }
@@ -269,7 +301,7 @@
         const answer = (ans, label) => h('button', { type: 'button', class: `choice choice--${ans}`, 'aria-pressed': a === ans ? 'true' : 'false', onclick: () => call('PUT', 'answer', { line: l.key, answer: ans, ...(ans === 'accept' && reopen ? { reopen: true } : {}) }).catch(() => {}) }, label);
         return h('li', { class: 'line-item' },
           h('p', { class: 'line-item__what' }, l.what),
-          h('p', { class: 'line-item__who' }, `Asked by ${l.askers.join(', ')}${l.late ? ' (late)' : ''}${l.kind === 'record' ? ' · made by a person, not by the build' : ''}`),
+          h('p', { class: 'line-item__who' }, `Asked by ${l.askers.join(', ')}${l.late ? ' (late)' : ''}${l.on?.length ? ` · on ${l.on.map((id) => v(id)?.name ?? id).join(', ')}` : ''}${l.kind === 'record' ? ' · made by a person, not by the build' : ''}`),
           l.comments.length ? h('ul', { class: 'line-item__comments' }, l.comments.map((c) => h('li', {}, `${roleOf(c.by)}: `, h('q', {}, c.text)))) : null,
           l.kept_by.length ? h('p', { class: 'warn' }, `${l.kept_by.map(roleOf).join(', ')} marked this part "keep".`) : null,
           reopen ? h('p', { class: 'warn' }, `This reopens a settled point: ${[...l.reopens, ...l.breaks.map((b) => `the ${b.list === 'must_have' ? 'must-have' : 'must-not'} "${b.text}"`)].join('; ')}. Only you can agree to reopen it; the team then changes the brief.`) : null,
@@ -316,16 +348,51 @@
       })));
   }
 
+  // Must-haves no site here can have: named, with why in plain words, and what we can do in their
+  // place. The decision-maker chooses for each; the must-have stays in the brief either way, and
+  // the approval's sentence says what they chose. One list for the round: no version can have them.
+  function cannotBox(d) {
+    const seen = new Map();
+    for (const a of Object.values(d.approve)) for (const r of a.cannot || []) if (!seen.has(r.id)) seen.set(r.id, r);
+    const list = [...seen.values()];
+    if (!list.length) return null;
+    const open = state.round.state === 'open';
+    const left = list.filter((r) => !r.choices.some((c) => c.id === d.cannot?.[r.id]?.choice)).length;
+    return h('section', { class: 'cannot', 'aria-labelledby': 'cannot-title' },
+      h('h3', { id: 'cannot-title' }, 'What we can\'t build'),
+      h('p', { class: 'hint' }, 'Your brief asks for these, and no site we build can have them. Nothing is taken out of your brief: choose what the site does in their place, or leave them out. Your approval will say what you chose.'),
+      h('p', { class: 'facts__left' }, left ? `${left} of ${list.length} still to choose.` : `All ${list.length} chosen.`),
+      h('ol', {}, list.map((r) => {
+        const mine = d.cannot?.[r.id]?.choice;
+        return h('li', { class: 'cannot__one', 'data-cannot': r.id },
+          h('p', { class: 'cannot__asked' }, 'You asked for: ', h('q', {}, r.text)),
+          h('p', { class: 'cannot__why' }, h('strong', {}, `${r.what}: we can't build it. `), r.why),
+          h('div', { class: 'choices choices--stack', role: 'group', 'aria-label': `Instead of: ${r.text.slice(0, 80)}` },
+            r.choices.map((c) => h('button', { type: 'button', class: `choice choice--${c.id === 'leave_out' ? 'drop' : 'keep'}`, 'aria-pressed': mine === c.id ? 'true' : 'false', disabled: !open, 'data-key': `cannot:${r.id}:${c.id}`,
+              onclick: () => call('PUT', 'cannot', { rule: r.id, choice: c.id }).then(() => say(`Chosen for "${r.text.slice(0, 60)}": ${c.text}`)).catch(() => {}) }, c.id === 'leave_out' ? c.text : `Instead: ${c.text}`)),
+            mine && open ? h('button', { type: 'button', class: 'btn btn--quiet', onclick: () => call('DELETE', 'cannot', { rule: r.id }).catch(() => {}) }, 'Clear my choice') : null));
+      })));
+  }
+
+  // A tick on a must-have says it is there; a tick on a must-not says it is absent. The two are
+  // asked apart, in those words, so that nobody seems to approve a thing they banned.
+  function ticksOf(d, id, a, list, legend, hint, label) {
+    const rules = a.human.filter((r) => (r.list === 'must_not') === (list === 'must_not'));
+    if (!rules.length) return null;
+    return h('fieldset', { class: `ticks ticks--${list}` }, h('legend', {}, legend), h('p', { class: 'hint' }, hint),
+      rules.map((r) => {
+        const on = d.ticks.some((t) => t.version === id && t.rule === r.id);
+        return h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: on, onchange: (e) => call('PUT', 'tick', { version: id, rule: r.id, ticked: e.target.checked }).catch(() => {}) }), ' ', label(r));
+      }));
+  }
+
   function approveBox(d) {
     return h('section', { class: 'approve' }, h('h3', {}, 'Approve a version as it is'),
       h('p', { class: 'hint' }, 'Approving does not freeze the site: after it is built you can still change it by asking. Approving is not accepting terms or signing anything.'),
       Object.entries(d.approve).map(([id, a]) => h('div', { class: 'approve__one' },
         h('h4', {}, v(id).name, ` (version ${id})`),
-        a.human.length ? h('fieldset', {}, h('legend', {}, 'Only a person can check these'),
-          a.human.map((r) => {
-            const on = d.ticks.some((t) => t.version === id && t.rule === r.id);
-            return h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: on, onchange: (e) => call('PUT', 'tick', { version: id, rule: r.id, ticked: e.target.checked }).catch(() => {}) }), ` ${r.text}`);
-          })) : null,
+        ticksOf(d, id, a, 'must_have', 'Must have: tick each once you have seen it', 'Only a person can check these on the pages.', (r) => r.text),
+        ticksOf(d, id, a, 'must_not', 'Must never be on the site: confirm each is absent', 'Your brief bans these. Tick each once you have looked and it is not on this version.', (r) => [h('span', { class: 'ban' }, 'Banned'), h('span', {}, h('span', { class: 'ban__what' }, r.text), ': I checked, it is not on this version')]),
         a.why.length ? h('ul', { class: 'why' }, a.why.map((w) => h('li', {}, w))) : null,
         h('p', { class: 'statement' }, a.statement),
         h('button', { type: 'button', class: 'btn btn--primary', disabled: a.why.length > 0, onclick: () => call('POST', 'approve', { version: id, statement: a.statement }).then(() => say(`Approved: version ${id}.`)).catch(() => {}) }, `Approve version ${id}`))));

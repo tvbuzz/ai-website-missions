@@ -40,7 +40,8 @@ test('round 1 of the sample: its three directions, each page a person is shown w
   assert.equal(d1.checks.must_haves_met, false);
   assert.match(d1.checks.reasons.join(' '), /"A way to book a survey call on every page" needs a browser to test/);
   assert.deepEqual(d1.checks.waiting, ["line p7 of the brief's proof", "line p9 of the brief's proof"]);
-  assert.deepEqual(d1.checks.human, [{ id: 'n3', text: 'No stock photographs of handshakes' }]);
+  assert.deepEqual(d1.checks.human, [{ id: 'n3', list: 'must_not', text: 'No stock photographs of handshakes' }]);
+  assert.deepEqual(d1.checks.cannot, [], 'the sample asks for nothing we can\'t build');
   assert.deepEqual(JSON.parse(read(out, 'round.json')), definition);
 
   // Each version's pages are its draft, with the review's frame script, and nothing that sends.
@@ -71,7 +72,9 @@ test('round 1 of the sample: its three directions, each page a person is shown w
 test('a review round comes before approval: the sample\'s approved brief builds one only to look at an earlier round again', async () => {
   await assert.rejects(buildReview({ siteDir: sample, outDir: tmp('x'), browser: false, quiet: true }), /The brief is approved, as version d1-r1\. A review round comes before approval/);
   const again = await buildReview({ siteDir: sample, outDir: tmp('x'), asOfRound: 2, browser: false, quiet: true });
-  assert.deepEqual(again.definition.versions.map((v) => [v.id, v.choosable, v.compare_to ?? null]), [['d1-r1', true, null], ['d1', false, 'd1-r1']]);
+  assert.deepEqual(again.definition.versions.map((v) => [v.id, v.choosable, v.compare_to ?? null]), [['d1-r1', true, null], ['d1', false, 'd1-r1'], ['d2', false, null], ['d3', false, null]]);
+  // The other directions of the first round are shown again, so a whole set can still be taken from one.
+  assert.deepEqual(again.definition.versions.filter((v) => v.earlier).map((v) => v.id), ['d2', 'd3']);
   await assert.rejects(buildReview({ siteDir: sample, outDir: tmp('x'), asOfRound: 3, browser: false, quiet: true }), /The brief has no round 3 to look at again: its next round is 2/);
 });
 
@@ -122,7 +125,7 @@ test('a decided round becomes the next drafts: the brief takes the chosen versio
   // Round 2: the new version, which can be chosen, beside the one before it.
   const r2 = await buildReview({ siteDir: site, outDir: tmp('r2'), browser: false, quiet: true });
   assert.equal(r2.definition.n, 2);
-  assert.deepEqual(r2.definition.versions.map((v) => [v.id, v.choosable, v.compare_to ?? null]), [['d1-r1', true, null], ['d1', false, 'd1-r1']]);
+  assert.deepEqual(r2.definition.versions.map((v) => [v.id, v.choosable, v.compare_to ?? null]), [['d1-r1', true, null], ['d1', false, 'd1-r1'], ['d2', false, null], ['d3', false, null]]);
   assert.deepEqual(r2.definition.versions[0].section_order, order);
   assert.equal(r2.definition.versions[0].settings['/taste/colour/saturation'], 'muted');
   assert.match(read(r2.out, 'public/v/d1-r1/index.html'), /Draft · Direction 1 of 3: Measured · Version d1-r1/);

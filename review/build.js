@@ -3,7 +3,13 @@
 //
 //   round 1          the brief's directions, side by side; each can be chosen
 //   round n after    the newest version of the chosen direction, which can be chosen, and the
-//                    one before it, shown to compare (what changed since the last look)
+//                    one before it, shown to compare (what changed since the last look), and
+//                    the other directions of the first round, shown so that a whole set
+//                    (colours, type, shapes, voice) can still be taken from one of them
+//
+// Each version says what it was as first shown (`origin`: its first screen, lists and home
+// page's parts, from which the review counts its structural changes), and which parts its
+// home page can take that it does not show (`addable`: the brief's content has them).
 //
 // Beside the folder: round.json, the round's definition, which our tooling sends to the review
 // store to open the round (the store answers with each person's own link), and review.json,
@@ -30,6 +36,8 @@ import { countVerdict } from '../core/foundation/rules.js';
 import { tasteLeaves } from '../core/theme/resolve.js';
 import { roundsOf } from '../core/theme/versions.js';
 import { directionsBuilt } from '../core/theme/samples.js';
+import { looksOf } from '../core/theme/structure.js';
+import { cannotBuild } from './src/cannot-build.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -84,7 +92,23 @@ export function roundPlan(brief) {
   const made = roundsOf(brief, dir).map((r) => r.version);
   const newest = made.at(-1) ?? dir;
   const before = made.length ? (made.at(-2) ?? dir) : null;
-  return { n, versions: [{ id: newest, direction: dir, choosable: true }, ...(before ? [{ id: before, direction: dir, choosable: false, compare_of: newest }] : [])] };
+  const shown = [{ id: newest, direction: dir, choosable: true }, ...(before ? [{ id: before, direction: dir, choosable: false, compare_of: newest }] : [])];
+  // The other directions of the first round, to take a set from (the store takes six at most).
+  const earlier = directionsBuilt(brief).filter((d) => d.id !== dir).slice(0, 6 - shown.length).map((d) => ({ id: d.id, direction: d.id, choosable: false, earlier: true }));
+  return { n, versions: [...shown, ...earlier] };
+}
+
+// What a version was as first shown: its direction's first screen and lists as drawn, and its
+// home page's order, from which the review counts the version's structural changes.
+function originOf(directionManifest) {
+  return { looks: looksOf(directionManifest.theme.structure), section_order: directionManifest.theme.section_order };
+}
+
+// The parts the home page can take that this version does not show: the brief's content has
+// them, or the direction's own order named them.
+function addableOf(brief, direction, order) {
+  const known = new Set([...(brief.content?.home_sections || []).map((s) => s.type), ...(direction.section_order || [])]);
+  return [...known].filter((t) => t !== 'hero' && !(order || []).includes(t));
 }
 
 // The pages offered, read from one version's build.
@@ -131,11 +155,19 @@ async function browserRules(built, rules, playwright) {
 }
 
 // What a version's approval needs, from its build.
+//
+// A must-have no site built here can ever have (src/cannot-build.js) is neither a failure nor a
+// box to tick: it is listed under `cannot`, with why and what we can do instead, and the
+// decision-maker chooses for each before approving. A must-not stays a box to tick, marked as
+// one (`list`), which confirms that the thing is absent.
 function checksOf(built, rules) {
-  const of = (list) => rules.filter((r) => r.list === list);
+  const cannot = rules.filter((r) => r.list === 'must_have' && ['person', 'fail'].includes(r.result) && cannotBuild(r)).map((r) => ({ id: r.id, text: r.text, ...cannotBuild(r) }));
+  const out = new Set(cannot.map((r) => r.id));
+  const of = (list) => rules.filter((r) => r.list === list && !out.has(r.id));
   const unsure = (r) => r.result === 'browser';
   const reasons = [];
   for (const r of rules) {
+    if (out.has(r.id)) continue;
     if (r.result === 'fail') reasons.push(`${r.list === 'must_have' ? 'Must have' : 'Must not'}: "${r.text}" does not hold (${r.detail})`);
     if (unsure(r)) reasons.push(`"${r.text}" needs a browser to test, and none was at hand when this round was built`);
   }
@@ -146,7 +178,8 @@ function checksOf(built, rules) {
     proof_confirmed: waiting.length === 0,
     reasons, waiting,
     // What only a person can check: the decision-maker ticks each, for this version.
-    human: rules.filter((r) => r.result === 'person').map((r) => ({ id: r.id, text: r.text })),
+    human: rules.filter((r) => r.result === 'person' && !out.has(r.id)).map((r) => ({ id: r.id, list: r.list, text: r.text })),
+    cannot,
     rules: rules.map((r) => ({ id: r.id, list: r.list, text: r.text, result: r.result })),
   };
 }
@@ -248,16 +281,26 @@ export async function buildReview({ siteDir, outDir, asOfRound, browser = true, 
     if (browser) { try { playwright = createRequire(import.meta.url)('playwright'); } catch { /* not installed: the rules wait */ } }
 
     const versions = [];
+    const builtAs = new Map();
+    const build = async (id) => {
+      if (!builtAs.has(id)) builtAs.set(id, await buildSite({ siteDir: from, outDir: path.join(work, 'v', id), direction: id, draft: true, quiet: true }));
+      return builtAs.get(id);
+    };
     for (const v of plan.versions) {
-      const built = await buildSite({ siteDir: from, outDir: path.join(work, 'v', v.id), direction: v.id, draft: true, quiet: true });
+      const built = await build(v.id);
       const rules = built.manifest.rules.map((r) => ({ ...r }));
       await browserRules(built, rules, playwright);
       const d = (brief.directions || []).find((x) => x.id === v.direction);
       versions.push({
         def: {
           id: v.id, direction: v.direction, name: d.name, idea: d.organising_idea, first_five_seconds: d.first_five_seconds,
-          choosable: v.choosable, ...(v.compare_of ? { compare_to: v.compare_of } : {}),
+          // Why there is one version to look at, where the merge made one alone: shown on the screen.
+          ...(d.only_one?.why && plan.versions.length === 1 ? { only_one: d.only_one.why } : {}),
+          choosable: v.choosable, ...(v.compare_of ? { compare_to: v.compare_of } : {}), ...(v.earlier ? { earlier: true } : {}),
           settings: built.manifest.theme.settings, section_order: built.manifest.theme.section_order,
+          looks: looksOf(built.manifest.theme.structure), arrangement: built.manifest.theme.arrangement || {},
+          origin: originOf((await build(v.direction)).manifest),
+          addable: addableOf(brief, d, built.manifest.theme.section_order),
           pages: pagesOf(built.manifest, built.pub), checks: checksOf(built, rules),
         },
         built,
@@ -306,13 +349,13 @@ export async function buildReview({ siteDir, outDir, asOfRound, browser = true, 
       }
       const own = fs.existsSync(path.join(built.pub, '_headers')) ? fs.readFileSync(path.join(built.pub, '_headers'), 'utf8') : '';
       headers.push('', `# Version ${def.id}: the site's own policy, shown in the review's frames, sending nothing.`, `/v/${def.id}/*`, `  Content-Security-Policy: ${framedPolicy(own)}`, '  X-Content-Type-Options: nosniff', '  Referrer-Policy: no-referrer', '  X-Robots-Tag: noindex, nofollow');
-      found.push({ version: def.id, name: def.name, choosable: def.choosable, pages: def.pages.length, draft_mark: built.manifest.draft_mark, checks: { must_haves_met: def.checks.must_haves_met, must_nots_clear: def.checks.must_nots_clear, proof_confirmed: def.checks.proof_confirmed, human: def.checks.human.length, reasons: def.checks.reasons, waiting: def.checks.waiting }, warnings: built.warnings });
+      found.push({ version: def.id, name: def.name, choosable: def.choosable, pages: def.pages.length, draft_mark: built.manifest.draft_mark, checks: { must_haves_met: def.checks.must_haves_met, must_nots_clear: def.checks.must_nots_clear, proof_confirmed: def.checks.proof_confirmed, human: def.checks.human.length, cannot_build: def.checks.cannot.map((r) => r.text), reasons: def.checks.reasons, waiting: def.checks.waiting }, warnings: built.warnings });
     }
     write('public/_headers', `${headers.join('\n')}\n`);
     const record = { round: plan.n, site: siteId, brief_id: brief.brief_id, as_of_round: asOfRound ?? null, browser_rules: playwright ? 'counted in a browser' : 'not tested: no browser', versions: found, people: people.map((p) => ({ id: p.id, role: p.role, decider: p.decider })), facts: definition.facts.map((f) => ({ id: f.id, from: f.from, on: f.on })) };
     write('review.json', `${JSON.stringify(record, null, 2)}\n`);
     if (!quiet) {
-      console.log(`Built round ${plan.n} of the review of ${definition.company}: ${versions.map((x) => `${x.def.id} (${x.def.name}${x.def.choosable ? '' : ', to compare'})`).join(', ')} -> ${path.relative(process.cwd(), out) || out}`);
+      console.log(`Built round ${plan.n} of the review of ${definition.company}: ${versions.map((x) => `${x.def.id} (${x.def.name}${x.def.choosable ? '' : x.def.earlier ? ', shown earlier' : ', to compare'})`).join(', ')} -> ${path.relative(process.cwd(), out) || out}`);
       for (const f of found) if (f.checks.reasons.length || f.checks.waiting.length) console.log(`  ${f.version}: approval waits on ${[...f.checks.reasons, ...f.checks.waiting.map((w) => `${w}, to confirm`)].join('; ')}`);
     }
     return { out, definition, record };

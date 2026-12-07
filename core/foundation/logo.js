@@ -8,7 +8,7 @@
 // Illustrator's notes, comments, metadata) is dropped.
 //
 // The same check stands at the intake, where the file arrives, and in the build, which refuses
-// an unsafe SVG under any name in a site's assets.
+// an unsafe SVG under any name in a site's assets and serves only the copy this reading writes.
 
 export const LOGO_LIMITS = {
   svgBytes: 100 * 1024,      // a logo drawn as an SVG is rarely past 30 KB
@@ -62,21 +62,107 @@ const DROPPED_PREFIX = /^(sodipodi|inkscape|i|x|rdf|dc|cc|sketch|serif|figma|ado
 const NAME = /^[A-Za-z_][A-Za-z0-9_.:-]*$/;
 // An address may only point inside the file, or be a picture written into it.
 const SAFE_HREF = /^(#[A-Za-z0-9_.:-]+|data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=\s]+)$/;
-// In CSS, a url() may only point inside the file; nothing is imported, and no old browser's script.
-const unsafeCss = (css) => /@import|expression\s*\(|javascript:|behavior\s*:|-moz-binding|<\//i.test(css) || /url\(\s*(?!['"]?#)/i.test(css);
+// CSS as a browser reads it: an escape (\72 or \r for "r") is the letter it stands for, and a
+// comment is nothing, so "u\72l(" is read here as "url(", the way a check must see it. A comment
+// starts only where a browser starts one: never inside a quoted string or an unquoted url(...),
+// where "/*" is just two characters, so a quoted "/*" cannot hide what follows it from the check.
+// What an escape writes is never read again as a quote, a comment or a url, as in a browser.
+// (Reading a comment as nothing joins words a browser would keep apart, "ur/**/l(" to "url(":
+// that can only refuse more.)
+const IDENT = /[A-Za-z0-9_\u0080-\uFFFF-]/;
+function cssEscape(css, i) {
+  // css[i] is a backslash. Returns [what it stands for, the index after it].
+  const hex = /^[0-9a-f]{1,6}/i.exec(css.slice(i + 1, i + 7));
+  if (hex) {
+    const n = parseInt(hex[0], 16);
+    let j = i + 1 + hex[0].length;
+    if (css[j] === '\r' && css[j + 1] === '\n') j += 2; else if (/[ \t\n\r\f]/.test(css[j] ?? '')) j += 1;
+    return [n > 0 && n < 0x110000 && !(n >= 0xd800 && n <= 0xdfff) ? String.fromCodePoint(n) : '\uFFFD', j];
+  }
+  if (css[i + 1] === '\r' && css[i + 2] === '\n') return ['', i + 3];
+  if (i + 1 >= css.length || /[\n\r\f]/.test(css[i + 1])) return ['', i + 2];
+  const ch = String.fromCodePoint(css.codePointAt(i + 1));
+  return [ch, i + 1 + ch.length];
+}
+export function cssText(input) {
+  const css = String(input);
+  let out = '';
+  let word = ''; // the name being written just before this point, as a browser reads it
+  let i = 0;
+  while (i < css.length) {
+    const c = css[i];
+    if (c === '\\') { const [ch, j] = cssEscape(css, i); out += ch; word = ch ? (word === null ? null : word + ch) : ''; i = j; continue; }
+    if (c === '/' && css[i + 1] === '*') { const end = css.indexOf('*/', i + 2); i = end < 0 ? css.length : end + 2; word = ''; continue; }
+    if (c === '"' || c === "'") {
+      // A string runs to its own quote, or stops (unclosed) at a line's end.
+      let j = i + 1;
+      let text = '';
+      while (j < css.length && css[j] !== c && !/[\n\r\f]/.test(css[j])) {
+        if (css[j] === '\\') { const [ch, k] = cssEscape(css, j); text += ch; j = k; } else { text += css[j]; j += 1; }
+      }
+      out += c + text + (css[j] === c ? c : '');
+      i = css[j] === c ? j + 1 : j;
+      word = '';
+      continue;
+    }
+    if (c === '(' && word?.toLowerCase() === 'url') {
+      // url( with no quote after its spaces holds the address itself, up to ")": no comment in it.
+      let j = i + 1;
+      while (/[ \t\n\r\f]/.test(css[j] ?? '')) j += 1;
+      if (css[j] !== '"' && css[j] !== "'") {
+        let body = '';
+        while (j < css.length && css[j] !== ')') {
+          if (css[j] === '\\') { const [ch, k] = cssEscape(css, j); body += ch; j = k; } else { body += css[j]; j += 1; }
+        }
+        out += `(${body}${css[j] === ')' ? ')' : ''}`;
+        i = css[j] === ')' ? j + 1 : j;
+        word = '';
+        continue;
+      }
+    }
+    out += c;
+    // After "#" or "@" a browser reads one name (#url, @url), never the start of a url().
+    word = c === '#' || c === '@' ? null : IDENT.test(c) ? (word === null ? null : word + c) : '';
+    i += 1;
+  }
+  return out;
+}
+// In CSS, a url() may only point inside the file; nothing is imported, no old browser's script,
+// and none of the other ways CSS fetches a picture (image-set, image, cross-fade, element, src).
+const FETCHES = /(^|[^A-Za-z0-9_-])(-[a-z]+-)?(image-set|image|cross-fade|element|src)\s*\(/i;
+// The same text with escapes decoded and every comment kept: where the check's reading of
+// strings, url()s and comments could differ from a browser's, nothing is hidden from this one.
+// After a hex escape, CR LF is one character of white space, as in cssEscape.
+const cssKept = (css) => String(css).replace(/\\([0-9a-f]{1,6})(?:\r\n|[ \t\n\r\f])?|\\\r\n|\\([\s\S])/gi, (m, hex, ch) => {
+  if (hex) { const n = parseInt(hex, 16); return n > 0 && n < 0x110000 && !(n >= 0xd800 && n <= 0xdfff) ? String.fromCodePoint(n) : '\uFFFD'; }
+  return ch == null || ch === '\n' || ch === '\r' || ch === '\f' ? '' : ch;
+});
+const fetches = (css) => /url\(\s*(?=[^\s#'"]|['"](?!#))/i.test(css) || FETCHES.test(css);
+const readings = (raw) => [cssText(raw), cssKept(raw)];
+const unsafeCss = (raw) => readings(raw).some((css) => /@import|@font-face|expression\s*\(|javascript:|behavior\s*:|-moz-binding|<\//i.test(css) || fetches(css));
+// The name of an element or attribute without its prefix: x:script is a script, whatever x stands for.
+const local = (name) => name.slice(name.lastIndexOf(':') + 1).toLowerCase();
+const SVG_NS = 'http://www.w3.org/2000/svg';
 
 const decode = (s) => s.replace(/&(#x[0-9a-f]+|#\d+|lt|gt|amp|quot|apos);/gi, (m, e) => {
   const k = e.toLowerCase();
   if (k[0] === '#') { const n = k[1] === 'x' ? parseInt(k.slice(2), 16) : parseInt(k.slice(1), 10); return n > 0 && n < 0x110000 ? String.fromCodePoint(n) : ''; }
   return { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" }[k];
 });
-const escAttr = (s) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+// A tab or line break in a value is written as a reference, so a browser reads it back as itself
+// and not as a space (XML's attribute rule): what is served is what was checked.
+const escAttr = (s) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  .replace(/\t/g, '&#9;').replace(/\n/g, '&#10;').replace(/\r/g, '&#13;');
+// XML's reading of an attribute's value: each tab or line break typed in it is a space (a line
+// break given as a reference, &#10;, stays one). The check reads the value as the browser does.
+const attrValue = (raw) => decode(raw.replace(/[\t\n\r]/g, ' '));
 const escText = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 // Reads the SVG's text into its elements, and writes back what may stay. Throws a LogoError
 // that says why, in words for the client, when the file may not be used.
 export function cleanSvg(text) {
-  let src = String(text).replace(/^\uFEFF/, '');
+  // XML ends every line with LF before anything is read (CR LF and a lone CR alike): so does the check.
+  let src = String(text).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
   const refuse = (why) => { throw new LogoError(`This SVG can't be used as a logo: ${why}. Export it again as a plain drawing (in most programs: "SVG", with scripts, links and fonts left out), or send a PNG.`); };
   if (/<!DOCTYPE|<!ENTITY/i.test(src)) refuse('it declares a document type or entities, which a drawing does not need');
   let i = 0;
@@ -142,7 +228,7 @@ export function cleanSvg(text) {
         if (close < 0) refuse('it is cut short');
         const raw = src.slice(j + 1, close);
         if (raw.includes('<')) refuse('an attribute holds a tag');
-        attrs.push([an, decode(raw)]);
+        attrs.push([an, attrValue(raw)]);
         j = close + 1;
       }
       const selfClose = src.startsWith('/>', j);
@@ -150,7 +236,9 @@ export function cleanSvg(text) {
       const lower = name.toLowerCase();
       if (!sawRoot && lower !== 'svg') refuse('it does not start with an svg element');
       sawRoot = true;
-      if (REFUSED.has(lower)) refuse(`it holds a <${name}> element, which can run or fetch something`);
+      // Refused by its own name, whatever prefix or namespace it is written with, and also inside
+      // what is dropped: a file that holds one is not a plain drawing, wherever it hides it.
+      if (REFUSED.has(lower) || REFUSED.has(local(name))) refuse(`it holds a <${name.slice(0, 40)}> element, which can run or fetch something`);
       const dropThis = dropping || DROPPED.has(lower) || DROPPED_PREFIX.test(name);
       if (!dropThis && !ELEMENTS.has(name)) refuse(`it holds a <${name.slice(0, 40)}> element, which is not part of a drawing`);
       if (!dropThis) {
@@ -158,13 +246,18 @@ export function cleanSvg(text) {
         for (const [an, v] of attrs) {
           const al = an.toLowerCase();
           if (!NAME.test(an)) refuse('an attribute has a name that is not one');
-          if (al.startsWith('on')) refuse(`it has an ${an.slice(0, 40)} handler, which runs a script`);
+          if (al.startsWith('on') || local(an).startsWith('on')) refuse(`it has an ${an.slice(0, 40)} handler, which runs a script`);
+          // A drawing's elements are SVG's: one that moves itself into another namespace (XHTML's,
+          // where a style or a title means something else) is refused.
+          if (al === 'xmlns' && v.trim() !== SVG_NS) refuse('it moves part of itself out of SVG');
           if (DROPPED_PREFIX.test(an) || /^xmlns:(sodipodi|inkscape|i|x|rdf|dc|cc|sketch|serif|figma|adobe|ns\d*)$/i.test(an)) continue;
           if (/javascript:|vbscript:|data:text|data:application/i.test(v)) refuse('an attribute holds a script address');
           if (al === 'href' || al === 'xlink:href') { if (!SAFE_HREF.test(v.trim())) refuse('it links to something outside itself'); if (lower !== 'image' && !v.trim().startsWith('#')) refuse('it links to something outside itself'); }
           if (lower === 'image' && !(al === 'href' || al === 'xlink:href') && /href$/i.test(al)) refuse('it links to something outside itself');
           if (al === 'style' && unsafeCss(v)) refuse('a style in it imports or links something');
-          if (/url\(\s*(?!['"]?#)/i.test(v)) refuse('it links to something outside itself');
+          // Every attribute that a browser could read as CSS (fill, stroke, filter, mask and the rest)
+          // is read the way the browser reads it, escapes and all.
+          if (readings(v).some(fetches)) refuse('it links to something outside itself');
           kept.push(`${an}="${escAttr(v)}"`);
         }
         if (lower === 'image' && !attrs.some(([an]) => /^(xlink:)?href$/i.test(an))) refuse('it holds a picture with no source');
@@ -190,8 +283,8 @@ export function cleanSvg(text) {
   return `${out.join('')}\n`;
 }
 
-// Whether an SVG may be served as it is: the build asks this of every SVG in a site's assets.
-// Returns null, or the reason in words.
+// Whether an SVG may be used at all: null, or the reason in words. The build serves cleanSvg's
+// copy, never the file as it was, so what the reading drops can't reach a browser either.
 export function svgProblem(text) {
   try { cleanSvg(text); return null; } catch (e) { if (e instanceof LogoError) return e.message; throw e; }
 }

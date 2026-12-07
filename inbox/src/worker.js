@@ -16,6 +16,7 @@
 // run it with stand-ins for each.
 import { handleInbox, isInboxPath } from './receive.js';
 import { nextDue } from './queue.js';
+import { pickUpFeeds } from './feed-pickup.js';
 
 export { isInboxPath };
 export const WAKE_PATH = '/_internal/inbox/run';
@@ -37,8 +38,14 @@ export function inboxFetch(request, env, ctx, { toRunner, now } = {}) {
 // The timer wakes the container only when a job is due: a container that is
 // woken is billed while it is awake, so a timer that woke it every few
 // minutes would keep it awake all month.
-export function inboxScheduled(event, env, ctx, { toRunner, now = () => Date.now() }) {
+//
+// Before that, the feeds that are due are read (feed-pickup.js): an article a
+// feed brings becomes a job like a hand-over, due at once, so the same run
+// wakes the runner for it. A pickup that fails leaves the inbox's own work as
+// it was. fetch is the Worker's own; the tests pass a stand-in.
+export function inboxScheduled(event, env, ctx, { toRunner, now = () => Date.now(), fetch = globalThis.fetch, log = () => {} }) {
   ctx.waitUntil((async () => {
+    try { await pickUpFeeds(env, { now, fetch, log }); } catch (e) { log(`feeds: the pickup stopped: ${String(e?.message || e).slice(0, 300)}`); }
     const due = await nextDue(env.DB);
     if (due === null || due > Math.floor(now() / 1000)) return;
     const r = await toRunner(wakeRequest(env));

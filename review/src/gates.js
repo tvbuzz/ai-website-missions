@@ -9,11 +9,14 @@
 //     only once every other person has handed in or been passed over;
 //   - a version is approved only as it is: seen at a desktop's width and at a phone's, every
 //     must-have met, every must-not clear (those a program cannot test ticked by the
-//     decision-maker), every fact that waits answered by the decision-maker (confirmed,
+//     decision-maker: a must-have as seen, a must-not as absent), a choice made for each
+//     must-have no site here can have (cannot-build.js: what we do instead, or leave it out),
+//     every fact that waits answered by the decision-maker (confirmed,
 //     corrected or dropped: facts.js), and no change of it still accepted.
 //     Silence, the end of a window, a remark, another person's press and a payment approve nothing.
 import { workingDaysAfter } from './days.js';
 import { factsOpen } from './facts.js';
+import { choicesFor, choiceWords } from './cannot-build.js';
 
 export const passedOverAt = (round) => workingDaysAfter(round.opened_at);
 
@@ -71,11 +74,38 @@ export function approveGate(round, lines, versionId, now) {
     const open = factsOpen(round);
     if (open.length) why.push(`Some facts on the pages still wait for the company to confirm them: confirm, correct or drop ${open.length === 1 ? 'it' : `each of the ${open.length}`} under "Facts to confirm" (${open.map((f) => `"${f.says.length > 60 ? `${f.says.slice(0, 60)}…` : f.says}"`).join('; ')}).`);
   } else if (c.proof_confirmed !== true) why.push(`Some facts on the pages still wait for the company to confirm them${c.waiting?.length ? ` (${c.waiting.join('; ')})` : ''}.`);
+  // A must-have no site here can have waits for the decision-maker's choice, never for a tick
+  // that would say it is there. A must-not's tick says the thing is absent: it is asked as such.
+  const unchosen = cannotOpen(round, v);
+  if (unchosen.length) why.push(`${unchosen.length === 1 ? 'One must-have is' : `${unchosen.length} must-haves are`} something we can't build: choose what to do instead under "What we can't build" (${unchosen.map((r) => `"${r.text}"`).join(', ')}).`);
   const unticked = (c.human || []).filter((r) => !round.ticks.some((t) => t.version === v.id && t.rule === r.id && t.by === d?.id));
-  if (unticked.length) why.push(`Tick what only a person can check: ${unticked.map((r) => `"${r.text}"`).join(', ')}.`);
+  const bans = unticked.filter((r) => listOf(round, r) === 'must_not');
+  const haves = unticked.filter((r) => listOf(round, r) !== 'must_not');
+  if (haves.length) why.push(`Tick each must-have once you have seen it on this version: ${haves.map((r) => `"${r.text}"`).join(', ')}.`);
+  if (bans.length) why.push(`Confirm that each thing banned is not on this version: ${bans.map((r) => `"${r.text}"`).join(', ')}.`);
   if (round.base === v.id && lines.some((l) => round.answers[l.key]?.answer === 'accept')) why.push('You accepted changes to this version: send them to the next drafts, or decline them, before you approve it as it is.');
   return why;
 }
 
-// The sentence shown at the press, with the version's number in it.
-export const approvalStatement = (v) => `I approve version ${v.id} of ${v.name} as the design of our site. The full site will now be built from it.`;
+// Which list a rule to tick is on. A round built before the build said so finds it in the
+// round's rules, else by the brief's own ids (a merged brief numbers must-nots n1, n2...).
+export const listOf = (round, r) => r.list ?? round.def.rules?.find((x) => x.id === r.id)?.list ?? (/^n\d+$/.test(r.id) ? 'must_not' : 'must_have');
+
+// A version's must-haves that no site here can have, still without the decision-maker's choice.
+// Only the present decision-maker's choice counts, as with ticks: a hand-over clears the choices,
+// and one written as the role moved is not taken as the new decision-maker's.
+export const cannotOpen = (round, v) => {
+  const d = deciderOf(round);
+  return (v.checks?.cannot || []).filter((r) => {
+    const c = round.cannot?.[r.id];
+    return !(c && c.by === d?.id && choicesFor(r).some((x) => x.id === c.choice));
+  });
+};
+
+// The sentence shown at the press, with the version's number in it, and what the decision-maker
+// chose for each must-have we can't build: their approval says it in words, so the brief keeps it.
+export function approvalStatement(v, round) {
+  const chosen = (v.checks?.cannot || []).map((r) => [r, choiceWords(r, round?.cannot?.[r.id]?.choice)]).filter(([, w]) => w);
+  const without = chosen.length ? ` It does not have what can't be built here, as I chose: ${chosen.map(([r, w]) => `"${r.text}" (${w})`).join('; ')}.` : '';
+  return `I approve version ${v.id} of ${v.name} as the design of our site. The full site will now be built from it.${without}`;
+}

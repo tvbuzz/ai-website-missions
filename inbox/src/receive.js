@@ -123,18 +123,31 @@ export async function handleInbox(request, env, { now = () => Date.now(), wake =
   if (!list || !list.length) return json(400, { error: 'The body holds no article: give one article, a list of them, or { "articles": [...] }.' });
   if (!list.every((a) => a && typeof a === 'object' && !Array.isArray(a) && a.id != null && a.account != null)) return json(400, { error: 'Each article is an object with at least an "id" and an "account".' });
 
-  const again = await sameHandOver(env.DB, site, bodySha, nowSeconds);
-  if (again) return json(200, { receipt: again.receipt, state: again.state, same: true });
+  const kept = await keepHandOver(env, { site, body, bodySha, nowSeconds, wake });
+  if (kept.same) return json(200, { receipt: kept.receipt, state: kept.state, same: true });
+  if (kept.full) return json(429, { error: `This site has ${MOST_WAITING} hand-overs that have not been dealt with yet. Send again later.` });
+  return json(202, { receipt: kept.receipt, state: 'received', articles: list.length });
+}
 
-  if ((await waitingJobs(env.DB, site)) >= MOST_WAITING) return json(429, { error: `This site has ${MOST_WAITING} hand-overs that have not been dealt with yet. Send again later.` });
-
+// A hand-over that was checked, kept and made a job: the one way articles
+// enter the inbox, for Yomli's signed requests here and for the articles the
+// feed pickup reads (feed-pickup.js). body is the hand-over's JSON as bytes.
+//   { receipt, state, same: true }  the same bytes for the same site within a day: no second job
+//   { full: true }                  the site has MOST_WAITING hand-overs not dealt with yet
+//   { receipt, state: 'received' }  kept, a job written, the runner woken
+export async function keepHandOver(env, { site, body, bodySha, nowSeconds, wake = () => {} }) {
+  if (!SITE.test(site)) throw new Error(`"${site}" is not a site id`);
+  const sha = bodySha ?? await sha256Hex(body);
+  const again = await sameHandOver(env.DB, site, sha, nowSeconds);
+  if (again) return { receipt: again.receipt, state: again.state, same: true };
+  if ((await waitingJobs(env.DB, site)) >= MOST_WAITING) return { full: true };
   const receipt = newReceipt();
   const bodyKey = `inbox/${site}/${receipt}.json`;
   // The article is kept before the job names it: a job never points at nothing.
   await env.FILES.put(bodyKey, body, { httpMetadata: { contentType: 'application/json' } });
-  await addImport(env.DB, { receipt, site, bodyKey, bodySha, now: nowSeconds });
+  await addImport(env.DB, { receipt, site, bodyKey, bodySha: sha, now: nowSeconds });
   await wake({ site, receipt });
-  return json(202, { receipt, state: 'received', articles: list.length });
+  return { receipt, state: 'received' };
 }
 
 // What a receipt says to Yomli: where the job stands, and for each article

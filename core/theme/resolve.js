@@ -6,7 +6,7 @@
 // This is the JavaScript twin of reports/intake/compile_tokens.py and reads the
 // same table, core/schema/taste-tokens.json.
 import { completePalette, bandPalette, contrast, luminance } from './colour.js';
-import { structureOf, ARRANGED } from './structure.js';
+import { structureOf, arrange, ARRANGED } from './structure.js';
 import { BuildError } from '../foundation/util.js';
 import { versionOf, defaultVersion } from './versions.js';
 import { directionsBuilt } from './samples.js';
@@ -96,10 +96,16 @@ export function structureApart(brief, table, a, b) {
 // sample first screens set aside is not shown (samples.js). Where the brief's people agreed on
 // too much for the dials rule, two directions may share what they agreed, the first screen
 // among it, and must be put together differently instead.
+//
+// A brief's only direction may say it is the only one (only_one), and be shown and approved
+// alone: only where the brief's people did agree on too much for the dials rule.
 export function directionsDistinct(brief, table) {
   const problems = [];
   const dials = table.primary_dials;
   const agreed = agreedTooMuch(brief, table);
+  for (const d of brief.directions || []) {
+    if (d.only_one && !agreed) problems.push(`Direction "${d.id}" says it is the only one, and the brief's people left free enough of the main settings for directions that differ on ${dials.min_different} of them: a brief that is not agreed on its look shows two or more`);
+  }
   const built = directionsBuilt(brief);
   const ds = built.map((d) => [d.id, effectiveSettings(brief, d).settings]);
   for (let i = 0; i < ds.length; i++) for (let j = i + 1; j < ds.length; j++) {
@@ -204,12 +210,16 @@ export function resolveTheme(brief, table, directionId) {
   });
 
   // What the same settings mean for structure: the first screen, the lists, the inside pages.
-  const structure = structureOf(settings, limits);
+  // A version a review round changed may have its own first screen or lists (versions.js).
+  const arrangement = direction?.arrangement || {};
+  const structure = arrange(structureOf(settings, limits), arrangement, settings, limits);
   Object.assign(vars, structure.vars);
+  if (arrangement.lists) templates.grid = table.settings['/taste/layout/grid']?.values?.[arrangement.lists]?.template ?? templates.grid;
 
   const order = direction?.section_order ?? brief.content.home_sections.map((s) => s.type);
   return {
     direction: direction ? { id: direction.id, name: direction.name, ...(direction.version ? { version: direction.version } : {}) } : null,
+    ...(Object.keys(arrangement).length ? { arrangement } : {}),
     settings, vars, palette, scheme, band: Boolean(band),
     templates: { hero: templates.hero, grid: templates.grid, header: templates.nav },
     structure,

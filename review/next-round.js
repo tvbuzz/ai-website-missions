@@ -119,14 +119,16 @@ export function applySettingsFacts(settings, outcome) {
 
 // The brief written back must hold to the brief's format, or no build reads it again: a brief
 // that cannot be read stops every build of the site, the one live included. One case the format
-// itself rules out is said in words: a brief with a single direction may not be
-// "directions_shown" or "approved", since the format asks two directions of those. The merge
-// makes two even where everyone who spoke agreed on the look, put together differently (the
-// token table's rule for an agreed brief); it makes one only where nothing they left free changes
-// enough of how the pages are put together. Nothing is written; the format has to change.
+// rules out is said in words: a brief with a single direction may be "directions_shown" or
+// "approved" only where that direction says it is the only one (only_one). The merge says so
+// where everyone who spoke agreed on so much that nothing they left free puts a second together
+// differently enough; it makes two everywhere else. A single direction that does not say so (one
+// cut by hand, or one whose second could not be made for another reason) is refused, and nothing
+// is written.
 function held(next, version, bad) {
-  if ((next.directions || []).length < 2 && ['directions_shown', 'approved'].includes(next.status)) {
-    bad(`the brief has a single direction, and the brief's format asks for two or more once a version has been chosen or approved (brief.schema.json: directions, minItems 2, when the status is "${next.status}"). The merge gives a brief one direction only when everyone who spoke agreed on so much that nothing they left free puts a second together differently enough; until the format allows that, such a brief cannot take a round's outcome. Nothing is written`);
+  const dirs = next.directions || [];
+  if (dirs.length < 2 && !dirs[0]?.only_one && ['directions_shown', 'approved'].includes(next.status)) {
+    bad(`the brief has a single direction that does not say it is the only one, and the brief's format asks for two or more once a version has been chosen or approved (brief.schema.json: directions, when the status is "${next.status}"). The merge makes one alone, and says why on it (only_one), only where everyone who spoke agreed on so much that nothing they left free puts a second together differently enough. Nothing is written`);
   }
   const faults = validate('brief.schema.json', next, 'brief.json');
   if (faults.length) bad(`the brief it would write does not hold to the brief's format: ${faults.join('; ')}. Nothing is written`);
@@ -190,6 +192,13 @@ export function applyOutcome(brief, outcome) {
   if (d.kind === 'approved') {
     if (!d.viewed?.desktop || !d.viewed?.phone) bad('the version was not seen at both widths');
     if (!d.checks?.must_haves_met || !d.checks?.must_nots_clear || !d.checks?.proof_confirmed) bad('its checks do not all hold');
+    // A must-have we can't build stays in the brief as the client said it: the choice made for it
+    // is in the approval's words, and must be about a must-have this brief still holds.
+    for (const c of d.cannot_build || []) {
+      const r = (brief.must_haves || []).find((x) => x.id === c.rule);
+      if (!r || r.text !== c.text) bad(`the choice for "${String(c.text).slice(0, 80)}", a must-have we can't build, is about a must-have this brief does not hold in those words`);
+      if (!String(d.statement || '').includes(`"${c.text}"`)) bad(`the approval's words do not name "${String(c.text).slice(0, 80)}", a must-have we can't build, and the choice made for it`);
+    }
     // The account that pressed is the decision-maker's own. A brief that knows their account
     // already must know this one; one that does not, learns it here.
     if (decider.account && decider.account !== d.account) bad(`the approval came from ${d.account}, and the decision-maker's own account is ${decider.account}`);
@@ -211,4 +220,12 @@ export function applyOutcome(brief, outcome) {
     return held(next, d.version, bad);
   }
   return bad(`it decides nothing this knows: ${d.kind}`);
+}
+
+// What the team does for each must-have we can't build, as the decision-maker chose: add what
+// was chosen in its place, or nothing, as it is left out. The must-have stays in the brief.
+export function cannotBuildLeft(outcome) {
+  return (outcome.decision?.cannot_build || []).map((c) => (c.instead
+    ? `"${c.text}" can't be built (${c.what.toLowerCase()}); ${c.by} chose, in its place: ${c.instead.charAt(0).toLowerCase()}${c.instead.slice(1)}. Add it to the site`
+    : `"${c.text}" can't be built (${c.what.toLowerCase()}); ${c.by} chose to leave it out. Nothing to add`));
 }

@@ -204,7 +204,7 @@ test('a set taken whole where the brief locked some of it: the locked part is a 
   assert.deepEqual(lines.map((l) => l.key), ['borrow:d2:type:locked'], 'all of it locked: one line, to reopen');
   const [l] = lines;
   assert.doesNotMatch(l.what, /the same already/);
-  assert.equal(l.what, 'Take the type of On site where the brief locked it: heading typeface from serif modern to sans grotesque, weight of headings from 600 to 700');
+  assert.equal(l.what, 'Take the type of On site where the brief locked it: heading typeface from a modern serif to a plain sans-serif, weight of headings from 600 to 700');
   assert.equal(l.reopens.length, 2);
   // Accepted only as a reopening, and sent as a record that the build does not make.
   assert.equal((await md.put('answer', { line: l.key, answer: 'accept' })).status, 409);

@@ -23,18 +23,23 @@
 // What a person types is outside text: bounded, cleaned, refused where it holds a character
 // that shows as nothing; it is kept and returned as text and never read as markup here.
 import { json, refuse, now, iso, sha256hex, sameText, randomToken, randomId, readJson } from './util.js';
-import { VERDICTS, ASPECTS, SETS, LIMITS, NAME, PAGE, personText } from './vocab.js';
+import { VERDICTS, ASPECTS, SETS, LIMITS, NAME, PAGE, personText, partLabel } from './vocab.js';
 import { linesFor } from './lines.js';
-import { personState, passedOverAt, deciderOf, toScore, sendGate, approveGate, approvalStatement } from './gates.js';
+import { personState, passedOverAt, deciderOf, toScore, sendGate, approveGate, approvalStatement, listOf } from './gates.js';
 import { outcomeOf } from './outcome.js';
 import { workingDaysAfter } from './days.js';
 import { checkFacts, factAnswer } from './facts.js';
+import { choicesFor } from './cannot-build.js';
 
 const MAX_DEFINITION = 256 * 1024;
 const API = '/api/review/';
 
 // --- the round's definition, as our tooling opens it ----------------------------------------
 const str = (v, max) => typeof v === 'string' && v.length > 0 && v.length <= max;
+// A version's must-haves we can't build (build.js, from cannot-build.js): optional, as a round
+// built before they were listed has none.
+const checkCannot = (list) => list === undefined || (Array.isArray(list) && list.length <= 20 && list.every((r) => r && NAME.test(r.id ?? '') && str(r.text, 600) && str(r.what, 200) && str(r.why, 600)
+  && Array.isArray(r.instead) && r.instead.length >= 1 && r.instead.length <= 3 && r.instead.every((i) => i && NAME.test(i.id ?? '') && i.id !== 'leave_out' && str(i.text, 300))));
 function checkDefinition(d) {
   const bad = [];
   const need = (ok, what) => { if (!ok) bad.push(what); };
@@ -53,6 +58,13 @@ function checkDefinition(d) {
     need(Array.isArray(v.pages) && v.pages.length >= 1 && v.pages.length <= 24, `version ${v.id} must list one to 24 pages`);
     for (const p of v.pages || []) need(PAGE.test(p.path ?? '') && str(p.title, 200) && NAME.test(p.kind ?? '') && Array.isArray(p.parts) && p.parts.length <= 40 && p.parts.every((x) => NAME.test(x)), `version ${v.id} has a page that is not a path with a title, a kind and its parts`);
     need(v.checks && typeof v.checks === 'object', `version ${v.id} needs its checks`);
+    need(v.only_one === undefined || (str(v.only_one, 600) && d.versions.length === 1), `version ${v.id} may say why it is the only one, in up to 600 characters, only where it is the round's one version`);
+    need(v.addable === undefined || (Array.isArray(v.addable) && v.addable.length <= 40 && v.addable.every((s) => NAME.test(s))), `version ${v.id}'s parts to add must be a list of plain names`);
+    need(v.origin === undefined || (v.origin && typeof v.origin === 'object' && !Array.isArray(v.origin) && (v.origin.section_order === undefined || (Array.isArray(v.origin.section_order) && v.origin.section_order.every((s) => NAME.test(s))))), `version ${v.id}'s first form must be its settings and home page's order`);
+    need(v.looks === undefined || (v.looks && typeof v.looks === 'object' && !Array.isArray(v.looks)), `version ${v.id}'s looks must be a group of fields`);
+    need(v.arrangement === undefined || (v.arrangement && typeof v.arrangement === 'object' && !Array.isArray(v.arrangement)), `version ${v.id}'s arrangement must be a group of fields`);
+    need(v.earlier === undefined || (v.earlier === true && v.choosable === false), `version ${v.id} can be shown from an earlier round only to compare`);
+    need(checkCannot(v.checks?.cannot), `version ${v.id} lists a must-have we can't build that is not an id and text, with what it is, why, and one to three ways to do instead`);
   }
   need(new Set((d.versions || []).map((v) => v.id)).size === (d.versions || []).length, 'two versions share an id');
   need((d.versions || []).some((v) => v.choosable), 'at least one version must be one that can be chosen');
@@ -69,7 +81,7 @@ function checkDefinition(d) {
 // --- what the store keeps, read back as one round ---------------------------------------------
 async function loadRound(db, id) {
   const q = (sql) => db.prepare(sql).bind(id);
-  const [r, people, marks, scores, views, borrows, answers, ticks, moves, facts] = await db.batch([
+  const [r, people, marks, scores, views, borrows, answers, ticks, moves, facts, cannot] = await db.batch([
     q('SELECT * FROM rounds WHERE id = ?1'),
     q('SELECT id, role, decider, account, link_from, handed_in_at, last_act_at FROM people WHERE round_id = ?1 ORDER BY rowid'),
     q('SELECT by, version, page, part, verdict, aspect, way, comment, at, late FROM marks WHERE round_id = ?1 ORDER BY at, rowid'),
@@ -80,6 +92,7 @@ async function loadRound(db, id) {
     q('SELECT version, rule, by, at FROM ticks WHERE round_id = ?1'),
     q("SELECT by, act, body, at FROM history WHERE round_id = ?1 AND act IN ('hand-over', 'decider') ORDER BY seq"),
     q('SELECT fact, answer, words, by, at FROM facts WHERE round_id = ?1'),
+    q('SELECT rule, choice, by, at FROM cannot_build WHERE round_id = ?1'),
   ]);
   const row = r.results[0];
   if (!row) return null;
@@ -96,6 +109,8 @@ async function loadRound(db, id) {
     ticks: ticks.results,
     // The decision-maker's answer to each fact the round lists as unconfirmed.
     facts: Object.fromEntries(facts.results.map((f) => [f.fact, { answer: f.answer, ...(f.words != null ? { words: f.words } : {}), by: f.by, at: f.at }])),
+    // The decision-maker's choice for each must-have no site here can have.
+    cannot: Object.fromEntries(cannot.results.map((c) => [c.rule, { choice: c.choice, by: c.by, at: c.at }])),
     // How the decision moved in this round, in order: handed over by the decision-maker, or
     // named by the account holder after five working days of silence.
     moves: moves.results.map((h) => {
@@ -226,7 +241,7 @@ export function createReviewStore({ clock = Date.now, log = (line) => console.er
       me: { id: me, role: self.role, decider: self.decider, state: personState(round, self, at), handed_in: handedIn, to_score: toScore(round, me).map((v) => v.id) },
       round: { n: round.n, company: round.def.company, state: round.state, base: round.base, opened_at: iso(round.opened_at), passed_over_at: iso(passedOverAt(round)) },
       people: round.people.map((p) => ({ id: p.id, role: p.role, decider: p.decider, state: personState(round, p, at) })),
-      versions: round.def.versions.map((v) => ({ id: v.id, direction: v.direction, name: v.name, idea: v.idea, first_five_seconds: v.first_five_seconds, choosable: v.choosable, compare_to: v.compare_to, pages: v.pages, section_order: v.section_order })),
+      versions: round.def.versions.map((v) => ({ id: v.id, direction: v.direction, name: v.name, idea: v.idea, first_five_seconds: v.first_five_seconds, choosable: v.choosable, compare_to: v.compare_to, only_one: v.only_one, ...(v.earlier ? { earlier: true } : {}), pages: v.pages, section_order: v.section_order, addable: v.addable || [] })),
       mine: {
         marks: round.marks.filter((m) => m.by === me),
         scores: round.scores.filter((s) => s.by === me),
@@ -238,10 +253,10 @@ export function createReviewStore({ clock = Date.now, log = (line) => console.er
     if (self.decider && handedIn) {
       const lines = round.base ? countedLines(round) : [];
       out.decide = {
-        lines, answers: round.answers, ticks: round.ticks,
+        lines, answers: round.answers, ticks: round.ticks, cannot: round.cannot,
         facts: { list: round.def.facts || [], answers: round.facts },
         send: sendGate(round, lines, at),
-        approve: Object.fromEntries(round.def.versions.filter((v) => v.choosable).map((v) => [v.id, { why: approveGate(round, lines, v.id, at), statement: approvalStatement(v), human: v.checks?.human || [] }])),
+        approve: Object.fromEntries(round.def.versions.filter((v) => v.choosable).map((v) => [v.id, { why: approveGate(round, lines, v.id, at), statement: approvalStatement(v, round), human: (v.checks?.human || []).map((r) => ({ ...r, list: listOf(round, r) })), cannot: (v.checks?.cannot || []).map((r) => ({ ...r, choices: choicesFor(r) })) }])),
       };
     }
     if (round.outcome) out.outcome = round.outcome;
@@ -278,7 +293,11 @@ export function createReviewStore({ clock = Date.now, log = (line) => console.er
         const v = version(b.version);
         const page = v?.pages.find((p) => p.path === b.page);
         if (!page) return refuse(422, 'invalid', 'This round has no such version or page.');
-        if (!page.parts.includes(b.part)) return refuse(422, 'invalid', 'That page has no such part.');
+        // A part the home page can take is marked to be added: it is not on the page yet.
+        const adding = b.verdict === 'change' && ASPECTS[b.aspect]?.ways?.[b.way]?.add;
+        if (adding) {
+          if (page.kind !== 'home' || !(v.addable || []).includes(b.part)) return refuse(422, 'invalid', `Only a part this version can show goes onto its home page${(v.addable || []).length ? `: ${v.addable.map(partLabel).join(', ')}` : '; it has none to add'}.`);
+        } else if (!page.parts.includes(b.part)) return refuse(422, 'invalid', 'That page has no such part.');
         if (!VERDICTS.includes(b.verdict)) return refuse(422, 'invalid', 'A mark is keep, change or drop.');
         if (b.verdict === 'change') {
           if (!ASPECTS[b.aspect]) return refuse(422, 'invalid', `A change says what it is about: ${Object.keys(ASPECTS).join(', ')}.`);
@@ -332,7 +351,7 @@ export function createReviewStore({ clock = Date.now, log = (line) => console.er
     }
 
     // The decision-maker's acts. Everyone else is told whose they are.
-    const decisions = ['PUT base', 'PUT answer', 'PUT tick', 'PUT fact', 'DELETE fact', 'POST send', 'POST approve', 'POST hand-over'];
+    const decisions = ['PUT base', 'PUT answer', 'PUT tick', 'PUT fact', 'DELETE fact', 'PUT cannot', 'DELETE cannot', 'POST send', 'POST approve', 'POST hand-over'];
     if (!decisions.includes(`${request.method} ${path}`)) return refuse(404, 'no_route', 'Nothing answers at this address.');
     if (!self.decider) return refuse(403, 'not_decider', `Only ${deciderOf(round)?.role ?? 'the decision-maker'} decides in this round.`);
     if (who.link === 'replaced') return refuse(403, 'replaced_link', 'This link was given by the account holder in place of your own, so it can mark but not decide: nobody but you may act as the decision-maker. Hand the role to another person, or wait: after five working days of silence the account holder can name a new decision-maker, who gets a link that decides.');
@@ -348,6 +367,21 @@ export function createReviewStore({ clock = Date.now, log = (line) => console.er
       if (!a.ok) return refuse(422, 'invalid', a.reason);
       return done('fact', a.kept, (t) => [env.DB.prepare(`INSERT INTO facts (round_id, fact, answer, words, by, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
         ON CONFLICT (round_id, fact) DO UPDATE SET answer = excluded.answer, words = excluded.words, by = excluded.by, at = excluded.at`).bind(round.id, a.kept.fact, a.kept.answer, a.kept.words ?? null, who.person, t)]);
+    }
+    if (path === 'cannot') {
+      // A must-have no site here can have: the decision-maker chooses one of the ways we can do
+      // instead, or to leave it out. The must-have stays in the brief either way. Only a version
+      // that can be chosen asks it: one shown from an earlier round, to compare, never does.
+      // A choice kept for this round can always be taken back, whichever version listed its rule.
+      if (request.method === 'DELETE' && typeof b.rule === 'string' && Object.hasOwn(round.cannot, b.rule)) {
+        return done('uncannot', { rule: b.rule }, () => [env.DB.prepare('DELETE FROM cannot_build WHERE round_id = ?1 AND rule = ?2').bind(round.id, b.rule)]);
+      }
+      const rule = round.def.versions.filter((v) => v.choosable).flatMap((v) => v.checks?.cannot || []).find((r) => r.id === b.rule);
+      if (!rule) return refuse(422, 'invalid', 'This round has no such must-have that we can\'t build.');
+      if (request.method === 'DELETE') return refuse(404, 'no_answer', 'You have made no choice for that must-have.');
+      if (!choicesFor(rule).some((c) => c.id === b.choice)) return refuse(422, 'invalid', `Choose one of: ${choicesFor(rule).map((c) => c.id).join(', ')}.`);
+      return done('cannot', { rule: rule.id, choice: b.choice }, (t) => [env.DB.prepare(`INSERT INTO cannot_build (round_id, rule, choice, by, at) VALUES (?1, ?2, ?3, ?4, ?5)
+        ON CONFLICT (round_id, rule) DO UPDATE SET choice = excluded.choice, by = excluded.by, at = excluded.at`).bind(round.id, rule.id, b.choice, who.person, t)]);
     }
     switch (path) {
       case 'base': {
@@ -389,7 +423,7 @@ export function createReviewStore({ clock = Date.now, log = (line) => console.er
         if (why.length) return refuse(409, 'not_yet', why.join(' '), { why });
         // The press carries the sentence it was shown with: an approval of other words, or of
         // another version, is not this one.
-        if (b.statement !== approvalStatement(v)) return refuse(422, 'statement', 'The approval must carry the sentence shown with it, for this version.');
+        if (b.statement !== approvalStatement(v, round)) return refuse(422, 'statement', 'The approval must carry the sentence shown with it, for this version.');
         const outcome = outcomeOf(round, lines, { kind: 'approved', by: who.person, account: who.account, link: who.link, at: iso(at), version: v.id, statement: b.statement });
         return done('approve', { version: v.id, statement: b.statement }, (t) => [env.DB.prepare("UPDATE rounds SET state = 'approved', base = ?1, decided_at = ?2, decided_by = ?3, outcome = ?4 WHERE id = ?5 AND state = 'open'").bind(v.id, t, who.person, JSON.stringify(outcome), round.id)]);
       }
@@ -413,6 +447,7 @@ export function createReviewStore({ clock = Date.now, log = (line) => console.er
     db.prepare('DELETE FROM answers WHERE round_id = ?1').bind(round.id),
     db.prepare('DELETE FROM ticks WHERE round_id = ?1').bind(round.id),
     db.prepare('DELETE FROM facts WHERE round_id = ?1').bind(round.id),
+    db.prepare('DELETE FROM cannot_build WHERE round_id = ?1').bind(round.id),
   ];
 
   // --- the account holder's acts ------------------------------------------------------------

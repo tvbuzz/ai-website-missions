@@ -50,7 +50,7 @@ test('a change made on top of something else than what the person saw, on a lock
   await assert.rejects(stops([{ setting: '/taste/layout/width', from: 'standard', to: 'wide', what: 'Wider', asked_by: 's2' }]), /changes \/taste\/layout\/width, which the brief has locked: that reopens a settled point/);
   await assert.rejects(stops([{ setting: '/taste/colour/glow', from: 1, to: 2, what: 'Glow', asked_by: 's2' }]), /names \/taste\/colour\/glow, which is not a setting of the brief/);
   await assert.rejects(stops([{ setting: '/section_order', from: ['hero'], to: ['hero', 'pricing'], what: 'Prices', asked_by: 's2' }]), /changes the order of the home page's sections from \["hero"\]/);
-  await assert.rejects(stops([{ setting: '/content/headline', from: 'a', to: 'b', what: 'Headline', asked_by: 's2' }]), /a round changes a taste setting \(\/taste\/\.\.\.\) or the order of the home page's sections/);
+  await assert.rejects(stops([{ setting: '/content/headline', from: 'a', to: 'b', what: 'Headline', asked_by: 's2' }]), /a round changes a taste setting \(\/taste\/\.\.\.\), the order of the home page's sections \(\/section_order\) or the version's arrangement/);
   await assert.rejects(build(sample, { direction: 'd1-r2' }), /The brief's approval has no round 2 that worked on direction "d1", so there is no version "d1-r2" to build/);
   await assert.rejects(build(sample, { direction: 'd9' }), /The brief has no direction "d9" \(it has: d1, d2, d3\), nor a version of one by that name/);
 });

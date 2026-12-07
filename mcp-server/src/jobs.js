@@ -51,7 +51,7 @@ export async function tryBuild(store, tree, { fresh, under = os.tmpdir() } = {})
   try {
     store.materializeTree(tree, siteDir, fresh);
     const { manifest, pub } = await buildSite({ siteDir, outDir, quiet: true });
-    return { ok: true, problems: [], warnings: manifest.warnings || [], pages: manifest.pages.map((p) => ({ path: p.path, kind: p.kind, sha: p.sha })), bytes: textBytes(pub) };
+    return { ok: true, problems: [], warnings: manifest.warnings || [], pages: manifest.pages.map((p) => ({ path: p.path, kind: p.kind, sha: p.sha })), bytes: textBytes(pub), firstScreen: manifest.theme?.structure?.first_screen ?? null };
   } catch (e) {
     if (e instanceof BuildError) return { ok: false, problems: plainProblems(e.problems, siteDir) };
     // Running out of stack is not "this does not build": it is said as what it is.
@@ -87,7 +87,7 @@ function usesOf(site, image) {
   for (const { doc, name } of docs) {
     const inText = markdownImages(doc.body).filter((i) => sameImage(i.rel, image));
     if (inText.length) on.push({ on: name, where: 'in the text', description: inText[0].alt });
-    if (sameImage(doc.meta.sections?.hero?.image?.src, image)) on.push({ on: name, where: 'the opening section (shown only if the design has a picture there)', description: doc.meta.sections.hero.image.alt });
+    if (sameImage(doc.meta.sections?.hero?.image?.src, image)) on.push({ on: name, where: 'the main picture of the opening section (shown only if the design has a picture there)', description: doc.meta.sections.hero.image.alt });
     if (doc.meta.image && sameImage(doc.meta.image, image)) on.push({ on: name, where: 'the picture shown when the post is shared', description: doc.meta.image_alt });
   }
   for (const p of site.settings.people || []) if (p.image && sameImage(p.image, image)) on.push({ on: 'the team list', where: p.name });
@@ -105,7 +105,7 @@ function getPage(store, n, args) {
     return {
       path: '/', title: m.title, description: m.description, updated: String(m.updated),
       sections: m.sections,
-      how_to_change: 'Use edit_page with path "/". "headline", "lead" and "eyebrow" change the opening section (the big headline is sections.hero.headline). Other sections: sections: { "<name>": { "<field>": value } } with the names and fields shown here. Words between *stars* are shown with emphasis.',
+      how_to_change: 'Use edit_page with path "/". "headline", "lead" and "eyebrow" change the opening section (the big headline is sections.hero.headline). Other sections: sections: { "<name>": { "<field>": value } } with the names and fields shown here. Words between *stars* are shown with emphasis. The main picture is sections.hero.image: a new photo goes in with swap_image and page "/" (no "current" needed), one from the library with sections: { "hero": { "image": { "src": "<library name>", "alt": "<what it shows>" } } }, and sections: { "hero": { "image": null } } takes it out.',
     };
   }
   const p = found.doc, m = p.meta;
@@ -168,7 +168,7 @@ async function change(store, job, dir) {
   const base = job.base;
   const site = readSite(store, base);
   const reason = job.args.note != null ? plainText(job.args.note, 'note', { max: 300 }) : undefined;
-  const { changes, summary, result } = await make(site, job, { today: job.today, by: job.by }, dir);
+  const { changes, summary, result, expect } = await make(site, job, { today: job.today, by: job.by }, dir);
   const tree = { ...store.tree(base) };
   const fresh = new Map();
   const files = [];
@@ -191,7 +191,34 @@ async function change(store, job, dir) {
   // stored before it) may still be made smaller, or kept the same size: the
   // version it changes is built as well, only then, to know its size.
   if (built.bytes > most && !(await noLarger(store, base, built.bytes, dir))) throw new InputError(`Nothing was saved, because the site's pages and feeds would then take ${megabytes(built.bytes)} MB, and a site may take ${megabytes(most)} MB at most. Shorten the text, or take a page or a post away first. If the site has simply grown, the studio can raise this limit.`);
+  if (expect?.homePicture != null) Object.assign(result, homePictureShown(built.firstScreen, expect.homePicture));
   return { ok: true, summary, result, ...(reason ? { reason } : {}), changes: files, tree_hash: treeHash(tree) };
+}
+
+// The home page's main picture, against the first screen the design drew with it (core/blocks/hero.js).
+// Three first screens have a place for a picture; the others open with something else, and a
+// picture put there would not be seen, so it is refused rather than kept out of sight.
+const PICTURED = { split: 'beside the headline', stacked: 'under the headline, at full width', 'statement-drawing': 'beside the headline' };
+const INSTEAD = {
+  panel: 'its key figures in a panel beside the headline', band: 'its key figures in a row under the headline',
+  front: 'its newest articles', side: 'its newest article beside the headline',
+  result: 'a client\'s results', quote: 'a client\'s own words', names: 'the names that vouch for the business',
+  statement: 'the headline alone',
+  row: 'its newest articles side by side under the headline', 'quote-wide': 'a client\'s own words, wide under the headline',
+  'names-wide': 'the names that vouch for the business, in a row under the headline',
+};
+export function homePictureShown(firstScreen, placed) {
+  // A build that names no first screen (an older design, or a home page that drew none) cannot
+  // say whether a picture would be seen: it is refused as that, not as a screen with no place.
+  if (firstScreen == null) {
+    if (placed) throw new InputError('Nothing was saved: the built site does not say which first screen its design draws on the home page, so it cannot be known that the picture would be seen there. This is the studio\'s to look at, not this connection\'s. A photo can still go in a page\'s text: swap_image without "current" adds it to the library, then write ![what it shows](its name) in the page\'s body with edit_page.');
+    return { shown: 'No picture now.' };
+  }
+  if (placed) {
+    if (PICTURED[firstScreen]) return { shown: `On the home page's first screen, ${PICTURED[firstScreen]}.` };
+    throw new InputError(`Nothing was saved: this site's design opens the home page with ${INSTEAD[firstScreen] || 'something other than a picture'}, and has no place there for a picture, so it would not be seen. The design is the studio's to change, not this connection's. A photo can still go in a page's text: swap_image without "current" adds it to the library, then write ![what it shows](its name) in the page's body with edit_page.`);
+  }
+  return { shown: ['split', 'stacked'].includes(firstScreen) ? 'No picture now: the design shows a plain coloured panel in its place until another is put in.' : `No picture now: the home page opens with ${INSTEAD[firstScreen] || 'its words'}.` };
 }
 
 async function noLarger(store, base, bytes, dir) {

@@ -1,0 +1,27 @@
+{
+  "version": "https://jsonfeed.org/version/1.1",
+  "title": "Priya Raman: articles",
+  "home_page_url": "https://experts.example/p/priya-raman",
+  "feed_url": "https://experts.example/p/priya-raman/articles.json",
+  "authors": [{ "name": "Priya Raman" }],
+  "items": [
+    {
+      "id": "ei-article-5521",
+      "url": "https://experts.example/p/priya-raman/cold-office-ventilation",
+      "title": "Why a cold office is often a ventilation problem, not a heating one",
+      "summary": "Turning the heating up rarely fixes a cold office. Most of the time the air is moving in the wrong places, and the survey shows where.",
+      "content_html": "<p>When staff say an office is cold, the first answer is nearly always to turn the heating up. On the surveys we run, that fixes the complaint less than half the time.</p><h2>What the survey usually finds</h2><p>A cold desk is more often a draught than a missing degree: gaps at window frames, doors to stairwells, and ceiling voids opened for cabling and never closed.</p>",
+      "date_published": "2026-12-07T06:00:00Z",
+      "tags": ["Energy audits"]
+    },
+    {
+      "id": "ei-article-5488",
+      "url": "https://experts.example/p/priya-raman/three-numbers-on-your-bill",
+      "title": "Three numbers to read on your energy bill before you call anyone",
+      "summary": "Before any survey, three figures on the bill say most of what an owner needs to know about where to start.",
+      "content_text": "Owners often ask what to have ready before an energy survey. The answer is a year of bills, and three figures on them.\n\nThe use at night against the day, the peak demand, and the standing charge. None of this needs a meter on the wall. It needs the bills, and an hour.",
+      "date_published": "2026-11-30T06:00:00Z",
+      "date_modified": "2026-12-01T09:30:00Z"
+    }
+  ]
+}

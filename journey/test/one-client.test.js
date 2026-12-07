@@ -370,7 +370,9 @@ async function journey(t, { stripeDownAtGoLive = false, mailDownAtFirstTick = fa
     assert.equal(rec.site_control, undefined, 'site control has no site for this client yet');
     assert.equal(stripe.view.subscription(account.stripe_subscription_id).status, 'trialing');
     const newest = `${chosen}-r1`;
-    assert.deepEqual(rec.rounds[1].versions, [newest, chosen], 'round 2 shows the new version beside the one before');
+    // Since review rounds can change structure, later rounds also show the other first directions,
+    // to compare and to take a set from, never to choose.
+    assert.deepEqual(rec.rounds[1].versions, [newest, chosen, ...rec.rounds[0].versions.filter((v) => v !== chosen)], 'round 2 shows the new version beside the one before, then the other first directions');
     const r2Built = fs.readFileSync(path.join(rec.rounds[1].folder, 'public', 'v', newest, 'index.html'), 'utf8');
     const at = (html, part) => html.indexOf(`data-section="${part}"`);
     assert.ok(at(r2Built, 'cta_band') >= 0 && at(r2Built, 'cta_band') < at(r2Built, 'offers'), 'the booking band now comes before the offers in the new version');

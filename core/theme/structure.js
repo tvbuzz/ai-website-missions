@@ -29,8 +29,8 @@ export const FIRST_SCREENS = {
   statement: ['statement-drawing', 'statement'],
   split_media: ['split', 'stacked'],
   data_led: ['panel', 'band'],
-  editorial_lead: ['front', 'side'],
-  proof_led: ['result', 'quote', 'names'],
+  editorial_lead: ['front', 'side', 'row'],
+  proof_led: ['result', 'quote', 'names', 'quote-wide', 'names-wide'],
 };
 export const ARRANGEMENTS = {
   header: ['full', 'minimal', 'masthead'],
@@ -70,26 +70,32 @@ export function structureOf(settings = {}, limits = {}) {
   // set to the left, a statement's offers are numbered rows and a journal's case studies a table
   // and its articles a list, whatever the grid. A centred sentence stands alone, with no drawing
   // beside it, and centred words have their figures in a band under them, as a centred picture
-  // stands under the words.
+  // stands under the words. Centred proof opens with a customer's words, wide under the words
+  // (else the names behind the company, in a row), where set to the left it puts one result
+  // beside them; and its case studies follow the grid, the figure no longer first. A centred
+  // journal opens with its newest articles side by side under the words, where set to the left
+  // it opens with one lead article (unless airy, when one column is all a screen holds).
   const byGrid = centred && (hero === 'statement' || hero === 'editorial_lead');
   const firstScreen = {
     statement: pictures > 0 && !centred ? ['statement-drawing', 'statement'] : ['statement'], // a drawing beside the sentence, when the copy has one
     split_media: [centred ? 'stacked' : 'split'], // the picture beside the words, or under them
     data_led: [shape === 'ruled' || shape === 'rows' || centred ? 'band' : 'panel'], // figures in a band under the words (by a grid of columns or rows, or under centred words), or in a panel beside them
-    editorial_lead: airy ? ['side'] : ['front', 'side'], // a front page of articles, or the lead article in a side panel
-    proof_led: ['result', 'quote', 'names'], // one case's figures; else a customer's words; else names
+    editorial_lead: airy ? ['side'] : centred ? ['row'] : ['front', 'side'], // a front page of articles, or the lead article in a side panel; centred, the newest side by side
+    proof_led: centred ? ['quote-wide', 'names-wide'] : ['result', 'quote', 'names'], // one case's figures; else a customer's words; else names. Centred: the words wide under them, else names
   }[hero] || ['statement'];
   const upper = settings['/taste/type/heading_case'] === 'upper';
   return {
     family,
     firstScreen,
-    // A journal carries its name large, with its standing line, above the menu.
-    header: settings['/taste/layout/nav'] === 'minimal' ? 'minimal' : family === 'journal' ? 'masthead' : 'full',
+    // A journal carries its name large, with its standing line, above the menu; so does a site
+    // whose words are centred, its name and line centred over the menu.
+    header: settings['/taste/layout/nav'] === 'minimal' ? 'minimal' : family === 'journal' || centred ? 'masthead' : 'full',
+    centred,
     // A statement site sets its offers out as numbered rows, whatever the grid, unless centred.
     offers: family === 'statement' && !byGrid ? 'rows' : shape,
     // Case studies: a table in a journal (unless centred), the first one large where pictures
-    // lead, the figure first where figures or proof lead; else the grid's shape.
-    cases: (family === 'journal' && !byGrid) || shape === 'rows' ? 'table' : family === 'showcase' ? 'feature' : shape === 'cards' && (family === 'figures' || family === 'evidence') ? 'results' : shape,
+    // lead, the figure first where figures or proof (set to the left) lead; else the grid's shape.
+    cases: (family === 'journal' && !byGrid) || shape === 'rows' ? 'table' : family === 'showcase' ? 'feature' : shape === 'cards' && (family === 'figures' || (family === 'evidence' && !centred)) ? 'results' : shape,
     method: airy ? 'timeline' : family === 'journal' ? 'split' : 'steps',
     insights: (family === 'journal' && !byGrid) || shape === 'rows' ? 'list' : shape === 'ruled' ? 'ruled' : 'cards',
     proofBar: family === 'figures' || family === 'evidence' ? 'band' : 'ruled',
@@ -100,4 +106,47 @@ export function structureOf(settings = {}, limits = {}) {
     // the brief centres its text.
     vars: { '--label-case': upper ? 'uppercase' : 'none', '--label-tracking': upper ? '.12em' : '.03em', '--lede-margin': centred ? 'auto' : '0' },
   };
+}
+
+// ---------------------------------------------------------------------------------------------
+// A version's own arrangement: what a review round asked of how its pages look, in place of
+// what its settings draw. A round may ask for another first screen or another way of setting
+// out lists (core/theme/versions.js, `/arrangement/...`); each is named by the setting value
+// whose look it is, and drawn by the same fixed blocks as every direction's. The family (its
+// header, method, proof bar and inside pages) stays the direction's: that is what keeps a
+// version recognisably itself.
+// ---------------------------------------------------------------------------------------------
+
+// What each first screen looks like, by the first-screen value whose look it is. A sentence with
+// a drawing beside it looks like words beside a picture. Every first screen in FIRST_SCREENS has
+// one, the centred ones too (a journal's newest side by side, a customer's words or names wide).
+export const LOOK_OF_SCREEN = { statement: 'statement', 'statement-drawing': 'split_media', split: 'split_media', stacked: 'split_media', panel: 'data_led', band: 'data_led', front: 'editorial_lead', side: 'editorial_lead', row: 'editorial_lead', result: 'proof_led', quote: 'proof_led', names: 'proof_led', 'quote-wide': 'proof_led', 'names-wide': 'proof_led' };
+// How lists look, by the grid value whose look it is: the offers, case studies and articles.
+const LISTS = {
+  cards: { offers: 'cards', cases: 'cards', insights: 'cards' },
+  ruled_columns: { offers: 'ruled', cases: 'ruled', insights: 'ruled' },
+  single_column: { offers: 'rows', cases: 'table', insights: 'list' },
+  asymmetric: { offers: 'feature', cases: 'feature', insights: 'cards' },
+};
+export const ARRANGEMENT_VALUES = { first_screen: Object.keys(FAMILY), lists: Object.keys(LISTS) };
+
+// The structure with a version's arrangement on top. `settings` and `limits` are the version's own.
+export function arrange(structure, arrangement = {}, settings = {}, limits = {}) {
+  const out = { ...structure };
+  const look = arrangement.first_screen;
+  if (look && FAMILY[look]) {
+    // The first screens of that look, in the order its own settings would try them; the
+    // direction's own after them, for content that cannot fill any of the asked look.
+    const asked = structureOf({ ...settings, '/taste/layout/hero': look }, limits).firstScreen.filter((v) => LOOK_OF_SCREEN[v] === look);
+    const wanted = asked.length ? asked : FIRST_SCREENS[look].filter((v) => LOOK_OF_SCREEN[v] === look);
+    out.firstScreen = [...wanted, ...structure.firstScreen.filter((v) => !wanted.includes(v))];
+  }
+  if (arrangement.lists && LISTS[arrangement.lists]) Object.assign(out, LISTS[arrangement.lists]);
+  return out;
+}
+
+// How a built version looks, by the same names: its first screen as drawn, and its offers.
+const LOOK_OF_LIST = { cards: 'cards', ruled: 'ruled_columns', rows: 'single_column', feature: 'asymmetric' };
+export function looksOf(structure) {
+  return { first_screen: LOOK_OF_SCREEN[structure?.first_screen] ?? null, lists: LOOK_OF_LIST[structure?.offers] ?? null };
 }

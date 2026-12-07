@@ -1,7 +1,7 @@
 // The first screen. The theme's hero setting names one of five templates: one big sentence
 // (hero-statement); words beside a picture (hero-split-media); headline figures
 // (hero-data-led); the articles (hero-editorial-lead); proof up front (hero-proof-led).
-// Each template has more than one first screen, eleven in all. Which one a direction gets
+// Each template has more than one first screen, fourteen in all. Which one a direction gets
 // follows from the settings beside its hero setting (core/theme/structure.js) and from what
 // the content can fill: a first screen is never drawn with a hole in it.
 // All of them share the same words (eyebrow, one h1, lead, the two actions) and differ in what
@@ -37,6 +37,8 @@ const CAN = {
   front: (ctx) => ctx.articles.length > 0,
   result: (ctx, d) => Boolean(leadCase(ctx, d) || d.stats?.length),
   quote: (ctx, d) => Boolean(quoteFor(ctx, d.quote, { first: true })),
+  'quote-wide': (ctx, d) => Boolean(quoteFor(ctx, d.quote, { first: true })),
+  row: (ctx) => ctx.articles.length >= 2,
 };
 export const firstScreenFor = (ctx, d) => ctx.theme.structure.firstScreen.find((v) => !CAN[v] || CAN[v](ctx, d)) || 'statement';
 
@@ -72,6 +74,12 @@ function side(ctx, d, variant) {
 ${more.length ? html`<div class="more-reading"><h2 class="more-reading__title">${S.moreReading}</h2><ul role="list">${more.map((a) => html`<li><a href="${a.path}">${a.title}</a><span class="meta">${a.article.topics[0].name} · ${when(a)}</span></li>`)}</ul></div>` : ''}
 </div>` };
     }
+    case 'row': { // hero-editorial-lead, centred: the newest articles side by side under the words, none above another
+      const row = articles.slice(0, 3);
+      ctx.page.ledWith = row;
+      const when = (a) => html`<time datetime="${a.article.published}">${a.article.publishedLong}</time>`;
+      return { under: true, part: html`<ul class="hero__row" role="list">${row.map((a) => html`<li class="row-story"><p class="eyebrow">${a.article.topics[0].name}</p><h2 class="row-story__title"><a href="${a.path}">${a.title}</a></h2><p>${a.description}</p><p class="meta">${when(a)} · ${a.article.minutes} ${S.minRead}</p></li>`)}</ul>` };
+    }
     case 'result': { // hero-proof-led: one case's outcome, as figures with their source
       const from = leadCase(ctx, d);
       const shown = from ? caseResults(ctx, from, { cls: '', max: 2 }) : figures(ctx, d.stats, { max: 2 });
@@ -83,6 +91,12 @@ ${more.length ? html`<div class="more-reading"><h2 class="more-reading__title">$
     case 'names': { // hero-proof-led: who stands behind the company
       const names = proof.filter((p) => NAMES.includes(p.type));
       return { part: names.length ? html`<ul class="hero__panel proof-list" role="list">${names.map((p) => html`<li>${p.text}${toConfirm(p, S)}</li>`)}</ul>` : '' };
+    }
+    case 'quote-wide': // hero-proof-led, centred: a customer's own words, wide under the words
+      return { part: quotation(ctx, quoteFor(ctx, d.quote, { first: true }), { cls: 'hero__quote' }), under: true };
+    case 'names-wide': { // hero-proof-led, centred: who stands behind the company, in a row under the words
+      const names = proof.filter((p) => NAMES.includes(p.type));
+      return { part: names.length ? html`<ul class="hero__band proof-list proof-list--row" role="list">${names.map((p) => html`<li>${p.text}${toConfirm(p, S)}</li>`)}</ul>` : '', under: true };
     }
     case 'statement': // hero-statement: words only, the headline carries the first screen
     default:

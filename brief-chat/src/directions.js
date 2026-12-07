@@ -20,8 +20,8 @@
 // differently, from the core's fixed arrangements, by moving only what nobody fixed: the first
 // screen where it is free and the content can fill another, the arrangement of lists, the
 // alignment and the density. Its home page takes its sections in another order. Only where
-// nothing free changes enough of how the pages are put together is one direction made, and
-// the reason given.
+// nothing free changes enough of how the pages are put together is one direction made: it says
+// why (only_one), in words the review screen shows the client, and may be approved alone.
 import { MAIN, leaf } from './brief.js';
 import { same } from './merge.js';
 import { structureApart, arrangementsOf } from '../../core/theme/resolve.js';
@@ -107,18 +107,18 @@ const LEVERS = {
 
 // Words for how a direction is put together, to tell two of one family apart on the screen.
 const SAY = {
-  first_screen: { 'statement-drawing': 'one sentence set to the left, with a drawing beside it where the words name one', statement: 'one sentence alone, centred', split: 'the picture beside the words', stacked: 'the picture under the words', panel: 'its figures in a panel beside the words', band: 'its figures in a band under the words', front: 'a front page of articles', side: 'the lead article beside the words', result: 'one result first', quote: 'a customer\'s words first', names: 'customers\' names first' },
+  first_screen: { 'statement-drawing': 'one sentence set to the left, with a drawing beside it where the words name one', statement: 'one sentence alone, centred', split: 'the picture beside the words', stacked: 'the picture under the words', panel: 'its figures in a panel beside the words', band: 'its figures in a band under the words', front: 'a front page of articles', side: 'the lead article beside the words', row: 'its newest articles side by side under centred words', result: 'one result first', quote: 'a customer\'s words first', names: 'customers\' names first', 'quote-wide': 'a customer\'s words wide under centred words', 'names-wide': 'the names behind it in a row under centred words' },
   offers: { cards: 'what it offers in cards', ruled: 'what it offers in ruled columns', rows: 'what it offers in rows', feature: 'one offer large, then the rest' },
   case_studies: { cards: 'case studies in cards', results: 'case studies with the result first', ruled: 'case studies in ruled columns', table: 'case studies as a table', feature: 'one case study large' },
   insights: { cards: 'articles in cards', ruled: 'articles in ruled columns', list: 'articles as a list' },
   method: { steps: 'the method as steps', timeline: 'the method as a timeline', split: 'the method beside its heading' },
-  header: { full: 'the full menu', masthead: 'a masthead', minimal: 'a logo and one button' },
+  header: { full: 'the full menu', masthead: 'its name large over the menu', minimal: 'a logo and one button' },
   proof_bar: { band: 'the proof in a band', ruled: 'the proof between rules' },
 };
 const PART = { first_screen: 'the first screen', header: 'the header', offers: 'the offers', case_studies: 'the case studies', method: 'the method', insights: 'the articles', proof_bar: 'the proof', inside_pages: 'the inside pages', section_order: 'the order of the home page' };
 const SECTION = { proof_bar: 'the proof', problem: 'the problem', offers: 'what it offers', method: 'the method', results: 'the results', case_studies: 'the case studies', insights: 'the articles', about: 'who they are', team: 'the team', faq: 'the questions', pricing: 'the prices', lead_magnet: 'the guide' };
 const SHORT = {
-  first_screen: { 'statement-drawing': 'set left', statement: 'centred', split: 'side by side', stacked: 'stacked', panel: 'with a panel of figures', band: 'with a band of figures', front: 'as a front page', side: 'with a lead article', result: 'result first', quote: 'in a customer\'s words', names: 'by name' },
+  first_screen: { 'statement-drawing': 'set left', statement: 'centred', split: 'side by side', stacked: 'stacked', panel: 'with a panel of figures', band: 'with a band of figures', front: 'as a front page', side: 'with a lead article', row: 'the newest side by side', result: 'result first', quote: 'in a customer\'s words', names: 'by name', 'quote-wide': 'a customer\'s words first', 'names-wide': 'names first' },
   offers: { cards: 'offers in cards', ruled: 'offers in ruled columns', rows: 'offers in rows', feature: 'one offer large' },
   case_studies: { cards: 'cases in cards', results: 'results first', ruled: 'cases ruled', table: 'cases in a table', feature: 'one case large' },
   insights: { cards: 'articles in cards', ruled: 'articles ruled', list: 'articles listed' },
@@ -209,7 +209,10 @@ export function makeDirections(brief, { said, packages, deciderId, tokens }) {
       all.push(best.d);
       notes.push(`Everyone agrees on almost everything (${fixed}), so no two directions can differ on four of them. The second keeps every setting they agreed on${carried.length ? ', takes the other side of each look they disagreed on,' : ''} and is put together differently: ${apartOn(best.d, closest).map((k) => PART[k]).join(', ')}.`);
     } else {
-      notes.push(`Everyone agrees on almost everything (${fixed}), and what nobody fixed changes too little of how the pages are put together (${best?.n ?? 0} of the ${rule.min_different} needed, a wholly different first screen counting twice). One is made, and the generator builds it.`);
+      notes.push(`Everyone agrees on almost everything (${fixed}), and what nobody fixed changes too little of how the pages are put together (${best?.n ?? 0} of the ${rule.min_different} needed, a wholly different first screen counting twice). One is made, and the generator builds it; it can be approved as the one version.`);
+      // Said to the client on the review screen, in their words: why there is one to look at.
+      const agreedOn = MAIN.filter(locked).map((p) => LABEL[p]);
+      closest.onlyOne = `Everyone who gave their view agreed on ${agreedOn.length > 1 ? `${agreedOn.slice(0, -1).join(', ')} and ${agreedOn.at(-1)}` : agreedOn[0]}${agreedOn.length < MAIN.length ? ', and what was left open would change too little of how the pages are put together' : ''}. A second version would only repeat this one, so there is one: approve it, or mark what to change.`;
     }
   }
 
@@ -288,6 +291,7 @@ export function makeDirections(brief, { said, packages, deciderId, tokens }) {
       ...(takesFrom.length ? { takes_from: takesFrom } : {}),
       ...(setsAside.length ? { sets_aside: setsAside } : {}),
       ...(risk ? { risks: [risk] } : {}),
+      ...(d.onlyOne && made.length === 1 ? { only_one: { why: d.onlyOne } } : {}),
     };
   });
   return { directions: out, notes };

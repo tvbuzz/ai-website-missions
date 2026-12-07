@@ -21,6 +21,7 @@
 // answer, and nothing in a paste can do more than fill in the thirteen questions' fields.
 import { QUESTIONS, byNumber, CHOICES, DONT_MIND } from './questions.js';
 import { fold, numbersIn, InputError } from './text.js';
+import { cannotBuildNotice } from './cannot-build.js';
 
 export const PASTE_MAX = 40000; // characters, after cleaning
 export const PASTE_MIN_WORDS = 5;
@@ -335,6 +336,7 @@ export function pasteView(iv, ctx, keptFromChat = []) {
     ...(keptFromChat.length ? { kept_from_the_chat: keptFromChat } : {}),
     ...(p.not_used.length ? { not_used: p.not_used.map((d) => ({ question: d.question, what: d.field, ...(d.value !== undefined ? { value: d.value } : {}), why: d.why })) } : {}),
     ...(p.set_aside.length ? { set_aside_as_instructions: p.set_aside, why_set_aside: 'These lines speak to an assistant or a system, not about the company. They were not read as answers, and nothing was done because of them.' } : {}),
+    ...(cannotBuildNotice(iv.answers[13]?.value?.must_haves) ? { cannot_build: cannotBuildNotice(iv.answers[13].value.must_haves) } : {}),
     still_to_ask: toAsk,
     next_step: toAsk.length
       ? 'Ask the questions under still_to_ask, one at a time, in the order given: start_interview gives the first. Each may be skipped. Then the playback, as for any brief.'

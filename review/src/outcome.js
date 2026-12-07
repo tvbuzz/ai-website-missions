@@ -6,7 +6,8 @@
 //                picture, a point the brief must reopen) names none, and is a record.
 //   approved     the version approved as it is, with what the brief's approval keeps: who,
 //                from which link, when, the two widths it was seen at, the checks, the ticks
-//                a person gave, and the sentence they approved with.
+//                a person gave, the choice made for each must-have no site here can have
+//                (`cannot_build`), and the sentence they approved with.
 //
 // Both say how the person who decided came to decide: `link` is where their link came from
 // (the round's opening, or the account holder's naming of a new decision-maker), and `moves`
@@ -22,6 +23,8 @@
 // first look and the end.
 import { SECTION_ORDER, moved } from './lines.js';
 import { factsOutcome } from './facts.js';
+import { ARRANGEMENT, STRUCTURE_POINTS, placeAdded, structurePoints } from './vocab.js';
+import { choicesFor, LEAVE_OUT } from './cannot-build.js';
 
 export const OUTCOME_FORMAT = 'review-outcome/1';
 const day = (iso) => iso.slice(0, 10);
@@ -32,6 +35,16 @@ function said(line, roleOf) {
 }
 const problemOf = (line, roleOf) => line.comments.map((c) => `${roleOf(c.by)}: ${c.text}`).join(' · ').slice(0, 1200) || undefined;
 
+// The approved version's must-haves we can't build, each with the choice made for it.
+function cannotOf(round, versionId) {
+  const v = round.def.versions.find((x) => x.id === versionId);
+  return (v?.checks?.cannot || []).filter((r) => round.cannot?.[r.id]).map((r) => {
+    const c = round.cannot[r.id];
+    const picked = choicesFor(r).find((x) => x.id === c.choice);
+    return { rule: r.id, text: r.text, what: r.what, why: r.why, choice: c.choice, ...(c.choice !== LEAVE_OUT && picked ? { instead: picked.text } : {}), by: c.by, at: day(new Date(c.at * 1000).toISOString()) };
+  });
+}
+
 export function outcomeOf(round, lines, decision) {
   const roleOf = (id) => round.people.find((p) => p.id === id)?.role ?? id;
   const answered = (a) => lines.filter((l) => round.answers[l.key]?.answer === a);
@@ -41,9 +54,25 @@ export function outcomeOf(round, lines, decision) {
     const base = round.def.versions.find((v) => v.id === round.base);
     let order = base.section_order || [];
     const accepted = answered('accept');
-    // The order lines each work on what the one before left: leaving out first, then moving.
+    // The order lines each work on what the one before left: leaving out first, then adding,
+    // then moving.
+    const step = (l) => (l.op.drop ? 0 : l.op.add ? 1 : 2);
     const orderLines = accepted.filter((l) => l.kind === 'order' && !l.reopens.length && !l.breaks.length)
-      .sort((a, b) => Number(Boolean(a.op.move)) - Number(Boolean(b.op.move)));
+      .sort((a, b) => step(a) - step(b));
+    // A version keeps its identity: past its limit of structural points, what is accepted is a
+    // record for a person, never built (the store lets only one of two such lines be accepted;
+    // this holds whatever reached here).
+    const looks = { ...(base.looks || {}) };
+    const keyOf = Object.fromEntries(Object.entries(ARRANGEMENT).map(([k, a]) => [a.setting, k]));
+    const within = (l) => {
+      const next = { ...looks };
+      for (const c of l.changes) if (keyOf[c.setting]) next[keyOf[c.setting]] = c.to;
+      const ord = l.kind === 'order' && l.op.add ? placeAdded(order, l.op.add, l.op.where) : order;
+      const after = structurePoints(base.origin, next, ord).length;
+      if (after > STRUCTURE_POINTS && after > structurePoints(base.origin, looks, order).length) return false;
+      Object.assign(looks, next);
+      return true;
+    };
     for (const l of accepted) {
       if (l.reopens.length || l.breaks.length) {
         changes.push(item(l, {}));
@@ -52,10 +81,12 @@ export function outcomeOf(round, lines, decision) {
       }
       if (l.kind === 'order') continue;
       if (!l.changes.length) { changes.push(item(l)); continue; }
+      if (!within(l)) { changes.push(item(l)); changes.at(-1).what = `Kept for a person, past the version's limit of structural changes: ${changes.at(-1).what}`; continue; }
       for (const c of l.changes) changes.push(item(l, { setting: c.setting, from: c.from, to: c.to }));
     }
     for (const l of orderLines) {
-      const to = l.op.drop ? order.filter((s) => s !== l.op.drop) : moved(order, l.op.move, l.op.by);
+      if (l.op.add && !within(l)) { changes.push(item(l)); changes.at(-1).what = `Kept for a person, past the version's limit of structural changes: ${changes.at(-1).what}`; continue; }
+      const to = l.op.drop ? order.filter((s) => s !== l.op.drop) : l.op.add ? placeAdded(order, l.op.add, l.op.where) : moved(order, l.op.move, l.op.by);
       if (to.join() === order.join()) continue;
       changes.push(item(l, { setting: SECTION_ORDER, from: order, to }));
       order = to;
@@ -80,6 +111,9 @@ export function outcomeOf(round, lines, decision) {
         checks: { must_haves_met: true, must_nots_clear: true, proof_confirmed: true },
         human_checks: round.ticks.filter((t) => t.version === decision.version).map((t) => ({ rule: t.rule, by: t.by, at: day(new Date(t.at * 1000).toISOString()) })),
         statement: decision.statement,
+        // Each must-have no site here can have, as the decision-maker chose for it: the rule
+        // stays in the brief, and this says what the site does in its place, or that it is left out.
+        ...(cannotOf(round, decision.version).length ? { cannot_build: cannotOf(round, decision.version) } : {}),
       } : {}),
     },
     changes,
