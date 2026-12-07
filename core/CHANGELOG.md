@@ -4,6 +4,21 @@ Every site records the core version it was built with, in its `build.json` and i
 
 How versions move: a patch for a fix that changes no page's meaning; a minor version for something added to every site (a schema type, a head tag, a check); a major version when a site's folder must change to build again.
 
+## 0.18.1
+
+Vivid colour is vivid where the brief gives no colour. A fix: no site's folder has to change to build again.
+
+### A vivid brief with no colour of its own gets a vivid main colour (the vivid-default line)
+
+Where neither the palette nor the brand colours give a main colour, the core takes it from the brief's tone: its hue from the warmth, deeper for a formal tone, greyer for muted colour. Vivid changed nothing there: a brief that asked for strong colour drew the very colour of one that asked for colour in between (a warm dark page #f0b36a, chroma 0.115 in OKLCH; a warm light page #9a4a0c, 0.126), under the token table's own moderate limit of 0.15, while its build record said vivid. A client who asked for bold colour saw a calmer site, asked for stronger colour in review, and the ask changed nothing.
+
+- **Built in OKLCH, between the table's own limits.** A vivid default is now built in the colour model the token table states its limits in. At each lightness on which a link reads on the background (4.5 to 1) and white or near-black words read on a button (4.5 to 1), it takes the middle of the vivid range, or a little short of the strongest a screen can show at that hue, and keeps it only where its chroma is clearly above the moderate limit (0.03 above it; 0.01 where no colour near the hue can be more). Of those, it takes the lightness nearest the tone's own colour, so a vivid site is its moderate twin's colour made stronger: on a warm dark page #fc8500 (chroma 0.18), on a warm light page #cf4a02 (0.18). The limits are read from `taste-tokens.json` (`/taste/colour/saturation`), not repeated in code.
+- **Readable, not greyed.** The quieter strengths reach contrast by mixing toward the ink, which greys a colour as it deepens it; a vivid default never does. Its links stay in the main colour and its buttons in the colour itself, with no greyer shade.
+- **A hue that cannot be vivid and read moves only as far as it must.** No teal on white is both above the moderate limit and readable as a link; a cool vivid brief on a light page takes the nearest hue that is, an azure (#0374dc). Five warmths still give five colours.
+- **Nothing else moves.** A palette's or brand's own main colour is never changed, vivid or not, and muted and moderate draw the colours they drew at 0.18.0.
+
+A site whose brief gives a main colour, or asks for muted or moderate colour, builds as before, bar the core's version and digest; a site that asks for vivid colour and gives none gets a stronger main colour, in its stylesheet and wherever the main colour is used.
+
 ## 0.18.0
 
 A place for proof on every home page. Built apart on its own branch over the tenth join's 0.15.1, where it numbered itself 0.16.0; the eleventh join numbers it 0.18.0, above the old site's 0.16.0 and the carried choices' 0.17.0.
