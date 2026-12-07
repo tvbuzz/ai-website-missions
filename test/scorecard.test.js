@@ -340,6 +340,22 @@ test('links: a clean site scores 100; broken links, orphans and a closed draft c
   const ld = scoreLinks(listedDraft);
   assert.equal(ld.draftGatePoints, 19);
   assert.ok(ld.parts.find((x) => x.name.startsWith('The robots file names')).draftGate !== true);
+  // A closed draft of this generator, whose sitemap lists nothing, has its orphans measured
+  // against the pages its build.json lists: no longer unmeasured, and no longer the gate's.
+  const orphanPart = (r) => r.parts.find((x) => x.name.startsWith('No orphan pages'));
+  assert.match(orphanPart(d).value, /unmeasured/);
+  const pagesOf = (c) => c.pages.map((p) => p.url);
+  const fromBuild = { ...draft, listed: pagesOf(draft) };
+  const fb = scoreLinks(fromBuild);
+  assert.deepEqual(fb.orphans, []);
+  assert.equal(orphanPart(fb).points, orphanPart(fb).max);
+  assert.notEqual(orphanPart(fb).draftGate, true);
+  assert.equal(fb.draftGatePoints, 37 - 5, 'the orphan count is measured, so its half lost is no longer the gate\'s');
+  const lost = scoreLinks({ ...draft, listed: [...pagesOf(draft), 'https://x.example/lost/'] });
+  assert.deepEqual(lost.orphans, ['https://x.example/lost/']);
+  assert.ok(orphanPart(lost).points < orphanPart(lost).max);
+  // A sitemap that lists pages is compared with as before, whatever the build lists.
+  assert.deepEqual(scoreLinks({ ...orphan, listed: pagesOf(orphan) }).orphans, ['https://x.example/lost/']);
 });
 
 test('robots: the "*" group, the longest rule winning, and a shut site', () => {

@@ -100,6 +100,7 @@
         }
       }
     },
+    "site_index": { "$ref": "#/$defs/path", "description": "The address of a page of the template \"page\" below whose own words the build lists every page of the site: each one that is no article, list or topic, by section, and any page at all that no other link reaches from the home page. Link it from the footer, and every page is one link from every other." },
     "actions": {
       "type": "object", "additionalProperties": false,
       "description": "Where the brief's goal buttons lead. Their words come from the brief.",

@@ -10,7 +10,7 @@ A site is one Cloudflare Worker with static files. The lead-form function travel
 
 A separate review of the first commit found that the publisher took over any Worker of the settings' name. That is mended; [After the review](#after-the-review) says what changed and what stays.
 
-It does not attach a domain to a site. That is a later module; see [Not in this module](#not-in-this-module).
+It attaches a live site's host names to its Worker, and sends every host but the canonical one on to it, when its code is asked to: [Host names](#host-names). Those calls were written later, on 7 December 2026; two of them are assumed.
 
 ## Try it
 
@@ -18,7 +18,7 @@ Node 22 or later. The module has no dependencies, so there is nothing to install
 
 ```
 cd publisher
-npm test          # 310 tests against the local fake; no network beyond this machine, no key
+npm test          # 314 tests against the local fake; no network beyond this machine, no key
 npm run dry-run   # prints every call a publish of sample/site would make; no network, no key
 ```
 
@@ -523,6 +523,20 @@ And what the step cannot close:
 - **A disk that does not keep what it was told to keep.** The record is forced to the disk before a write counts as done, and its folder after it where the system allows that. Where it does not, a note may be one step behind after a power cut: a note that says `minting` for a token that was in fact sent would have that token withdrawn by its label, though Cloudflare may hold it.
 - **The record failing between Cloudflare's refusal and the withdrawal.** The step then withdraws nothing, says so beside Cloudflare's refusal, and leaves the note as it was for the next run. No test makes a write fail at that moment.
 
+## Host names
+
+`attachHosts(hosts, { canonical })` routes host names to the site's Worker once a version is live, as Custom Domains. The journey gives it the new site's own host and the old site's, each with and without "www.", and names the new site's own host as canonical: the one its pages name as their address.
+
+- **Every host reaches the Worker.** A host that another Worker of the account holds is refused by name, and nothing is attached. A host already the site's is not attached again.
+- **Every host but the canonical one sends each request on, with a 301, to the same path on the canonical host**, its query kept. That is a redirect rule in the host's zone (Cloudflare's "Single Redirects"), not a line of `_redirects`: that file matches paths only, and serves every host the same. Cloudflare's pages say a redirect rule runs before the request reaches the Worker. The canonical host then sends an old path on to its new page by the site's own `_redirects`. So an old "www" address of the old site takes two hops: to the same path on the canonical host, and from there to its new page.
+- **A rule is ours by its `ref`**, `site_host_redirect_` and the host. The zone's other rules are sent back as they were read, after ours. A rule that is not ours and already names one of the hosts stops the run, with no rule changed: a person decides which one stays. A host to send on whose zone is not on the account stops the run before anything is attached.
+- **The record keeps** `hosts`, `canonicalHost` and `hostRedirects` (`[{from, to}]`).
+- Without `canonical`, every host serves the site as it is, as before.
+
+**The key needs more for this.** Beyond the Workers permission, for each zone that holds one of the site's hosts, as Cloudflare's pages say (read 7 December 2026): "Zone" "Workers Routes" "Write" (the dashboard's "Edit"), which adding a Custom Domain needs beside Editor access to the Worker, and which no per-Worker role gives ("Custom Domains do not currently support per-Worker roles"); "Dynamic URL Redirects Write", the permission the Rulesets API lists for writing a zone's redirect rules (the dashboard names it "Single Redirect" "Edit"); and "Zone" "Read", to find the zone. Cut the token to those zones where the dashboard lets it.
+
+**Assumed, not read:** the two calls of Custom Domains (13 and 14 in [The calls](#the-calls-and-the-pages-they-were-written-from)). The fake plays them as assumed. The calls for zones and redirect rules were read, and the fake plays them as the pages describe, for the one form of rule that the publisher writes.
+
 ## The command line
 
 ```
@@ -622,6 +636,16 @@ All paths are under `https://api.cloudflare.com/client/v4/accounts/{account_id}`
 | 10 | `GET /workers/workers/{id}/versions?page=&per_page=` | Only `store-token`, and only to settle a run that was cut off after the token was sent: is that run's version among the Worker's versions? Pages of 100 are asked for until one adds nothing, 20 pages at most. | key | [Not from the reference](#the-lead-store-bindings-and-what-they-were-written-from): the types of Cloudflare's SDK |
 | 11 | `GET /workers/workers/{lead store}/versions/{id}` | `store-token`, `store-admin`, and `live` (or `back` to a version that was never live) for the site's offers, after call 8 for the store's Worker: which D1 database the store's live version reads as `DB`. Read once a run, before anything is written. | key | [Not from the reference](#the-lead-store-bindings-and-what-they-were-written-from): the types of Cloudflare's SDK |
 | 12 | `POST /d1/database/{id}/query` | `store-token` and `store-admin`, and `live` (or `back` to a version that was never live) to read the site's offers, which writes nothing: one of the store's own statements on its database, `{"sql", "params"}`, every value as text. Reads are tried again; the statement that adds a token goes out once. | key | [Not from the reference](#the-lead-store-bindings-and-what-they-were-written-from): the types of Cloudflare's SDK |
+
+And the calls of `attachHosts`, which the journey makes once a site is live ([Host names](#host-names)). The last three are under `https://api.cloudflare.com/client/v4`, not under the account.
+
+| # | Call | What for | Token | Written from |
+|---|---|---|---|---|
+| 13 | `GET /workers/domains` | The host names attached to Workers of the account: one that another Worker holds is refused, and one already the site's is not attached again | key | **Assumed**: Cloudflare's pages on Custom Domains say what one is; the API reference could not be read, so the path, that GET lists them, and the answer's shape are a guess |
+| 14 | `PUT /workers/domains` | Attach one host name to the site's Worker: `{hostname, service, environment: "production"}`. Cloudflare makes the DNS record and the certificate | key | **Assumed**, as above |
+| 15 | `GET /zones?name={name}&account.id={account}` | Only for a host that is sent on: the account's zone that holds it, tried from its longest parent name to its shortest of two labels | key | Read 7 December 2026: "List Zones", which filters by name and `account.id` |
+| 16 | `GET /zones/{zone}/rulesets/phases/http_request_dynamic_redirect/entrypoint` | The zone's redirect rules as they stand; 404 while it has none | key | Read 7 December 2026: Rulesets API, "Get a zone entry point ruleset" |
+| 17 | `PUT` the same | The zone's redirect rules with ours in: every rule that was there is sent back, after ours, since the call "replaces the entire list". Not sent when ours are already there as they should be | key | Read 7 December 2026: Rulesets API, "Update a zone entry point ruleset"; Single Redirects, "Redirect a subdomain to the apex domain" |
 
 A call that may have arrived is never sent twice: creating a Worker, a version or a deployment, setting a secret, and the statement that adds a token to the lead store, get one try. The others are tried up to three times after a network error or a 502 to 504. A 429 is tried again for any call but two: the one that sets a secret, which goes out once whatever comes back, so that the token is in one request and no more, and the statement that adds a token to the store's database.
 
@@ -982,7 +1006,7 @@ Run against the source of the commit the second look was made at, with only the 
 
 ## Not in this module
 
-- **Attaching a domain.** A live version is reachable at a custom domain attached to the Worker, or at its `workers.dev` address if that is on. With neither, "live" is true at Cloudflare and visible nowhere. Cloudflare documents `PUT /workers/domains` for the first, which needs the domain to be a zone on the same account.
+- **A command for host names.** `attachHosts` is called from code (the journey's conductor, and site control's go-live); the command line has no word for it. A live version is reachable at a custom domain attached to the Worker, or at its `workers.dev` address if that is on. With neither, "live" is true at Cloudflare and visible nowhere. Custom Domains need the domain to be a zone on the same account: [Host names](#host-names).
 - **Deleting** a Worker or old versions.
 - **Gradual switches** between two versions. `status` reports one if someone made it by hand, as not in step.
 - **Workers for Platforms**, the plan's later stage. The plan expects the same upload calls under another path; that was not read here.

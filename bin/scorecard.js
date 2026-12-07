@@ -69,6 +69,16 @@ export function serveFolder(dir) {
 }
 
 // Turns a target into a running site: { home, close, kind }.
+// The pages a build of this generator holds, from its build.json: in a draft, the ones it would
+// list (`listed`), else the ones open to indexing. The links part measures orphans against them
+// when the sitemap lists nothing, as a draft's does. Null when there is no such file.
+function pagesOf(out) {
+  try {
+    const b = JSON.parse(fs.readFileSync(path.join(out, 'build.json'), 'utf8'));
+    return (b.pages || []).filter((p) => (p.listed ?? p.indexed) === true).map((p) => p.path);
+  } catch { return null; }
+}
+
 async function open(target, { direction, draft }) {
   if (/^https:\/\//.test(target)) return { home: new URL(target).href, close: async () => {}, kind: 'live' };
   if (/^http:\/\//.test(target)) throw new Error(`${target}: a live site is read over https only`);
@@ -78,11 +88,11 @@ async function open(target, { direction, draft }) {
     const out = fs.mkdtempSync(path.join(os.tmpdir(), 'scorecard-build-'));
     await buildSite({ siteDir: dir, outDir: out, direction, draft, quiet: true });
     const s = await startServer({ dir: out, withLeadStore: false });
-    return { home: `${s.url}/`, close: s.close, kind: `built here from ${path.basename(dir)}${direction ? `, direction ${direction}` : ''}${draft ? ', as a draft' : ''}` };
+    return { home: `${s.url}/`, close: s.close, listed: pagesOf(out), kind: `built here from ${path.basename(dir)}${direction ? `, direction ${direction}` : ''}${draft ? ', as a draft' : ''}` };
   }
   if (fs.existsSync(path.join(dir, 'public', 'index.html'))) {
     const s = await startServer({ dir, withLeadStore: false });
-    return { home: `${s.url}/`, close: s.close, kind: 'a build of this generator, served through its Worker' };
+    return { home: `${s.url}/`, close: s.close, listed: pagesOf(dir), kind: 'a build of this generator, served through its Worker' };
   }
   if (fs.existsSync(path.join(dir, 'index.html'))) {
     const s = await serveFolder(dir);
@@ -165,7 +175,7 @@ export function renderMarkdown(results) {
   L.push('- **Schema**: every crawled page\'s JSON-LD, as the server hands it out, without running scripts. Microdata and RDFa are counted but not scored. Parts: pages that carry it (10); pages whose data has no fault (15: valid JSON, schema.org named, every @id reference defined on some page of the site, every date an ISO 8601 date, the properties Google requires of breadcrumbs, questions and organisations); the business as an organisation, or a more specific type, with name, address, logo, profiles, contact and description (20); a WebSite node (5); each page typed (5); breadcrumbs on inner pages (5); articles with headline, both dates as real ISO 8601 dates, author and image (10); article authors who are people, with a name and a url or sameAs (10; a name only counts half); each page\'s data leading back to the business by @id (15); one @id for the business everywhere (5). The two article parts are left out on a site with no articles. Other rich types (questions and answers, video, products, events) are counted, not scored: they suit some sites and not others, and Google has shown FAQ results only for well-known government and health sites since 2023.');
   L.push('- **Page basics** (a fifth number, kept apart so that it cannot dilute the four): each crawled page\'s head and headings, as served. Parts, each the share of pages that have it: a title (20); a meta description (15); exactly one main heading, with text (15); an alt attribute on every picture, empty for one that only decorates (15); a share card, title a third and picture two thirds, from Open Graph or Twitter tags (15); a language tag on the page (10); titles that no other page repeats (5); descriptions that no other page repeats (5). These are the page-level checks of Lighthouse\'s SEO audit, with its language check and a share card added for previews in chat and social apps.');
   L.push('- **Feeds**: the RSS or Atom feed the home page names (else the first any page names, else one at a usual address). Parts: named in the home page\'s head (20) and in other pages\' heads (10); answers and parses (10); channel title, address and description (5); each item complete with a readable date (10); each item\'s address answers with no redirect (15); the newest dated posts of the site are in it (10: a post is a page whose Open Graph type is article, or that sits one level under the feed\'s own listing; a page that types itself otherwise, such as a case study typed "website", is not one, whatever its data holds); full text (5), authors (5), categories (5); its own address, language and last update (5). A JSON Feed is noted, not scored: search engines and feed readers use RSS and Atom.');
-  L.push('- **Links**: a breadth-first crawl from the home page through every internal link, as files are handed out (no scripts run), addresses compared without fragment or tracking tags (any other query is kept). A site served on this machine is read without asking any other host. Each part is the share found; a part shows all its points, and a score 100, only when nothing was lost (speed keeps Lighthouse\'s rounding). Parts: internal link targets that answer (30; every 1% broken costs 5% of these); a sitemap that parses (5), whose entries answer without a redirect and are indexable and canonical (5), that lists the indexable pages (5), with last-modified dates (5, present: their accuracy is not checked); a robots file that answers (3), lets in Googlebot, Bingbot, GPTBot, OAI-SearchBot, ClaudeBot and PerplexityBot (4), and names the sitemap (3); self-canonical pages whose address answers (10); no sitemap page that no link reaches (10; unmeasured counts half); pages within three clicks of home (5); three or more links in a page\'s own text (5); pages open to indexing (10). A draft that closes itself on purpose (its robots file shuts every crawler out, or its home page or most of its pages say noindex) keeps every part in its score, and the report says how many of the points lost are the gate\'s: the robots file\'s way in for crawlers, pages open to indexing and the sitemap\'s cover of them; and, when its sitemap lists no address, the parts only a listed address can earn (entries that answer, their dates, the robots file naming the sitemap, the orphan count).');
+  L.push('- **Links**: a breadth-first crawl from the home page through every internal link, as files are handed out (no scripts run), addresses compared without fragment or tracking tags (any other query is kept). A site served on this machine is read without asking any other host. Each part is the share found; a part shows all its points, and a score 100, only when nothing was lost (speed keeps Lighthouse\'s rounding). Parts: internal link targets that answer (30; every 1% broken costs 5% of these); a sitemap that parses (5), whose entries answer without a redirect and are indexable and canonical (5), that lists the indexable pages (5), with last-modified dates (5, present: their accuracy is not checked); a robots file that answers (3), lets in Googlebot, Bingbot, GPTBot, OAI-SearchBot, ClaudeBot and PerplexityBot (4), and names the sitemap (3); self-canonical pages whose address answers (10); no sitemap page that no link reaches (10; unmeasured counts half; a build of this generator whose sitemap lists nothing, as a draft\'s, is measured against the pages its build.json lists); pages within three clicks of home (5); three or more links in a page\'s own text (5); pages open to indexing (10). A draft that closes itself on purpose (its robots file shuts every crawler out, or its home page or most of its pages say noindex) keeps every part in its score, and the report says how many of the points lost are the gate\'s: the robots file\'s way in for crawlers, pages open to indexing and the sitemap\'s cover of them; and, when its sitemap lists no address, the parts only a listed address can earn (entries that answer, their dates, the robots file naming the sitemap, and the orphan count, unless the build\'s own list of pages measured it).');
   L.push('- Judgements in these choices: the weights within schema, feeds and links are this script\'s, not a published standard; what counts as an article is read from Open Graph, the data, or a blog-like address, and what counts as a post the feed should carry from Open Graph or the feed\'s own listing; a page\'s "own text" is its main element without nav, header and footer; a score is the points won out of the points that apply.');
   return L.join('\n');
 }
@@ -197,7 +207,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     try {
       site = await open(target, values);
       const r = await scoreSite({
-        chromium, home: site.home, label, proxy: process.env.HTTPS_PROXY || process.env.https_proxy,
+        chromium, home: site.home, label, listed: site.listed, proxy: process.env.HTTPS_PROXY || process.env.https_proxy,
         maxPages: Number(values['max-pages']), speedPages: Number(values['speed-pages']), runs: Number(values.runs), log: (s) => console.error(s),
       });
       results.push({ ...r, kind: site.kind });

@@ -238,25 +238,35 @@ test('a client names their old site in the brief, confirms or corrects its facts
     // Mapped again on the approved site before it went live: the same rules.
     assert.equal(after.redirects.length, settings.redirects.length);
 
-    // Live through the go-live module, routed on both host names.
+    // Live through the go-live module, routed on both host names. The new site's own host (its
+    // origin, www here) is canonical; the bare one sends every address on to the same path there.
     assert.deepEqual([...rec.hosts.attached].sort(), [BARE, WWW]);
+    assert.equal(rec.hosts.canonical, WWW);
+    assert.deepEqual(rec.hosts.redirects, [{ from: BARE, to: WWW }]);
     const worker = (await siteControl.publisher.hostingOf(rec.site_control.site)).worker;
     assert.deepEqual(cloudflare.hostsOf(worker).sort(), [BARE, WWW], 'the stand-in for Cloudflare routes both host names to the site\'s Worker');
-    assert.match(mailTo(/Your site is live/).text, /answers on .*pellowbrook-surveyors\.example\.com.* too\. The addresses of your old site lead to their new pages there/);
-    for (const host of [WWW, BARE]) {
-      const home = await cloudflare.siteFetch(`https://${host}/`);
-      assert.equal(home.status, 200, `${host} serves the new site`);
-      const homeText = await home.text();
-      assert.match(homeText, /Know the house before you buy it/);
-      assert.doesNotMatch(homeText, /class="draft-strip/);
-      for (const [from, to] of [['/how-it-works.html', '/how-it-works/'], ['/prices.html', '/contact/'], ['/news/2019/03/damp-myths.html', '/articles/damp-myths/'], ['/team.php', '/about/']]) {
-        const moved = await cloudflare.siteFetch(`https://${host}${from}`, { redirect: 'manual' });
-        assert.equal(moved.status, 301, `${host}${from} answers 301`);
-        assert.equal(moved.headers.get('location'), to, `${host}${from} leads to ${to}`);
+    assert.match(mailTo(/Your site is live/).text, /Its own address is www\.pellowbrook-surveyors\.example\.com\. pellowbrook-surveyors\.example\.com sends every visitor on to the same page there\. The addresses of your old site lead to their new pages there/);
+    const OLD_TO_NEW = [['/how-it-works.html', '/how-it-works/'], ['/prices.html', '/contact/'], ['/news/2019/03/damp-myths.html', '/articles/damp-myths/'], ['/team.php', '/about/']];
+    const home = await cloudflare.siteFetch(`https://${WWW}/`);
+    assert.equal(home.status, 200, 'the canonical host serves the new site');
+    const homeText = await home.text();
+    assert.match(homeText, /Know the house before you buy it/);
+    assert.doesNotMatch(homeText, /class="draft-strip/);
+    for (const [from, to] of OLD_TO_NEW) {
+      const moved = await cloudflare.siteFetch(`https://${WWW}${from}`, { redirect: 'manual' });
+      assert.equal(moved.status, 301, `${WWW}${from} answers 301`);
+      assert.equal(moved.headers.get('location'), to, `${WWW}${from} leads to ${to}`);
+      // The bare host sends the same old address to the canonical host first, then on.
+      const hop = await cloudflare.siteFetch(`https://${BARE}${from}`, { redirect: 'manual' });
+      assert.equal(hop.status, 301, `${BARE}${from} answers 301`);
+      assert.equal(hop.headers.get('location'), `https://${WWW}${from}`, `${BARE}${from} leads to the same path on ${WWW}`);
+      for (const host of [WWW, BARE]) {
         const there = await cloudflare.siteFetch(`https://${host}${from}`);
         assert.equal(there.status, 200, `${host}${from}, followed, reaches a page`);
       }
     }
+    const bareHome = await cloudflare.siteFetch(`https://${BARE}/`, { redirect: 'manual' });
+    assert.equal(bareHome.headers.get('location'), `https://${WWW}/`);
     const contact = await (await cloudflare.siteFetch(`https://${WWW}/contact/`)).text();
     assert.ok(contact.includes(NEW_PHONE) || contact.includes(NEW_PHONE.replace(/\s/g, '')), 'the live contact page has the corrected phone number');
     assert.doesNotMatch(contact, /1632\s*960\s*?418/, 'and not the old one');

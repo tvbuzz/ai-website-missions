@@ -253,17 +253,24 @@ export class GoLivePublisher {
   }
 
   // Routes the site's host names to its live Worker (the go-live module's
-  // attachHosts): the site's own host and its twin with or without "www.", so
-  // that the old site's addresses on either host reach the site's redirects.
-  // Answers { hosts }; the site's entry keeps them.
-  async attachHosts(siteId, hosts) {
+  // attachHosts): the site's own host and its twin with or without "www.", and
+  // an old site's hosts, so that an old address on any of them reaches the
+  // site's redirects. canonical, one of the hosts, is the site's own: every
+  // other host then sends each request on to the same path there, by a
+  // redirect rule in its zone. Answers { hosts, canonical, redirects }; the
+  // site's entry keeps them.
+  async attachHosts(siteId, hosts, { canonical = null } = {}) {
     this.#site(siteId);
     return this.#act(siteId, async (hosting) => {
       if (hosting.live == null) throw new PublishError('Nothing of this site is live yet, so no host name is routed to it');
       const publisher = await this.#publisher(siteId, hosting, 'live', null);
-      const out = await this.#call(siteId, 'attach hosts', () => publisher.attachHosts(hosts));
+      const out = await this.#call(siteId, 'attach hosts', () => publisher.attachHosts(hosts, { canonical }));
       hosting.hosts = [...new Set([...(hosting.hosts || []), ...out.hosts])];
-      return { hosts: out.hosts };
+      if (out.canonical) {
+        hosting.canonical_host = out.canonical;
+        hosting.host_redirects = out.redirects;
+      }
+      return { hosts: out.hosts, canonical: out.canonical ?? null, redirects: out.redirects ?? [] };
     });
   }
 
