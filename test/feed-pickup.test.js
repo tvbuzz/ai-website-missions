@@ -22,6 +22,7 @@ import { pickUpFeeds, itemId, FIRST_TAKE } from '../inbox/src/feed-pickup.js';
 import { fetchFeed, feedAddressProblem, privateAddress, FEED_MAX_BYTES } from '../inbox/src/feed-fetch.js';
 import { parseFeed, FeedError, MOST_DEPTH } from '../inbox/src/feed-parse.js';
 import { inboxScheduled } from '../inbox/src/worker.js';
+import { DOH_URL } from '../inbox/src/feed-dns.js';
 import { createWakeHandler } from '../inbox/src/server.js';
 import { createRunner } from '../inbox/src/local.js';
 import { folderSites } from '../inbox/src/sites.js';
@@ -34,18 +35,31 @@ const graphOf = (html) => extractJsonLd(html).map((x) => JSON.parse(x)).flatMap(
 const COLD = 'why-a-cold-office-is-often-a-ventilation-problem-not-a-heating-one';
 const BILL = 'three-numbers-to-read-on-your-energy-bill-before-you-call-anyone';
 
-// A stand-in for fetch: each address answers what the test put there.
+// A stand-in for fetch: each address answers what the test put there. The
+// pickup looks each feed's name up over https before it fetches it
+// (inbox/src/feed-dns.js); those questions are answered here from `names`
+// (any name not in it leads to one invented public address) and are not
+// counted in `asked`.
 function feedServer() {
   const routes = new Map();
   const asked = [];
+  const names = new Map();
   const fetch = async (url, init = {}) => {
+    if (String(url).startsWith(`${DOH_URL}?`)) return dnsAnswer(new URL(url), names);
     asked.push({ url, init });
     const route = routes.get(url);
     if (!route) return new Response('Not found', { status: 404 });
     return route(init);
   };
   const serve = (url, body, type = 'application/rss+xml; charset=utf-8', headers = {}) => routes.set(url, () => new Response(body, { status: 200, headers: { 'content-type': type, ...headers } }));
-  return { routes, asked, fetch, serve };
+  return { routes, asked, fetch, serve, names };
+}
+function dnsAnswer(u, names) {
+  const name = u.searchParams.get('name');
+  const v6 = u.searchParams.get('type') === 'AAAA';
+  const all = [names.get(name) ?? '93.184.216.34'].flat();
+  const answer = all.filter((a) => a.includes(':') === v6).map((data) => ({ name, type: v6 ? 28 : 1, TTL: 60, data }));
+  return Response.json({ Status: 0, Answer: answer }, { headers: { 'content-type': 'application/dns-json' } });
 }
 
 // One client site, live already, the inbox's database and storage, its runner, and a feed server.
@@ -362,7 +376,7 @@ test('a feed set to a private address is refused at once; a public name that lea
   assert.equal(feed.next_check, s.seconds() + 2 * EVERY_SECONDS, 'a failing feed is read less often');
 });
 
-test('a redirect is followed on the feed\'s own host only', async (t) => {
+test('a redirect is followed only to an address that passes every check the first one does', async (t) => {
   const s = await setUp(t);
   const moved = 'https://experts.example/p/priya-raman/articles/';
   s.server.routes.set(FEED, () => new Response(null, { status: 301, headers: { location: '/p/priya-raman/articles/' } }));
@@ -372,11 +386,13 @@ test('a redirect is followed on the feed\'s own host only', async (t) => {
 
   for (const where of ['https://collector.example/feed.xml', 'http://experts.example/p/priya-raman/articles/', 'https://experts.example.collector.example/feed', 'https://169.254.169.254/latest/meta-data']) {
     const s2 = await setUp(t);
+    s2.server.names.set('collector.example', '10.0.0.9');
+    s2.server.names.set('experts.example.collector.example', ['93.184.216.34', 'fd00::9']);
     s2.server.routes.set(FEED, () => new Response(null, { status: 302, headers: { location: where } }));
     s2.server.serve(where, fixture('expert-index-author.rss.xml'));
     await setFeed(s2.db, { site: SITE, account: ACCOUNT, url: FEED, now: s2.seconds() });
     const [read] = await s2.pickUp();
-    assert.match(read.error, /another host/, where);
+    assert.match(read.error, /refused|private address/, where);
     assert.deepEqual(s2.server.asked.map((a) => a.url), [FEED], `${where}: never asked`);
     assert.equal((await s2.jobs()).length, 0);
   }
@@ -410,12 +426,12 @@ test('a slow server is given up on within the time limit, the body\'s last byte 
     async pull(c) { await new Promise((r) => setTimeout(r, 200)); c.enqueue(new TextEncoder().encode('<')); },
   }), { status: 200 });
   const started = Date.now();
-  await assert.rejects(fetchFeed(FEED, { fetch: drip, seconds: 1 }), /longer than/);
+  await assert.rejects(fetchFeed(FEED, { fetch: drip, resolve: async () => ['93.184.216.34'], seconds: 1 }), /longer than/);
   assert.ok(Date.now() - started < 2500, `${Date.now() - started} ms`);
   // A server that never answers at all, and ignores the abort.
   const never = () => new Promise(() => {});
   const t0 = Date.now();
-  await assert.rejects(fetchFeed(FEED, { fetch: never, seconds: 1 }), /longer than/);
+  await assert.rejects(fetchFeed(FEED, { fetch: never, resolve: async () => ['93.184.216.34'], seconds: 1 }), /longer than/);
   assert.ok(Date.now() - t0 < 2500);
 });
 

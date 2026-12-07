@@ -42,7 +42,10 @@ export function inboxFetch(request, env, ctx, { toRunner, now } = {}) {
 // Before that, the feeds that are due are read (feed-pickup.js): an article a
 // feed brings becomes a job like a hand-over, due at once, so the same run
 // wakes the runner for it. A pickup that fails leaves the inbox's own work as
-// it was. fetch is the Worker's own; the tests pass a stand-in.
+// it was. fetch is the Worker's own; the tests pass a stand-in. Each feed's
+// name, and each redirect's, is looked up over https through that same fetch
+// before it is fetched, and refused if it leads to a private address
+// (feed-fetch.js, feed-dns.js): the hosting's own block is not relied on.
 export function inboxScheduled(event, env, ctx, { toRunner, now = () => Date.now(), fetch = globalThis.fetch, log = () => {} }) {
   ctx.waitUntil((async () => {
     try { await pickUpFeeds(env, { now, fetch, log }); } catch (e) { log(`feeds: the pickup stopped: ${String(e?.message || e).slice(0, 300)}`); }

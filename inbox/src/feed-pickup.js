@@ -58,6 +58,10 @@ export function articleOf(item, { id, account, today }) {
     live_at: published || today,
     ...(updated ? { updated_at: updated } : {}),
     ...(item.tags.length ? { topics: item.tags } : {}),
+    // The article's own address, by which Yomli's own copy of it is found to be the same article
+    // (core/articles-in.js: one article, one page), and the route, for the receipt.
+    ...(item.link ? { url: String(item.link).slice(0, 2000) } : {}),
+    via: 'feed',
   };
 }
 
