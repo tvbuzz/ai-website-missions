@@ -23,6 +23,7 @@
 // stop a build: so the year of a date is no figure, and a date is held only against the dates
 // that wait (see "Dates" below).
 import { S } from './strings.js';
+import { fromRunStarts } from './util.js';
 
 // The words that mark a find in a place that takes no element: an attribute, a line, a string.
 export const MARK = ` (${S.toConfirm})`;
@@ -40,8 +41,13 @@ const letterOrDigit = (c) => {
 // Text folded for comparing: small letters without accents, and every run of anything else
 // as one space, with a space at each end. `at[i]` is where in the text the folded
 // character i came from, so that a find can be shown, and marked, where it stands.
+// The folded text is gathered in a list and joined once, and whether it ends in a space is kept
+// aside: asked of a string still being added to, endsWith() copied the whole of it each time, so a
+// long text of short words ("1 1 1 …" in an article's code box) was read in time that grew with
+// the square of its length.
 export function fold(text) {
-  let s = ' ';
+  const out = [' '];
+  let spaced = true;
   const at = [0];
   for (let i = 0; i < text.length;) {
     const ch = String.fromCodePoint(text.codePointAt(i));
@@ -49,12 +55,12 @@ export function fold(text) {
     if (/[\u00AD\u200B-\u200D\u2060\uFEFF]/.test(ch)) { i += ch.length; continue; }
     const plain = ch.charCodeAt(0) < 128 ? ch.toLowerCase() : ch.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
     for (const c of plain) {
-      if (letterOrDigit(c)) { s += c; at.push(i); } else if (!s.endsWith(' ')) { s += ' '; at.push(i); }
+      if (letterOrDigit(c)) { out.push(c); spaced = false; at.push(i); } else if (!spaced) { out.push(' '); spaced = true; at.push(i); }
     }
     i += ch.length;
   }
-  if (!s.endsWith(' ')) { s += ' '; at.push(text.length); }
-  return { s, at };
+  if (!spaced) { out.push(' '); at.push(text.length); }
+  return { s: out.join(''), at };
 }
 export const folded = (t) => fold(String(t ?? '')).s.trim();
 
@@ -97,7 +103,9 @@ export const IDIOM = /(?<![\p{L}\p{N}])24\/7(?![\p{L}\p{N}])/g;
 // page changed). A moment is still read as a date: see "Dates".
 const ADDRESSES = [
   /\b(?:https?:\/\/|mailto:|tel:)[^\s"'<>]+/gi,
-  /[^\s"'<>@()]+@[^\s"'<>@()]+\.[a-z]{2,}/gi,
+  // Read from where a run of such characters starts: tried from each character of a long run
+  // with no address in it (an article's code box), it read the rest of the run each time.
+  fromRunStarts(String.raw`[^\s"'<>@()]+@[^\s"'<>@()]+\.[a-z]{2,}`, 'gi', String.raw`[^\s"'<>@()]`),
   /(?<![\p{L}\p{N}])\+\d[\d ().-]{6,}\d/gu, // a telephone number in its international form
 ];
 const SHAPES = [

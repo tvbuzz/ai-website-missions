@@ -4,6 +4,19 @@ Every site records the core version it was built with, in its `build.json` and i
 
 How versions move: a patch for a fix that changes no page's meaning; a minor version for something added to every site (a schema type, a head tag, a check); a major version when a site's folder must change to build again.
 
+## 0.21.2
+
+Built apart on the eleventh join's 0.18.0, where it numbered itself 0.18.1; the thirteenth join numbers it 0.21.2.
+
+### Long outside text read once, not in squared time (the long-runs line)
+
+A fix, with no page's meaning changed: four steps that every build runs read some long texts in time that grew with the square of their length. Articles from Yomli and from an expert's feed reach every build, so a megabyte in one article's code box could hold a build for many minutes or hours.
+
+- The check that stops a build on a proof line's name left as it was typed (`](proof:p8)`, also `](<proof:p8>)`, `](&lt;proof:p8&gt;)`) tried every split of a run of spaces after `](` between the spaces before an escape and the spaces after it: 100,000 spaces took the sample's build from under a second to 12.5 seconds. The spaces before the escape now sit inside its group, so the run is read once.
+- The reading for figures and words leaves an email address out of what it reads, and the pass that keeps an address readable where Cloudflare would hide it finds each address in a page's text. Both patterns were tried from every character of a long run with no address in it: 20,000 `<` took a build to 10.6 seconds, 100,000 letters, digits, dots or dashes to about 11. Both are now read from where such a run starts, and from where the last search stopped (`fromRunStarts` in `foundation/util.js`).
+- The folding of a text for comparing words (`fold` in `foundation/unconfirmed.js`) asked the folded text, while it grew, whether it ended in a space, and that copied it each time: 128 KB of `1 1 1 …` took a build to 22 seconds. It now keeps that answer aside and joins the text once.
+- Each step finds exactly what it found before. A megabyte of one character or short piece in an article now builds within about one to three seconds of a normal build, in proportion to its length (`test/long-runs.test.js`).
+
 ## 0.21.1
 
 Built apart on the vivid-default line's own branch (numbered 0.19.2 by the twelfth join), where it numbered itself 0.18.2; the thirteenth join numbers it 0.21.1. Quiet colour is quiet where the brief gives no colour. A fix: no site's folder has to change to build again.
