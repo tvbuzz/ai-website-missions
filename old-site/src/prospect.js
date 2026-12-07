@@ -28,7 +28,7 @@ import { draftFacts, factsMarkdown } from './facts.js';
 import { writeSampleSite } from './sample.js';
 import { readNewSite, mapAddresses, checkRedirects, mapMarkdown, joinRedirects } from './map.js';
 import { whereAnswersSit, oldPages, builtPages, norm } from './answers.js';
-import { renderPage, readingNote } from './page.js';
+import { renderPage, readingNote, limitWords } from './page.js';
 
 const SCORES = [['speed', 'Speed'], ['schema', 'Schema'], ['feeds', 'Feeds'], ['links', 'Links'], ['basics', 'Page basics']];
 const writeJson = (f, v) => fs.writeFileSync(f, `${JSON.stringify(v, (k, x) => (x instanceof Map ? Object.fromEntries(x) : x), 2)}\n`);
@@ -41,34 +41,44 @@ export class ProspectStopped extends Error {
   constructor(message) { super(message); this.name = 'ProspectStopped'; this.code = 'PROSPECT_STOPPED'; }
 }
 
-// What a reading leaves out: a first redirect it would not follow, and a stop before every
-// address it knew of was asked for. The reports say both, with the pages that were read.
+// What a reading leaves out: a redirect of the start address it would not follow, its home page
+// unread, and a stop before every address it knew of was asked for. The reports say each, with
+// the pages that were read.
 export function readingLimits(crawl) {
   const lim = { pagesRead: crawl.addresses.filter((a) => a.status === 200 && Array.isArray(a.blocks)).length };
   const r = crawl.site.refused;
   if (r) lim.refused = { from: r.from, to: r.to, status: r.status, code: r.code || null, why: r.code ? r.why : 'it leaves https, or the public web' };
+  const home = homeAnswer(crawl);
+  if (home) lim.homeUnread = home;
   if (crawl.timedOut || crawl.capped) lim.cut = { by: crawl.timedOut ? 'time' : 'pages', limitMs: crawl.maxMs ?? null, maxPages: crawl.maxPages ?? null, unread: crawl.unread ?? 0, ms: crawl.ms ?? null };
   return lim;
 }
 
-// Why no page of a reading could be read, in one plain sentence or two: the redirect it would not
-// follow, the stop that came first, or what the home page answered.
-export function nothingRead(crawl, address) {
-  const lim = readingLimits(crawl);
-  const r = lim.refused;
-  if (r) return `No page of ${address} could be read. ${r.from} answered with a ${r.status} redirect to ${r.to}, and the reading does not follow it, as ${r.why}; nothing answered on ${new URL(r.from).origin} itself.`;
-  if (lim.cut?.by === 'time') return `No page of ${address} could be read: the reading stopped at its time limit before it read one.`;
-  const homeKey = (() => { try { const u = new URL(crawl.site.home); return u.pathname + u.search; } catch { return '/'; } })();
-  const home = crawl.addresses.find((a) => a.path === homeKey) || crawl.addresses.find((a) => a.path === '/');
-  let what = 'gave no page';
+// What the home page answered, when it was not read as a page: null when it was.
+function homeAnswer(crawl) {
+  const key = (() => { try { const u = new URL(crawl.site.home); return u.pathname + u.search; } catch { return '/'; } })();
+  const home = crawl.addresses.find((a) => a.path === key) || crawl.addresses.find((a) => a.path === '/');
+  if (home?.status === 200 && Array.isArray(home.blocks)) return null;
+  let what = 'was never asked for';
   if (home?.skipped === 'robots') what = 'is closed to crawlers by the site\'s robots file';
   else if (home?.error) what = `could not be reached (${home.error})`;
-  else if (home?.redirect) what = `answered ${home.status}, a redirect to ${home.redirect.to}`;
+  else if (home?.redirect) what = home.redirect.to ? `answered ${home.status}, a redirect to ${home.redirect.to}` : `answered ${home.status}, a redirect to no address`;
   else if (home?.status != null && home.status !== 200) what = `answered ${home.status}`;
   else if (home?.status === 200) what = `answered with ${home.type || 'something'} that is not a web page`;
-  return `No page of ${address} could be read: its home page, ${crawl.site.home}, ${what}, and no other address answered with a web page.`;
+  return { url: crawl.site.home, what };
 }
 
+// Why no page of a reading could be read, in plain sentences: the redirect it would not follow,
+// what the home page answered, and the limit that stopped it, each that applies.
+export function nothingRead(crawl, address) {
+  const lim = readingLimits(crawl);
+  const S = [];
+  const r = lim.refused;
+  if (r) S.push(`No page of ${address} could be read. ${r.from} answered with a ${r.status} redirect to ${r.to}, and the reading does not follow it, as ${r.why}; nothing answered on ${new URL(r.from).origin} itself.`);
+  else S.push(`No page of ${address} could be read: its home page, ${lim.homeUnread.url}, ${lim.homeUnread.what}, and no other address it asked for answered with a web page.`);
+  if (lim.cut) S.push(`The reading stopped at ${limitWords(lim.cut)}, with ${lim.cut.unread} ${lim.cut.unread === 1 ? 'address' : 'addresses'} it knew of not yet asked for.`);
+  return S.join(' ');
+}
 export async function prospectReport({ address, out, reading = null, oldScores = null, delayMs = 1000, maxPages = 3000, maxMs = undefined, crawlWith = {}, scoreMaxPages = 600, runs = 3, speedPages = 6, chromium, proxy = process.env.HTTPS_PROXY || process.env.https_proxy, log = () => {}, now = () => new Date() }) {
   const t0 = Date.now();
   const startedAt = now().toISOString();
@@ -106,7 +116,9 @@ export async function prospectReport({ address, out, reading = null, oldScores =
     run.stopped = { at, why };
     run.endedAt = now().toISOString();
     run.ms = Date.now() - t0;
-    run.steps = steps;
+    run.steps = [...steps, { step: at, stopped: true }];
+    // A report left by an earlier run into the same folder would now look like this run's.
+    for (const f of ['report.md', 'report.html']) fs.rmSync(path.join(out, f), { force: true });
     writeJson(path.join(out, 'run.json'), run);
     throw new ProspectStopped(`${why} No report was written; ${path.join(out, 'run.json')} says the same.`);
   };
@@ -335,7 +347,7 @@ export function renderReport({ run, answers, old, draft, facts }) {
   if (o.error) short.push(`Your site could not be scored this time (${o.error}).`);
   short.push(`${own} of your ${m.addresses} old addresses (${pct(own)}) keep a page of their own, with a permanent redirect where the address changes.`);
   const lost = answers.rows.filter((r) => r.old.place === 'front' && r.draft.place !== 'front').map((r) => r.question.replace(/\?$/, '').toLowerCase());
-  short.push(`Of ${answers.asked} questions a buyer might ask an AI assistant, the answer sits on the home page or in the file written for assistants for ${a.draft.front} on the rebuild, against ${a.old.front} on your site today${lost.length ? `; but ${lost.length === 1 ? 'one moves' : `${lost.length} move`} off the front page on the rebuild (${lost.join('; ')})` : ''}.`);
+  short.push(`Of ${answers.asked} questions a buyer might ask an AI assistant, the answer sits on the home page or in the file written for assistants for ${a.draft.front} on the rebuild, against ${a.old.front} on your site today${run.reading.limits?.homeUnread ? ' (whose home page could not be read, so that count leaves it out)' : ''}${lost.length ? `; but ${lost.length === 1 ? 'one moves' : `${lost.length} move`} off the front page on the rebuild (${lost.join('; ')})` : ''}.`);
   L.push(`**In short.** ${short.join(' ')}`);
   L.push('');
 
@@ -362,7 +374,7 @@ export function renderReport({ run, answers, old, draft, facts }) {
   // Addresses.
   L.push('## Your old addresses');
   L.push('');
-  L.push(`Your site has ${n_(m.addresses, 'address', 'addresses')} that search engines and other sites may know. On the rebuild, ${m.same} ${m.same === 1 ? 'stays' : 'stay'} as ${m.same === 1 ? 'it is' : 'they are'} and ${m.page} more ${m.page === 1 ? 'goes to its' : 'go to their'} own new page; ${m.section} ${m.section === 1 ? 'goes' : 'go'} to the nearest section, ${m.home} to the home page, ${m.collapsed ? `${m.collapsed} ${m.collapsed === 1 ? 'shares' : 'share'} a rule with an address that differs only after "?", ` : ''}and ${dead} that ${dead === 1 ? 'was' : 'were'} already dead ${dead === 1 ? 'gets' : 'get'} the "not found" page${m.unasked ? `, as ${m.unasked === 1 ? 'does' : 'do'} ${m.unasked} that the reading stopped before asking for, until a full reading places ${m.unasked === 1 ? 'it' : 'them'}` : ''}. That is ${n_(m.rules, 'permanent redirect', 'permanent redirects')}. Each old address was asked of the draft served here: ${m.asPlanned} of ${m.checked} answered as planned.`);
+  L.push(`Your site has ${n_(m.addresses, 'address', 'addresses')} that search engines and other sites may know. On the rebuild, ${m.same} ${m.same === 1 ? 'stays' : 'stay'} as ${m.same === 1 ? 'it is' : 'they are'} and ${m.page} more ${m.page === 1 ? 'goes to its' : 'go to their'} own new page; ${m.section} ${m.section === 1 ? 'goes' : 'go'} to the nearest section, ${m.home} to the home page, ${m.collapsed ? `${m.collapsed} ${m.collapsed === 1 ? 'shares' : 'share'} a rule with an address that differs only after "?", ` : ''}and ${dead} that ${dead === 1 ? 'was' : 'were'} already dead ${dead === 1 ? 'gets' : 'get'} the "not found" page${m.unasked ? `, as ${m.unasked === 1 ? 'does' : 'do'} ${m.unasked} that the reading stopped before asking for, until a full reading looks at ${m.unasked === 1 ? 'it' : 'them'}` : ''}. That is ${n_(m.rules, 'permanent redirect', 'permanent redirects')}. Each old address was asked of the draft served here: ${m.asPlanned} of ${m.checked} answered as planned.`);
   L.push('');
 
   // Answers.

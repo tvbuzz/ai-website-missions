@@ -26,19 +26,23 @@ const arrow = '<span class="to" aria-label="to">→</span>';
 // Empty for a whole reading, and for a run saved before readings recorded their limits.
 export function readingNote(run) {
   const lim = run.reading?.limits;
-  if (!lim || (!lim.refused && !lim.cut)) return '';
+  if (!lim || (!lim.refused && !lim.cut && !lim.homeUnread)) return '';
   const pages = (n) => `${n} ${n === 1 ? 'page' : 'pages'}`;
   const S = [];
   if (lim.refused) {
     const { from, to, status, why } = lim.refused;
     S.push(`Your address ${from} sends visitors on to ${to} (a ${status} redirect). We did not follow it, as ${why}, so we read only what answers on ${new URL(from).origin} itself: ${pages(lim.pagesRead)}.`);
+  } else if (lim.homeUnread) {
+    S.push(`Your home page, ${lim.homeUnread.url}, ${lim.homeUnread.what}, so we could not read it; we read ${pages(lim.pagesRead)} besides it.`);
   }
-  if (lim.cut) {
-    const at = lim.cut.by === 'time' ? `its time limit${lim.cut.limitMs ? ` of ${mins(lim.cut.limitMs)}` : ''}` : `its cap of ${pages(lim.cut.maxPages)}`;
-    S.push(`The reading of your site stopped at ${at}, after ${pages(lim.pagesRead)}, with ${lim.cut.unread} more ${lim.cut.unread === 1 ? 'address' : 'addresses'} it knew of not yet asked for.`);
-  }
+  if (lim.cut) S.push(`The reading of your site stopped at ${limitWords(lim.cut)}, after reading ${pages(lim.pagesRead)}, with ${lim.cut.unread} more ${lim.cut.unread === 1 ? 'address' : 'addresses'} it knew of not yet asked for.`);
   S.push(`So the facts drawn from your site, the draft built from them, your old addresses and where each answer sits cover only the pages read, and are not complete${run.scores?.old && !run.scores.old.error ? '; your site\'s scores come from a separate scoring of it' : ''}.`);
   return S.join(' ');
+}
+
+// A reading's limit, as the reports name it.
+export function limitWords(cut) {
+  return cut.by === 'time' ? `its time limit${cut.limitMs ? ` of ${mins(cut.limitMs)}` : ''}` : `its cap of ${cut.maxPages} addresses asked for`;
 }
 
 export function renderPage({ run, answers, facts }) {
@@ -55,7 +59,8 @@ export function renderPage({ run, answers, facts }) {
   // The gains, largest first: the first is the page's headline figure.
   const gains = scored ? ALL.filter(([k]) => d[k] > o[k]).sort((x, y) => (d[y[0]] - o[y[0]]) - (d[x[0]] - o[x[0]])) : [];
   const lighter = scored && o.weightKb && d.weightKb && d.weightKb[1] < o.weightKb[0];
-  const answersUp = a.draft.front > a.old.front;
+  // Not a gain to show when the old home page could not be read: its answers were never counted.
+  const answersUp = a.draft.front > a.old.front && !run.reading?.limits?.homeUnread;
 
   // What scores lower is said as plainly, in the first screen, with the draft lock's share of it.
   const losses = scored ? ALL.filter(([k]) => d[k] < o[k]) : [];
@@ -194,7 +199,7 @@ ${run.oldLlms.state === 'none' ? '      <p class="note">Your site has no file wr
         <p class="label">Your old addresses</p>
         <h2 id="addresses">${m.same + m.page} of your ${m.addresses} old addresses keep a page of their own</h2>
       </div>
-      <p class="lede">${m.same} stay as they are and ${m.page} more go to their own new page; ${m.section} go to the nearest section${m.home ? `, ${m.home} to the home page` : ''}${dead ? `, and ${dead} that ${dead === 1 ? 'was' : 'were'} already dead ${dead === 1 ? 'gets' : 'get'} the "not found" page` : ''}${m.unasked ? `; ${m.unasked} that the reading stopped before asking for ${m.unasked === 1 ? 'gets' : 'get'} it too, until a full reading places ${m.unasked === 1 ? 'it' : 'them'}` : ''}. That is ${m.rules} permanent redirects. Each old address was asked of the draft: ${m.asPlanned} of ${m.checked} answered as planned.</p>
+      <p class="lede">${m.same} stay as they are and ${m.page} more go to their own new page; ${m.section} go to the nearest section${m.home ? `, ${m.home} to the home page` : ''}${dead ? `, and ${dead} that ${dead === 1 ? 'was' : 'were'} already dead ${dead === 1 ? 'gets' : 'get'} the "not found" page` : ''}${m.unasked ? `; ${m.unasked} that the reading stopped before asking for ${m.unasked === 1 ? 'gets' : 'get'} the "not found" page for now, until a full reading looks at ${m.unasked === 1 ? 'it' : 'them'}` : ''}. That is ${m.rules} permanent redirects. Each old address was asked of the draft: ${m.asPlanned} of ${m.checked} answered as planned.</p>
     </div>
   </section>
 

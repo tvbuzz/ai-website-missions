@@ -253,7 +253,10 @@ export function mapAddresses(crawl, site, { formPath = site.formPath || '/api/le
   const theirs = site.redirects.map((r) => ({ ...r, re: new RegExp(`^${r.from.split('*').map((x) => x.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('(.*)')}$`) }));
   const redirects = [];
   for (const [from, group] of groups) {
-    const lead = group.find((r) => r.old === from) || group.slice().sort((x, y) => (linkedFrom.get(y.old) || 0) - (linkedFrom.get(x.old) || 0))[0];
+    // The address without a query leads, unless the reading never asked for it and another was read.
+    const bareRow = group.find((r) => r.old === from);
+    const cut = group.some((r) => r.unasked);
+    const lead = (bareRow && !(bareRow.unasked && group.some((r) => r.target || r.outside)) ? bareRow : null) || group.slice().sort((x, y) => (cut ? Number(Boolean(y.target || y.outside)) - Number(Boolean(x.target || x.outside)) : 0) || (linkedFrom.get(y.old) || 0) - (linkedFrom.get(x.old) || 0))[0];
     const to = lead.outside || lead.target;
     const set = (row, served, category, extra = {}) => Object.assign(row, { served, category, ...extra });
     // Its own address on the new site: nothing to do.
@@ -281,7 +284,7 @@ export function mapAddresses(crawl, site, { formPath = site.formPath || '/api/le
     for (const row of group) {
       const own2 = row.outside || row.target;
       if (own2 && own2 !== to) set(row, to, 'collapsed', { wanted: own2, note: `the redirect file reads the path only, so this address goes with ${from} to ${to}, not to ${own2}` });
-      else if (!own2) set(row, to, 'collapsed', { wanted: null, note: `the redirect file reads the path only, so this address, dead on the old site, goes with ${from} to ${to}` });
+      else if (!own2) set(row, to, 'collapsed', { wanted: null, note: `the redirect file reads the path only, so this address, ${row.unasked ? 'which the reading stopped before asking for' : 'dead on the old site'}, goes with ${from} to ${to}` });
       else set(row, to, row.outside ? 'page' : row.fallback || 'page');
       if (status !== 301) row.rule_status = status;
     }
@@ -363,7 +366,7 @@ export function mapMarkdown(map) {
   const L = [];
   L.push('# Where each old address goes');
   L.push('');
-  L.push(`${c.addresses} addresses of ${map.site}: ${c.same} stay where they are, ${c.page} go to a page of their own on the new site, ${c.section} to the nearest section, ${c.home} to the home page, ${c.collapsed} share a rule with another address that differs only after "?" and land with it, and ${c.gone} get no rule (the 404 page answers them)${c.unasked ? `, ${c.unasked} of them only because the reading stopped before asking for them: a full reading would place them` : ''}. Together, ${pct(c.same + c.page)} keep a page of their own. ${c.rules} redirect rules, ${c.temporary ? `${c.rules - c.temporary} permanent (301) and ${c.temporary} temporary (302), as the old site had them` : 'all permanent (301)'}.`);
+  L.push(`${c.addresses} addresses of ${map.site}: ${c.same} stay where they are, ${c.page} go to a page of their own on the new site, ${c.section} to the nearest section, ${c.home} to the home page, ${c.collapsed} share a rule with another address that differs only after "?" and land with it, and ${c.gone} get no rule (the 404 page answers them)${c.unasked ? `, ${c.unasked} of them only because the reading stopped before asking for them, until a full reading looks at them` : ''}. Together, ${pct(c.same + c.page)} keep a page of their own. ${c.rules} redirect rules, ${c.temporary ? `${c.rules - c.temporary} permanent (301) and ${c.temporary} temporary (302), as the old site had them` : 'all permanent (301)'}.`);
   L.push('');
   const groups = [['page', 'To a page of their own'], ['same', 'Same address'], ['section', 'To the nearest section'], ['home', 'To the home page'], ['collapsed', 'Sharing a rule (the part after "?" is not read)'], ['site', 'Already answered by the new site\'s own rules'], ['gone', 'No rule: gone on the old site, or a tool'], ['unruled', 'No rule possible']];
   for (const [cat, title] of groups) {

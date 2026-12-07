@@ -63,13 +63,16 @@ test('a first redirect from https to plain http: the run stops with an error tha
 
 test('no page answers with a web page: the error says what the home page answered, never that facts are missing', async () => {
   const cases = [
-    [{ 'https://down.example/': { status: 503, body: 'busy' } }, /its home page, https:\/\/down\.example\/, answered 503, and no other address answered with a web page/],
+    [{ 'https://down.example/': { status: 503, body: 'busy' } }, /its home page, https:\/\/down\.example\/, answered 503, and no other address it asked for answered with a web page/],
+    [{ 'https://down.example/': { status: 302 } }, /its home page, https:\/\/down\.example\/, answered 302, a redirect to no address/],
     [{ 'https://down.example/': { error: 'ECONNREFUSED' } }, /its home page, https:\/\/down\.example\/, could not be reached \(ECONNREFUSED\)/],
     [{ 'https://down.example/robots.txt': { body: 'User-agent: *\nDisallow: /\n' } }, /is closed to crawlers by the site's robots file/],
   ];
   for (const [table, re] of cases) {
     const { fetcher } = standIn(table);
     const out = fs.mkdtempSync(path.join(tmp, 'down-'));
+    // A report left in the folder by an earlier run is taken away, not left to look like this one's.
+    fs.writeFileSync(path.join(out, 'report.md'), '# an earlier, whole-looking report\n');
     await assert.rejects(prospectReport({ address: 'https://down.example/', out, delayMs: 0, crawlWith: { fetcher } }), (e) => {
       assert.equal(e.code, 'PROSPECT_STOPPED');
       assert.match(e.message, re);
@@ -80,18 +83,46 @@ test('no page answers with a web page: the error says what the home page answere
   }
 });
 
+test('a start chain that moves to a second new host, or runs past six redirects, is refused and says why', async () => {
+  const { asked, fetcher } = standIn({ 'https://a.example/': { to: 'https://www.b.example/' }, 'https://www.b.example/': { to: 'https://c.example/' } });
+  const crawl = await crawlSite({ start: 'https://a.example/', delayMs: 0, fetcher });
+  assert.equal(crawl.site.refused.code, 'new-host');
+  assert.equal(crawl.site.refused.to, 'https://c.example/');
+  assert.ok(!asked.includes('https://c.example/'));
+  const table = {};
+  for (let i = 0; i < 9; i++) table[`https://a.example/${i}`] = { to: `https://a.example/${i + 1}` };
+  const long = await crawlSite({ start: 'https://a.example/0', delayMs: 0, fetcher: standIn(table).fetcher });
+  assert.equal(long.site.refused.code, 'too-many');
+  assert.match(nothingRead(long, 'https://a.example/0'), /as it comes after 6 redirects already, the most the reading follows/);
+});
+
+test('files that are no page, left at the stop, are not counted as addresses left to ask for', async () => {
+  const links = ['/a.css', '/b.js', '/p1', '/p2', '/p3'].map((h) => `<a href="${h}">x</a>`).join('');
+  const { fetcher } = standIn({ 'https://files.example/': { body: `<html><body>${links}</body></html>` } });
+  const crawl = await crawlSite({ start: 'https://files.example/', delayMs: 0, maxPages: 1, fetcher });
+  assert.equal(crawl.capped, true);
+  assert.equal(crawl.unread, 3);
+  assert.equal(crawl.addresses.find((a) => a.path === '/a.css').skipped, 'not a page');
+});
+
 test('a reading that runs out of time before any page: the error says so', async () => {
   const crawl = await crawlSite({ start: `${old.url}/`, delayMs: 0, maxMs: 1000, now: clock() });
   assert.equal(crawl.timedOut, true);
   assert.equal(readingLimits(crawl).pagesRead, 0);
-  assert.match(nothingRead(crawl, `${old.url}/`), /the reading stopped at its time limit before it read one/);
+  // What the home page answered is still said, and the limit beside it.
+  assert.match(nothingRead(crawl, `${old.url}/`), /^No page of http:\/\/127\.0\.0\.1:\d+\/ could be read: its home page, http:\/\/127\.0\.0\.1:\d+\/, was never asked for, and no other address it asked for answered with a web page\. The reading stopped at its time limit of 1 s, with \d+ addresses it knew of not yet asked for\.$/);
+  // A whole reading of the same site: its home page read, nothing to say.
+  const whole = readingLimits(await crawlSite({ start: `${old.url}/`, delayMs: 0 }));
+  assert.equal(whole.homeUnread, undefined);
+  assert.equal(whole.cut, undefined);
+  assert.equal(whole.refused, undefined);
 });
 
 test('a reading cut so short that no offer was read: the error names what is missing and that the reading was cut', async () => {
   const out = path.join(tmp, 'too-short');
   await assert.rejects(prospectReport({ address: `${old.url}/`, out, delayMs: 0, maxMs: 20_000, crawlWith: { now: clock() } }), (e) => {
     assert.equal(e.code, 'PROSPECT_STOPPED');
-    assert.match(e.message, /^From the \d+ pages read of http:\/\/127\.0\.0\.1:\d+\/, the drafted facts lack an offer, which the draft rebuild needs\. The reading of your site stopped at its time limit of 20 s, after \d+ pages, with \d+ more addresses it knew of not yet asked for\./);
+    assert.match(e.message, /^From the \d+ pages read of http:\/\/127\.0\.0\.1:\d+\/, the drafted facts lack an offer, which the draft rebuild needs\. The reading of your site stopped at its time limit of 20 s, after reading \d+ pages, with \d+ more addresses it knew of not yet asked for\./);
     return true;
   });
   const run = JSON.parse(fs.readFileSync(path.join(out, 'run.json'), 'utf8'));
@@ -121,22 +152,22 @@ const firstScreen = (html) => html.slice(0, html.indexOf('</header>'));
 test('a cut-short reading is said in the first screen of both reports, with the pages read and those left', () => {
   const run = invented({ pagesRead: 8, cut: { by: 'time', limitMs: 3 * 60 * 60 * 1000, maxPages: 3000, unread: 12, ms: 3 * 60 * 60 * 1000 } });
   const md = renderReport({ run, answers: ans, old: {}, draft: {}, facts: {} });
-  const note = 'The reading of your site stopped at its time limit of 180 min, after 8 pages, with 12 more addresses it knew of not yet asked for. So the facts drawn from your site, the draft built from them, your old addresses and where each answer sits cover only the pages read, and are not complete; your site\'s scores come from a separate scoring of it.';
+  const note = 'The reading of your site stopped at its time limit of 180 min, after reading 8 pages, with 12 more addresses it knew of not yet asked for. So the facts drawn from your site, the draft built from them, your old addresses and where each answer sits cover only the pages read, and are not complete; your site\'s scores come from a separate scoring of it.';
   assert.equal(readingNote(run), note);
   // Before the summary, in the report and on the page.
   assert.ok(md.indexOf(`**Read this first.** ${note}`) > 0 && md.indexOf(`**Read this first.**`) < md.indexOf('**In short.**'), md);
   const html = renderPage({ run, answers: ans, facts: {} });
-  assert.match(firstScreen(html), /<p class="caveat" role="note"><strong>Read this first\.<\/strong> The reading of your site stopped at its time limit of 180 min, after 8 pages, with 12 more addresses/);
+  assert.match(firstScreen(html), /<p class="caveat" role="note"><strong>Read this first\.<\/strong> The reading of your site stopped at its time limit of 180 min, after reading 8 pages, with 12 more addresses/);
   // The addresses never asked for are not counted as dead.
-  assert.match(md, /and 3 that were already dead get the "not found" page, as do 12 that the reading stopped before asking for, until a full reading places them\./);
-  assert.match(html, /and 3 that were already dead get the "not found" page; 12 that the reading stopped before asking for get it too, until a full reading places them\./);
+  assert.match(md, /and 3 that were already dead get the "not found" page, as do 12 that the reading stopped before asking for, until a full reading looks at them\./);
+  assert.match(html, /and 3 that were already dead get the "not found" page; 12 that the reading stopped before asking for get the "not found" page for now, until a full reading looks at them\./);
   // The page's numbers are still all the report's.
   const numbersIn = (s) => new Set(s.match(/\d+(?:\.\d+)?/g) || []);
   const known = numbersIn(`${md} Mill Lane Surveys`);
   const strays = [...numbersIn(html.replace(/<style>[\s\S]*?<\/style>/, '').replace(/<[^>]+>/g, ' '))].filter((n) => !known.has(n));
   assert.deepEqual(strays, []);
   // A cap on pages, said as such.
-  assert.match(readingNote(invented({ pagesRead: 50, cut: { by: 'pages', maxPages: 50, unread: 1 } })), /stopped at its cap of 50 pages, after 50 pages, with 1 more address it knew of not yet asked for\./);
+  assert.match(readingNote(invented({ pagesRead: 30, cut: { by: 'pages', maxPages: 50, unread: 1 } })), /stopped at its cap of 50 addresses asked for, after reading 30 pages, with 1 more address it knew of not yet asked for\./);
 });
 
 test('a refused first redirect with pages still read: both reports name it, where it pointed and how much was read', () => {
@@ -144,6 +175,14 @@ test('a refused first redirect with pages still read: both reports name it, wher
   const md = renderReport({ run, answers: ans, old: {}, draft: {}, facts: {} });
   assert.match(md, /\*\*Read this first\.\*\* Your address https:\/\/old\.example\/ sends visitors on to http:\/\/old\.example\/home \(a 302 redirect\)\. We did not follow it, as it leaves https for plain http, so we read only what answers on https:\/\/old\.example itself: 5 pages\. So the facts/);
   assert.match(firstScreen(renderPage({ run, answers: ans, facts: {} })), /Your address https:\/\/old\.example\/ sends visitors on to http:\/\/old\.example\/home \(a 302 redirect\)/);
+  // A home page that answered no page, with other pages read: said, and no gain in answers up front is shown.
+  const noHome = invented({ pagesRead: 6, homeUnread: { url: 'https://old.example/', what: 'answered 503' } });
+  noHome.answers.old.front = 0;
+  assert.match(readingNote(noHome), /^Your home page, https:\/\/old\.example\/, answered 503, so we could not read it; we read 6 pages besides it\. So the facts/);
+  const noHomePage = renderPage({ run: noHome, answers: ans, facts: {} });
+  assert.match(firstScreen(noHomePage), /Your home page, https:\/\/old\.example\/, answered 503/);
+  assert.doesNotMatch(noHomePage, /Answers up front/);
+  assert.match(renderReport({ run: noHome, answers: ans, old: {}, draft: {}, facts: {} }), /against 0 on your site today \(whose home page could not be read, so that count leaves it out\)/);
   // A whole reading, and a run saved before readings recorded their limits, say nothing of the kind.
   for (const limits of [{ pagesRead: 30 }, undefined]) {
     const whole = invented(limits);
@@ -161,7 +200,7 @@ test('the whole command on a reading cut by its time limit: the report says so, 
   const read = crawl.addresses.filter((a) => a.status === 200 && Array.isArray(a.blocks)).length;
   assert.ok(read > 0 && crawl.unread > 0);
   assert.deepEqual(run.reading.limits.cut, { by: 'time', limitMs: 60_000, maxPages: 3000, unread: crawl.unread, ms: crawl.ms });
-  assert.match(report, new RegExp(`\\*\\*Read this first\\.\\*\\* The reading of your site stopped at its time limit of 60 s, after ${read} pages, with ${crawl.unread} more addresses it knew of not yet asked for\\.`));
+  assert.match(report, new RegExp(`\\*\\*Read this first\\.\\*\\* The reading of your site stopped at its time limit of 60 s, after reading ${read} pages, with ${crawl.unread} more addresses it knew of not yet asked for\\.`));
   // The addresses it knew of but never asked for: none is called dead.
   const map = JSON.parse(fs.readFileSync(path.join(out, 'map.json'), 'utf8'));
   const unasked = map.addresses.filter((a) => a.unasked);

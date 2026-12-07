@@ -169,16 +169,18 @@ export async function crawlSite({ start, delayMs = 1000, maxPages = 3000, maxPer
   const startChain = [];
   let refused = null; // a redirect of the start address that was not followed, and why
   const cached = new Map(); // the home page's answer, read once
-  for (let n = 0; n < 6; n++) {
+  const HOPS = 6;
+  for (let n = 0; ; n++) {
     const r = await fetchOne(home.href);
     if (r.status === 200) cached.set(home.href, r);
     if (r.status >= 300 && r.status < 400 && r.location) {
       let next;
       try { next = new URL(r.location, home); } catch { break; }
-      const no = refusalOf(home, next, startUrl);
+      const no = refusalOf(home, next, startUrl)
+        || (!hosts.has(next.host) && n > 0 ? { code: 'new-host', why: 'it moves to yet another host name, and the reading follows a move to a new host only once' } : null)
+        || (n >= HOPS ? { code: 'too-many', why: `it comes after ${HOPS} redirects already, the most the reading follows` } : null);
       if (no) { refused = { from: home.href, status: r.status, to: next.href.slice(0, 300), code: no.code, why: no.why }; break; }
       startChain.push({ from: home.href, status: r.status, to: next.href });
-      if (!hosts.has(next.host) && n > 0) break;
       hosts.add(next.host); hosts.add(twin(next.host));
       home = next;
       continue;
@@ -286,7 +288,10 @@ export async function crawlSite({ start, delayMs = 1000, maxPages = 3000, maxPer
     for (const k of rec.linksTo) enqueue(k, 'link', path, (rec.depth ?? 0) + 1);
   }
 
-  const unread = queue.length;
+  // What is left: addresses known but never asked for. Files that are no page would not be asked
+  // for by any reading, so they are marked as such and not counted as left.
+  for (const p of queue) if (NOT_PAGES.test(p.split('?')[0])) records.get(p).skipped = 'not a page';
+  const unread = queue.filter((p) => !NOT_PAGES.test(p.split('?')[0])).length;
 
   const t1 = now();
   return {
