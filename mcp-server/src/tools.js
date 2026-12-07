@@ -145,6 +145,48 @@ async function releaseArticles({ store, env, by }, args) {
   };
 }
 
+// The feed of an expert's articles, for the Yomli inbox's feed pickup
+// (../../inbox/src/feed-pickup.js): the Worker's timer reads it every few
+// hours, and each article it has not brought before goes through the inbox
+// as one from Yomli does. Kept in the inbox's tables, not in the site's files:
+// a take-back of the site does not undo it.
+const plainName = (s) => String(s ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
+async function setArticleFeed({ store, env, by }, args) {
+  if (!env.inbox) throw new InputError('Articles of the site\'s experts are not taken on this server, so no feed can be set.');
+  const site = readSite(store, store.head());
+  const experts = site.settings.yomli?.experts || [];
+  if (!experts.length) throw new InputError('This site takes no expert\'s articles: its settings name no expert for them. The studio connects an expert first.');
+  const people = new Map((site.settings.people || []).map((p) => [p.id, p]));
+  const nameOf = (e) => (e.person ? people.get(e.person)?.name ?? e.person : e.author?.name ?? String(e.account));
+  let expert;
+  if (args.expert != null) {
+    const want = plainName(args.expert);
+    expert = experts.find((e) => plainName(e.person) === want || plainName(nameOf(e)) === want);
+    if (!expert) throw new InputError(`No expert of this site is "${String(args.expert).slice(0, 80)}". Its experts: ${experts.map(nameOf).join(', ')}.`);
+  } else if (experts.length === 1) {
+    [expert] = experts;
+  } else {
+    throw new InputError(`This site has ${experts.length} experts (${experts.map(nameOf).join(', ')}): say whose feed it is, in "expert".`);
+  }
+  const { setFeed, clearFeed, feedOf } = await import('../../inbox/src/feeds.js');
+  const account = String(expert.account);
+  const name = nameOf(expert);
+  const shown = (f) => (f ? { address: f.url, ...(f.checked ? { last_read: new Date(f.checked * 1000).toISOString() } : {}), next_read: new Date(f.next_check * 1000).toISOString(), ...(f.outcome ? { last_reading: f.outcome } : {}) } : null);
+  if (args.feed_url === undefined) return { expert: name, feed: shown(await feedOf(env.inbox.db, store.site.id, account)) };
+  if (args.feed_url === null) {
+    const had = await clearFeed(env.inbox.db, { site: store.site.id, account });
+    await store.event({ kind: 'article_feed', expert: name, feed: null, by });
+    return { expert: name, feed: null, what_happens: had ? 'No more articles are taken from the feed. The articles it brought stay on the site. Set it again later and it brings only articles it has not brought before.' : 'No feed was set for this expert; nothing changed.' };
+  }
+  let feed;
+  try { feed = await setFeed(env.inbox.db, { site: store.site.id, account, url: args.feed_url, now: Math.floor(Date.now() / 1000) }); } catch (e) { throw new InputError(e.message); }
+  await store.event({ kind: 'article_feed', expert: name, feed: feed.url, by });
+  return {
+    expert: name, feed: shown(feed),
+    what_happens: `The feed is read within a few minutes, then every few hours. Each article it has not brought before is written into the site under ${name}'s name, cleaned and tried in a build, and goes live with it${site.settings.yomli?.publish === 'after_approval' || expert.publish === 'after_approval' ? ', after the client\'s yes: get_site lists those that wait, and release_articles lets them go' : ''}. The first reading takes the ten newest; older ones never come. An article is taken once: one the client takes off does not come back. Call this tool again without feed_url to see how the last reading went.`,
+  };
+}
+
 // The reads that look into a page's Markdown (which pictures it shows) are jobs
 // of the work process: get_page, get_post and list_images.
 async function read({ store, env }, kind, args) {
@@ -675,6 +717,12 @@ export const TOOLS = [
     description: 'Gives the client\'s yes to articles that Yomli wrote for the site and that wait for it (get_site lists them under waiting_articles, with their ids). Each is written into the site, tried in a build, and goes live with it within a few minutes, unless the draft holds other changes the client has not published: then it goes live with their next publish. Call it only on the client\'s word, as publish is called: when they have read the article and said it may go out.',
     inputSchema: { type: 'object', properties: { ids: { type: 'array', minItems: 1, maxItems: 50, items: { type: 'string', pattern: '^[A-Za-z0-9._:-]{1,80}$' }, description: 'The ids of the waiting articles, as get_site lists them.' } }, required: ['ids'], additionalProperties: false },
     run: releaseArticles,
+  },
+  {
+    name: 'set_article_feed', title: 'Take an expert\'s articles from their feed', scope: SCOPES.publish, annotations: LIVE,
+    description: 'Sets, changes or stops the feed (RSS, Atom or JSON Feed, at an https:// address) of the articles one of the site\'s experts writes elsewhere, such as on their author page on another site. The feed is read every few hours: each article it has not brought before is written into the site under that expert\'s name, cleaned and tried in a build like an article from Yomli, and goes live, or waits for the client\'s yes where the site asks for that. The first reading takes the ten newest; older ones never come, and an article is taken only once. Give feed_url to set or change it, null to stop it, or leave it out to see what is set and how the last reading went. Set an address only on the client\'s word, as publish is called: what the feed brings goes live without another question.',
+    inputSchema: { type: 'object', properties: { feed_url: nullable(str('The feed\'s address, starting with https://. null stops taking articles from it.', { maxLength: 2000 })), expert: str('Whose articles: the expert\'s name or person id, as get_site lists the people. Needed only where the site has more than one expert.', { maxLength: 120 }) }, additionalProperties: false },
+    run: setArticleFeed,
   },
   {
     name: 'undo', title: 'Go back to an earlier version', scope: SCOPES.write, annotations: LIVE,

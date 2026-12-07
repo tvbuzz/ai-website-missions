@@ -542,3 +542,58 @@ test('while a site\'s changes are paused, an article Yomli sends goes into the d
   await goLive({ store: w.store, publisher: w.server.publisher, check: buildOnlyCheck });
   assert.match((await w.livePage(w.postPath())).text, /What a smart meter cannot tell you/);
 });
+
+// The feed pickup (../../inbox/src/feed-pickup.js), joined: the client sets
+// their expert's article feed by conversation (set_article_feed, through the
+// database route), the front's timer reads it with a stand-in for the web,
+// and the article goes live through the same inbox job as a hand-over. The
+// feed and its host are invented.
+test('an expert\'s article feed, set by conversation, is read on the front\'s timer and its articles go live through the inbox, once', async (t) => {
+  const w = await inboxWorld(t);
+  const FEED = 'https://experts.example/p/priya-raman/articles.xml';
+  const rss = fs.readFileSync(path.join(here, '..', '..', 'test', 'fixtures', 'feeds', 'expert-index-author.rss.xml'), 'utf8');
+  const asked = [];
+  const web = async (url) => { asked.push(url); return url === FEED ? new Response(rss, { headers: { 'content-type': 'application/rss+xml' } }) : new Response('Not found', { status: 404 }); };
+  const timer = async () => { scheduledFront({}, w.env, w.ctx, { toServer: w.toServer, fetch: web }); await w.settle(); };
+
+  const none = await w.call('set_article_feed', {});
+  assert.equal(none.isError, undefined, JSON.stringify(none));
+  assert.deepEqual(none.structuredContent, { expert: 'Priya Raman', feed: null });
+  const refused = await w.call('set_article_feed', { feed_url: 'https://169.254.169.254/latest/meta-data' });
+  assert.equal(refused.isError, true);
+  assert.match(refused.content[0].text, /by number/);
+  const unknown = await w.call('set_article_feed', { feed_url: FEED, expert: 'Somebody Else' });
+  assert.equal(unknown.isError, true);
+  assert.match(unknown.content[0].text, /Its experts: Priya Raman/);
+
+  const set = await w.call('set_article_feed', { feed_url: FEED, expert: 'priya-raman' });
+  assert.equal(set.isError, undefined, JSON.stringify(set));
+  assert.equal(set.structuredContent.feed.address, FEED);
+  const headBefore = w.store.head();
+  await timer();
+  assert.deepEqual(asked, [FEED]);
+  assert.equal(w.store.head(), headBefore + 1, 'one version, made by the inbox');
+  const made = w.store.version(w.store.head());
+  assert.equal(made.tool, 'yomli');
+  assert.deepEqual(made.by, INBOX_BY);
+  assert.equal(w.store.live().version, w.store.head());
+  const posts = readSite(w.store, w.store.head()).posts;
+  const cold = posts.find((p) => p.slug === 'why-a-cold-office-is-often-a-ventilation-problem-not-a-heating-one');
+  assert.ok(cold, 'the article is a post of the site');
+  const page = await w.livePage(cold.path);
+  assert.equal(page.status, 200);
+  assert.match(page.text, /When staff say an office is cold/);
+  assert.match(page.text, /Priya Raman/);
+
+  // The timer again, later, with the feed due: nothing new, no version.
+  const seen = await w.call('set_article_feed', {});
+  assert.equal(seen.structuredContent.feed.last_reading.taken, 2);
+  await w.env.DB.prepare('UPDATE inbox_feeds SET next_check = 0').run();
+  await timer();
+  assert.equal(asked.length, 2);
+  assert.equal(w.store.head(), headBefore + 1);
+
+  const off = await w.call('set_article_feed', { feed_url: null });
+  assert.equal(off.structuredContent.feed, null);
+  assert.equal((await w.call('set_article_feed', {})).structuredContent.feed, null);
+});

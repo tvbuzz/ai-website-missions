@@ -1,0 +1,37 @@
+﻿<?xml version="1.0"?>
+<rss version="2.0">
+<channel>
+<title>Notes &amp; articles</title>
+<item>
+<title>Draughts, doors &amp; the stairwell effect</title>
+<link>https://experts.example/p/priya-raman/stairwell-effect</link>
+<pubDate>Sun, 6 Dec 2026 18:30:00 EST</pubDate>
+<description><p>Warm air rises up a stairwell like a chimney. <b>Every</b> door left open on the way feeds it.</p><p>Closing two doors cut one client&#8217;s gas use more than a new boiler would have.</p></description>
+</item>
+<item>
+<title>   </title>
+<guid>ei-messy-empty-title</guid>
+<description>An item with no title at all.</description>
+</item>
+<item>
+<title>An item with neither id nor link</title>
+<description>It cannot be told apart from itself next time, so it is passed over.</description>
+</item>
+<item>
+<title>Radiator valves that nobody has turned in ten years</title>
+<guid>ei-messy-valves</guid>
+<pubDate>Thu, 03 Dec 2026 09:00:00 +0000</pubDate>
+<description>&lt;p&gt;A valve stuck open heats an empty room all winter. A morning with a spanner is often the best-paid hour of a survey.&lt;/p&gt;</description>
+</item>
+<item>
+<title>The same guid again, a second time</title>
+<guid>ei-messy-valves</guid>
+<description>&lt;p&gt;A feed that repeats a guid gives one item, the first.&lt;/p&gt;</description>
+</item>
+<item>
+<title>No date at all, &#x2014; a dash in numbers</title>
+<guid>ei-messy-no-date</guid>
+<description><![CDATA[<p>An item with no date is dated the day it was first read; its text holds a dash written as a number.</p>]]></description>
+</item>
+</channel>
+</rss>
