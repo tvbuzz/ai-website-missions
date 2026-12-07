@@ -4,6 +4,18 @@ Every site records the core version it was built with, in its `build.json` and i
 
 How versions move: a patch for a fix that changes no page's meaning; a minor version for something added to every site (a schema type, a head tag, a check); a major version when a site's folder must change to build again.
 
+## 0.15.2
+
+### No two listed pages alike by the build's doing (the shared-words line)
+
+A scoring of the first two customers' drafts found pages that a search engine would show alike: a topic of articles named as a page of the site (a topic "Retrofit" beside a service page "Retrofit") gave both the same title, and a later page of the article list repeated the first page's description.
+
+- A topic page's title now says what it lists: "All articles on Retrofit | Larkfield Energy Audits". The heading on the page, the link text and the data keep the topic's own name.
+- A later page of the article list starts its description with its number: "Page 2 of 3. ...". Where that would make the description longer than the check allows (170 characters), it keeps the list's own, and the build says so.
+- The build notes every group of pages, open to search, that still share a title or a description, with their addresses: the words are the site's to change, so it is a note and not a stop. A thank-you page, the 404 page and a page marked noindex are left out.
+
+A patch. No site's folder has to change to build again. A site builds as before, bar the core's version and digest, its topic pages' titles and its later list pages' descriptions.
+
 ## 0.15.1
 
 The tenth round of work, joined on the ninth join's 0.15.0. Two changes reach the core: a photo stored on its side is stated at the size it is shown (the image line), and a mend to the SVG check, at the join. The image line was built apart on the eighth join's 0.14.0 and numbered itself 0.14.1 there; the tenth join gives both this one version, above 0.15.0. The round's other pieces change no file of the core: an approval that names what can't be built and asks bans as bans (the review and the brief by chat), the old-site tool, expert articles picked up from a feed (the inbox and site control), and the journey showcase's script fixes.

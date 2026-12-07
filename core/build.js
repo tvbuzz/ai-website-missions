@@ -8,7 +8,7 @@ import { loadSite, tokenTable } from './foundation/load.js';
 import { createAssets } from './foundation/assets.js';
 import { createImageHelper } from './foundation/image.js';
 import { renderMarkdown } from './foundation/markdown.js';
-import { buildHead } from './foundation/head.js';
+import { buildHead, fullTitle } from './foundation/head.js';
 import { shell } from './foundation/shell.js';
 import { checkPage } from './foundation/invariants.js';
 import { defaultRegistry } from './foundation/jsonld/nodes/index.js';
@@ -223,6 +223,27 @@ function siteModel({ brief, settings: s }, assets, pages, notes, { look, draft }
   return { site, actions };
 }
 
+// Pages a search engine may list that share a title or a description: it shows them alike, and
+// a reader cannot tell which to open. A note, not a stop: the words are the site's to choose.
+// Only pages open to indexing count; a thank-you page or the 404 page is never listed.
+export function sharedWords(pages, site) {
+  const listed = pages.filter((p) => !p.noindex && p.source?.noindex !== true && p.kind !== 'notfound' && p.kind !== 'thanks');
+  const notes = [];
+  for (const [what, of, where] of [['title', (p) => fullTitle(p, site), 'its title, or full_title in its content file'], ['description', (p) => p.description, 'its description']]) {
+    const by = new Map();
+    for (const p of listed) {
+      const v = String(of(p) ?? '').trim();
+      if (v) by.set(v, [...(by.get(v) || []), p.path]);
+    }
+    for (const [v, paths] of by) {
+      if (paths.length < 2) continue;
+      const shown = v.length > 80 ? `${v.slice(0, 77)}...` : v;
+      notes.push(`${paths.length} pages share the ${what} "${shown}" (${paths.join(', ')}): a search engine shows them alike. Give each page ${where} of its own`);
+    }
+  }
+  return notes;
+}
+
 export async function buildSite({ siteDir, outDir, direction, draft: asked = false, registry = defaultRegistry(), quiet = false } = {}) {
   const input = loadSite(siteDir, { allowDraft: asked });
   const { settings } = input;
@@ -427,7 +448,11 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
   const pageCount = Math.max(1, Math.ceil(articles.length / A.perPage));
   const listPath = (n) => (n === 1 ? A.path : `${A.path}page/${n}/`);
   for (let n = 1; n <= pageCount; n++) {
-    const p = make('listing', listPath(n), { title: n === 1 ? A.title : `${A.title}, ${S.page} ${n}`, description: A.description, updated: listFloor });
+    // A later page of the list says which page it is in its description too, so that search shows
+    // no two alike; where that would make the description too long, it keeps the list's own.
+    const paged = `${S.page[0].toUpperCase()}${S.page.slice(1)} ${n} ${S.of} ${pageCount}. ${A.description}`;
+    const description = n > 1 && A.description && paged.length <= DESCRIPTION.max ? paged : A.description;
+    const p = make('listing', listPath(n), { title: n === 1 ? A.title : `${A.title}, ${S.page} ${n}`, description, updated: listFloor });
     Object.assign(p, {
       h1: A.title, pageNumber: n, pageCount,
       items: articles.slice((n - 1) * A.perPage, n * A.perPage),
@@ -439,7 +464,11 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
     pages.push(p);
   }
   for (const t of site.topics.filter((x) => x.count)) {
+    // The tab and search title says it is a list of articles: a topic is often named as a page of
+    // the site is ("Pricing", "Retrofit"), and two pages with one title are told apart by no one.
+    // The heading on the page stays the topic's name.
     const p = make('topic', t.path, { title: t.name, description: t.description, updated: listFloor });
+    p.fullTitle = `${S.allIn} ${t.name} | ${site.name}`;
     const items = articles.filter((a) => a.article.topics.includes(t));
     Object.assign(p, { items, pageNumber: 1, pageCount: 1, breadcrumbs: [homeCrumb, listCrumb, crumb(t.name, t.path)] });
     p.modified = newest(items, p.modified);
@@ -491,6 +520,7 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
     claimed.set(p.path, what);
   }
   if (clashes.length) throw new BuildError(clashes);
+  warnings.push(...sharedWords(pages, site));
 
   // The pages that have a name, for the links that lead to them. A page names itself with
   // "mark" in its content file; home, about, contact and the articles are named by the build.
