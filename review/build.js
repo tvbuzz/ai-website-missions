@@ -256,6 +256,8 @@ export async function buildReview({ siteDir, outDir, asOfRound, browser = true, 
       versions.push({
         def: {
           id: v.id, direction: v.direction, name: d.name, idea: d.organising_idea, first_five_seconds: d.first_five_seconds,
+          // Why there is one version to look at, where the merge made one alone: shown on the screen.
+          ...(d.only_one?.why && plan.versions.length === 1 ? { only_one: d.only_one.why } : {}),
           choosable: v.choosable, ...(v.compare_of ? { compare_to: v.compare_of } : {}),
           settings: built.manifest.theme.settings, section_order: built.manifest.theme.section_order,
           pages: pagesOf(built.manifest, built.pub), checks: checksOf(built, rules),

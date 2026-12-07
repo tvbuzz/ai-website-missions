@@ -50,6 +50,7 @@ select{min-height:44px;padding:.35rem .6rem;border:1px solid var(--line);border-
 .column{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:1rem}
 .column h2{display:flex;align-items:center;gap:.25rem}
 .idea{color:var(--ink-2);font-size:.92rem;min-height:2.6em}
+.only-one{padding:.55rem .75rem;background:var(--blue-soft);border-left:3px solid var(--blue);border-radius:6px;font-size:.95rem;max-width:60rem}
 .frame{overflow:hidden;border:1px solid var(--line);border-radius:6px;background:#fff;margin:.5rem 0 .75rem}
 .frame iframe{border:0;display:block;background:#fff}
 

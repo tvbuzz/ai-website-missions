@@ -46,6 +46,11 @@ p,li,dd{text-wrap:pretty}
 .masthead__bar{min-height:3.25rem;border-top:max(2px,var(--bw)) solid var(--ink);border-bottom:1px solid var(--line)}
 .masthead__bar .nav{margin-left:0}
 .masthead__bar .site-header__cta{margin-left:auto}
+/* Centred words: the name and its line centred over the menu. */
+.site-header--centred .masthead{flex-direction:column;align-items:center;text-align:center}
+.site-header--centred .masthead__line{flex-basis:auto;text-align:center}
+.site-header--centred .masthead__bar{justify-content:center}
+.site-header--centred .masthead__bar .site-header__cta{margin-left:1rem}
 body:not(.page--home) .masthead{padding-block:.9rem .7rem}
 body:not(.page--home) .masthead .brand img{height:2.25rem}
 body:not(.page--home) .masthead .brand__name{font-size:var(--step-2)}
@@ -97,6 +102,18 @@ body:not(.page--home) .masthead .brand .brand__mark{width:2rem;height:2rem}
 .hero__result .figures{grid-template-columns:repeat(2,minmax(0,1fr));margin-top:1.1rem;padding-top:1.1rem;border-top:1px solid var(--line)}
 .hero__panel .figures dd.figure__source,.hero__band .figures dd.figure__source,.hero__panel .figures dd.figure__note{font-size:var(--step--1)}
 .hero.hero--has-under:not(.fs-stacked) .hero__text{max-width:62rem;margin-inline:var(--lede-margin)}
+/* Centred proof: a customer's words wide under the words, else the names in a row. */
+.fs-quote-wide .hero__text,.fs-names-wide .hero__text,.fs-row .hero__text{text-align:center}
+.fs-quote-wide .actions,.fs-names-wide .actions,.fs-row .actions{justify-content:center}
+.hero__quote{max-width:52rem;margin:calc(var(--gap)*.4) auto 0;padding-top:calc(var(--gap)*1.1);border-top:1px solid var(--line);text-align:center}
+.quote.hero__quote blockquote{padding-left:0;border-left:0;font-size:var(--step-3)}
+.quote.hero__quote figcaption{padding-left:0}
+.proof-list--row{flex-direction:row;justify-content:center;text-align:center}
+/* A centred journal: its newest articles side by side under the words, none above another. */
+.hero__row{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:calc(var(--gap)*1.2);padding-top:calc(var(--gap)*1.1);border-top:max(2px,var(--bw)) solid var(--ink)}
+.row-story__title{font-size:var(--step-1);margin-block:.3rem .5rem}
+.row-story__title a{color:var(--ink);text-decoration:none}
+.row-story__title a:hover{text-decoration:underline}
 .fs-front{padding-block:clamp(2.25rem,6vw,4rem)}
 .fs-front h1{font-size:clamp(var(--step-2),4.4vw,var(--step-4))}
 .hero__front{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:calc(var(--gap)*1.6);padding-top:calc(var(--gap)*1.2);border-top:max(2px,var(--bw)) solid var(--ink)}

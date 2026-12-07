@@ -1,9 +1,10 @@
-// A brief with one direction: the merge makes one only when everyone who spoke agreed on so much
-// that nothing they left free puts a second together differently enough (where they agreed on
-// less, it makes two that share what they agreed: agreed-versions.test.js). Its round shows that
-// one version and the decision-maker chooses it; but the brief's format asks two directions of a
-// brief whose version was chosen or approved. So the outcome is refused before anything is
-// written, in words that say why, and not written into a brief that no build can read again.
+// A brief with one direction that does not say it is the only one: the merge makes one alone only
+// when everyone who spoke agreed on so much that nothing they left free puts a second together
+// differently enough, and then says so on it (one-version.test.js); where they agreed on less, it
+// makes two that share what they agreed (agreed-versions.test.js). A brief cut to one by hand
+// says nothing of the kind, and the format asks two directions of a brief whose version was
+// chosen or approved. So the outcome is refused before anything is written, in words that say
+// why, and not written into a brief that no build can read again.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildReview, briefAsOf } from '../build.js';
@@ -34,5 +35,5 @@ test('an outcome for a one-direction brief is refused in words, never written as
   one.directions = one.directions.slice(0, 1);
   one.status = 'ready';
   assert.deepEqual(validate('brief.schema.json', one), []);
-  assert.throws(() => applyOutcome(one, outcome), /the brief has a single direction, and the brief's format asks for two or more once a version has been chosen or approved .*Nothing is written/);
+  assert.throws(() => applyOutcome(one, outcome), /the brief has a single direction that does not say it is the only one, and the brief's format asks for two or more once a version has been chosen or approved .*Nothing is written/);
 });

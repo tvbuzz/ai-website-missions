@@ -1421,9 +1421,19 @@
     "directions": {
       "type": "array",
       "maxItems": 5,
-      "description": "The distinct design directions the synthesis proposes. A direction's effective setting is settings[pointer] if present, else the brief's taste value at that pointer. A direction may not override a locked setting.",
+      "description": "The distinct design directions the synthesis proposes. A direction's effective setting is settings[pointer] if present, else the brief's taste value at that pointer. A direction may not override a locked setting. Only a brief's single direction may say it is the only one (only_one).",
       "items": {
         "$ref": "#/$defs/direction"
+      },
+      "if": {
+        "contains": {
+          "required": [
+            "only_one"
+          ]
+        }
+      },
+      "then": {
+        "maxItems": 1
       }
     },
     "sample_round": {
@@ -1895,7 +1905,20 @@
         ],
         "properties": {
           "directions": {
-            "minItems": 2
+            "anyOf": [
+              {
+                "minItems": 2
+              },
+              {
+                "minItems": 1,
+                "maxItems": 1,
+                "items": {
+                  "required": [
+                    "only_one"
+                  ]
+                }
+              }
+            ]
           }
         }
       }
@@ -2554,6 +2577,22 @@
         },
         "file": {
           "type": "string"
+        },
+        "only_one": {
+          "type": "object",
+          "required": [
+            "why"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "why": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 600,
+              "description": "In the client's words, shown on the review screen: what the brief's people agreed on, and why a second version would only repeat this one."
+            }
+          },
+          "description": "Set by the merge on a brief's only direction, and only where its people agreed on so much that nothing they left free puts a second together differently enough (taste-tokens.json, primary_dials.when_agreed). A brief whose one direction says so may be shown, chosen and approved with that one; any other brief shows two or more."
         }
       }
     },

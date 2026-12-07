@@ -81,8 +81,8 @@ test('every first screen and every arrangement the blocks can draw is reached by
       for (const k of Object.keys(ARRANGEMENTS)) seen[k].add(s[k]);
     }
   }
-  assert.deepEqual([...seen.firstScreen].sort(), Object.values(FIRST_SCREENS).flat().sort(), 'eleven first screens');
-  assert.equal(seen.firstScreen.size, 11);
+  assert.deepEqual([...seen.firstScreen].sort(), Object.values(FIRST_SCREENS).flat().sort(), 'fourteen first screens');
+  assert.equal(seen.firstScreen.size, 14);
   for (const [k, all] of Object.entries(ARRANGEMENTS)) assert.deepEqual([...seen[k]].sort(), [...all].sort(), k);
   // Small labels are in capitals only where the brief sets its headings in capitals.
   assert.equal(structureOf({ '/taste/type/heading_case': 'upper' }).vars['--label-case'], 'uppercase');
@@ -124,9 +124,12 @@ const FIRSTS = [
   ['result', 'd1', { '/taste/layout/hero': 'proof_led' }, null, /fs-result hero--has-side[\s\S]*<div class="hero__panel hero__result"><p class="eyebrow">Case study<\/p><p class="hero__lead-title"><a href="\/case-studies\/business-park-heating\/">A business park that heated empty units<\/a><\/p><dl class="figures "><div data-stat><dt>fewer heating hours a week<\/dt><dd>38%<\/dd><dd class="figure__source"><a class="source" data-source href="\/case-studies\/business-park-heating\/">The case study/],
   ['quote', 'd1', { '/taste/layout/hero': 'proof_led' }, noCases, /fs-quote hero--has-side[\s\S]*<figure class="quote hero__panel" data-part="quote"><blockquote><p>The audit paid for itself/],
   ['names', 'd1', { '/taste/layout/hero': 'proof_led' }, (edit, dir) => { noCases(edit, dir); edit('brief.json', (b) => { b.proof = b.proof.filter((p) => p.type !== 'testimonial'); }); edit('content/home.md', (t) => t.replace('    quote: p4\n', '')); }, /fs-names hero--has-side[\s\S]*<ul class="hero__panel proof-list" role="list"><li>Accredited non-domestic energy assessors<\/li><li>Independent: we sell no equipment<\/li><\/ul>/],
+  ['row', 'd3', { '/taste/layout/align': 'centre' }, null, /fs-row hero--has-under[\s\S]*<ul class="hero__row" role="list"><li class="row-story"><p class="eyebrow">[^<]+<\/p><h2 class="row-story__title"><a href="\/insights\/planning-a-retrofit-in-phases\/">[\s\S]*<\/li><li class="row-story">[\s\S]*<\/li><li class="row-story">/],
+  ['quote-wide', 'd1', { '/taste/layout/hero': 'proof_led', '/taste/layout/align': 'centre' }, null, /fs-quote-wide hero--has-under[\s\S]*<\/div>\s*<figure class="quote hero__quote" data-part="quote"><blockquote><p>The audit paid for itself/],
+  ['names-wide', 'd1', { '/taste/layout/hero': 'proof_led', '/taste/layout/align': 'centre' }, (edit) => { edit('brief.json', (b) => { b.proof = b.proof.filter((p) => p.type !== 'testimonial'); }); edit('content/home.md', (t) => t.replace('    quote: p4\n', '')); }, /fs-names-wide hero--has-under[\s\S]*<ul class="hero__band proof-list proof-list--row" role="list"><li>Accredited non-domestic energy assessors<\/li><li>Independent: we sell no equipment<\/li><\/ul>/],
 ];
 
-test('there are eleven first screens, and each is built from one setting of the brief', () => {
+test('there are fourteen first screens, and each is built from one setting of the brief', () => {
   assert.deepEqual(FIRSTS.map((f) => f[0]).sort(), Object.values(FIRST_SCREENS).flat().sort());
 });
 
@@ -210,6 +213,19 @@ test('a journal carries a masthead: the name, the standing line and the place, w
     assert.match(h, /<details class="nav-m"><summary>Menu<\/summary>/);
   }
   assert.equal(read(d3, 'index.html').split('<header').length, 2, 'one header on the page');
+});
+
+test('a direction whose words are centred carries its name, its line and its menu centred, as a masthead; the smallest header stays', async () => {
+  const centred = await build(withSettings('d2', { '/taste/layout/align': 'centre' }), { direction: 'd2' });
+  const [d1] = await three();
+  for (const file of ['index.html', 'energy-audit/index.html']) {
+    const h = headerOf(read(centred, file));
+    assert.match(h, /^<header class="site-header site-header--masthead site-header--centred">\s*<div class="wrap masthead">\s*<a class="brand" href="\/"[^>]*>[\s\S]*?<\/a>\s*<p class="masthead__line">Independent energy audits/);
+    assert.equal(h.match(/<nav class="nav"[\s\S]*?<\/nav>/)[0].replace(/ aria-current="page"/g, ''), headerOf(read(d1, file)).match(/<nav class="nav"[\s\S]*?<\/nav>/)[0].replace(/ aria-current="page"/g, ''), 'the same menu');
+  }
+  assert.equal(centred.manifest.theme.structure.header, 'masthead');
+  const small = await build(withSettings('d2', { '/taste/layout/align': 'centre', '/taste/layout/nav': 'minimal' }), { direction: 'd2' });
+  assert.doesNotMatch(headerOf(read(small, 'index.html')), /masthead|<nav class="nav"/);
 });
 
 test('the header does not offer one thing twice: a menu entry that says the main button\'s words is left out', async () => {
