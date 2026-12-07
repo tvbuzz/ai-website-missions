@@ -70,11 +70,19 @@ export function factAnswer(fact, body) {
   return { ok: true, kept: { fact: fact.id, answer: 'correct', words: w.value } };
 }
 
-// The facts of the round that have no answer yet.
-export const factsOpen = (round) => (round.def.facts || []).filter((f) => !round.facts?.[f.id]);
+// The present decision-maker's answers, by fact. Only theirs count, as with ticks and the choices
+// for what we can't build (gates.js): a hand-over clears the answers, and one written as the role
+// moved is not the new decision-maker's. The brief would refuse it (next-round.js).
+export const factsAnswered = (round) => {
+  const d = (round.people || []).find((p) => p.decider);
+  return Object.fromEntries(Object.entries(round.facts || {}).filter(([, a]) => d && a.by === d.id));
+};
+
+// The facts of the round that have no answer yet from the present decision-maker.
+export const factsOpen = (round) => { const answered = factsAnswered(round); return (round.def.facts || []).filter((f) => !answered[f.id]); };
 
 // What the outcome keeps of each answer: who answered, when, and what the fact said then.
-export const factsOutcome = (round) => (round.def.facts || []).filter((f) => round.facts?.[f.id]).map((f) => {
-  const a = round.facts[f.id];
+export const factsOutcome = (round) => { const answered = factsAnswered(round); return (round.def.facts || []).filter((f) => answered[f.id]).map((f) => {
+  const a = answered[f.id];
   return { id: f.id, from: f.from, ...(f.kind ? { kind: f.kind } : {}), answer: a.answer, was: f.says, ...(a.answer === 'correct' ? { words: a.words } : {}), by: a.by, at: new Date(a.at * 1000).toISOString() };
-});
+}); };

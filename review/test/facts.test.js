@@ -304,3 +304,32 @@ test('on the screen: the decision-maker sees each fact beside approval, confirms
     await served.close();
   }
 });
+
+// A fact's answer counts only as the present decision-maker's, as a tick and a can't-build choice
+// do (review/src/gates.js): a hand-over clears the answers, so only one written as the role moved
+// could carry over. Such an answer opened approval, then the brief refused the whole outcome when
+// it took it (next-round.js: a fact answered by someone who did not decide).
+test('an answer left by the previous decision-maker opens nothing, is not shown as the new one\'s, and is not carried into the outcome', async () => {
+  const r = await roundOne();
+  const { s, opened, md, assessor, office } = r;
+  await assessor.put('mark', { version: 'd1', page: '/', part: 'proof_bar', verdict: 'change', aspect: 'colour', way: 'calmer' });
+  await handAllIn(md, assessor, office);
+  assert.equal((await md.post('hand-over', { to: 's2' })).status, 200);
+  // The old decision-maker's answer, written as the role moved (here, straight into the store).
+  const round = (await s.db.prepare('SELECT id FROM rounds').first()).id;
+  await s.db.prepare("INSERT INTO facts (round_id, fact, answer, words, by, at) VALUES (?1, 'p9', 'confirm', NULL, 's1', 0)").bind(round).run();
+  assert.equal((await assessor.put('fact', { fact: 'p7', answer: 'confirm' })).status, 200);
+  const d = (await assessor.state()).data.decide;
+  assert.deepEqual(Object.keys(d.facts.answers), ['p7'], 'only the present decision-maker\'s answers are shown as theirs');
+  assert.match(d.approve.d1.why.join(' '), /confirm, correct or drop it under "Facts to confirm" \("Print works, Bradford/, 'the old answer does not open approval');
+  // Sent on with p9 unanswered by the present decision-maker: the outcome carries p7 alone, and the brief takes it.
+  assert.equal((await assessor.put('base', { version: 'd1' })).status, 200);
+  for (const l of (await assessor.state()).data.decide.lines) assert.equal((await assessor.put('answer', { line: l.key, answer: 'accept' })).status, 200);
+  const sent = await assessor.post('send');
+  assert.equal(sent.status, 200, sent.text);
+  const outcome = (await s.manage(opened.manage).get('outcome')).data;
+  assert.deepEqual(outcome.facts.map((f) => [f.id, f.by]), [['p7', 's2']]);
+  const { brief } = applyOutcome(readBrief(r.site), outcome);
+  assert.equal(brief.proof.find((p) => p.id === 'p9').may_show, 'confirm_first', 'p9 still waits');
+  assert.equal(brief.proof.find((p) => p.id === 'p7').confirmed_by, 's2');
+});

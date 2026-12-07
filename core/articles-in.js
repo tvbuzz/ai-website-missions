@@ -20,7 +20,10 @@
 //     which route and which id have it. So no two sources ever write over each other's words,
 //     and an address that is one route's page stays that page. Within one route the ids decide,
 //     as they always did: two items of one feed, or two of Yomli's articles, that name one
-//     address (an author's page, say) stay two articles.
+//     address (an author's page, say) stay two articles. One exception, for a feed that moves
+//     and gives the same articles new ids: a feed's article under a new id takes the one page
+//     of the feed with its address and its title or its words, at that page's address
+//     (movedFeedPage below).
 //   - A file that was changed on the site after Yomli's last import is the client's: it is kept,
 //     and Yomli's newer version is not written over it.
 //   - A site whose settings name no Yomli expert is not touched.
@@ -145,6 +148,29 @@ export function sameArticle(byLink, made, via) {
   return { id: made.id, state: 'same', slug: other.slug, file: other.rel, why, notes: made.notes };
 }
 
+// Words compared as a reader compares them: no capitals, accents, punctuation or spacing.
+const folded = (s) => String(s ?? '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const bodyOf = (had) => { try { return parseFrontMatter(had.text, had.rel).body; } catch { return null; } };
+
+// A feed that moves (to a new platform, say) can give the same articles new ids. Within one
+// route the ids decide, so such an article would make a second page. The page of the feed
+// that is that article is found by its address and its title or its words: of the expert's
+// pages that came by the feed, not under this id, not named by this hand-over and not written
+// by it, the one page with the same address, once normalised, and the same title or the same
+// words. One page only: where none or two match, the ids decide, as before, so items of one
+// feed that share an address (a feed that links every item to the author's page) stay a page
+// each. Yomli's own hand-over keeps its ids: this is for the feed's articles alone.
+export function movedFeedPage(onSite, made, via, { named = new Set(), written = new Set() } = {}) {
+  const link = made.meta.yomli.link;
+  if (routeKey(via) !== 'feed' || !link || onSite.has(made.id)) return null;
+  const title = folded(made.meta.title);
+  const words = folded(made.body);
+  const matches = [...onSite.values()].filter((p) => p.id !== made.id && !named.has(p.id) && !written.has(p.id)
+    && routeKey(p.meta.yomli?.via) === 'feed' && String(p.meta.yomli?.account) === made.account && p.meta.yomli?.link === link
+    && ((title && folded(p.meta.title) === title) || (words && folded(bodyOf(p)) === words)));
+  return matches.length === 1 ? matches[0] : null;
+}
+
 // Takes the articles of one hand-over. `data` is the parsed file: one article, a list, or
 // { articles: [...] }. Returns one result for each article, in order:
 //   { id, state, slug, file, why, notes }   state: live | held | updated | unchanged | kept | refused | same
@@ -174,6 +200,9 @@ export async function importArticles({ siteDir, data, tryBuild = true }) {
   if (before) notes.push(`the site does not build ${kind} as it stands, so no article could be tried in a build: ${say(before)}`);
   const untried = !tryBuild ? 'the import was told not to try it in a build' : before ? `the site does not build ${kind} as it stands, so it could not be tried` : null;
   const seen = new Set();
+  // The ids this hand-over names, and the pages it has written: neither is taken over by a moved feed's article.
+  const named = new Set(list.map((a) => (a && typeof a === 'object' && a.id != null ? String(a.id).trim() : null)).filter(Boolean));
+  const written = new Set();
 
   for (const raw of list) {
     const made = fromYomli(raw, settings);
@@ -181,7 +210,21 @@ export async function importArticles({ siteDir, data, tryBuild = true }) {
     const { id } = made;
     if (seen.has(id)) { results.push({ id, state: 'refused', why: 'the same id came twice in this hand-over; the first was taken', notes: [] }); continue; }
     seen.add(id);
-    const had = onSite.get(id);
+    written.add(id);
+    // A moved feed's article under a new id is the page the feed brought before: it takes that page, at its address.
+    const moved = movedFeedPage(onSite, made, raw.via, { named, written });
+    const had = onSite.get(id) ?? moved;
+    if (moved) {
+      written.add(moved.id);
+      made.notes = [...made.notes, `the feed gives this article a new id; it was ${moved.id}, and its page ${moved.rel} stays at its address under the new one`];
+    }
+    // Once the page is written under the new id, the old id no longer names it.
+    const settle = () => {
+      if (!moved) return;
+      onSite.delete(moved.id);
+      const key = linkKey(made.account, moved.meta.yomli.link);
+      if (byLink.get(key)?.id === moved.id) byLink.set(key, onSite.get(id));
+    };
     // Checked for an article the site has by its id too: an edit that now names another route's page is not written.
     const same = sameArticle(byLink, made, raw.via);
     if (same) { results.push(same); continue; }
@@ -203,6 +246,7 @@ export async function importArticles({ siteDir, data, tryBuild = true }) {
       writeInside(dir, rel, text);
       if (had && had.rel !== rel) remove(dir, had.rel);
       onSite.set(id, { id, rel, text, meta, held, slug });
+      settle();
       if (meta.yomli.link && !byLink.has(linkKey(made.account, meta.yomli.link))) byLink.set(linkKey(made.account, meta.yomli.link), onSite.get(id));
       results.push({ id, state, slug, file: rel, why, notes: made.notes });
     };
@@ -225,6 +269,7 @@ export async function importArticles({ siteDir, data, tryBuild = true }) {
     if (!stops) {
       if (had && had.rel !== liveRel) remove(dir, had.rel);
       onSite.set(id, { id, rel: liveRel, text, meta, held: false, slug });
+      settle();
       if (meta.yomli.link && !byLink.has(linkKey(made.account, meta.yomli.link))) byLink.set(linkKey(made.account, meta.yomli.link), onSite.get(id));
       results.push({ id, state: had && !had.held ? 'updated' : 'live', slug, file: liveRel, notes: made.notes });
       continue;
