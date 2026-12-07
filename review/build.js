@@ -34,7 +34,7 @@ import { loadSite } from '../core/foundation/load.js';
 import { BuildError } from '../core/foundation/util.js';
 import { countVerdict } from '../core/foundation/rules.js';
 import { tasteLeaves } from '../core/theme/resolve.js';
-import { roundsOf } from '../core/theme/versions.js';
+import { parseVersion, roundsOf } from '../core/theme/versions.js';
 import { directionsBuilt } from '../core/theme/samples.js';
 import { looksOf } from '../core/theme/structure.js';
 import { cannotBuild } from './src/cannot-build.js';
@@ -102,6 +102,18 @@ export function roundPlan(brief) {
 // home page's order, from which the review counts the version's structural changes.
 function originOf(directionManifest) {
   return { looks: looksOf(directionManifest.theme.structure), section_order: directionManifest.theme.section_order };
+}
+
+// The changes to the home page's order that the rounds before made to this version, oldest
+// first, each with the round that accepted it: a line that would put one back is held for the
+// decision-maker (lines.js).
+export function orderHistoryOf(brief, versionId) {
+  const v = parseVersion(brief, versionId);
+  if (!v || !v.round) return [];
+  return roundsOf(brief, v.direction, v.round).flatMap((r) => (r.changes || [])
+    .filter((c) => c.setting === '/section_order' && Array.isArray(c.from) && Array.isArray(c.to))
+    .map((c) => ({ round: r.n, from: c.from, to: c.to, what: String(c.what || 'A change to the order of the home page').slice(0, 600) })))
+    .slice(-40);
 }
 
 // The parts the home page can take that this version does not show: the brief's content has
@@ -301,6 +313,7 @@ export async function buildReview({ siteDir, outDir, asOfRound, browser = true, 
           looks: looksOf(built.manifest.theme.structure), arrangement: built.manifest.theme.arrangement || {},
           origin: originOf((await build(v.direction)).manifest),
           addable: addableOf(brief, d, built.manifest.theme.section_order),
+          ...(orderHistoryOf(brief, v.id).length ? { order_history: orderHistoryOf(brief, v.id) } : {}),
           pages: pagesOf(built.manifest, built.pub), checks: checksOf(built, rules),
         },
         built,

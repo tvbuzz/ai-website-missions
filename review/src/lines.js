@@ -184,7 +184,11 @@ export function linesFor(def, marks, borrows, base) {
   for (const l of lines.values()) if (l.kind === 'order') {
     const to = l.op.drop ? order.filter((s) => s !== l.op.drop) : l.op.add ? placeAdded(order, l.op.add, l.op.where) : moved(order, l.op.move, l.op.by);
     l.changes = [{ setting: SECTION_ORDER, from: order, to }];
-    if (same(to, order)) { l.kind = 'record'; l.what = `${l.what}: it is already at the end`; l.changes = []; }
+    if (same(to, order)) { l.kind = 'record'; l.what = `${l.what}: it is already at the end`; l.changes = []; continue; }
+    // An order change accepted in an earlier round of this version, which this line would put
+    // back: held for the decision-maker as a settled point, never built again on a plain accept.
+    const undone = undoneBy(l.op, order, version.order_history || []);
+    if (undone) l.undoes = { round: undone.round, what: undone.what };
   }
 
   // What a line would reopen or break, who marked its part "keep", and which lines pull the same way.
@@ -195,6 +199,11 @@ export function linesFor(def, marks, borrows, base) {
   // strong sentence) keeps what was agreed, and reopens nothing. Worked out for every line
   // before any line's alternatives, which read the other line's (together, below).
   for (const l of all) l.reopens = l.changes.filter((c) => locked.has(c.looks ?? c.setting) && !(c.looks && same(c.to, version.settings[c.looks]))).map((c) => `The ${settingLabel(c.looks ?? c.setting)} was agreed and locked in the brief`);
+  // A line that undoes an order change accepted before is a settled point too: two people can
+  // otherwise move the same parts past each other round after round, each move accepted in
+  // turn. It is kept for the decision-maker to settle, as a reopening: a real change of mind
+  // stays possible, and goes to the team with both asks in view.
+  for (const l of all) if (l.undoes) l.reopens.push(`The order of the home page was settled in round ${l.undoes.round} ("${l.undoes.what}"), and this puts it back`);
   for (const l of all) {
     l.breaks = rules.filter((r) => l.changes.some((c) => ruleBroken(r, c.looks ?? c.setting, c.to))).map((r) => ({ rule: r.id, list: r.list, text: r.text }));
     l.kept_by = [...new Set(keeps.filter((k) => l.parts.some((p) => p.page === k.page && p.part === k.part) && !l.asked_by.includes(k.by)).map((k) => k.by))];
@@ -229,6 +238,26 @@ function toward(step, from, wanted) {
   if (i < 0 && typeof from === 'number') { let best = Infinity; step.values.forEach((x, j) => { const d = Math.abs(x - from); if (d < best) { best = d; i = j; } }); }
   const j = step.values.findIndex((x) => same(x, wanted));
   return i >= 0 && j >= 0 && Math.sign(j - i) === Math.sign(step.by);
+}
+
+// The order change of a version's earlier rounds that an order line would undo, if any: the
+// latest change that flipped the two parts a move swaps, where it flipped them the other way;
+// the latest change that added the part a line leaves out; the latest that left out the part a
+// line adds. Each entry of the history is { round, from, to, what }, oldest first.
+export function undoneBy(op, order, history) {
+  const before = (o, a, b) => o.indexOf(a) < o.indexOf(b);
+  const has = (o, x) => o.includes(x);
+  if (op.move) {
+    const a = op.move;
+    const b = order[order.indexOf(a) + op.by];
+    if (b === undefined) return null;
+    const flip = history.findLast((h) => [h.from, h.to].every((o) => has(o, a) && has(o, b)) && before(h.from, a, b) !== before(h.to, a, b));
+    return flip && before(flip.to, a, b) === before(order, a, b) ? flip : null;
+  }
+  const part = op.drop ?? op.add;
+  const shift = history.findLast((h) => has(h.from, part) !== has(h.to, part));
+  if (!shift) return null;
+  return (op.drop ? !has(shift.from, part) && has(shift.to, part) : has(shift.from, part) && !has(shift.to, part)) ? shift : null;
 }
 
 export function moved(order, part, by) {
