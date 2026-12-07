@@ -101,6 +101,47 @@ export function absolutize(h, origin) {
     .replace(/\bsrcset="([^"]+)"/g, (m, set) => `srcset="${set.split(',').map((p) => p.trim().replace(/^\/(?!\/)/, `${origin}/`)).join(', ')}"`);
 }
 
+// A pattern that opens with a run of one class of characters ("[a-z]+@…"), read in time that
+// grows with the text and not with its square. Tried from every character of a long run that
+// holds no match (a megabyte of letters in an article's code box), such a pattern reads the rest
+// of the run from each one. A start inside a run, one character after a start that was tried and
+// failed, fails too: the run could have taken that character as well. So this tries the place the
+// last search stopped, and after it only the places where a run begins, and finds exactly the
+// matches the plain pattern finds. `cls` is the class the pattern opens with, written as in it.
+// It works with replace (with a function) and matchAll, as the pattern itself does.
+export function fromRunStarts(source, flags, cls) {
+  const here = new RegExp(source, `${flags.replace('g', '')}y`);
+  const later = new RegExp(`(?<!${cls})(?:${source})`, flags.includes('g') ? flags : `${flags}g`);
+  function* all(text) {
+    for (let at = 0; at <= text.length;) {
+      here.lastIndex = at;
+      let m = here.exec(text);
+      if (!m) {
+        later.lastIndex = at + 1;
+        m = at < text.length ? later.exec(text) : null;
+        if (!m) return;
+      }
+      yield m;
+      at = m.index + Math.max(1, m[0].length);
+    }
+  }
+  return {
+    source,
+    flags,
+    [Symbol.matchAll]: (text) => all(String(text)),
+    [Symbol.replace](text, by) {
+      const t = String(text);
+      let out = '';
+      let from = 0;
+      for (const m of all(t)) {
+        out += t.slice(from, m.index) + (typeof by === 'function' ? by(...m, m.index, t) : by);
+        from = m.index + m[0].length;
+      }
+      return out + t.slice(from);
+    },
+  };
+}
+
 // XML allows a tab, a line feed and a carriage return, and no other control character. A
 // bell or a form feed pasted into an article leaves a feed that strict readers refuse whole.
 export const CONTROL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\uFFFE\uFFFF]/g;

@@ -15,9 +15,11 @@
 //
 // cloudflareHides() reads a page as that rewrite would, and names each address it would hide.
 // The build stops on one (core/foundation/invariants.js); the tests run it on every built page.
-import { html, raw } from './util.js';
+import { html, raw, fromRunStarts } from './util.js';
 
-const ADDRESS = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g;
+// Read from where a run of the address's first characters starts: tried from each character of
+// a long run with no address in it (an article's code box), it read the rest of the run each time.
+const ADDRESS = fromRunStarts(String.raw`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}`, 'g', '[A-Za-z0-9._%+-]');
 // A comment; the head, and the elements Cloudflare does not read, whole; a tag; text.
 const TOKEN = /<!--[\s\S]*?-->|<head\b[^>]*>[\s\S]*?<\/head\s*>|<(script|style|noscript|textarea|xmp)\b[^>]*>[\s\S]*?<\/\1\s*>|<\/?[a-zA-Z][^>]*>|<![^>]*>|[^<]+|</g;
 const SKIPPED = /^<(?:head|script|style|noscript|textarea|xmp)\b/i;
