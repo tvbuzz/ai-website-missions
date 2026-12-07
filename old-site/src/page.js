@@ -85,7 +85,7 @@ export function renderPage({ run, answers, facts }) {
   const answerCard = (r) => `
         <li class="answer">
           <p class="q">${esc(r.question)}</p>
-          <p class="a">${esc(shown(r))} <span class="tag">from your site, to confirm</span></p>
+          <p class="a">${esc(shown(r))} <span class="tag">${r.facts.some((f) => f.unconfirmed !== false) ? 'from your site, to confirm' : 'read from your site'}</span></p>
           <p class="where"><span class="chip chip--${r.old.place}">Today: ${PLACE[r.old.place]}</span> <span class="chip chip--${r.draft.place}">Rebuild: ${PLACE[r.draft.place]}</span></p>
         </li>`;
   const proofGap = run.draft.proofDrafted - run.draft.proofShown;
