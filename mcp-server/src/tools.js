@@ -565,7 +565,7 @@ export const TOOLS = [
         add_faq: faqList('Questions and answers to add to the page\'s question list. The ones that are there stay.'),
         remove_faq: { type: 'array', items: str('The question to remove, as it stands.'), description: 'Questions to take out of the page\'s question list.' },
         lead_offer: nullable(str('The key of the form to show on the page, from form_offers in get_site (for example the key of "Book a survey call"). null removes the form.')),
-        sections: { type: 'object', description: 'Home page only. Changes fields of its sections: { "<section>": { "<field>": value } }, with the section and field names that get_page with path "/" returns. Only the fields named change.', additionalProperties: { type: 'object' } },
+        sections: { type: 'object', description: 'Home page only. Changes fields of its sections: { "<section>": { "<field>": value } }, with the section and field names that get_page with path "/" returns. Only the fields named change. The main picture is { "hero": { "image": { "src": "<library name>", "alt": "<what it shows>" } } }, or { "hero": { "image": null } } to take it out; a new photo goes in through swap_image with page "/".', additionalProperties: { type: 'object' } },
         redirect_to: str('Only with action "remove": an existing page to send visitors of the old address to, such as /energy-audit/. Without it they see the "page not found" page.'),
         note,
       },
@@ -604,12 +604,12 @@ export const TOOLS = [
   },
   {
     name: 'swap_image', title: 'Swap or add a picture', scope: SCOPES.write, annotations: { ...DRAFT, openWorldHint: true },
-    description: `Replaces a picture on the site with a new one, or adds a picture to the library. ${FLOW} This tool cannot receive a file dropped into the chat. The new photo comes one of three ways: a web address (from_url, an https:// link to the image file itself); a photo the client sent from their own phone or computer through a link from request_upload (from_upload, the id request_upload returned); or a picture the library already has (from_library). Give exactly one. "description" is always needed: one sentence saying what the picture shows. "current" is the name of the picture to replace (list_images and get_page show the names). If the client names a page, give "page" so the picture changes on that page only; without "page" it changes everywhere it is shown. Leave "current" out to only add the photo to the library. Photos only: JPEG, PNG, WebP or GIF, up to 8 MB.`,
+    description: `Replaces a picture on the site with a new one, or adds a picture to the library. ${FLOW} This tool cannot receive a file dropped into the chat. The new photo comes one of three ways: a web address (from_url, an https:// link to the image file itself); a photo the client sent from their own phone or computer through a link from request_upload (from_upload, the id request_upload returned); or a picture the library already has (from_library). Give exactly one. "description" is always needed: one sentence saying what the picture shows. "current" is the name of the picture to replace (list_images and get_page show the names). If the client names a page, give "page" so the picture changes on that page only; without "page" it changes everywhere it is shown. Leave "current" out to only add the photo to the library. The home page's main picture (the big one on its first screen) is put in, or changed, with page "/" and no "current", whether the space is empty or not; it must be a JPEG, PNG or WebP photo at least 640 pixels wide, and a design whose first screen has no place for a picture refuses it. To take the main picture out, use edit_page. Photos only: JPEG, PNG, WebP or GIF, up to 8 MB.`,
     inputSchema: {
       type: 'object',
       properties: {
         current: str('The library name of the picture to replace, such as img/site-survey.jpg.'),
-        page: str('Where to swap it: a page\'s address such as /about/ ("/" for the home page) or a post\'s slug. Leave out to swap it everywhere.'),
+        page: str('Where to swap it: a page\'s address such as /about/ ("/" for the home page) or a post\'s slug. Leave out to swap it everywhere. "/" without "current" puts the photo in as the home page\'s main picture.'),
         from_url: str('The web address of the new photo, starting with https://. It must return the image file itself.'),
         from_library: str('Instead of from_url: the name of a picture already in the library.'),
         from_upload: str('Instead of from_url: the upload_id that request_upload returned, once the client has sent the photo through its link.'),

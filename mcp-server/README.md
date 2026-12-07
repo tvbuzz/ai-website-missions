@@ -122,7 +122,7 @@ node eval/cli.js --session data/session.json call publish '{"version":2}'
 | `leads_by_source` | The site's enquiries of a time, counted by what brought them (campaign, search, social, an AI assistant, another site, direct), or by campaign, landing page, form page or offer; the newest few of each; names and addresses only when asked; never a message | read-only |
 | `edit_page` | Change, add, remove or restore a page; the home page's sections | writes the draft |
 | `save_post` | Write, change or remove a post | writes the draft |
-| `swap_image` | Replace a picture, or add one, from a web address, an upload or the library | writes the draft, open-world |
+| `swap_image` | Replace a picture, or add one, from a web address, an upload or the library; with page "/" and no picture named, put a photo in as the home page's main picture, empty space or not (`edit_page` takes it out) | writes the draft, open-world |
 | `request_upload` | A one-time link where the client sends a photo from their own phone or computer | writes (a link), not destructive |
 | `update_settings` | Contact details, menu, footer, people, topics, form wording | writes the draft |
 | `preview` | Build the draft, run the generator's check, return a version number, a private address, what differs from live, and the check's result | writes (a build), not destructive |

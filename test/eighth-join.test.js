@@ -29,8 +29,8 @@ test('0.14.0 is one version holding the agreed-versions and logo lines, and says
   const entry = (v) => log.split(/^## /m).find((s) => s.startsWith(`${v}\n`));
   const e = entry('0.14.0');
   assert.ok(e, 'a 0.14.0 entry');
-  assert.equal(log.split(/^## /m)[1].split('\n')[0], '0.14.0', 'the newest entry');
-  assert.equal(JSON.parse(text('core', 'package.json')).version, '0.14.0');
+  // The core has moved on since (0.14.1, the photo stored on its side); the eighth join's entry stands.
+  assert.equal(log.split(/^## /m).filter((s) => /^\d/.test(s)).map((s) => s.split('\n')[0]).indexOf('0.14.0'), 1, 'the entry after the newest');
   const linesOf = [...e.matchAll(/^### .*\(the (.+) line(?:, continued)?\)$/gm)].map((m) => m[1]);
   assert.deepEqual(linesOf, ['agreed-versions', 'logo']);
   // The introduction names the round, and the two pieces that touch no file of the core.

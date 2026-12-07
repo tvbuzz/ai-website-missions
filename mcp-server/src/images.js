@@ -90,7 +90,10 @@ export function inspectImage(buf) {
   if (!kind) throw new InputError('That address did not return a photo this site can use. It must be a JPEG, PNG, WebP or GIF file (not a web page that shows the photo, and not an SVG).');
   let size;
   try { size = imageSize(buf); } catch { throw new InputError('That file looks like a picture but its size cannot be read; it may be damaged.'); }
-  const width = Math.round(size.width || 0), height = Math.round(size.height || 0);
+  // A camera's photo stored on its side, with a note to turn it (EXIF orientation 5 to 8), is
+  // shown turned: its width and height are those of the turned picture (as the build states them).
+  const turned = size.orientation >= 5 && size.orientation <= 8;
+  const width = Math.round((turned ? size.height : size.width) || 0), height = Math.round((turned ? size.width : size.height) || 0);
   if (!width || !height) throw new InputError('That picture does not state its width and height.');
   if (width > LIMITS.maxSide || height > LIMITS.maxSide) throw new InputError(`That picture is ${width} by ${height} pixels; the most this site takes is ${LIMITS.maxSide} on a side. Send a smaller copy.`);
   if (width < LIMITS.minWidth) throw new InputError(`That picture is only ${width} pixels wide; it would look blurred on a page. It needs at least ${LIMITS.minWidth}.`);

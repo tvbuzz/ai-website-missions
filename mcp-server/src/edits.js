@@ -202,7 +202,7 @@ const NEW_PAGE_TEMPLATES = ['landing', 'service', 'legal'];
 const RESERVED = /^\/(api|assets|404|topics|page)\//;
 
 const HOME_SECTIONS = {
-  hero: { eyebrow: 't60', headline: 't160', lead: 't400', stats: 'stats' },
+  hero: { eyebrow: 't60', headline: 't160', lead: 't400', stats: 'stats', image: 'picture' },
   proof_bar: { heading: 't160' },
   problem: { eyebrow: 't60', heading: 't160', lead: 't400', items: 'items' },
   offers: { eyebrow: 't60', heading: 't160', lead: 't400' },
@@ -221,6 +221,11 @@ const HOME_SECTIONS = {
 
 function sectionValue(kind, value, name, site) {
   if (value === null) return undefined;
+  if (kind === 'picture') {
+    obj(value, name); only(value, ['src', 'alt'], name);
+    if (typeof value.src !== 'string') throw new InputError(`"${name}.src" is needed: the library name of the picture, such as img/site-survey.jpg (list_images shows them). To take the picture out, give "${name}": null.`);
+    return homePicture(site, value.src, value.alt, `"${name}"`);
+  }
   if (kind.startsWith('t')) return plainText(value, name, { max: Number(kind.slice(1)) });
   if (kind === 'md') return body(value, name, site, { images: false });
   if (kind === 'offer') return leadOfferKey(site, value, name);
@@ -332,6 +337,13 @@ function changeHome(site, args, { today }) {
     }
   }
   if (!sections.hero?.headline) throw new InputError('The home page needs its headline (sections.hero.headline).');
+  // The main picture is one for the whole site: a direction's own picture, or its leaving the
+  // picture out, would hide the client's choice, so both go with it.
+  const picture = has(wanted.hero, 'image') || wanted.hero?.image === null;
+  if (picture) {
+    if (!has(sections.hero, 'image') && !has(site.home.meta.sections?.hero || {}, 'image') && !directionPictures(meta)) throw new InputError('The home page has no main picture to take out.');
+    clearDirectionPictures(meta);
+  }
   let replaced;
   if (has(args, 'replace_text')) {
     const r = replaceText({ ...meta, sections }, '', args.replace_text, 'The home page');
@@ -348,8 +360,9 @@ function changeHome(site, args, { today }) {
   meta.updated = today;
   return {
     changes: [{ path: HOME, data: composeDoc(meta, site.home.body) }],
-    summary: `Changed the home page: ${did.join(', ')}`,
-    result: { page: '/', changed: did, ...(replaced ? { replace_text: replaced } : {}) },
+    summary: `Changed the home page: ${did.join(', ')}`.replace('hero image', 'main picture'),
+    result: { page: '/', changed: did.map((d) => (d === 'hero image' ? 'main picture' : d)), ...(replaced ? { replace_text: replaced } : {}) },
+    ...(picture ? { expect: { homePicture: Boolean(meta.sections.hero.image) } } : {}),
   };
 }
 
@@ -775,6 +788,73 @@ export function updateSettings(site, args) {
 
 // ---- pictures ---------------------------------------------------------------
 
+// The home page's main picture: the one in its opening section (sections.hero.image), where the
+// design keeps a place for a picture. It is the largest thing on the first screen and is fetched
+// first, so it must be a photo of a size that a phone's and a wide screen's copy can be drawn from
+// (the check draws them, see bin/render-assets.js), never a drawing that could carry a script.
+// Whether the design shows it is known only once the site is built: jobs.js reads the first screen
+// that was drawn, and refuses a picture that would not be seen.
+const HOME_PICTURE_MIN_WIDTH = 640;
+const PHOTO = /\.(jpe?g|png|webp)$/i;
+
+function knownWidth(site, found) {
+  const w = Number(site.library?.[found.name]?.width);
+  if (Number.isFinite(w) && w > 0) return w;
+  const copies = found.files.map((f) => Number(/-(\d+)w\.[A-Za-z0-9]+$/.exec(f)?.[1])).filter(Number.isFinite);
+  return copies.length ? Math.max(...copies) : null;
+}
+
+// `fresh`: a photo that has just arrived (from_url, from_upload) and is not in the library yet.
+function homePicture(site, src, alt, name = 'The picture', { width, fresh = false } = {}) {
+  const rel = String(src).replace(/^\/?(assets\/)?/, '');
+  const found = fresh ? { name: rel, files: [rel] } : LIBRARY_PATH.test(rel) ? libraryImages(site).find((i) => sameImage(i.name, rel)) : null;
+  if (!found) throw new InputError(`${name}: the library has no picture "${rel.slice(0, 120)}". list_images shows what it holds; swap_image adds a new one (with page "/" it puts it straight in as the home page's main picture).`);
+  const org = site.settings.organization;
+  if ([org.logo, org.logo_on_dark, ...Object.values(site.settings.icons || {})].some((f) => sameImage(f, found.name)) || found.name.startsWith('social/')) throw new InputError(`${name}: "${found.name}" belongs to the design (the logo, an icon or a sharing picture) and is not shown as the home page's main picture.`);
+  if (!PHOTO.test(found.name)) throw new InputError(`${name}: the home page's main picture must be a photo (JPEG, PNG or WebP). "${found.name}" is ${/\.svg$/i.test(found.name) ? 'an SVG drawing' : /\.gif$/i.test(found.name) ? 'a GIF, which would slow the first screen' : 'not one of those'}.`);
+  const w = width ?? knownWidth(site, found);
+  if (w != null && w < HOME_PICTURE_MIN_WIDTH) throw new InputError(`${name}: "${found.name}" is ${w} pixels wide. The home page's main picture needs at least ${HOME_PICTURE_MIN_WIDTH}, or it looks blurred on the first screen. Ask the client for a larger copy.`);
+  if (alt == null || alt === '') throw new InputError(`${name}: a description is needed: one sentence that says what the picture shows, for people who cannot see it and for search engines. Ask the client if you do not know.`);
+  const words = plainText(alt, 'description', { min: 5, max: 300 });
+  return { src: found.name, alt: words };
+}
+
+// A direction's own words for the opening section may name a picture of their own, or leave the
+// shared one out (leave_out: [image]); either would hide the client's choice.
+function directionPictures(meta) {
+  return Object.values(meta.directions || {}).some((d) => has(d?.sections?.hero || {}, 'image') || (d?.sections?.hero?.leave_out || []).includes('image'));
+}
+function clearDirectionPictures(meta) {
+  for (const d of Object.values(meta.directions || {})) {
+    const h = d?.sections?.hero;
+    if (!h) continue;
+    delete h.image;
+    if (Array.isArray(h.leave_out)) { h.leave_out = h.leave_out.filter((f) => f !== 'image'); if (!h.leave_out.length) delete h.leave_out; }
+  }
+}
+
+// swap_image with page "/" and no "current": the photo goes into the home page's main picture
+// space, whether it is empty or holds a picture already.
+function placeHomePicture(site, { name, alt, library, changes, today, fetched }) {
+  const meta = clone(site.home.meta);
+  meta.sections = meta.sections || {};
+  if (!meta.sections.hero) throw new InputError('The home page has no opening section to put a picture in.');
+  const before = meta.sections.hero.image || null;
+  const pic = homePicture(site, name, alt, 'The new picture', { width: fetched?.width, fresh: Boolean(fetched) });
+  if (before && sameImage(before.src, pic.src) && before.alt === pic.alt && !directionPictures(meta)) throw new InputError('That picture, with that description, is the home page\'s main picture already.');
+  meta.sections.hero.image = pic;
+  clearDirectionPictures(meta);
+  meta.updated = today;
+  changes.push({ path: HOME, data: composeDoc(meta, site.home.body) });
+  changes.push({ path: LIBRARY, data: `${JSON.stringify(library, null, 2)}\n` });
+  return {
+    changes,
+    summary: before ? `Swapped the home page's main picture ${path.posix.basename(before.src)} for ${path.posix.basename(pic.src)}` : `Put the picture ${path.posix.basename(pic.src)} in the home page's main picture space`,
+    result: { image: pic.src, description: pic.alt, ...(fetched ? { width: fetched.width, height: fetched.height, added_to_library: true } : {}), home_picture: true, ...(before ? { replaced: before.src, note: 'The old picture stays in the library.' } : {}) },
+    expect: { homePicture: true },
+  };
+}
+
 const IMAGE_ARGS = ['current', 'page', 'from_url', 'from_library', 'from_upload', 'description', 'note'];
 
 // `fetched` is the new picture, already fetched (from_url) or taken from what
@@ -805,7 +885,8 @@ export function swapImage(site, args, { fetched, today, by }) {
   }
   const result = { image: name, description: alt, ...(fetched ? { width: fetched.width, height: fetched.height, added_to_library: true } : {}) };
   if (!has(args, 'current')) {
-    if (has(args, 'page')) throw new InputError('"page" says where to swap; it needs "current", the picture to replace. To only add a picture to the library, leave both out.');
+    if (has(args, 'page') && findPage(site, String(args.page).trim())?.kind === 'home') return placeHomePicture(site, { name, alt, library, changes, today, fetched });
+    if (has(args, 'page')) throw new InputError('"page" says where to swap; it needs "current", the picture to replace. Only the home page ("/") takes a picture without "current": it goes into its main picture space. To only add a picture to the library, leave both out.');
     if (!fetched) throw new InputError('Nothing to do: give "current", the picture to replace.');
     changes.push({ path: LIBRARY, data: `${JSON.stringify(library, null, 2)}\n` });
     return { changes, summary: `Added the picture ${name} to the library`, result: { ...result, used_on: [], note: `The picture is in the library and on no page yet. To show it in a page's or post's text, write ![${alt}](${name}) in the Markdown.` } };
