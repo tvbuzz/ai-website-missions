@@ -29,7 +29,7 @@ test('a library picture with no recorded width is measured from its own file, an
   const site = readSite(folderStore(dir), 1);
   const put = (src) => editPage(site, { path: '/', sections: { hero: { image: { src, alt: 'The yard behind our workshop, in early summer' } } } }, { today: '2026-12-07' });
 
-  assert.throws(() => put('img/small-yard.png'), /"small-yard\.png" is 400 pixels wide/);
+  assert.throws(() => put('img/small-yard.png'), /small-yard\.png" is 400 pixels wide/);
   assert.throws(() => put('img/broken-yard.png'), /cannot be read/);
   const ok = put('img/wide-yard.png');
   assert.ok(ok.changes.some((c) => c.path === 'content/home.md' && /wide-yard\.png/.test(String(c.data))));
