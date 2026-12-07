@@ -58,12 +58,15 @@
 // the current core like every publish). A site whose new build would show a
 // fact that waits for its client fails the build's own gate and stays as
 // it is. policy.holdWaitingSites keeps back, besides, every site whose brief
-// or settings list such a fact at all.
+// or settings list such a fact at all, bar a fact that the client's own
+// cleared lines state whole (waitingFor).
 //
 // Nothing here loads the generator in the server's process: the check runs
 // where it always runs (build.js, checker.js), the core's identity is read
 // by a process of its own (core-identity.js), and so is the scorecard
-// (score-process.js).
+// (score-process.js). The one part of the core read here is its rule for
+// what waits (foundation/unconfirmed.js, which loads nothing else of the
+// generator), as signing.js reads foundation/authors.js.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -73,6 +76,7 @@ import { fileURLToPath } from 'node:url';
 import { childEnv } from './childenv.js';
 import { PublishError, LiveMoved } from './publisher.js';
 import { StoreError } from './store.js';
+import { waitingFacts, statedByProof } from '../../core/foundation/unconfirmed.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(here, '..', '..');
@@ -237,14 +241,36 @@ export function scoreBuilds(oldDir, newDir, { timeoutMs = 240000 } = {}) {
 
 // The facts a site's brief and settings list as waiting for the client: a
 // proof line that may not be shown yet, a person to confirm, an entry of
-// the settings' own list. Read as the core reads them (foundation/unconfirmed.js
-// names the same three), without loading the core. Only for policy.holdWaitingSites.
+// the settings' own list (foundation/unconfirmed.js names the same three).
+// An entry that the client's own cleared lines state whole (a year drafted
+// from an old site, "1998", beside their "Trading since 1998") waits for
+// nobody: the core's rule says so (statedByProof), the same rule by which
+// the build looks for nothing of it and the review asks nothing of it, so
+// all three agree. Only for policy.holdWaitingSites.
 export function waitingFor(brief, settings) {
   const out = [];
   for (const p of brief?.proof || []) if (p && p.may_show !== 'yes' && p.may_show !== 'no') out.push(`proof line ${p.id}`);
   for (const person of settings?.people || []) if (person?.to_confirm === true) out.push(`the person ${person.id}`);
-  for (const e of settings?.unconfirmed || []) out.push(e?.id ? `"${e.id}" in the settings' list of what is unconfirmed` : `proof line ${e?.proof}`);
+  const stated = statedEntries(brief, settings);
+  for (const e of settings?.unconfirmed || []) {
+    if (e?.id && stated.has(e.id)) continue;
+    out.push(e?.id ? `"${e.id}" in the settings' list of what is unconfirmed` : `proof line ${e?.proof}`);
+  }
   return out;
+}
+
+// The ids of the settings' own entries that the client's cleared lines state
+// whole, by the core's rule. None where the core cannot read the brief and
+// settings so (the check names what is wrong): then every entry still waits.
+function statedEntries(brief, settings) {
+  if (!Array.isArray(settings?.unconfirmed) || !settings.unconfirmed.length) return new Set();
+  try {
+    const { facts, problems } = waitingFacts({ ...brief, proof: Array.isArray(brief?.proof) ? brief.proof : [] }, settings);
+    if (problems.length) return new Set();
+    return new Set(facts.filter((f) => statedByProof(f)).map((f) => f.id));
+  } catch {
+    return new Set();
+  }
 }
 
 // ---- the record of a roll-out --------------------------------------------------------
