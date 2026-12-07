@@ -23,7 +23,7 @@
 // What a person types is outside text: bounded, cleaned, refused where it holds a character
 // that shows as nothing; it is kept and returned as text and never read as markup here.
 import { json, refuse, now, iso, sha256hex, sameText, randomToken, randomId, readJson } from './util.js';
-import { VERDICTS, ASPECTS, SETS, LIMITS, NAME, PAGE, personText } from './vocab.js';
+import { VERDICTS, ASPECTS, SETS, LIMITS, NAME, PAGE, personText, partLabel } from './vocab.js';
 import { linesFor } from './lines.js';
 import { personState, passedOverAt, deciderOf, toScore, sendGate, approveGate, approvalStatement } from './gates.js';
 import { outcomeOf } from './outcome.js';
@@ -54,6 +54,11 @@ function checkDefinition(d) {
     for (const p of v.pages || []) need(PAGE.test(p.path ?? '') && str(p.title, 200) && NAME.test(p.kind ?? '') && Array.isArray(p.parts) && p.parts.length <= 40 && p.parts.every((x) => NAME.test(x)), `version ${v.id} has a page that is not a path with a title, a kind and its parts`);
     need(v.checks && typeof v.checks === 'object', `version ${v.id} needs its checks`);
     need(v.only_one === undefined || (str(v.only_one, 600) && d.versions.length === 1), `version ${v.id} may say why it is the only one, in up to 600 characters, only where it is the round's one version`);
+    need(v.addable === undefined || (Array.isArray(v.addable) && v.addable.length <= 40 && v.addable.every((s) => NAME.test(s))), `version ${v.id}'s parts to add must be a list of plain names`);
+    need(v.origin === undefined || (v.origin && typeof v.origin === 'object' && !Array.isArray(v.origin) && (v.origin.section_order === undefined || (Array.isArray(v.origin.section_order) && v.origin.section_order.every((s) => NAME.test(s))))), `version ${v.id}'s first form must be its settings and home page's order`);
+    need(v.looks === undefined || (v.looks && typeof v.looks === 'object' && !Array.isArray(v.looks)), `version ${v.id}'s looks must be a group of fields`);
+    need(v.arrangement === undefined || (v.arrangement && typeof v.arrangement === 'object' && !Array.isArray(v.arrangement)), `version ${v.id}'s arrangement must be a group of fields`);
+    need(v.earlier === undefined || (v.earlier === true && v.choosable === false), `version ${v.id} can be shown from an earlier round only to compare`);
   }
   need(new Set((d.versions || []).map((v) => v.id)).size === (d.versions || []).length, 'two versions share an id');
   need((d.versions || []).some((v) => v.choosable), 'at least one version must be one that can be chosen');
@@ -227,7 +232,7 @@ export function createReviewStore({ clock = Date.now, log = (line) => console.er
       me: { id: me, role: self.role, decider: self.decider, state: personState(round, self, at), handed_in: handedIn, to_score: toScore(round, me).map((v) => v.id) },
       round: { n: round.n, company: round.def.company, state: round.state, base: round.base, opened_at: iso(round.opened_at), passed_over_at: iso(passedOverAt(round)) },
       people: round.people.map((p) => ({ id: p.id, role: p.role, decider: p.decider, state: personState(round, p, at) })),
-      versions: round.def.versions.map((v) => ({ id: v.id, direction: v.direction, name: v.name, idea: v.idea, first_five_seconds: v.first_five_seconds, choosable: v.choosable, compare_to: v.compare_to, only_one: v.only_one, pages: v.pages, section_order: v.section_order })),
+      versions: round.def.versions.map((v) => ({ id: v.id, direction: v.direction, name: v.name, idea: v.idea, first_five_seconds: v.first_five_seconds, choosable: v.choosable, compare_to: v.compare_to, only_one: v.only_one, ...(v.earlier ? { earlier: true } : {}), pages: v.pages, section_order: v.section_order, addable: v.addable || [] })),
       mine: {
         marks: round.marks.filter((m) => m.by === me),
         scores: round.scores.filter((s) => s.by === me),
@@ -279,7 +284,11 @@ export function createReviewStore({ clock = Date.now, log = (line) => console.er
         const v = version(b.version);
         const page = v?.pages.find((p) => p.path === b.page);
         if (!page) return refuse(422, 'invalid', 'This round has no such version or page.');
-        if (!page.parts.includes(b.part)) return refuse(422, 'invalid', 'That page has no such part.');
+        // A part the home page can take is marked to be added: it is not on the page yet.
+        const adding = b.verdict === 'change' && ASPECTS[b.aspect]?.ways?.[b.way]?.add;
+        if (adding) {
+          if (page.kind !== 'home' || !(v.addable || []).includes(b.part)) return refuse(422, 'invalid', `Only a part this version can show goes onto its home page${(v.addable || []).length ? `: ${v.addable.map(partLabel).join(', ')}` : '; it has none to add'}.`);
+        } else if (!page.parts.includes(b.part)) return refuse(422, 'invalid', 'That page has no such part.');
         if (!VERDICTS.includes(b.verdict)) return refuse(422, 'invalid', 'A mark is keep, change or drop.');
         if (b.verdict === 'change') {
           if (!ASPECTS[b.aspect]) return refuse(422, 'invalid', `A change says what it is about: ${Object.keys(ASPECTS).join(', ')}.`);

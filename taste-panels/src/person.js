@@ -10,7 +10,7 @@
 // words' meaning, kept beside them so the reader of the comment does not have to parse them).
 import { DIALS, SECTIONS, HIGH, fit, matchOf, scoreOf } from './taste.js';
 import { say } from './writer.js';
-import { ASPECTS, stepFrom } from '../../review/src/vocab.js';
+import { ASPECTS, placeAdded, stepFrom } from '../../review/src/vocab.js';
 
 // The ways the screen offers that the build makes by itself: one step along a setting. They are
 // read from the screen's own list of ways (what a person sees on it), so a way added there is a
@@ -76,6 +76,12 @@ export function react(person, state, seen) {
     for (const part of wish.high || []) {
       const i = order.indexOf(part);
       if (i >= HIGH) asks.push({ weight: wish.care, mark: { part, verdict: 'change', aspect: 'layout', way: 'move_up', comment: 'Higher up, please.' }, intent: { order: 'up', part } });
+      // A part the page does not show, where the screen offers to add it (its own list of ways,
+      // and the version's own list of parts it can take): the way that puts it nearest the top.
+      else if (i < 0 && (target.addable || []).includes(part)) {
+        const adds = Object.entries(ASPECTS.layout.ways).filter(([, w]) => w.add).map(([way, w]) => ({ way, at: placeAdded(order, part, w.add).indexOf(part) })).sort((a, b) => a.at - b.at);
+        if (adds.length) asks.push({ weight: wish.care, mark: { part, verdict: 'change', aspect: 'layout', way: adds[0].way, comment: '' }, intent: { order: 'add', part } });
+      }
     }
   }
   // The settings: a step where the screen has one, a whole set from another version where one
@@ -108,7 +114,8 @@ export function react(person, state, seen) {
   for (const a of asks.sort((x, y) => y.weight - x.weight)) {
     if (marks.length >= MAX_MARKS) break;
     let part = a.mark.part;
-    if (!part || used.has(part) || !home.parts.includes(part)) part = a.mark.part && !used.has(a.mark.part) && home.parts.includes(a.mark.part) ? a.mark.part : free.find((x) => !used.has(x)) ?? home.parts.find((x) => !used.has(x));
+    const adding = a.intent.order === 'add';
+    if (!adding && (!part || used.has(part) || !home.parts.includes(part))) part = a.mark.part && !used.has(a.mark.part) && home.parts.includes(a.mark.part) ? a.mark.part : free.find((x) => !used.has(x)) ?? home.parts.find((x) => !used.has(x));
     // An order ask is about its own part, and only that one.
     if (a.intent.order && part !== a.mark.part) continue;
     if (!part) break;
@@ -131,6 +138,8 @@ function after(base, line, seen, intents) {
   for (const c of line.changes) {
     if (c.setting === SECTIONS) out[SECTIONS] = c.to.filter((x) => x !== 'header' && x !== 'footer');
     else if (DIALS[c.setting]) out[c.setting] = c.to;
+    // A line that changes how a setting looks says which (another first screen, other lists).
+    else if (DIALS[c.looks]) out[c.looks] = c.to;
   }
   // A line for a person to make: what its asker meant, as their words say.
   if (line.kind === 'record') for (const c of line.comments || []) { const i = intents.get(c.text); if (i?.setting) out[i.setting] = i.to; }

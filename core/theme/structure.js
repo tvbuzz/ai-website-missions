@@ -107,3 +107,45 @@ export function structureOf(settings = {}, limits = {}) {
     vars: { '--label-case': upper ? 'uppercase' : 'none', '--label-tracking': upper ? '.12em' : '.03em', '--lede-margin': centred ? 'auto' : '0' },
   };
 }
+
+// ---------------------------------------------------------------------------------------------
+// A version's own arrangement: what a review round asked of how its pages look, in place of
+// what its settings draw. A round may ask for another first screen or another way of setting
+// out lists (core/theme/versions.js, `/arrangement/...`); each is named by the setting value
+// whose look it is, and drawn by the same fixed blocks as every direction's. The family (its
+// header, method, proof bar and inside pages) stays the direction's: that is what keeps a
+// version recognisably itself.
+// ---------------------------------------------------------------------------------------------
+
+// What each first screen looks like, by the first-screen value whose look it is. A sentence with
+// a drawing beside it looks like words beside a picture.
+export const LOOK_OF_SCREEN = { statement: 'statement', 'statement-drawing': 'split_media', split: 'split_media', stacked: 'split_media', panel: 'data_led', band: 'data_led', front: 'editorial_lead', side: 'editorial_lead', result: 'proof_led', quote: 'proof_led', names: 'proof_led' };
+// How lists look, by the grid value whose look it is: the offers, case studies and articles.
+const LISTS = {
+  cards: { offers: 'cards', cases: 'cards', insights: 'cards' },
+  ruled_columns: { offers: 'ruled', cases: 'ruled', insights: 'ruled' },
+  single_column: { offers: 'rows', cases: 'table', insights: 'list' },
+  asymmetric: { offers: 'feature', cases: 'feature', insights: 'cards' },
+};
+export const ARRANGEMENT_VALUES = { first_screen: Object.keys(FAMILY), lists: Object.keys(LISTS) };
+
+// The structure with a version's arrangement on top. `settings` and `limits` are the version's own.
+export function arrange(structure, arrangement = {}, settings = {}, limits = {}) {
+  const out = { ...structure };
+  const look = arrangement.first_screen;
+  if (look && FAMILY[look]) {
+    // The first screens of that look, in the order its own settings would try them; the
+    // direction's own after them, for content that cannot fill any of the asked look.
+    const asked = structureOf({ ...settings, '/taste/layout/hero': look }, limits).firstScreen.filter((v) => LOOK_OF_SCREEN[v] === look);
+    const wanted = asked.length ? asked : FIRST_SCREENS[look].filter((v) => LOOK_OF_SCREEN[v] === look);
+    out.firstScreen = [...wanted, ...structure.firstScreen.filter((v) => !wanted.includes(v))];
+  }
+  if (arrangement.lists && LISTS[arrangement.lists]) Object.assign(out, LISTS[arrangement.lists]);
+  return out;
+}
+
+// How a built version looks, by the same names: its first screen as drawn, and its offers.
+const LOOK_OF_LIST = { cards: 'cards', ruled: 'ruled_columns', rows: 'single_column', feature: 'asymmetric' };
+export function looksOf(structure) {
+  return { first_screen: LOOK_OF_SCREEN[structure?.first_screen] ?? null, lists: LOOK_OF_LIST[structure?.offers] ?? null };
+}

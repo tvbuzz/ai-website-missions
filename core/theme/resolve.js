@@ -6,7 +6,7 @@
 // This is the JavaScript twin of reports/intake/compile_tokens.py and reads the
 // same table, core/schema/taste-tokens.json.
 import { completePalette, bandPalette, contrast, luminance } from './colour.js';
-import { structureOf, ARRANGED } from './structure.js';
+import { structureOf, arrange, ARRANGED } from './structure.js';
 import { BuildError } from '../foundation/util.js';
 import { versionOf, defaultVersion } from './versions.js';
 import { directionsBuilt } from './samples.js';
@@ -210,12 +210,16 @@ export function resolveTheme(brief, table, directionId) {
   });
 
   // What the same settings mean for structure: the first screen, the lists, the inside pages.
-  const structure = structureOf(settings, limits);
+  // A version a review round changed may have its own first screen or lists (versions.js).
+  const arrangement = direction?.arrangement || {};
+  const structure = arrange(structureOf(settings, limits), arrangement, settings, limits);
   Object.assign(vars, structure.vars);
+  if (arrangement.lists) templates.grid = table.settings['/taste/layout/grid']?.values?.[arrangement.lists]?.template ?? templates.grid;
 
   const order = direction?.section_order ?? brief.content.home_sections.map((s) => s.type);
   return {
     direction: direction ? { id: direction.id, name: direction.name, ...(direction.version ? { version: direction.version } : {}) } : null,
+    ...(Object.keys(arrangement).length ? { arrangement } : {}),
     settings, vars, palette, scheme, band: Boolean(band),
     templates: { hero: templates.hero, grid: templates.grid, header: templates.nav },
     structure,

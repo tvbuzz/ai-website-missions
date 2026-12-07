@@ -22,9 +22,12 @@
   const ASPECTS = {
     words: ['Words', { shorter: 'Shorter', plainer: 'Plainer', other: 'Another way' }],
     layout: ['Layout', { move_up: 'Higher on the page', move_down: 'Lower on the page', other: 'Another way' }],
+    first_screen: ['First screen', { statement: 'One strong sentence', picture: 'A picture beside the words', figures: 'Led by figures', articles: 'Led by articles, like a journal', proof: "Led by a client's result", other: 'Another way' }],
+    lists: ['Lists', { cards: 'As cards', ruled: 'In ruled columns', rows: 'One under another', feature: 'The first one large', other: 'Another way' }],
     pictures: ['Pictures', { fewer: 'Fewer pictures', more: 'More pictures', other: 'Another way' }],
     colour: ['Colour', { calmer: 'Calmer colours', stronger: 'Stronger colours', lighter: 'A lighter page', darker: 'A darker page', other: 'Another way' }],
     type: ['Type', { quieter: 'Quieter headings', bolder: 'Bolder headings', larger: 'Larger text', smaller: 'Smaller text', other: 'Another way' }],
+    typeface: ['Heading typeface', { serif_classic: 'A classic serif', serif_modern: 'A modern serif', slab: 'A slab serif', sans_humanist: 'A warm sans-serif', sans_grotesque: 'A plain sans-serif', sans_geometric: 'A geometric sans-serif', mono: 'A typewriter face', other: 'Another way' }],
     space: ['Space', { more_room: 'More room', tighter: 'Tighter', other: 'Another way' }],
     shape: ['Shape', { rounder: 'Rounder corners', squarer: 'Squarer corners', other: 'Another way' }],
     other: ['Something else', { other: 'Say what, below' }],
@@ -39,7 +42,9 @@
   const KINDS = { home: 'Home page', service: 'A service page', about: 'About us', case_study: 'A case study', case_studies: 'All case studies', article: 'An article', listing: 'All articles', contact: 'Contact', landing: 'A download page', page: 'A plain page' };
   const partLabel = (p) => PARTS[p] || String(p).replace(/[_-]+/g, ' ').replace(/^./, (c) => c.toUpperCase());
   const VERDICT = { keep: 'Keep', change: 'Change', drop: 'Drop' };
-  const markSays = (m) => (m.verdict === 'change' ? `Change · ${ASPECTS[m.aspect]?.[0] ?? ''}${m.way && m.way !== 'other' ? `: ${ASPECTS[m.aspect]?.[1][m.way]}` : ''}` : VERDICT[m.verdict]);
+  // Parts added to the home page are marked from their own box (they are not on the page yet).
+  const ADD = { add_high: 'Add under the first screen', add_low: 'Add lower down' };
+  const markSays = (m) => (ADD[m.way] ? ADD[m.way] : m.verdict === 'change' ? `Change · ${ASPECTS[m.aspect]?.[0] ?? ''}${m.way && m.way !== 'other' ? `: ${ASPECTS[m.aspect]?.[1][m.way]}` : ''}` : VERDICT[m.verdict]);
 
   // --- a small element builder: text is always text ------------------------------------------
   function h(tag, attrs = {}, ...kids) {
@@ -140,7 +145,7 @@
 
   // --- side by side -------------------------------------------------------------------------
   function compare() {
-    const shown = state.versions;
+    const shown = state.versions.filter((x) => !x.earlier);
     const room = Math.max(260, Math.floor((Math.min(window.innerWidth, 1800) - 48 - (shown.length - 1) * 20) / shown.length));
     const kinds = pagesOf(shown[0].id);
     return h('section', { class: 'compare', 'aria-label': 'The versions side by side', 'data-view': 'compare' },
@@ -150,7 +155,7 @@
         h('p', { class: 'hint' }, 'Click any part of a page to mark it. Score each version below it.')),
       h('div', { class: 'columns', style: `grid-template-columns:repeat(${shown.length}, minmax(0, 1fr))` },
         shown.map((x) => h('article', { class: 'column' },
-          h('h2', {}, x.name, x.choosable ? null : h('span', { class: 'pill' }, 'Before')),
+          h('h2', {}, x.name, x.choosable ? null : h('span', { class: 'pill' }, x.earlier ? 'Shown earlier' : 'Before')),
           x.idea ? h('p', { class: 'idea' }, x.idea) : null,
           onlyOne(x),
           frame(x.id, pageOf(x.id, ui.page)?.path ?? '/', 1280, room, 'scaled down'),
@@ -183,7 +188,7 @@
     return [
       h('h2', {}, x.name, ': ', KINDS[page.kind] ?? page.title),
       onlyOne(x),
-      x.choosable ? scoreRow(x.id) : h('p', { class: 'hint' }, 'Shown to compare only.'),
+      x.choosable ? scoreRow(x.id) : h('p', { class: 'hint' }, x.earlier ? 'Shown in an earlier round: you can take its colours, type, shapes or voice into the version you work on.' : 'Shown to compare only.'),
       h('h3', {}, 'Parts of this page'),
       h('p', { class: 'hint' }, 'Mark what to keep, change or drop. Click a part in the page, or choose it here.'),
       h('ul', { class: 'parts' }, page.parts.map((part) => {
@@ -196,8 +201,26 @@
           theirs.length ? h('p', { class: 'theirs' }, theirs.map((m) => `${roleOf(m.by)}: ${markSays(m)}${m.comment ? ` ("${m.comment}")` : ''}`).join(' · ')) : null,
           open ? editor() : null);
       })),
+      x.choosable && page.kind === 'home' && (x.addable || []).length ? addBox(x, page) : null,
       x.choosable && state.versions.length > 1 ? borrowBox(x) : null,
     ];
+  }
+
+  // Parts the home page can take that this version does not show yet.
+  function addBox(x, page) {
+    return h('section', { class: 'borrow' },
+      h('h3', {}, 'Add a part to the home page'),
+      h('p', { class: 'hint' }, 'Parts your content already has, which this version leaves off its home page.'),
+      x.addable.map((part) => {
+        const mine = myMark(x.id, page.path, part);
+        return h('div', { class: 'choices' },
+          h('span', { class: 'choices__label' }, `${partLabel(part)}:`),
+          Object.entries(ADD).map(([way, label]) => {
+            const on = mine?.way === way;
+            return h('button', { type: 'button', class: 'choice', 'aria-pressed': on ? 'true' : 'false', disabled: frozen(),
+              onclick: () => (on ? call('DELETE', 'mark', { version: x.id, page: page.path, part }) : call('PUT', 'mark', { version: x.id, page: page.path, part, verdict: 'change', aspect: 'layout', way, comment: '' })).catch(() => {}) }, label);
+          }));
+      }));
   }
 
   function editor() {
@@ -233,7 +256,7 @@
     const mine = state.mine.borrows.filter((b) => b.into === x.id);
     return h('section', { class: 'borrow' },
       h('h3', {}, 'Take a whole set from another version'),
-      h('p', { class: 'hint' }, `${x.name} keeps its own layout. It can take all the colours, all the type, the shapes or the voice of another.`),
+      h('p', { class: 'hint' }, `${x.name} keeps its own layout as a whole (change its first screen or lists by marking a part). It can take all the colours, all the type, the shapes or the voice of another version, also one shown in an earlier round.`),
       state.versions.filter((y) => y.id !== x.id).map((y) => h('div', { class: 'choices' },
         h('span', { class: 'choices__label' }, `From ${y.name}:`),
         Object.entries(SETS).map(([set, label]) => {
@@ -277,7 +300,7 @@
         const answer = (ans, label) => h('button', { type: 'button', class: `choice choice--${ans}`, 'aria-pressed': a === ans ? 'true' : 'false', onclick: () => call('PUT', 'answer', { line: l.key, answer: ans, ...(ans === 'accept' && reopen ? { reopen: true } : {}) }).catch(() => {}) }, label);
         return h('li', { class: 'line-item' },
           h('p', { class: 'line-item__what' }, l.what),
-          h('p', { class: 'line-item__who' }, `Asked by ${l.askers.join(', ')}${l.late ? ' (late)' : ''}${l.kind === 'record' ? ' · made by a person, not by the build' : ''}`),
+          h('p', { class: 'line-item__who' }, `Asked by ${l.askers.join(', ')}${l.late ? ' (late)' : ''}${l.on?.length ? ` · on ${l.on.map((id) => v(id)?.name ?? id).join(', ')}` : ''}${l.kind === 'record' ? ' · made by a person, not by the build' : ''}`),
           l.comments.length ? h('ul', { class: 'line-item__comments' }, l.comments.map((c) => h('li', {}, `${roleOf(c.by)}: `, h('q', {}, c.text)))) : null,
           l.kept_by.length ? h('p', { class: 'warn' }, `${l.kept_by.map(roleOf).join(', ')} marked this part "keep".`) : null,
           reopen ? h('p', { class: 'warn' }, `This reopens a settled point: ${[...l.reopens, ...l.breaks.map((b) => `the ${b.list === 'must_have' ? 'must-have' : 'must-not'} "${b.text}"`)].join('; ')}. Only you can agree to reopen it; the team then changes the brief.`) : null,

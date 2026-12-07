@@ -3,7 +3,13 @@
 //
 //   round 1          the brief's directions, side by side; each can be chosen
 //   round n after    the newest version of the chosen direction, which can be chosen, and the
-//                    one before it, shown to compare (what changed since the last look)
+//                    one before it, shown to compare (what changed since the last look), and
+//                    the other directions of the first round, shown so that a whole set
+//                    (colours, type, shapes, voice) can still be taken from one of them
+//
+// Each version says what it was as first shown (`origin`: its first screen, lists and home
+// page's parts, from which the review counts its structural changes), and which parts its
+// home page can take that it does not show (`addable`: the brief's content has them).
 //
 // Beside the folder: round.json, the round's definition, which our tooling sends to the review
 // store to open the round (the store answers with each person's own link), and review.json,
@@ -30,6 +36,7 @@ import { countVerdict } from '../core/foundation/rules.js';
 import { tasteLeaves } from '../core/theme/resolve.js';
 import { roundsOf } from '../core/theme/versions.js';
 import { directionsBuilt } from '../core/theme/samples.js';
+import { looksOf } from '../core/theme/structure.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -84,7 +91,23 @@ export function roundPlan(brief) {
   const made = roundsOf(brief, dir).map((r) => r.version);
   const newest = made.at(-1) ?? dir;
   const before = made.length ? (made.at(-2) ?? dir) : null;
-  return { n, versions: [{ id: newest, direction: dir, choosable: true }, ...(before ? [{ id: before, direction: dir, choosable: false, compare_of: newest }] : [])] };
+  const shown = [{ id: newest, direction: dir, choosable: true }, ...(before ? [{ id: before, direction: dir, choosable: false, compare_of: newest }] : [])];
+  // The other directions of the first round, to take a set from (the store takes six at most).
+  const earlier = directionsBuilt(brief).filter((d) => d.id !== dir).slice(0, 6 - shown.length).map((d) => ({ id: d.id, direction: d.id, choosable: false, earlier: true }));
+  return { n, versions: [...shown, ...earlier] };
+}
+
+// What a version was as first shown: its direction's first screen and lists as drawn, and its
+// home page's order, from which the review counts the version's structural changes.
+function originOf(directionManifest) {
+  return { looks: looksOf(directionManifest.theme.structure), section_order: directionManifest.theme.section_order };
+}
+
+// The parts the home page can take that this version does not show: the brief's content has
+// them, or the direction's own order named them.
+function addableOf(brief, direction, order) {
+  const known = new Set([...(brief.content?.home_sections || []).map((s) => s.type), ...(direction.section_order || [])]);
+  return [...known].filter((t) => t !== 'hero' && !(order || []).includes(t));
 }
 
 // The pages offered, read from one version's build.
@@ -248,8 +271,13 @@ export async function buildReview({ siteDir, outDir, asOfRound, browser = true, 
     if (browser) { try { playwright = createRequire(import.meta.url)('playwright'); } catch { /* not installed: the rules wait */ } }
 
     const versions = [];
+    const builtAs = new Map();
+    const build = async (id) => {
+      if (!builtAs.has(id)) builtAs.set(id, await buildSite({ siteDir: from, outDir: path.join(work, 'v', id), direction: id, draft: true, quiet: true }));
+      return builtAs.get(id);
+    };
     for (const v of plan.versions) {
-      const built = await buildSite({ siteDir: from, outDir: path.join(work, 'v', v.id), direction: v.id, draft: true, quiet: true });
+      const built = await build(v.id);
       const rules = built.manifest.rules.map((r) => ({ ...r }));
       await browserRules(built, rules, playwright);
       const d = (brief.directions || []).find((x) => x.id === v.direction);
@@ -258,8 +286,11 @@ export async function buildReview({ siteDir, outDir, asOfRound, browser = true, 
           id: v.id, direction: v.direction, name: d.name, idea: d.organising_idea, first_five_seconds: d.first_five_seconds,
           // Why there is one version to look at, where the merge made one alone: shown on the screen.
           ...(d.only_one?.why && plan.versions.length === 1 ? { only_one: d.only_one.why } : {}),
-          choosable: v.choosable, ...(v.compare_of ? { compare_to: v.compare_of } : {}),
+          choosable: v.choosable, ...(v.compare_of ? { compare_to: v.compare_of } : {}), ...(v.earlier ? { earlier: true } : {}),
           settings: built.manifest.theme.settings, section_order: built.manifest.theme.section_order,
+          looks: looksOf(built.manifest.theme.structure), arrangement: built.manifest.theme.arrangement || {},
+          origin: originOf((await build(v.direction)).manifest),
+          addable: addableOf(brief, d, built.manifest.theme.section_order),
           pages: pagesOf(built.manifest, built.pub), checks: checksOf(built, rules),
         },
         built,
@@ -314,7 +345,7 @@ export async function buildReview({ siteDir, outDir, asOfRound, browser = true, 
     const record = { round: plan.n, site: siteId, brief_id: brief.brief_id, as_of_round: asOfRound ?? null, browser_rules: playwright ? 'counted in a browser' : 'not tested: no browser', versions: found, people: people.map((p) => ({ id: p.id, role: p.role, decider: p.decider })), facts: definition.facts.map((f) => ({ id: f.id, from: f.from, on: f.on })) };
     write('review.json', `${JSON.stringify(record, null, 2)}\n`);
     if (!quiet) {
-      console.log(`Built round ${plan.n} of the review of ${definition.company}: ${versions.map((x) => `${x.def.id} (${x.def.name}${x.def.choosable ? '' : ', to compare'})`).join(', ')} -> ${path.relative(process.cwd(), out) || out}`);
+      console.log(`Built round ${plan.n} of the review of ${definition.company}: ${versions.map((x) => `${x.def.id} (${x.def.name}${x.def.choosable ? '' : x.def.earlier ? ', shown earlier' : ', to compare'})`).join(', ')} -> ${path.relative(process.cwd(), out) || out}`);
       for (const f of found) if (f.checks.reasons.length || f.checks.waiting.length) console.log(`  ${f.version}: approval waits on ${[...f.checks.reasons, ...f.checks.waiting.map((w) => `${w}, to confirm`)].join('; ')}`);
     }
     return { out, definition, record };

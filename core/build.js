@@ -726,7 +726,7 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
       kinds: Object.fromEntries(pages.filter((p) => p.next?.length).map((p) => [p.path, mappingKind(p)])),
     },
     marks: Object.fromEntries([...marks].map(([at, mark]) => [mark, at])),
-    theme: { direction: theme.direction, templates: theme.templates, structure: { ...theme.structure, vars: undefined, first_screen: homePage.firstScreen }, section_order: theme.sectionOrder, settings: theme.settings, contrasts: theme.contrasts },
+    theme: { direction: theme.direction, ...(theme.arrangement ? { arrangement: theme.arrangement } : {}), templates: theme.templates, structure: { ...theme.structure, vars: undefined, first_screen: homePage.firstScreen }, section_order: theme.sectionOrder, settings: theme.settings, contrasts: theme.contrasts },
     schema_builders: registry.names(),
     home_sections: homePage.sections,
     pages: pages.map((p) => ({

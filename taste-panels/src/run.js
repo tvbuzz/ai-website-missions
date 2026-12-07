@@ -150,7 +150,7 @@ export async function runPanel(panel, { eyes, reader = 'keyword', maxRounds = 6,
       }
       state = must(await me.get('state'), 'the decision-maker reads the lines again');
       r.base = base;
-      r.lines = state.decide.lines.map((l) => ({ key: l.key, kind: l.kind, what: l.what, asked_by: l.asked_by.length, answer: state.decide.answers[l.key]?.answer ?? null, builds: l.kind !== 'record' && !l.reopens.length && !l.breaks.length, reopens: l.reopens.length > 0 }));
+      r.lines = state.decide.lines.map((l) => ({ key: l.key, kind: l.kind, what: l.what, asked_by: l.asked_by.length, answer: state.decide.answers[l.key]?.answer ?? null, builds: l.kind !== 'record' && !l.reopens.length && !l.breaks.length, reopens: l.reopens.length > 0, elsewhere: (l.on || []).length > 0 }));
       r.decision = d.decision;
       if (d.decision === 'approve') {
         for (const width of ['desktop', 'phone']) must(await me.post('view', { version: base, width }), `the decision-maker opens ${base} at a ${width}'s width`);
