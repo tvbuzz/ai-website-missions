@@ -74,6 +74,12 @@ export async function startFakeCloudflare({
   const databases = new Map(); // id -> a database with D1's own calls (prepare, bind, all), as a test gives it
   const domains = new Map(); // host -> worker name
   const refusedZones = []; // zones a test says are not on the account
+  // Whether a host attached to one Worker, asked for by another, moves to it rather than being
+  // refused: which of the two Cloudflare does is not known here, so a test can play both.
+  let domainsMove = false;
+  // A race played out: listing the custom domains waits until `count` lists are waiting, or
+  // `ms` have passed, so that two sites' checks both see the account before either attaches.
+  let listGate = null;
   const calls = []; // every request received, for the tests to count
   const rateCalls = []; // every call of a rate limit binding, for the tests to see
   const moduleDir = await mkdtemp(join(tmpdir(), 'fake-cloudflare-'));
@@ -862,11 +868,17 @@ export async function startFakeCloudflare({
       worker(body.service);
       if (refusedZones.some((zone) => hostname === zone || hostname.endsWith(`.${zone}`))) throw new Refusal(409, 100116, `the zone of ${hostname} is not on this account`);
       const other = domains.get(hostname);
-      if (other && other !== body.service) throw new Refusal(409, 100117, `${hostname} is already attached to ${other}`);
+      if (other && other !== body.service && !domainsMove) throw new Refusal(409, 100117, `${hostname} is already attached to ${other}`);
       domains.set(hostname, body.service);
       return { status: 200, body: envelope({ id: createHash('sha256').update(hostname).digest('hex').slice(0, 32), hostname, service: body.service, ...(body.zone_id ? { zone_id: body.zone_id } : {}) }) };
     }
     if (method === 'GET' && rest === '/domains') {
+      if (listGate) {
+        const gate = listGate;
+        gate.waiting += 1;
+        if (gate.waiting >= gate.count) gate.open();
+        await gate.opened;
+      }
       return { status: 200, body: envelope([...domains.entries()].map(([hostname, service]) => ({ hostname, service }))) };
     }
     if (method === 'POST' && (match = /^\/scripts\/([^/]+)\/subdomain$/.exec(rest))) {
@@ -1205,6 +1217,19 @@ export async function startFakeCloudflare({
     attachDomain(host, workerName) {
       worker(workerName);
       domains.set(host, workerName);
+    },
+    // A host attached to another Worker moves to the one that asks (true), or is refused (false,
+    // the default).
+    domainsMove(on) { domainsMove = Boolean(on); },
+    // The next listings of custom domains wait for each other: until `count` are waiting, or
+    // `ms` have passed. Off again with null.
+    holdDomainLists(hold) {
+      if (!hold) { listGate?.open(); listGate = null; return; }
+      let open;
+      const opened = new Promise((r) => { open = r; });
+      const timer = setTimeout(() => open(), hold.ms ?? 1000);
+      timer.unref?.();
+      listGate = { count: hold.count ?? 2, waiting: 0, opened, open: () => { clearTimeout(timer); open(); } };
     },
     // A custom domain taken off by hand, at Cloudflare's own dashboard.
     detachDomain(host) {

@@ -262,6 +262,8 @@ export class GoLivePublisher {
   // routed: Cloudflare refuses a host that is attached to another Worker, but
   // our own record of which site has which host is checked first, so that a
   // host it lists for another site is never taken, whatever Cloudflare shows.
+  // Then each host is claimed for the site in the database (host_claims, one
+  // row a host), so that two sites asking at the same moment end with one.
   async attachHosts(siteId, hosts) {
     this.#site(siteId);
     return this.#act(siteId, async (hosting) => {
@@ -278,11 +280,38 @@ export class GoLivePublisher {
       }
       const taken = wanted.filter((h) => heldBy.has(h));
       if (taken.length) throw new PublishError(`${taken.map((h) => `"${h}" is routed to the site "${heldBy.get(h)}"`).join('; ')} in our records. Nothing was routed: a person decides which site the host belongs to`);
+      // Each host is claimed for this site in the database before Cloudflare is asked: of two
+      // sites asking for one host at once, on this server or another, one claim goes in and the
+      // other is refused. A claim stays if Cloudflare then fails: the go-live module attaches one
+      // host after another, so some of them may be routed to this site already, and a host that
+      // our records gave to nobody while Cloudflare routes it here is what this guards against.
+      // Such a host is held for this site until it is asked for again or a person settles it.
+      await this.#claimHosts(siteId, wanted);
       const publisher = await this.#publisher(siteId, hosting, 'live', null);
       const out = await this.#call(siteId, 'attach hosts', () => publisher.attachHosts(hosts));
       hosting.hosts = [...new Set([...(hosting.hosts || []), ...out.hosts])];
       return { hosts: out.hosts };
     });
+  }
+
+  // Claims the hosts for the site, in one order for every site (so that two sites asking for
+  // overlapping lists cannot each hold one of the other's): a host's row goes in, or it is there
+  // already. A host whose row names another site refuses the act by name, and the rows this act
+  // put in are taken out, as nothing was asked of Cloudflare.
+  async #claimHosts(siteId, hosts) {
+    const at = (this.clock ? this.clock() : new Date()).toISOString();
+    const fresh = [];
+    for (const host of [...hosts].sort()) {
+      const put = await this.db.prepare('INSERT INTO host_claims (host, site, at) VALUES (?, ?, ?) ON CONFLICT(host) DO NOTHING').bind(host, siteId, at).run();
+      if (put.meta.changes === 1) { fresh.push(host); continue; }
+      const holder = await this.db.prepare('SELECT site FROM host_claims WHERE host = ?').bind(host).first('site');
+      if (holder === siteId) continue;
+      await this.#releaseClaims(siteId, fresh);
+      throw new PublishError(`"${host}" is held for the site "${holder ?? 'another site'}" in our records. Nothing was routed: a person decides which site the host belongs to`);
+    }
+  }
+  async #releaseClaims(siteId, hosts) {
+    for (const host of hosts) await this.db.prepare('DELETE FROM host_claims WHERE host = ? AND site = ?').bind(host, siteId).run();
   }
 
   async liveVersion(siteId) { return (await this.#hosting(siteId)).live ?? null; }

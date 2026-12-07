@@ -1808,9 +1808,10 @@ owner, and must run in this order:
 | 0004 | `core_rollout`, `uploads` and its two indexes, the inbox's four tables and their four indexes | the core roll-out, the photo link and the Yomli inbox (here) |
 | 0005 | `client_auth`, `assertions` and its index | sign-in for assistants that prove themselves with a secret or a signed assertion, such as ChatGPT and Gemini (here) |
 | 0006 | `inbox_feeds` and its index, `inbox_feed_items` | the feed pickup of an expert's articles (here) |
+| 0007 | `host_claims` and its index | one site for each host name, settled in the database before Cloudflare is asked (here) |
 
 Every statement is `IF NOT EXISTS`, as `db.js` has it, so a database that the start already
-made is left as it is. `../test/pending-migration.test.js` holds 0003 to 0006 to the schema's own
+made is left as it is. `../test/pending-migration.test.js` holds 0003 to 0007 to the schema's own
 text, statement by statement, and fails on a table `db.js` makes that no file holds.
 
 ## The Yomli inbox, joined

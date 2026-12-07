@@ -114,8 +114,29 @@ settle; the rest are routed. Site control checks the same against its own entrie
 asks Cloudflare (`mcp-server/src/golive.js`, `attachHosts`). A refusal (the domain is not on the
 Cloudflare account, another Worker holds it, another site's entry holds it) is written into the
 record and asked again at the next tick; the site stays live on its own address meanwhile.
+
+A confirmation is a claim, so a confirmed host is routed only once the client has proved that the
+domain is theirs: they add a TXT record at its DNS, named `_site-proof.<their domain>` and holding
+`site-proof=` and a token of their site's own (`host_proof_token` on the record, 32 random hex
+digits, made once). The conductor looks it up at each tick (`resolveTxt`, node's resolver unless
+the host gives another; the tests give a stand-in and ask no network), and routes the host and its
+twin once the record is there with that exact value. Until then the record's `hosts.unproven`
+lists each host with the record to add (and a lookup that failed, if one did). The client is asked
+once for each host, by mail, as soon as it is confirmed and not held: one step, what to add and
+where. `confirmHosts` answers the same records (`proofs`), for the team to pass on in their own
+words. A host routed before stays routed. Another client's token at the same name proves nothing
+for this site; two clients who confirm and prove one domain at the same tick are two equal claims,
+held from both.
+
+Two sites asking for one host at the same moment end with one: site control claims each host for
+the site in its database (`host_claims`, one row a host) before it asks Cloudflare, so one claim
+goes in and the other site is refused by name, whichever server each act runs on.
+
 `test/old-site.test.js` walks one invented client through all of it; `test/own-hosts.test.js`
-has two clients on one account, the first one's old site redirecting to the second's domain.
+has two clients on one account, the first one's old site redirecting to the second's domain, a
+domain on the account that no record names (unrouted without the proof record, routed with it),
+and two clients proving one domain; `../mcp-server/test/host-claims.test.js` runs the race on two
+servers over one database.
 
 ## What it does not do yet
 

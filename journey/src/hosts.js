@@ -102,10 +102,11 @@ export function hostsGiven(records, site) {
 const RANK = { attached: 3, own: 2, confirmed: 1 };
 const stands = (theirs, mine) => RANK[theirs] >= RANK[mine];
 
-// The hosts to route now: { want, held: [{ host, site }], waiting: [host] }. want is the site's
-// own hosts and the old site's hosts a person confirmed, less any that our records give to
-// another site; held are those, with the site they are given to; waiting are the old site's
-// hosts nobody has answered yet.
+// The hosts to route now: { want, held: [{ host, site }], waiting: [host], toProve: [host] }.
+// want is the site's own hosts and the old site's hosts a person confirmed, less any that our
+// records give to another site; held are those, with the site they are given to; waiting are the
+// old site's hosts nobody has answered yet; toProve are the confirmed hosts of want (bare, one for
+// a host and its twin), which the conductor routes only once their proof record is found.
 export function hostsPlan(rec, records) {
   const given = hostsGiven(records, rec.site);
   const own = new Set(ownHosts(rec));
@@ -119,5 +120,73 @@ export function hostsPlan(rec, records) {
     else want.push(host);
   }
   const waiting = hostsToConfirm(rec).flatMap((q) => q.hosts).filter((h) => !confirmed.has(h) && !(rec.host_answers || []).some((a) => a.host === bare(h)));
-  return { want, held, waiting };
+  // The hosts of want that are not the site's own: each is routed only once its proof record is
+  // found (checkProof below), one record for a host and its twin.
+  const toProve = [...new Set(want.filter((h) => !own.has(h)).map(bare))];
+  return { want, held, waiting, toProve };
+}
+
+// ---- Proof that an old site's address is the client's own -----------------------------------
+//
+// A person's word that an address is the client's is a claim. A domain can sit on our Cloudflare
+// account with no record of ours naming it (a zone added before its client signed up, say), and
+// then nothing above stands against one client confirming it as theirs. So an address beyond the
+// site's own is routed only once the client has proved they control it: they add a TXT record at
+// their domain's DNS, under a name we give, holding a value that is this site's alone, and the
+// conductor finds it there before it asks site control to route the address. Whoever can add a
+// record at a domain's DNS controls that domain; nobody else can. The record for a host covers the
+// host and its twin with or without "www.".
+//
+// The value is a random token kept on the client's record (host_proof_token), made once. It is no
+// secret: it is seen by anyone who looks at the client's DNS. What it proves is that whoever wrote
+// it there could write at that domain, and that it was written for this site, as no other site's
+// token is the same.
+
+export const PROOF_LABEL = '_site-proof';
+export const PROOF_PREFIX = 'site-proof=';
+export const TOKEN = /^[a-f0-9]{32}$/;
+
+// The record the client adds for a host: { type, name, value }. name is the whole name; at most
+// DNS providers the client types only the label, the part before their domain.
+export function proofRecord(host, token) {
+  if (!TOKEN.test(token || '')) throw new Error('A proof record needs the site\'s token: 32 hex digits');
+  const b = bare(String(host).toLowerCase());
+  return { type: 'TXT', name: `${PROOF_LABEL}.${b}`, label: PROOF_LABEL, value: `${PROOF_PREFIX}${token}` };
+}
+
+// What the client is asked, in plain words: one step, said once, with what to add and where.
+export function proofAsk(hosts, token) {
+  const names = [...new Set(hosts.map((h) => bare(String(h).toLowerCase())))];
+  const one = names.length === 1;
+  const lines = [
+    `So that ${names.join(' and ')} can lead to your new site, we first check that ${one ? 'it is' : 'they are'} yours. That way nobody can take a web address that isn't theirs.`,
+    `One step: ask whoever looks after your domain (often the company you bought it from, or your IT person) to add ${one ? 'this record' : 'these records'} to its DNS settings:`,
+    ...names.map((h) => {
+      const r = proofRecord(h, token);
+      return [`  For ${h}:`, `    Type: TXT`, `    Name: ${r.label}   (if they ask for the whole name: ${r.name})`, `    Value: ${r.value}`].join('\n');
+    }),
+    `That is all. We look for it ourselves, and once we find it, ${names.map((h) => `${h} and www.${h}`).join(', and ')} lead to your new site. The record can stay in place.`,
+  ];
+  return lines.join('\n\n');
+}
+
+// Whether the proof record for a host is there: { proven, problem }. resolveTxt is node's
+// dns.promises.resolveTxt in shape: a name in, a list of records out, each a list of strings
+// that join into its value. A name with no such record is "not there yet", no problem; a lookup
+// that fails otherwise (no answer in time, a server that failed) is a problem, and the host waits
+// for the next look. Only an exact value counts: the prefix, then this site's token.
+export async function checkProof(host, token, resolveTxt, { timeoutMs = 5000 } = {}) {
+  const { name, value } = proofRecord(host, token);
+  let timer;
+  try {
+    const found = await Promise.race([
+      Promise.resolve().then(() => resolveTxt(name)),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error('no answer in time'), { code: 'ETIMEOUT' })), timeoutMs); timer.unref?.(); }),
+    ]);
+    const values = (Array.isArray(found) ? found : []).map((r) => (Array.isArray(r) ? r.join('') : String(r)).trim());
+    return { proven: values.includes(value) };
+  } catch (error) {
+    if (['ENOTFOUND', 'ENODATA', 'NXDOMAIN'].includes(error?.code)) return { proven: false };
+    return { proven: false, problem: `the record at ${name} could not be looked up: ${String(error?.code || error?.message || error).slice(0, 200)}` };
+  } finally { clearTimeout(timer); }
 }
