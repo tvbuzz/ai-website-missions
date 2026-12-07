@@ -6,7 +6,7 @@ How versions move: a patch for a fix that changes no page's meaning; a minor ver
 
 ## 0.15.1
 
-The tenth round of work, joined on the ninth join's 0.15.0. One of its lines changes the core: a photo stored on its side is stated at the size it is shown (the image line). It was built apart on the eighth join's 0.14.0 and numbered itself 0.14.1 there; the tenth join gives it this one version, above 0.15.0. The round's other pieces change no file of the core: an approval that names what can't be built and asks bans as bans (the review and the brief by chat), the old-site tool, expert articles picked up from a feed (the inbox and site control), and the journey showcase's script fixes.
+The tenth round of work, joined on the ninth join's 0.15.0. Two changes reach the core: a photo stored on its side is stated at the size it is shown (the image line), and a mend to the SVG check, at the join. The image line was built apart on the eighth join's 0.14.0 and numbered itself 0.14.1 there; the tenth join gives both this one version, above 0.15.0. The round's other pieces change no file of the core: an approval that names what can't be built and asks bans as bans (the review and the brief by chat), the old-site tool, expert articles picked up from a feed (the inbox and site control), and the journey showcase's script fixes.
 
 The brief's format is unchanged: `brief.schema.json`, `taste-tokens.json` and `marks.json` are byte for byte as at 0.15.0, so `format.lock.json` is too, and the intake's copy of the format, renewed with this version, holds the same files.
 
@@ -17,6 +17,14 @@ A camera's photo stored on its side, with a note in the file to turn it (EXIF or
 Outside the core: site control puts a photo in the home page's main picture space, swaps it and takes it out (swap_image with page "/", edit_page with sections.hero.image), and before each check the image script (`bin/render-assets.js --missing-photo-sizes`) draws a 640 and a 1280 pixel wide copy of each photo the pages show that has none, upright, so that the image helper offers those in the page's source set and a phone is not sent a camera's full-size file.
 
 A patch. No site's folder has to change to build again, and a site builds as before, bar the core's version and digest, and the stated size of a photo stored on its side.
+
+### A comment in an SVG's CSS starts where a browser starts one (the logo line, mended)
+
+A separate look at the ninth join found that the SVG check, reading CSS the way a browser does, removed `/* ... */` wherever it stood. In CSS a `/*` inside a quoted string, or inside an unquoted `url(...)`, starts no comment, so whatever stood between such a `/*` and a later `*/` was hidden from the check while a browser read it: an outside `url()` could pass, and a picture opened by itself at the site's address then fetched it (the security header every built site sends stopped it on the live host).
+
+- `cssText` reads strings and `url(...)` tokens as a browser does and removes comments only outside them. What an escape writes is never read again as a quote, a comment or a url, as in a browser. A comment outside them is still read as nothing, and escapes are still decoded.
+
+A patch: the check refuses more, never less. No SVG in this repository changes.
 
 ## 0.15.0
 

@@ -204,8 +204,10 @@ const INSTEAD = {
   front: 'its newest articles', side: 'its newest article beside the headline',
   result: 'a client\'s results', quote: 'a client\'s own words', names: 'the names that vouch for the business',
   statement: 'the headline alone',
+  row: 'its newest articles side by side under the headline', 'quote-wide': 'a client\'s own words, wide under the headline',
+  'names-wide': 'the names that vouch for the business, in a row under the headline',
 };
-function homePictureShown(firstScreen, placed) {
+export function homePictureShown(firstScreen, placed) {
   if (placed) {
     if (PICTURED[firstScreen]) return { shown: `On the home page's first screen, ${PICTURED[firstScreen]}.` };
     throw new InputError(`Nothing was saved: this site's design opens the home page with ${INSTEAD[firstScreen] || 'something other than a picture'}, and has no place there for a picture, so it would not be seen. The design is the studio's to change, not this connection's. A photo can still go in a page's text: swap_image without "current" adds it to the library, then write ![what it shows](its name) in the page's body with edit_page.`);

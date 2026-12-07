@@ -17,3 +17,29 @@ test('the 0.15.0 entry says the lock was written anew, in each of its parts', ()
   assert.match(e, /written anew/);
   assert.doesNotMatch(e, /format\.lock\.json` is unchanged/);
 });
+
+test('0.15.1 is one version, the newest, holding the image line and the SVG mend', () => {
+  const log = text('core', 'CHANGELOG.md');
+  const heads = log.split(/^## /m).filter((s) => /^\d/.test(s)).map((s) => s.split('\n')[0]);
+  assert.deepEqual(heads.slice(0, 3), ['0.15.1', '0.15.0', '0.14.0']);
+  assert.equal(heads.filter((h) => h === '0.15.1').length, 1);
+  assert.equal(JSON.parse(text('core', 'package.json')).version, '0.15.1');
+  const lock = JSON.parse(text('package-lock.json'));
+  assert.equal(lock.packages.core.version, '0.15.1');
+  const e = entry(log, '0.15.1');
+  const linesOf = [...e.matchAll(/^### .*\(the (.+) line(?:, mended)?\)$/gm)].map((m) => m[1]);
+  assert.deepEqual(linesOf, ['image', 'logo']);
+  assert.match(e.split(/^### /m)[0], /tenth round/);
+  assert.doesNotMatch(e, /0\.14\.1 is|## 0\.14\.1/);
+  assert.equal(log.match(/^## 0\.14\.1$/m), null, 'the image line\'s own number is gone');
+});
+
+test('the brief\'s format is the ninth join\'s: the lock agrees', async () => {
+  const { drift } = await import('../bin/format-lock.js');
+  assert.deepEqual(drift(), []);
+});
+
+test('the old-site tool\'s suite runs with the others', () => {
+  const all = JSON.parse(text('package.json')).scripts['test:all'];
+  assert.match(all, /npm --prefix old-site test/);
+});
