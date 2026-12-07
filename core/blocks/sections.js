@@ -31,9 +31,28 @@ export function numeral(text) {
   const lead = OPENS.exec(t)[0];
   const n = numbersOf(t.slice(lead.length))[0];
   if (!n || n.end !== n.words.length) return null;
-  const rest = t.slice(lead.length + n.end).trim();
+  let rest = t.slice(lead.length + n.end);
+  // A sign written against the number belongs to it: "40+ kitchens", "12%of food costs".
+  const sign = /^[+%×]+/.exec(rest)?.[0] || '';
+  rest = rest.slice(sign.length).trim();
   if (!rest || /[.;:]/.test(rest)) return null; // more than one statement: a sentence, not a figure
-  return { value: `${n.words.trim()}${lead ? '+' : ''}`, label: rest.charAt(0).toUpperCase() + rest.slice(1) };
+  return { value: `${n.words.trim()}${sign}${lead && !sign.includes('+') ? '+' : ''}`, label: rest.charAt(0).toUpperCase() + rest.slice(1) };
+}
+
+// A line of the brief's proof that names several clients or partners after saying what they are:
+// "Clients include: Northgate Mills, the Corn Exchange and Hallam Library." Its words before the
+// colon, and each name. Null for any other line: one name, a sentence, or names run together with
+// no comma between them, which only the client can split.
+export function namesOf(text) {
+  const t = String(text).trim();
+  const at = t.indexOf(': ');
+  if (at < 3 || at > 160) return null;
+  // Split at commas (semicolons, dots between); "and" ends a list only where commas went before it,
+  // so that a name such as "Marks and Spencer" stays whole.
+  const names = t.slice(at + 2).replace(/\.$/, '').split(/\s*[,;·|]\s*/).map((x) => x.trim()).filter(Boolean);
+  if (names.length > 1) { const last = names.pop(); names.push(...last.replace(/^and\s+/, '').split(/\s+and\s+(?=[^\s]+(?:\s+[^\s]+){0,5}$)/)); }
+  if (names.length < 2 || names.some((x) => x.length > 60 || x.split(/\s+/).length > 6 || /[.:!?]/.test(x))) return null;
+  return { label: t.slice(0, at), names };
 }
 
 // The case studies a list shows, drawn in the arrangement the direction gives them. The same
@@ -56,19 +75,29 @@ export const sections = {
   proof_bar(ctx, d) {
     // "show" picks which of the brief's proof lines stand here, and in which order.
     const ids = shownIds(d.show, ctx.brief.proof.map((p) => p.id), 'proof item');
-    const all = pick(ctx.proof, ids);
+    const all = pick(ctx.proof, ids).filter((p) => !d.leave?.includes(p.id));
     const figs = all.filter((p) => FIGURES.includes(p.type) && !ctx.shown.has(p.id));
-    const names = all.filter((p) => NAMES.includes(p.type));
+    // A name the first screen has shown is not said twice.
+    const names = all.filter((p) => NAMES.includes(p.type) && !ctx.shown.has(p.id));
     // Figures as large numerals, each with its label, a note of its own and its source: the
     // copy's own (stats), then every line of the proof that opens with its number.
     const drawn = figs.map((p) => ({ p, n: numeral(p.text) })).filter((x) => x.n);
     const numerals = figures(ctx, [...(d.stats || []), ...drawn.map(({ p, n }) => ({ ...n, proof: p.id }))], { cls: 'figures--row figures--bar' });
     const said = figs.filter((p) => !drawn.some((x) => x.p === p));
     if (!numerals && !said.length && !names.length) return null;
+    for (const p of names) ctx.shown.add(p.id);
+    // A line that lists names after what they are ("Clients include: A, B, C") is drawn as its own
+    // words over a row of the names; any other line of names stands in the shared row.
+    const listed = names.map((p) => ({ p, n: namesOf(p.text) }));
+    const source = (p) => (p.source_url ? html` ${sourceMark(sourceOf(null, p), p.text)}` : '');
+    const rows = listed.filter((x) => x.n).map(({ p, n }) => html`<p class="proof-bar__label">${n.label}${toConfirm(p, S)}${source(p)}</p>
+<ul class="proof-bar proof-bar--names" role="list">${n.names.map((name) => html`<li>${name}</li>`)}</ul>`);
+    const single = listed.filter((x) => !x.n).map((x) => x.p);
     return section('proof_bar', html`${d.heading ? html`<p class="proof-bar__label">${d.heading}</p>` : ''}
 ${numerals}
 ${said.length ? html`<ul class="proof-bar proof-bar--figures" role="list">${said.map((p) => statedFigure(ctx, p.text, { item: p }))}</ul>` : ''}
-${names.length ? html`<ul class="proof-bar" role="list">${names.map((p) => html`<li>${p.text}${toConfirm(p, S)}${p.source_url ? html` ${sourceMark(sourceOf(null, p), p.text)}` : ''}</li>`)}</ul>` : ''}`, { cls: `section--tight proof--${ctx.theme.structure.proofBar}` });
+${single.length ? html`<ul class="proof-bar" role="list">${single.map((p) => html`<li>${p.text}${toConfirm(p, S)}${source(p)}</li>`)}</ul>` : ''}
+${rows}`, { cls: `section--tight proof--${ctx.theme.structure.proofBar}` });
   },
 
   problem(ctx, d) {
@@ -118,8 +147,9 @@ ${names.length ? html`<ul class="proof-bar" role="list">${names.map((p) => html`
   results(ctx, d) {
     const stats = figures(ctx, d.stats, { cls: 'figures--row' });
     // What an earlier section of this page has shown is not said twice.
-    const said = ctx.proof.filter((p) => p.type === 'statistic' && !ctx.shown.has(p.id));
-    const quote = quoteFor(ctx, d.quote, { first: true });
+    // A section the core placed (blocks/pages/home.js) leaves out what the copy held back elsewhere.
+    const said = ctx.proof.filter((p) => p.type === 'statistic' && !ctx.shown.has(p.id) && !d.leave?.includes(p.id));
+    const quote = quoteFor(ctx, d.quote, { first: true, leave: d.leave });
     if (!stats && !said.length && !quote) return null;
     return section('results', html`${sectionHead(ctx, d)}
 ${stats}
@@ -141,7 +171,7 @@ ${quote ? quotation(ctx, quote) : ''}`);
       const said = p.text.slice(at + 2);
       return at > 0 ? { title: p.text.slice(0, at), result: said.charAt(0).toUpperCase() + said.slice(1), item: p, source: sourceOf(null, p) } : { result: p.text, item: p, source: sourceOf(null, p) };
     });
-    const list = d.items?.length ? typed : paged.length ? paged : fromProof;
+    const list = d.items?.length ? typed : paged.length ? paged : fromProof.filter((it) => !d.leave?.includes(it.item.id));
     if (!list.length) return null;
     const more = ctx.caseStudiesIndex;
     return section('case_studies', html`${sectionHead(ctx, d)}${caseList(ctx, list)}${more ? html`<p class="section__more"><a href="${more.path}">${d.link_label || S.allCaseStudies}</a></p>` : ''}`);

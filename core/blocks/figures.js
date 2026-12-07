@@ -345,9 +345,9 @@ export function pageFigures(ctx) {
 }
 
 // The quotation a section's copy asks for (quote: p12), or the first one the brief allows.
-export function quoteFor(ctx, id, { first = false } = {}) {
+export function quoteFor(ctx, id, { first = false, leave } = {}) {
   if (id != null) { const { item, shown } = proofFor(ctx, id); return shown ? item : null; }
-  return first ? ctx.proof.find((p) => p.type === 'testimonial' && !ctx.shown.has(p.id)) || null : null;
+  return first ? ctx.proof.find((p) => p.type === 'testimonial' && !ctx.shown.has(p.id) && !leave?.includes(p.id)) || null : null;
 }
 
 // The ids a section's copy lists under "show", checked against what exists; null when it lists none.

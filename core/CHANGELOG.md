@@ -4,6 +4,24 @@ Every site records the core version it was built with, in its `build.json` and i
 
 How versions move: a patch for a fix that changes no page's meaning; a minor version for something added to every site (a schema type, a head tag, a check); a major version when a site's folder must change to build again.
 
+## 0.18.0
+
+A place for proof on every home page. Built apart on its own branch over the tenth join's 0.15.1, where it numbered itself 0.16.0; the eleventh join numbers it 0.18.0, above the old site's 0.16.0 and the carried choices' 0.17.0.
+
+### Every home page has a place for proof (the home-proof line)
+
+A brief's figures, the names behind the business and its cases left the front page wherever the section order gave them no place: a brief drafted from an old site lists only the first screen, the offers and the closing band, and one direction's order may leave the proof bar out. A client who sees their results and client names gone from the front page of a rebuild turns it down, however sound the rest is.
+
+- **Placed by the family.** Where the order has no proof bar, case studies or closing results, the home page puts them where the direction's family puts proof (`structure.proofAt`): right under the first screen where proof, figures or a sentence lead; after the offers where words stand beside a picture; after the articles in a journal. The case studies follow the offers, or the proof bar. An order that has its places keeps them where they are.
+- **Only what the brief says.** Each placed section draws only lines of the brief's proof that this build may show (in a draft, what waits, marked). A brief with no proof to show gets no section, and no "nothing to show" note. Where the copy picks the proof bar's lines by hand (`show`), a figure or a name it picked nowhere stays out of a section the core placed too.
+- **Names in a row of their own.** A line that lists names after saying what they are ("Clients include: A, B and C") is drawn as its own words over a row of the names; a line that runs names together with no comma stays one line, for the client to split. Names the first screen shows are not named again in the proof bar.
+- **A sign stays with its figure.** "40+ kitchens" and "12%of food costs" are drawn as 40+ and 12%, where the numeral took the number alone and left the sign at the head of the label.
+- **The file for AI assistants** (`llms.txt`) says the brief's figures, cases, customers' words, clients, partners, awards and certifications in the brief's own words, each with the page where a stranger can check it, under "Results, clients and credentials": only lines this build may show, bar any the copy of a direction held back on purpose. It is one text in every direction. A draft marks what waits, as everywhere. An angle bracket in any line of the file is escaped, as a square bracket was: words typed with markup reach an assistant as the words, never as a tag.
+- **Schema, where it is honest.** The organisation's node names an award (`award`) and a certification (`hasCredential`) from the brief's proof, only for a line the client let be shown (never one that waits, in a draft either) and that names a public page to check it by. Figures, client names and customers' words get no schema: no review, rating or list of clients is written.
+- `build.json` names the sections the core placed (`home_proof_placed`).
+
+A minor version: something added to every site. No site's folder has to change to build again. A site whose order had every place for its proof builds as before, bar the core's version and digest, one line of the stylesheet, and the new part of `llms.txt`; a site whose award or certification may be shown and names its page gains it in the schema data.
+
 ## 0.17.0
 
 Built apart on the tenth join's 0.15.1, with the journey's choice logging (the impossible-ask line) joined in; the eleventh join numbers it 0.17.0, above the old site's 0.16.0. Two gaps that the journey left: a choice the decision-maker made in one review round, for a must-have no site here can have, was asked again at approval; and a link chosen in place of a social feed was promised in the approval's words and never built, since the core put no social link in the footer.

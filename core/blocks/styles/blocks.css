@@ -251,6 +251,7 @@ body:not(.page--home) .masthead .brand .brand__mark{width:2rem;height:2rem}
 /* A source in plain words may be long: it wraps, where a link called "Source" does not. */
 span.source{white-space:normal}
 .proof-bar--figures{color:var(--ink);margin-bottom:.9rem}
+.proof-bar+.proof-bar__label,.figures+.proof-bar__label{margin-top:1.6rem}
 .proof-bar--figures li{text-align:center}
 .facts{display:flex;flex-wrap:wrap;gap:.8rem 2.4rem;margin-bottom:var(--gap)}
 .facts dt{font-size:var(--step--1);color:var(--muted)}
