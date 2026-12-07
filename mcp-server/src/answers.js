@@ -12,12 +12,13 @@ export class DatabaseError extends Error {}
 
 // The server's own tables. The route takes statements on these and nothing
 // else; db.js's schema is held to this list by a test.
-// The last four are the Yomli inbox's (../../inbox/src/queue.js), which keeps
+// The last six are the Yomli inbox's (../../inbox/src/queue.js, and its feed
+// pickup's two, ../../inbox/src/feeds.js), which keeps
 // its hand-overs and jobs in the same database: the front's inbox door writes
 // them with the binding, and the runner in the container through this route.
 // uploads is the photo link's (uploads.js), core_rollout the core roll-out's (rollout.js),
 // edit_holds the pause on a site's changes (holds.js).
-export const TABLES = ['sites', 'versions', 'previews', 'live_log', 'events', 'publish_locks', 'core_rollout', 'edit_holds', 'accounts', 'clients', 'pending', 'mail_sent', 'codes', 'grants', 'access', 'refresh', 'client_auth', 'assertions', 'uploads', 'inbox_sites', 'inbox_nonces', 'inbox_jobs', 'inbox_sent'];
+export const TABLES = ['sites', 'versions', 'previews', 'live_log', 'events', 'publish_locks', 'core_rollout', 'edit_holds', 'accounts', 'clients', 'pending', 'mail_sent', 'codes', 'grants', 'access', 'refresh', 'client_auth', 'assertions', 'uploads', 'inbox_sites', 'inbox_nonces', 'inbox_jobs', 'inbox_sent', 'inbox_feeds', 'inbox_feed_items'];
 
 // One statement of the kinds the server sends: a SELECT, INSERT, UPDATE or
 // DELETE on its own tables, or the schema's own CREATE ... IF NOT EXISTS. No

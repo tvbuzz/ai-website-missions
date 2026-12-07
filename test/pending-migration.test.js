@@ -24,6 +24,6 @@ test('the numbered migrations from 0003 on hold every statement of the schema ma
   const onTable = (s) => (/^CREATE TABLE IF NOT EXISTS (\w+)/.exec(s) || /\bON (\w+)\(/.exec(s) || [])[1];
   const newer = statements(SCHEMA).filter((s) => !AT_9AB7017.includes(onTable(s)));
   assert.deepEqual([...waiting].sort(), [...newer].sort());
-  assert.deepEqual([...new Set(waiting.map(onTable))].sort(), ['assertions', 'client_auth', 'core_rollout', 'edit_holds', 'inbox_jobs', 'inbox_nonces', 'inbox_sent', 'inbox_sites', 'uploads']);
+  assert.deepEqual([...new Set(waiting.map(onTable))].sort(), ['assertions', 'client_auth', 'core_rollout', 'edit_holds', 'inbox_feed_items', 'inbox_feeds', 'inbox_jobs', 'inbox_nonces', 'inbox_sent', 'inbox_sites', 'uploads']);
   for (const s of waiting) assert.match(s, /^CREATE (TABLE|INDEX) IF NOT EXISTS /, 'a database the schema-at-start already made is left as it is');
 });

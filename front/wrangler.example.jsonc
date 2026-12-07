@@ -16,7 +16,8 @@
     { "name": "CHECKER", "class_name": "SiteCheckService" }
   ] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SiteControlServer", "SiteCheckService"] }],
-  // The Yomli inbox's timer: it wakes the server's container only when a job is due.
+  // The Yomli inbox's timer: it reads the experts' article feeds that are due
+  // (the feed pickup), then wakes the server's container only when a job is due.
   "triggers": { "crons": ["*/5 * * * *"] }
   // Secrets, set with the Worker's own secret settings, never here:
   // FRONT_SECRET, INTERNAL_SECRET, CHECK_SECRET, INBOX_MASTER_SECRET (each 32
