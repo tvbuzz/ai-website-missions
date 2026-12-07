@@ -31,9 +31,9 @@ Built apart on the tenth join's 0.15.1, where it numbered itself 0.15.2; the twe
 
 ### No two listed pages alike by the build's doing (the shared-words line)
 
-A scoring of the first two customers' drafts found pages that a search engine would show alike: a topic of articles named as a page of the site (a topic "Retrofit" beside a service page "Retrofit") gave both the same title, and a later page of the article list repeated the first page's description.
+A scoring of the first two customers' drafts found pages that a search engine would show alike: a topic of articles named as a page of the site (a topic "Insulation" beside a service page "Insulation") gave both the same title, and a later page of the article list repeated the first page's description.
 
-- A topic page's title now says what it lists: "All articles on Retrofit | Larkfield Energy Audits". The heading on the page, the link text and the data keep the topic's own name.
+- A topic page's title now says what it lists: "All articles on Insulation | Example Site". The heading on the page, the link text and the data keep the topic's own name.
 - A later page of the article list starts its description with its number: "Page 2 of 3. ...". Where that would make the description longer than the check allows (170 characters), it keeps the list's own, and the build says so.
 - The build notes every group of pages, open to search, that still share a title or a description, with their addresses: the words are the site's to change, so it is a note and not a stop. A thank-you page, the 404 page and a page marked noindex are left out.
 

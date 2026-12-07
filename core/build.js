@@ -482,7 +482,7 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
   }
   for (const t of site.topics.filter((x) => x.count)) {
     // The tab and search title says it is a list of articles: a topic is often named as a page of
-    // the site is ("Pricing", "Retrofit"), and two pages with one title are told apart by no one.
+    // the site is ("Pricing", "Insulation"), and two pages with one title are told apart by no one.
     // The heading on the page stays the topic's name.
     const p = make('topic', t.path, { title: t.name, description: t.description, updated: listFloor });
     p.fullTitle = `${S.allIn} ${t.name} | ${site.name}`;
