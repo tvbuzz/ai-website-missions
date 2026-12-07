@@ -97,6 +97,8 @@ const hiddenFields = (text, action) => {
 
 // ---- site control's sign-in, as the client's assistant walks it -------------------------------
 const CLAUDE = 'https://claude.ai/api/mcp/auth_callback';
+// A must-have no site built here can have: a live feed from another site.
+const INSTAGRAM = 'Our Instagram feed on the home page.';
 const form = (url, fields) => fetch(url, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: fields instanceof URLSearchParams ? fields : new URLSearchParams(fields) });
 const field = (html, name) => new RegExp(`name="${name}" value="([^"]*)"`).exec(html)?.[1] ?? null;
 async function signInToSiteControl(server, mailer, email, wantSite = null) {
@@ -140,7 +142,11 @@ async function signInToSiteControl(server, mailer, email, wantSite = null) {
 // - heldAtGoLive: the studio holds back the shared core this server builds with (the core
 //   roll-out's switch) when the approved site is about to go live. It waits, its fee does not
 //   start, and it goes live once the hold is lifted.
-async function journey(t, { stripeDownAtGoLive = false, mailDownAtFirstTick = false, paymentsLapse = false, brandColour = null, answerLostAtRound1 = false, moneyBack = null, addressHasSiteControlAccount = false, heldAtGoLive = false, signupCompany = CLIENT.company } = {}) {
+// - cannotBuild: the owner's must-haves also hold "Our Instagram feed on the home page", which no
+//   site built here can have. At approval they choose a link to their Instagram page in its
+//   place; the journey hands that choice to the team (its log, and the approval on the record),
+//   and the brief keeps the must-have in the owner's words.
+async function journey(t, { cannotBuild = false, stripeDownAtGoLive = false, mailDownAtFirstTick = false, paymentsLapse = false, brandColour = null, answerLostAtRound1 = false, moneyBack = null, addressHasSiteControlAccount = false, heldAtGoLive = false, signupCompany = CLIENT.company } = {}) {
   const stop = [];
   try {
     // ---- the world: every outside service is a stand-in on this machine ---------------------
@@ -196,6 +202,7 @@ async function journey(t, { stripeDownAtGoLive = false, mailDownAtFirstTick = fa
 
     // What would be mailed to the client, by the conductor: no mail service is chosen yet.
     const inbox = [];
+    const logged = [];
     let mailDown = mailDownAtFirstTick;
     const conductor = createConductor({
       dataDir: tmp('journey'),
@@ -207,6 +214,7 @@ async function journey(t, { stripeDownAtGoLive = false, mailDownAtFirstTick = fa
       // at once; a conductor asked before then waits.
       words: async (rec, brief) => (brief?.status === 'ready' ? WORDS : null),
       mail: async (m) => { if (mailDown) throw new Error('the mail service did not answer'); inbox.push(m); },
+      log: (entry) => logged.push(entry),
     });
     const mailTo = (subject) => inbox.filter((m) => m.to === CLIENT.email && subject.test(m.subject)).at(-1);
 
@@ -292,7 +300,13 @@ async function journey(t, { stripeDownAtGoLive = false, mailDownAtFirstTick = fa
     assert.equal(inbox.filter((m) => /Your brief/.test(m.subject)).length, 1);
 
     // ---- 2. the brief, by chat: the client's own assistant, signed in with the mailed code ---
-    const conversations = brandColour ? JSON.parse(JSON.stringify(CONVERSATIONS).replaceAll('#A3421A', brandColour)) : CONVERSATIONS;
+    let conversations = brandColour ? JSON.parse(JSON.stringify(CONVERSATIONS).replaceAll('#A3421A', brandColour)) : CONVERSATIONS;
+    if (cannotBuild) {
+      conversations = structuredClone(conversations);
+      const q13 = conversations[0].turns.find((x) => x[0] === 'answer' && x[1].question === 13)[1];
+      q13.said = q13.said.replace('Must have a way to book a repair.', 'Must have a way to book a repair, and our Instagram feed on the home page.');
+      q13.reading.must_haves.push({ text: INSTAGRAM, kind: 'feature' });
+    }
     await runScript({ INTAKE: {}, CONVERSATIONS: conversations }, { srv: briefServer, existing: { intake: rec.intake, codes: { owner: code } } });
 
     // ---- seams 2 and 3: the ready brief becomes a site folder and round 1 of the review -----
@@ -392,6 +406,16 @@ async function journey(t, { stripeDownAtGoLive = false, mailDownAtFirstTick = fa
     const toTick = r2.versions.find((v) => v.id === newest).checks.human;
     assert.ok(toTick.length >= 1, 'the brief\'s must-have that no machine can check waits for the decision-maker\'s tick');
     for (const h of toTick) assert.equal((await asMe('PUT', 'tick', { version: newest, rule: h.id })).status, 200);
+    if (cannotBuild) {
+      // The feed is named as something we can't build, not as a box to tick; approval waits for the choice.
+      assert.ok(!toTick.some((h) => h.text === INSTAGRAM), 'the feed is no box to tick');
+      const feed = (await asMe('GET', 'state')).data.decide.approve[newest].cannot?.find((r) => r.text === INSTAGRAM);
+      assert.ok(feed, 'the round names the feed as a must-have we can\'t build');
+      assert.match((await asMe('GET', 'state')).data.decide.approve[newest].why.join(' '), /something we can't build/);
+      const link = feed.choices.find((c) => c.id === 'link');
+      assert.match(link.text, /link to your Instagram page/);
+      assert.equal((await asMe('PUT', 'cannot', { rule: feed.id, choice: 'link' })).status, 200);
+    }
     const { statement, why } = (await asMe('GET', 'state')).data.decide.approve[newest];
     assert.deepEqual(why, [], `what still holds approval back: ${why.join(' ')}`);
     const approved = await asMe('POST', 'approve', { version: newest, statement });
@@ -436,6 +460,22 @@ async function journey(t, { stripeDownAtGoLive = false, mailDownAtFirstTick = fa
     assert.equal(approvedBrief.approval.state, 'approved');
     assert.equal(approvedBrief.approval.approved_version, newest);
     assert.equal(approvedBrief.approval.statement, statement);
+    if (cannotBuild) {
+      // The brief keeps the must-have as the owner said it; the approval's words say what they chose.
+      assert.ok(approvedBrief.must_haves.some((r) => r.text === INSTAGRAM), 'the must-have stays in the brief');
+      assert.match(statement, /"Our Instagram feed on the home page\." \(in its place: a link to your Instagram page/);
+      // The journey hands the team the choice: on the approval it carries, and in its log.
+      const chosen = rec.approved.cannot_build;
+      assert.equal(chosen.length, 1);
+      assert.equal(chosen[0].text, INSTAGRAM);
+      assert.equal(chosen[0].choice, 'link');
+      assert.match(chosen[0].instead, /^A link to your Instagram page/);
+      assert.match(rec.approved.left_for_team[0], /^"Our Instagram feed on the home page\." can't be built .*in its place: a link to your Instagram page.*Add it to the site$/);
+      const told = logged.filter((e) => e.journey === 'choices left for the team');
+      assert.equal(told.length, 1, 'told once');
+      assert.deepEqual(told[0].left, rec.approved.left_for_team);
+      assert.equal(told[0].site, rec.site);
+    } else assert.equal(rec.approved.cannot_build, undefined, 'a brief with nothing we can\'t build carries no choice');
 
     // Live through the go-live module, on the stand-in for Cloudflare: one Worker for this site.
     assert.match(rec.live_address, /^https:\/\/aiws-[0-9a-f]{16}\.[a-z0-9-]+\.workers\.dev\/$/);
@@ -551,6 +591,8 @@ async function journey(t, { stripeDownAtGoLive = false, mailDownAtFirstTick = fa
 }
 
 test('an invented client goes from a paid sign-up to a live site and a first change by conversation, with no command typed between the parts', { timeout: 15 * 60 * 1000 }, (t) => journey(t));
+
+test('a must-have no site here can have is named at approval; the decision-maker chooses a link in its place, and the journey hands that choice to the team', { timeout: 15 * 60 * 1000 }, (t) => journey(t, { cannotBuild: true }));
 
 test('when Stripe does not answer at going live, the site goes live and the sign-up module\'s timer starts the fee, once', { timeout: 15 * 60 * 1000 }, (t) => journey(t, { stripeDownAtGoLive: true }));
 

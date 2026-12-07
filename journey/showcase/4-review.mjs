@@ -34,7 +34,7 @@ const PLAN = {
     s2: { score: { 'd1-r1': [4, 'The booking band has moved up', 'I would still put booking before the list'] } },
     s3: { score: { 'd1-r1': [4, 'More room for pictures, once we send our photos', ''] } },
     s4: { score: { 'd1-r1': [3, 'Calmer than I would like, but it is us', ''] } },
-    s1: { score: { 'd1-r1': [5, 'Room for more pictures, and the booking band is higher up', ''] }, decide: { approve: 'd1-r1' } },
+    s1: { score: { 'd1-r1': [5, 'Room for more pictures, and the booking band is higher up', ''] }, decide: { approve: 'd1-r1', instead: { 'Instagram feed': 'link' } } },
   },
 };
 
@@ -146,15 +146,30 @@ async function round(n) {
       await page.getByRole('button', { name: 'Send the accepted changes for the next drafts' }).click();
       await page.getByText(/Sent: the next drafts/).first().waitFor();
     } else {
+      // A must-have no site here can have (the marketing lead's Instagram feed) is no box to tick:
+      // the owner chooses what the site does in its place, on the screen, before approving. The
+      // approval's picture shows the choice above the ticks.
+      const cannot = page.locator('section.cannot li.cannot__one');
+      results.cannot = [];
+      for (let i = 0; i < await cannot.count(); i++) {
+        const item = cannot.nth(i);
+        const asked = (await item.locator('.cannot__asked').innerText()).trim();
+        const hit = Object.entries(acts.decide.instead || {}).find(([re]) => new RegExp(re, 'i').test(asked));
+        if (!hit) throw new Error(`no choice planned for: ${asked}`);
+        const button = item.locator(`button[data-key$=":${hit[1]}"]`);
+        const words = (await button.innerText()).trim();
+        await button.click();
+        await item.locator(`button[data-key$=":${hit[1]}"][aria-pressed="true"]`).waitFor();
+        results.cannot.push({ asked, chose: words });
+      }
       const box = page.locator('.approve__one').filter({ hasText: `(version ${acts.decide.approve})` });
       const ticks = box.locator('label.check');
       const tickList = [];
       for (let i = 0; i < await ticks.count(); i++) tickList.push((await ticks.nth(i).innerText()).trim());
       results.ticks = tickList;
       // Each of these was read on the round's built pages before it was ticked (see the report).
-      // Approval waits until every line is ticked. A tick on a must-not ("Online ordering",
-      // "Pop-ups") says the person checked that the site has none: the screen lists it without
-      // saying so, which the walk-through's caption tells.
+      // Approval waits until every line is ticked: each must-have once seen, and each ban
+      // ("Online ordering", "Pop-ups"), listed apart and marked "Banned", once checked absent.
       const TICK = /opening hours and address on every page|menu on the page|Allergen information|page for private dining|Online ordering|Pop-ups/;
       for (let i = 0; i < tickList.length; i++) if (TICK.test(tickList[i])) { await ticks.nth(i).getByRole('checkbox').check(); await page.waitForTimeout(200); }
       await page.waitForTimeout(600);
