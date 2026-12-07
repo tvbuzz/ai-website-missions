@@ -112,7 +112,9 @@ export async function seenItems(db, site, account) {
 
 // state: "sent" (handed to the inbox), "passed" (older than the first reading
 // took, and so never taken), or "skipped" (the feed gave it nothing to take).
-export async function recordItem(db, { site, account, item, digest, state, now, receipt = null }) {
-  await db.prepare('INSERT INTO inbox_feed_items (site, account, item, digest, state, first_seen, receipt) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(site, account, item) DO UPDATE SET digest = excluded.digest, receipt = COALESCE(excluded.receipt, inbox_feed_items.receipt)')
-    .bind(site, String(account), item, digest, state, now, receipt).run();
+// receipt: the hand-over that took the item as new (first); an edit's hand-over
+// (first false) leaves it, so the receipt always says how the item was first taken.
+export async function recordItem(db, { site, account, item, digest, state, now, receipt = null, first = true }) {
+  await db.prepare('INSERT INTO inbox_feed_items (site, account, item, digest, state, first_seen, receipt) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(site, account, item) DO UPDATE SET digest = excluded.digest, receipt = CASE WHEN ? = 1 THEN COALESCE(excluded.receipt, inbox_feed_items.receipt) ELSE COALESCE(inbox_feed_items.receipt, excluded.receipt) END')
+    .bind(site, String(account), item, digest, state, now, receipt, first ? 1 : 0).run();
 }
