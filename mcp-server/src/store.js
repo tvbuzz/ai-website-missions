@@ -67,6 +67,10 @@ const ALLOWED = [
   new RegExp(`^content/held/${SLUG}\\.md$`),
   new RegExp(`^(assets|art)/${SEG}(/${SEG})*$`),
 ];
+// A photo in the images folder, and a smaller copy of one (photo-640w.jpg).
+const PHOTO_PATH = /^assets\/img\/([A-Za-z0-9][A-Za-z0-9._-]*?)(\.(?:jpe?g|png|webp))$/i;
+const COPY_PATH = /^assets\/img\/([A-Za-z0-9][A-Za-z0-9._-]*?)-(\d{1,6})w(\.(?:jpe?g|png|webp))$/i;
+const HASH = /^[0-9a-f]{64}$/;
 export const isStorePath = (p) => typeof p === 'string' && p.length <= 200 && ALLOWED.some((re) => re.test(p));
 
 export class StoreError extends Error {
@@ -268,6 +272,72 @@ export class SiteStore {
     return out;
   }
 
+  // ---- smaller copies of photos ----------------------------------------------
+  //
+  // A photo the pages show (assets/img/photo.jpg) is offered to phones in
+  // smaller copies beside it (photo-640w.jpg, photo-1280w.jpg), which a browser
+  // draws before a check (build.js). They are no part of any version: the
+  // client never made them, and undo never has to go round them. A preview's
+  // record keeps them instead, by the content of the photo they were drawn
+  // from (photo_copies: [{ of, width, sha }]), with their contents among the
+  // site's own; every later build of a version that shows that same photo
+  // puts them beside it: the next preview's, which then need not draw them
+  // again, and the builds that go live with no check (the Yomli inbox's, the
+  // build-only check's).
+
+  // The copies on record for the photos of a tree, as [{ path, sha, of, width }]:
+  // only where the photo has no copies of its own in the tree, and only those
+  // whose contents this folder holds. Any preview's record counts: a copy is
+  // of a photo's content, whichever version showed it.
+  photoCopiesOf(tree) {
+    const known = new Map();
+    const dir = path.join(this.dir, 'previews');
+    for (const f of fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
+      if (!/^\d+\.json$/.test(f)) continue;
+      let rec;
+      try { rec = readJson(path.join(dir, f)); } catch { continue; }
+      for (const c of Array.isArray(rec?.photo_copies) ? rec.photo_copies : []) {
+        if (!HASH.test(c?.of ?? '') || !HASH.test(c?.sha ?? '') || !Number.isInteger(c?.width) || c.width < 1 || c.width > 99999) continue;
+        if (!known.has(c.of)) known.set(c.of, new Map());
+        known.get(c.of).set(c.width, c.sha);
+      }
+    }
+    if (!known.size) return [];
+    const paths = Object.keys(tree);
+    // Photos that have copies of their own in the tree: those are left as they are.
+    const own = new Set(paths.map((p) => COPY_PATH.exec(p)).filter(Boolean).map((m) => `${m[1]}${m[3].toLowerCase()}`));
+    const out = [];
+    for (const p of paths.sort()) {
+      const m = PHOTO_PATH.exec(p);
+      if (!m || /-\d+w$/.test(m[1]) || own.has(`${m[1]}${m[2].toLowerCase()}`)) continue;
+      const widths = known.get(tree[p]);
+      if (!widths) continue;
+      for (const [width, sha] of [...widths].sort((a, b) => a[0] - b[0])) {
+        const at = `assets/img/${m[1]}-${width}w${m[2]}`;
+        if (Object.hasOwn(tree, at) || !this.hasBlob(sha) || !isStorePath(at)) continue;
+        out.push({ path: at, sha, of: tree[p], width });
+      }
+    }
+    return out;
+  }
+
+  // Puts the copies on record for version n's photos into a folder that
+  // materialize filled; returns what it wrote, as photoCopiesOf.
+  addPhotoCopies(n, dest) {
+    const out = path.resolve(dest);
+    const copies = this.photoCopiesOf(this.tree(n));
+    for (const c of copies) {
+      const f = path.join(out, c.path);
+      if (!f.startsWith(out + path.sep) || fs.existsSync(f)) continue;
+      fs.mkdirSync(path.dirname(f), { recursive: true });
+      fs.writeFileSync(f, this.blob(c.sha));
+    }
+    return copies;
+  }
+
+  // Keeps the contents of drawn copies; returns their hashes, in order.
+  keepCopies(buffers) { return buffers.map((b) => this.putBlob(b)); }
+
   // ---- previews and the live site ------------------------------------------
 
   recordPreview(n, data) { const rec = this.makePreview(n, data); this.writePreview(rec); return rec; }
@@ -345,6 +415,11 @@ export class HostedSite {
   applyChanges(base, changes, options) { return this.copy.applyChanges(base, changes, options); }
   materialize(n, dest) { return this.copy.materialize(n, dest); }
   materializeTree(tree, dest, fresh) { return this.copy.materializeTree(tree, dest, fresh); }
+  photoCopiesOf(tree) { return this.copy.photoCopiesOf(tree); }
+  addPhotoCopies(n, dest) { return this.copy.addPhotoCopies(n, dest); }
+  // In the storage first, as a version's contents are: a preview's record
+  // never names a copy that the storage lacks.
+  async keepCopies(buffers) { return this.sites.keepBlobs(this, buffers); }
   preview(n) { return this.copy.preview(n); }
   liveLog() { return this.copy.liveLog(); }
   live() { return this.copy.live(); }
@@ -463,7 +538,17 @@ export class Sites {
     }
     const previews = (await this.db.prepare('SELECT n, record FROM previews WHERE site = ? ORDER BY n').bind(id).all()).results;
     copy.clearPreviews();
-    for (const { record } of previews) copy.writePreview(JSON.parse(record));
+    for (const { record } of previews) {
+      const rec = JSON.parse(record);
+      copy.writePreview(rec);
+      // The smaller copies of photos a preview kept (photoCopiesOf). They are
+      // only ever a saving: one the storage lacks is drawn again at the next preview.
+      for (const c of Array.isArray(rec.photo_copies) ? rec.photo_copies : []) {
+        if (!/^[0-9a-f]{64}$/.test(c?.sha ?? '') || copy.hasBlob(c.sha)) continue;
+        const obj = await this.bucket.get(blobKey(id, c.sha));
+        if (obj) { try { copy.keepBlob(c.sha, Buffer.from(await obj.arrayBuffer())); } catch (e) { if (!(e instanceof StoreError)) throw e; } }
+      }
+    }
     for (const [table, file] of [['live_log', 'live.jsonl'], ['events', 'events.jsonl']]) {
       const rows = (await this.db.prepare(`SELECT entry FROM ${table} WHERE site = ? ORDER BY seq`).bind(id).all()).results;
       copy.writeLines(file, rows.map((r) => JSON.parse(r.entry)));
@@ -500,6 +585,18 @@ export class Sites {
       this.#moved(id, counted.results[0].seq);
       return record;
     });
+  }
+
+  async keepBlobs(site, buffers) {
+    const id = site.site.id;
+    const out = [];
+    for (const buf of buffers) {
+      const hash = sha256(buf);
+      if (!(await this.bucket.head(blobKey(id, hash)))) await this.bucket.put(blobKey(id, hash), buf);
+      if (!site.copy.hasBlob(hash)) site.copy.keepBlob(hash, buf);
+      out.push(hash);
+    }
+    return out;
   }
 
   async recordPreview(site, n, data) {

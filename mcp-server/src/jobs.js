@@ -63,12 +63,15 @@ export async function tryBuild(store, tree, { fresh, under = os.tmpdir() } = {})
 
 // Builds a version for keeping: the folder holds site/ and out/, and out/ holds
 // public/, worker/ and build.json. The caller owns the folder and removes it.
+// The photos' smaller copies that a preview kept go in beside the version's
+// files (store.js, photoCopiesOf): a build that goes live has them.
 export async function buildVersion(store, n, { into } = {}) {
   const dir = into || fs.mkdtempSync(path.join(os.tmpdir(), 'site-build-'));
   const siteDir = path.join(dir, 'site');
   const outDir = path.join(dir, 'out');
   const { buildSite, BuildError } = await generator();
   store.materialize(n, siteDir);
+  store.addPhotoCopies?.(n, siteDir);
   try {
     const { manifest } = await buildSite({ siteDir, outDir, quiet: true });
     return { ok: true, dir, outDir, manifest };
@@ -236,6 +239,10 @@ async function inbox(store, job, dir) {
   const outDir = path.join(dir, 'out');
   const base = job.base;
   store.materialize(base, siteDir);
+  // The photos' smaller copies that a preview kept: the build that goes live
+  // with no check has them as the client's last publish did. They are not
+  // the articles' change, and stay out of the inbox's version.
+  const copies = new Map(store.addPhotoCopies(base, siteDir).map((c) => [c.path, c.sha]));
   const said = (s) => String(s).split(siteDir).join('the site').split(dir).join('a folder');
   const { kind, data, ids, pendingBefore } = job.inbox;
   let done;
@@ -259,7 +266,7 @@ async function inbox(store, job, dir) {
   fs.mkdirSync(path.join(dir, 'changes'), { recursive: true });
   for (const [rel, buf] of now) {
     const hash = sha256(buf);
-    if (before[rel] === hash) continue;
+    if (before[rel] === hash || copies.get(rel) === hash) continue;
     if (!isStorePath(rel)) return { ok: true, lasting: `the article would be written to ${said(rel)}, which is not a place a site keeps a file` };
     const file = String(changes.length);
     fs.writeFileSync(path.join(dir, 'changes', file), buf);

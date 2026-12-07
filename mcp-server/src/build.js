@@ -30,9 +30,16 @@ const CHECK = path.join(REPO, 'bin', 'check.js');
 // missing ones into the check's own copy of the site (and nothing else), and
 // what is checked and published has them. It also draws the smaller copies
 // of each photo a client sent that the pages show (a phone is then sent one of
-// those, not the camera's full-size file). The store is not changed: each
-// preview draws them again, the same way.
+// those, not the camera's full-size file). No version is changed by it: the
+// cards are drawn again at each preview, and the copies come back with the
+// check's answer (copies), for its preview's record to keep (photoCopiesOf,
+// below; store.js): every later build of a version that shows the same photo
+// then has them, the ones that go live with no check included, and no preview
+// draws them twice.
 const DRAW = path.join(REPO, 'bin', 'render-assets.js');
+
+// A copy the image script drew, by its name in the assets folder.
+export const DRAWN_COPY = /^img\/([A-Za-z0-9][A-Za-z0-9._-]*?)-(\d{1,6})w(\.(?:jpe?g|png|webp))$/i;
 
 const scratch = (prefix, under = os.tmpdir()) => fs.mkdtempSync(path.join(under, prefix));
 const rm = (dir) => fs.rmSync(dir, { recursive: true, force: true });
@@ -94,8 +101,10 @@ let queue = Promise.resolve();
 const inTurn = (fn) => { const next = queue.then(fn, fn); queue = next.catch(() => {}); return next; };
 
 // The generator's full check on version n. Returns
-// { passed, ran, summary, problems, outDir, dir, manifest, drawn } and leaves
-// the build in outDir for the publisher; the caller removes `dir`.
+// { passed, ran, summary, problems, outDir, dir, manifest, drawn, copies } and
+// leaves the build in outDir for the publisher; the caller removes `dir`.
+// copies: the photos' smaller copies drawn for it, [{ name, file }], name as
+// in the assets folder (img/photo-640w.jpg), file inside `dir`.
 // group: see run(); scratchDir: where its folder goes (the system's by default).
 // draw: the image script run first (see DRAW); by default only before the
 // generator's own check, so that a test's stand-in check starts nothing else.
@@ -105,13 +114,20 @@ export function runCheck(store, n, { timeoutMs = 180000, script = CHECK, group =
     const siteDir = path.join(dir, 'site');
     const outDir = path.join(dir, 'out');
     store.materialize(n, siteDir);
+    // The copies kept from an earlier preview go in first, so they are not drawn again.
+    store.addPhotoCopies?.(n, siteDir);
     const started = Date.now();
     // The drawing shares the check's time. If it fails, the check goes on
     // and names the post whose image is missing, as it did before.
     let drawn = [];
+    let copies = [];
     if (draw) {
       const d = await run(process.execPath, [draw, siteDir, '--missing-article-cards', '--missing-photo-sizes'], { timeoutMs, cwd: REPO, group });
-      if (d.code === 0) drawn = [...d.out.matchAll(/^\s+social\/([a-z0-9-]+)\.jpg\s/gm)].map((m) => m[1]);
+      if (d.code === 0) {
+        drawn = [...d.out.matchAll(/^\s+social\/([a-z0-9-]+)\.jpg\s/gm)].map((m) => m[1]);
+        copies = [...d.out.matchAll(/^\s+(img\/\S+)\s/gm)].map((m) => m[1]).filter((name) => DRAWN_COPY.test(name))
+          .map((name) => ({ name, file: path.join(siteDir, 'assets', name) })).filter((c) => fs.existsSync(c.file));
+      }
     }
     const r = await run(process.execPath, [script, siteDir, '--out', outDir], { timeoutMs: Math.max(1000, timeoutMs - (Date.now() - started)), cwd: REPO, group });
     const seconds = Math.round((Date.now() - started) / 100) / 10;
@@ -122,7 +138,7 @@ export function runCheck(store, n, { timeoutMs = 180000, script = CHECK, group =
     // Rules of the site's brief that the check leaves to a person. They never
     // stop a publish; the assistant is told which they are.
     const forAPerson = [...r.out.matchAll(/^\|\s*Brief rule [^:|]+:\s*(.*?)\s*\|\s*person\s*\|/gm)].map((m) => m[1]).slice(0, 20);
-    const base = { dir, outDir: built ? outDir : null, manifest, seconds, kind: 'full', forAPerson, drawn };
+    const base = { dir, outDir: built ? outDir : null, manifest, seconds, kind: 'full', forAPerson, drawn, copies };
     if (r.code === 0 && /^pass\b/.test(result)) return { ...base, ran: true, passed: true, summary: result.replace(/^pass\.\s*/, ''), problems: [] };
     // Code 1 is the check's own "did not pass", and it then writes its result
     // line or "The build stopped:". Node gives code 1 as well to a check that
@@ -169,3 +185,31 @@ export async function buildOnlyCheck(store, n, { work = sharedWork() } = {}) {
 }
 
 export const cleanup = (dir) => { if (dir) rm(dir); };
+
+// What a preview's record keeps of the photos' smaller copies, for version n
+// checked with the answer r (photo_copies; store.js, photoCopiesOf): those the
+// check drew, their contents kept now, and those on record that it was given,
+// so that a record made again for the same version still names them. Read
+// before the caller removes r.dir. A copy that cannot be read or placed is
+// left out: it is drawn again at the next preview.
+export async function photoCopiesOf(store, n, r) {
+  if (!store.photoCopiesOf || !store.keepCopies) return [];
+  const tree = store.tree(n);
+  const drawn = [];
+  for (const c of Array.isArray(r?.copies) ? r.copies : []) {
+    const m = DRAWN_COPY.exec(String(c?.name ?? ''));
+    const of = m && tree[`assets/img/${m[1]}${m[3]}`];
+    if (!of || Object.hasOwn(tree, `assets/${c.name}`)) continue;
+    let data;
+    try { data = fs.readFileSync(c.file); } catch { continue; }
+    if (!data.length) continue;
+    drawn.push({ of, width: Number(m[2]), data });
+  }
+  let hashes = [];
+  // The storage not answering costs the copies, never the preview.
+  try { if (drawn.length) hashes = await store.keepCopies(drawn.map((d) => d.data)); } catch { drawn.length = 0; }
+  const kept = store.photoCopiesOf(tree).map(({ of, width, sha }) => ({ of, width, sha }));
+  const out = new Map(kept.map((c) => [`${c.of}:${c.width}`, c]));
+  drawn.forEach((d, i) => out.set(`${d.of}:${d.width}`, { of: d.of, width: d.width, sha: hashes[i] }));
+  return [...out.values()];
+}

@@ -18,7 +18,7 @@ import { InputError } from './input-error.js';
 import { readSite, todayIn, normalPath, parseDoc } from './content.js';
 import { NEXT_KINDS, NEXT_WORDS } from './next-steps.js';
 import { treeHash, StoreError } from './store.js';
-import { cleanup } from './build.js';
+import { cleanup, photoCopiesOf } from './build.js';
 import { BUSY, readBack } from './work.js';
 import { fetchImage } from './images.js';
 import { PublishError } from './publisher.js';
@@ -383,8 +383,11 @@ function previewInLine(ctx) {
         if (r.outDir) {
           try { ({ url: address } = await env.publisher.preview(store.site.id, n, r.outDir)); } catch (e) { if (e instanceof PublishError) throw new InputError(`Version ${n} was built and checked, but could not be put up for a preview: ${e.message}.`); throw e; }
         }
+        const photoCopies = await photoCopiesOf(store, n, r);
         rec = await store.recordPreview(n, {
           by: ctx.by, preview_address: address,
+          // The photos' smaller copies, kept for every later build of the same photos (build.js).
+          ...(photoCopies.length ? { photo_copies: photoCopies } : {}),
           // The core it was built on: the core roll-out (rollout.js) reads it to know which live sites have a newer core to get.
           ...(r.manifest?.core ? { core: r.manifest.core } : {}),
           check: { ran: r.ran, passed: r.passed === true && r.ran === true, kind: r.kind, summary: r.summary, problems: (r.problems || []).slice(0, 30), seconds: r.seconds ?? null, ...(r.forAPerson?.length ? { for_a_person: r.forAPerson } : {}), ...(r.drawn?.length ? { drawn: r.drawn } : {}) },

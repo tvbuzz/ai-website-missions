@@ -72,10 +72,12 @@ function photosToSize() {
   const words = JSON.stringify([input.home, input.pages, input.articles, input.settings.people || []]);
   const out = [];
   for (const f of files) {
-    const ext = path.extname(f).toLowerCase();
-    if (!PHOTO_TYPES[ext] || /-\d+w\.[A-Za-z0-9]+$/.test(f)) continue;
+    // The copies keep the photo's ending as it is written (photo.JPG has
+    // photo-640w.JPG): the image helper finds them by that very ending.
+    const ext = path.extname(f);
+    if (!PHOTO_TYPES[ext.toLowerCase()] || /-\d+w\.[A-Za-z0-9]+$/.test(f)) continue;
     const stem = f.slice(0, -ext.length);
-    if (files.some((g) => g !== f && g.startsWith(`${stem}-`) && /^-\d+w$/.test(g.slice(stem.length, -path.extname(g).length)) && path.extname(g).toLowerCase() === ext)) continue;
+    if (files.some((g) => g !== f && g.startsWith(`${stem}-`) && /^-\d+w$/.test(g.slice(stem.length, -path.extname(g).length)) && path.extname(g).toLowerCase() === ext.toLowerCase())) continue;
     if (!words.includes(`img/${f}`)) continue;
     out.push({ file: f, ext, stem });
   }
@@ -112,7 +114,7 @@ for (const [name, kicker, title] of cards) {
 // Each photo is decoded once by the browser, which turns it upright as a page would, and drawn
 // smaller on a canvas; widths the photo does not reach are left out.
 for (const { file, ext, stem } of photos) {
-  const type = PHOTO_TYPES[ext];
+  const type = PHOTO_TYPES[ext.toLowerCase()];
   const src = `data:${type};base64,${readInside(siteDir, `assets/img/${file}`).toString('base64')}`;
   const drawn = await page.evaluate(async ({ src, type, widths }) => {
     const img = new Image();
