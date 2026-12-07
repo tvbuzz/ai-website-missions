@@ -299,7 +299,8 @@
         const a = d.answers[l.key]?.answer;
         const reopen = l.reopens.length || l.breaks.length;
         // A line that puts back what an earlier round settled is a choice between the two, shown
-        // side by side: keep what was settled, or change it and reopen that point, once.
+        // side by side: keep what was settled, or change it. The first time, what they choose is
+        // built and settles it; a line that puts back their own settlement reopens it with the team.
         const settle = l.undoes?.length ? l.undoes : null;
         const only = settle && !l.breaks.length && l.reopens.length === settle.length;
         const answer = (ans, label) => h('button', { type: 'button', class: `choice choice--${ans}`, 'aria-pressed': a === ans ? 'true' : 'false', onclick: () => call('PUT', 'answer', { line: l.key, answer: ans, ...(ans === 'accept' && reopen ? { reopen: true } : {}) }).catch(() => {}) }, label);
@@ -311,9 +312,11 @@
           settle ? h('div', { class: 'settle', role: 'group', 'aria-label': 'Settled before, asked again' },
             settle.map((u) => h('div', { class: 'settle__side' }, h('p', { class: 'settle__label' }, `Settled in round ${u.round}`), h('p', {}, u.what))),
             h('div', { class: 'settle__side settle__side--now' }, h('p', { class: 'settle__label' }, 'Asked now'), h('p', {}, `${l.what} (asked by ${l.askers.join(', ')})`))) : null,
-          only ? h('p', { class: 'warn' }, 'You accepted the first of these in an earlier round. Choose one, once: keep it, or change it, which reopens that point and the team takes it back to the brief with both asks in view.')
+          only ? h('p', { class: 'warn' }, l.settles
+            ? 'You accepted the first of these in an earlier round, and this asks to put it back. Choose one, once: the one you choose is built, and settles it. Asking to put it back after that reopens it with the team.'
+            : 'You settled this in an earlier round, choosing between the two. Keep it, or change it, which reopens that point: the team takes it back to the brief with both asks in view.')
             : reopen ? h('p', { class: 'warn' }, `This reopens a settled point: ${[...l.reopens, ...l.breaks.map((b) => `the ${b.list === 'must_have' ? 'must-have' : 'must-not'} "${b.text}"`)].join('; ')}. Only you can agree to reopen it; the team then changes the brief.`) : null,
-          only ? h('div', { class: 'choices' }, answer('decline', settle.map((u) => u.keep).join('; ')), answer('accept', `${settle.map((u) => u.change).join('; ')}, and reopen it`), answer('later', 'After launch'))
+          only ? h('div', { class: 'choices' }, answer('decline', settle.map((u) => u.keep).join('; ')), answer('accept', `${settle.map((u) => u.change).join('; ')}${l.settles ? '' : ', and reopen it'}`), answer('later', 'After launch'))
             : h('div', { class: 'choices' }, answer('accept', reopen ? 'Agree to reopen' : 'Accept'), answer('decline', 'Decline'), answer('later', 'After launch')));
       })));
   }

@@ -201,12 +201,12 @@ export function linesFor(def, marks, borrows, base) {
     // An order change accepted in an earlier round of this version, which this line would put
     // back: held for the decision-maker as a settled point, never built again on a plain accept.
     const undone = undoneBy(l.op, order, history.filter((h) => h.setting === SECTION_ORDER));
-    if (undone) l.undoes = [{ round: undone.round, setting: SECTION_ORDER, what: undone.what, keep: `Keep the order round ${undone.round} settled`, change: 'Change the order back' }];
+    if (undone) l.undoes = [{ round: undone.round, setting: SECTION_ORDER, what: undone.what, settled: undone.settled === true, keep: `Keep the order round ${undone.round} settled`, change: 'Change the order back' }];
   }
   // The same for every other setting: a line whose change would put one back.
   for (const l of lines.values()) if (l.kind !== 'order' && l.changes.length) {
     const undoes = l.changes.map((c) => [c, settingUndone(c, history, version)]).filter(([, h]) => h)
-      .map(([c, h]) => ({ round: h.round, setting: c.setting, what: h.what, keep: `Keep the ${settingLabel(c.setting)} ${sayValue(c.setting, c.looks ? c.look_from : c.from)}`, change: `Change it to ${sayValue(c.setting, c.to)}` }));
+      .map(([c, h]) => ({ round: h.round, setting: c.setting, what: h.what, settled: h.settled === true, keep: `Keep the ${settingLabel(c.setting)} ${sayValue(c.setting, c.looks ? c.look_from : c.from)}`, change: `Change it to ${sayValue(c.setting, c.to)}` }));
     if (undoes.length) l.undoes = undoes;
   }
 
@@ -224,13 +224,18 @@ export function linesFor(def, marks, borrows, base) {
   // as a choice between the two (each undo says what keeping and changing would mean), and
   // accepted only as a reopening: a real change of mind stays possible, and goes to the team
   // with both asks in view.
-  for (const l of all) for (const u of l.undoes || []) l.reopens.push(`The ${settingLabel(u.setting)} was settled in round ${u.round} ("${u.what}"), and this puts it back`);
+  for (const l of all) for (const u of l.undoes || []) l.reopens.push(`The ${settingLabel(u.setting)} was settled in round ${u.round}${u.settled ? ', by the decision-maker choosing between the two,' : ''} ("${u.what}"), and this puts it back`);
   for (const l of all) {
     l.breaks = rules.filter((r) => l.changes.some((c) => ruleBroken(r, c.looks ?? c.setting, c.to))).map((r) => ({ rule: r.id, list: r.list, text: r.text }));
     l.kept_by = [...new Set(keeps.filter((k) => l.parts.some((p) => p.page === k.page && p.part === k.part) && !l.asked_by.includes(k.by)).map((k) => k.by))];
     const touches = new Set(l.changes.map((c) => c.setting));
     l.alternatives = all.filter((o) => o !== l && (o.changes.some((c) => touches.has(c.setting) && c.setting !== SECTION_ORDER) || together(l, o))).map((o) => o.key);
     l.askers = l.asked_by.map(roleOf);
+    // The first time a point comes back, the decision-maker settles it: what they choose is
+    // built (outcome.js), and is then a settlement, which only a reopening with the team undoes.
+    // A line that also reopens a lock or breaks a rule, or that undoes a settlement, is a
+    // reopening alone.
+    if (l.undoes && !l.breaks.length && l.reopens.length === l.undoes.length && l.undoes.every((u) => !u.settled)) l.settles = true;
   }
   return all;
 

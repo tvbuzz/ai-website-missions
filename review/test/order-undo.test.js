@@ -30,7 +30,8 @@ test('a move that puts back the order accepted last round is held for the decisi
     const l = Object.values(lines)[0];
     assert.equal(l.kind, 'order');
     assert.deepEqual(l.changes[0].to, before, 'it would put the order back');
-    assert.deepEqual(l.undoes, [{ round: 1, setting: '/section_order', what: faqUp.what, keep: 'Keep the order round 1 settled', change: 'Change the order back' }]);
+    assert.deepEqual(l.undoes, [{ round: 1, setting: '/section_order', what: faqUp.what, settled: false, keep: 'Keep the order round 1 settled', change: 'Change the order back' }]);
+    assert.equal(l.settles, true, 'the first time it comes back, the decision-maker settles it');
     assert.deepEqual(l.reopens, ['The order of the home page was settled in round 1 ("Move Questions up the home page (asked by Head receptionist)"), and this puts it back']);
   }
 });
@@ -83,30 +84,39 @@ test('the round says each version\'s earlier order changes, from the brief\'s ow
   assert.deepEqual(historyOf(brief, 'd1-r2').map((h) => h.setting), ['/taste/type/heading_weight', '/section_order', '/section_order'], 'every setting, and no record a person makes');
 });
 
-test('in the store: a plain accept of the undo is refused, an agreement to reopen sends it to the team, and nothing is built', async () => {
-  const s = await makeStore();
-  const order = definition().versions[0].section_order;
-  const flipped = ['hero', 'proof_bar', 'problem', 'method', 'offers', 'faq', 'cta_band', 'contact_form'];
-  const def = definition({ n: 2 });
-  def.versions = [{ ...def.versions[0], id: 'd1-r1', section_order: flipped, history: [{ round: 1, setting: '/section_order', from: order, to: flipped, what: 'Move How a survey works up the home page (asked by Lead energy assessor)' }] }];
-  const opened = await s.open(def);
-  const [md, assessor, office] = [s.as(opened.links.s1), s.as(opened.links.s2), s.as(opened.links.s3)];
-  await office.put('mark', { version: 'd1-r1', page: '/', part: 'offers', verdict: 'change', aspect: 'layout', way: 'move_up', comment: 'What we offer should come before the method.' });
-  for (const p of [assessor, office, md]) { await scoreAll(p, [['d1-r1', 4]]); assert.equal((await p.post('hand-in')).status, 200); }
-  assert.equal((await md.put('base', { version: 'd1-r1' })).status, 200);
-  const line = (await md.state()).data.decide.lines.find((l) => l.key === 'order:move_up:offers');
-  assert.deepEqual(line.undoes.map((u) => [u.round, u.what]), [[1, 'Move How a survey works up the home page (asked by Lead energy assessor)']]);
-  const plain = await md.put('answer', { line: line.key, answer: 'accept' });
-  assert.equal(plain.status, 409);
-  assert.equal(plain.data.error, 'reopens');
-  assert.match(plain.data.message, /settled in round 1/);
-  assert.equal((await md.put('answer', { line: line.key, answer: 'accept', reopen: true })).status, 200);
-  assert.equal((await md.post('send')).status, 200);
-  const outcome = (await s.manage(opened.manage).get('outcome')).data;
-  assert.equal(outcome.changes.length, 1);
-  assert.equal(outcome.changes[0].setting, undefined, 'a record for the team, not a change the build makes');
-  assert.match(outcome.changes[0].what, /^Reopen, with the decision-maker's agreement: The order of the home page was settled in round 1 .*Asked: Move What we offer up the home page \(asked by Office and marketing manager\)$/);
-  assert.equal(outcome.changes[0].problem, 'Office and marketing manager: What we offer should come before the method.');
+test('in the store: a plain accept of the undo is refused; changing it the first time is built and settles it; putting back a settlement goes to the team', async () => {
+  for (const settled of [false, true]) {
+    const s = await makeStore();
+    const order = definition().versions[0].section_order;
+    const flipped = ['hero', 'proof_bar', 'problem', 'method', 'offers', 'faq', 'cta_band', 'contact_form'];
+    const def = definition({ n: 2 });
+    const what = `${settled ? 'Settled by the decision-maker, between the two: ' : ''}Move How a survey works up the home page (asked by Lead energy assessor)`;
+    def.versions = [{ ...def.versions[0], id: 'd1-r1', section_order: flipped, history: [{ round: 1, setting: '/section_order', from: order, to: flipped, what, ...(settled ? { settled: true } : {}) }] }];
+    const opened = await s.open(def);
+    const [md, assessor, office] = [s.as(opened.links.s1), s.as(opened.links.s2), s.as(opened.links.s3)];
+    await office.put('mark', { version: 'd1-r1', page: '/', part: 'offers', verdict: 'change', aspect: 'layout', way: 'move_up', comment: 'What we offer should come before the method.' });
+    for (const p of [assessor, office, md]) { await scoreAll(p, [['d1-r1', 4]]); assert.equal((await p.post('hand-in')).status, 200); }
+    assert.equal((await md.put('base', { version: 'd1-r1' })).status, 200);
+    const line = (await md.state()).data.decide.lines.find((l) => l.key === 'order:move_up:offers');
+    assert.deepEqual(line.undoes.map((u) => [u.round, u.what, u.settled]), [[1, what, settled]]);
+    assert.equal(line.settles, settled ? undefined : true);
+    const plain = await md.put('answer', { line: line.key, answer: 'accept' });
+    assert.equal(plain.status, 409);
+    assert.equal(plain.data.error, 'reopens');
+    assert.match(plain.data.message, settled ? /settled in round 1, by the decision-maker choosing between the two,/ : /settled in round 1 .*Choose between the two once/);
+    assert.equal((await md.put('answer', { line: line.key, answer: 'accept', reopen: true })).status, 200);
+    assert.equal((await md.post('send')).status, 200);
+    const outcome = (await s.manage(opened.manage).get('outcome')).data;
+    assert.equal(outcome.changes.length, 1);
+    assert.equal(outcome.changes[0].problem, 'Office and marketing manager: What we offer should come before the method.');
+    if (settled) {
+      assert.equal(outcome.changes[0].setting, undefined, 'a record for the team, not a change the build makes');
+      assert.match(outcome.changes[0].what, /^Reopen, with the decision-maker's agreement: The order of the home page was settled in round 1, by the decision-maker choosing between the two, .*Asked: Move What we offer up the home page \(asked by Office and marketing manager\)$/);
+    } else {
+      assert.deepEqual([outcome.changes[0].setting, outcome.changes[0].from, outcome.changes[0].to], ['/section_order', flipped, ['hero', 'proof_bar', 'problem', 'offers', 'method', 'faq', 'cta_band', 'contact_form']], 'built');
+      assert.equal(outcome.changes[0].what, 'Settled by the decision-maker, between the two: Move What we offer up the home page (asked by Office and marketing manager)');
+    }
+  }
 });
 
 test('the store refuses an earlier order change that is not a round, two orders and what was asked', async () => {

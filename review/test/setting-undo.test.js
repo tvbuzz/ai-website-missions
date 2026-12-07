@@ -3,8 +3,9 @@
 // strength of colour every round until the round limit. Any change accepted in an earlier round
 // of the version (a setting, the arrangement, or the home page's order) is a settled point: a
 // line that would put it back is shown to the decision-maker beside what was settled, as one
-// choice between the two. Keeping is a decline; changing is accepted only as a reopening, which
-// the team takes back to the brief. Never built again on a plain accept. Every example here is
+// choice between the two. Keeping is a decline; changing is accepted by saying so, never by a
+// plain accept, and is built as a settlement. A line that would put back a settlement is a
+// reopening, which the team takes back to the brief, and is not built. Every example here is
 // invented.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -32,8 +33,22 @@ test('calmer colour after stronger colour was accepted is held, with what keepin
   const l = linesOf(version([stronger]), [mark('p3', 'colour', 'calmer')])[`set:${SAT}:"moderate"`];
   assert.equal(l.kind, 'setting');
   assert.deepEqual(l.changes, [{ setting: SAT, from: 'vivid', to: 'moderate' }], 'the change it asks for is still what it says');
-  assert.deepEqual(l.undoes, [{ round: 2, setting: SAT, what: stronger.what, keep: 'Keep the strength of colour vivid', change: 'Change it to moderate' }]);
+  assert.deepEqual(l.undoes, [{ round: 2, setting: SAT, what: stronger.what, settled: false, keep: 'Keep the strength of colour vivid', change: 'Change it to moderate' }]);
   assert.deepEqual(l.reopens, [`The strength of colour was settled in round 2 ("${stronger.what}"), and this puts it back`]);
+  assert.equal(l.settles, true);
+});
+
+test('once the decision-maker has chosen between the two, putting it back again is a reopening for the team alone', () => {
+  // Round 3: they chose calmer over the stronger colour of round 2. Round 4: stronger again.
+  const chose = { round: 3, setting: SAT, from: 'vivid', to: 'moderate', what: 'Settled by the decision-maker, between the two: Calmer colours (asked by Head of sales)', settled: true };
+  const l = linesOf(version([stronger, chose], { settings: { ...settings, [SAT]: 'moderate' } }), [mark('p2', 'colour', 'stronger')])[`set:${SAT}:"vivid"`];
+  assert.deepEqual(l.undoes.map((u) => [u.round, u.settled]), [[3, true]]);
+  assert.equal(l.settles, undefined, 'not built on an accept');
+  assert.deepEqual(l.reopens, [`The strength of colour was settled in round 3, by the decision-maker choosing between the two, ("${chose.what}"), and this puts it back`]);
+  // A line that also reopens a lock is a reopening alone, whatever it undoes.
+  const both = linesFor({ versions: [version([stronger])], locked: [SAT], rules: [], people }, [mark('p3', 'colour', 'calmer')], [], 'd2-r2')[0];
+  assert.equal(both.reopens.length, 2);
+  assert.equal(both.settles, undefined);
 });
 
 test('a step further back than it came is held too; the same way again, a setting nobody changed, or a value already moved on, is not', () => {
@@ -92,12 +107,14 @@ test('the round carries every setting each version\'s earlier rounds changed, fr
     approval: { rounds: [
       { n: 1, version: 'd2-r1', changes: [] },
       { n: 2, version: 'd2-r2', changes: [{ setting: SAT, from: 'moderate', to: 'vivid', what: stronger.what }, { what: 'New words for the first screen' }, { setting: '/arrangement/lists', from: null, to: 'ruled_columns', what: 'In ruled columns' }] },
+      { n: 3, version: 'd2-r3', changes: [{ setting: SAT, from: 'vivid', to: 'moderate', what: 'Settled by the decision-maker, between the two: Calmer colours' }] },
     ] },
   };
   assert.deepEqual(historyOf(brief, 'd2-r2'), [
     { round: 2, setting: SAT, from: 'moderate', to: 'vivid', what: stronger.what },
     { round: 2, setting: '/arrangement/lists', from: null, to: 'ruled_columns', what: 'In ruled columns' },
   ]);
+  assert.deepEqual(historyOf(brief, 'd2-r3').at(-1), { round: 3, setting: SAT, from: 'vivid', to: 'moderate', what: 'Settled by the decision-maker, between the two: Calmer colours', settled: true }, 'a choice between the two is marked as settled');
   assert.deepEqual(historyOf(brief, 'd1-r1'), [], 'another direction\'s rounds are not this version\'s');
 });
 
@@ -108,7 +125,7 @@ function settledRound() {
   return def;
 }
 
-test('in the store: a plain accept is refused; keeping is a decline that builds nothing; changing goes to the team as a reopening with both asks', async () => {
+test('in the store: a plain accept is refused; keeping is a decline that builds nothing; changing is built, marked as settled', async () => {
   for (const choice of ['keep', 'change']) {
     const s = await makeStore();
     const opened = await s.open(settledRound());
@@ -120,7 +137,7 @@ test('in the store: a plain accept is refused; keeping is a decline that builds 
     assert.deepEqual(line.undoes.map((u) => [u.round, u.keep, u.change]), [[1, 'Keep the strength of colour vivid', 'Change it to moderate']]);
     const plain = await md.put('answer', { line: line.key, answer: 'accept' });
     assert.equal(plain.status, 409);
-    assert.match(plain.data.message, /strength of colour was settled in round 1/);
+    assert.match(plain.data.message, /strength of colour was settled in round 1 .*Choose between the two once: decline it to keep what was settled, or accept it/);
     const r = await md.put('answer', choice === 'keep' ? { line: line.key, answer: 'decline' } : { line: line.key, answer: 'accept', reopen: true });
     assert.equal(r.status, 200, r.text);
     if (choice === 'keep') {
@@ -133,9 +150,8 @@ test('in the store: a plain accept is refused; keeping is a decline that builds 
       const sent = await md.post('send');
       assert.equal(sent.status, 200, sent.text);
       const outcome = (await s.manage(opened.manage).get('outcome')).data;
-      assert.equal(outcome.changes.filter((c) => c.setting === SAT).length, 0, 'the strength of colour is not built');
-      assert.equal(outcome.changes.length, 1);
-      assert.match(outcome.changes[0].what, /^Reopen, with the decision-maker's agreement: The strength of colour was settled in round 1 \("Stronger colours.*asked by Lead energy assessor\)"\), and this puts it back\. Asked: Calmer colours: strength of colour from vivid to moderate, on every page \(asked by Office and marketing manager\)$/);
+      assert.deepEqual(outcome.changes.map((c) => [c.setting, c.from, c.to]), [[SAT, 'vivid', 'moderate']], 'built');
+      assert.equal(outcome.changes[0].what, 'Settled by the decision-maker, between the two: Calmer colours: strength of colour from vivid to moderate, on every page (asked by Office and marketing manager)');
       assert.equal(outcome.changes[0].problem, 'Office and marketing manager: The colour is loud for our clients.');
     }
   }
@@ -196,13 +212,14 @@ test('on the screen: what was settled and what is asked now side by side, keep o
   assert.match(sides[0], /^Settled in round 1\s+Stronger colours: strength of colour to vivid, on every page \(asked by Lead energy assessor\)$/);
   assert.match(sides[1], /^Asked now\s+Calmer colours: strength of colour from vivid to moderate, on every page \(asked by Office and marketing manager\)$/);
   const keep = page.getByRole('button', { name: 'Keep the strength of colour vivid' });
-  const change = page.getByRole('button', { name: 'Change it to moderate, and reopen it' });
+  const change = page.getByRole('button', { name: 'Change it to moderate', exact: true });
+  assert.match(await page.locator('.line-item .warn').first().innerText(), /Choose one, once: the one you choose is built, and settles it\./);
   await keep.click();
   await page.locator('button[aria-pressed="true"]', { hasText: 'Keep the strength of colour vivid' }).waitFor();
   const key = `set:${SAT}:"moderate"`;
   assert.equal((await state(served.tokens.s1)).decide.answers[key].answer, 'decline');
   await change.click();
-  await page.locator('button[aria-pressed="true"]', { hasText: 'Change it to moderate, and reopen it' }).waitFor();
+  await page.locator('button[aria-pressed="true"]', { hasText: 'Change it to moderate' }).waitFor();
   const a = (await state(served.tokens.s1)).decide.answers[key];
   assert.deepEqual([a.answer, a.reopen], ['accept', true]);
   assert.deepEqual(errors, []);

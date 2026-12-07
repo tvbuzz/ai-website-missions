@@ -36,6 +36,10 @@ function said(line, roleOf) {
   const who = line.asked_by.map(roleOf).join(', ');
   return `${line.what} (asked by ${who}${line.late ? ', late' : ''})`;
 }
+// What the decision-maker chose between the two, where a line put back a change an earlier
+// round accepted (lines.js): built, and marked in its words as a settlement, so that the next
+// round's line that would put it back again is a reopening for the team (build.js reads it).
+export const SETTLED = 'Settled by the decision-maker, between the two: ';
 const problemOf = (line, roleOf) => line.comments.map((c) => `${roleOf(c.by)}: ${c.text}`).join(' · ').slice(0, 1200) || undefined;
 
 // The decided version's must-haves we can't build, each with the choice made for it, and the
@@ -67,7 +71,8 @@ export function outcomeOf(round, lines, decision) {
     // The order lines each work on what the one before left: leaving out first, then adding,
     // then moving.
     const step = (l) => (l.op.drop ? 0 : l.op.add ? 1 : 2);
-    const orderLines = accepted.filter((l) => l.kind === 'order' && !l.reopens.length && !l.breaks.length)
+    const builds = (l) => l.settles || (!l.reopens.length && !l.breaks.length);
+    const orderLines = accepted.filter((l) => l.kind === 'order' && builds(l))
       .sort((a, b) => step(a) - step(b));
     // A version keeps its identity: past its limit of structural points, what is accepted is a
     // record for a person, never built (the store lets only one of two such lines be accepted;
@@ -83,8 +88,9 @@ export function outcomeOf(round, lines, decision) {
       Object.assign(looks, next);
       return true;
     };
+    const settled = (l, c) => { if (l.settles) c.what = `${SETTLED}${c.what}`; return c; };
     for (const l of accepted) {
-      if (l.reopens.length || l.breaks.length) {
+      if (!builds(l)) {
         changes.push(item(l, {}));
         changes.at(-1).what = `Reopen, with the decision-maker's agreement: ${[...l.reopens, ...l.breaks.map((b) => `the ${b.list === 'must_have' ? 'must-have' : 'must-not'} "${b.text}"`)].join('; ')}. Asked: ${changes.at(-1).what}`;
         continue;
@@ -92,13 +98,13 @@ export function outcomeOf(round, lines, decision) {
       if (l.kind === 'order') continue;
       if (!l.changes.length) { changes.push(item(l)); continue; }
       if (!within(l)) { changes.push(item(l)); changes.at(-1).what = `Kept for a person, past the version's limit of structural changes: ${changes.at(-1).what}`; continue; }
-      for (const c of l.changes) changes.push(item(l, { setting: c.setting, from: c.from, to: c.to }));
+      for (const c of l.changes) changes.push(settled(l, item(l, { setting: c.setting, from: c.from, to: c.to })));
     }
     for (const l of orderLines) {
       if (l.op.add && !within(l)) { changes.push(item(l)); changes.at(-1).what = `Kept for a person, past the version's limit of structural changes: ${changes.at(-1).what}`; continue; }
       const to = l.op.drop ? order.filter((s) => s !== l.op.drop) : l.op.add ? placeAdded(order, l.op.add, l.op.where) : moved(order, l.op.move, l.op.by);
       if (to.join() === order.join()) continue;
-      changes.push(item(l, { setting: SECTION_ORDER, from: order, to }));
+      changes.push(settled(l, item(l, { setting: SECTION_ORDER, from: order, to })));
       order = to;
     }
   }

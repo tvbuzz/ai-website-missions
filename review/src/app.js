@@ -46,7 +46,7 @@ const checkCannot = (list) => list === undefined || (Array.isArray(list) && list
 const SETTING = /^\/[a-z0-9_]+(\/[a-z0-9_]+){0,5}$/;
 const small = (x) => { try { return JSON.stringify(x ?? null).length <= 2000; } catch { return false; } };
 const checkHistory = (list) => list === undefined || (Array.isArray(list) && list.length <= 80 && list.every((h) => h && Number.isInteger(h.round) && h.round >= 1 && str(h.what, 600)
-  && typeof h.setting === 'string' && SETTING.test(h.setting) && 'from' in h && 'to' in h
+  && typeof h.setting === 'string' && SETTING.test(h.setting) && 'from' in h && 'to' in h && (h.settled === undefined || h.settled === true)
   && (h.setting === '/section_order' ? [h.from, h.to].every((o) => Array.isArray(o) && o.length <= 40 && o.every((x) => NAME.test(x))) : small(h.from) && small(h.to))));
 function checkDefinition(d) {
   const bad = [];
@@ -448,6 +448,7 @@ export function createReviewStore({ clock = Date.now, log = (line) => console.er
         if (!l) return refuse(422, 'invalid', 'The list has no such change.');
         if (!['accept', 'decline', 'later'].includes(b.answer)) return refuse(422, 'invalid', 'Answer accept, decline or later.');
         const reopen = b.answer === 'accept' && (l.reopens.length || l.breaks.length);
+        if (reopen && b.reopen !== true && l.settles) return refuse(409, 'reopens', `This change puts back a settled point: ${l.reopens.join('; ')}. Choose between the two once: decline it to keep what was settled, or accept it, saying so (reopen: true), to change it. What you choose is built, and settles it.`);
         if (reopen && b.reopen !== true) return refuse(409, 'reopens', `This change reopens a settled point: ${[...l.reopens, ...l.breaks.map((x) => `the ${x.list === 'must_have' ? 'must-have' : 'must-not'} "${x.text}"`)].join('; ')}. Accept it as a reopening only if you agree to reopen that point; the team then takes it back to the brief.`);
         if (b.answer === 'accept') {
           const clash = l.alternatives.find((k) => round.answers[k]?.answer === 'accept');
