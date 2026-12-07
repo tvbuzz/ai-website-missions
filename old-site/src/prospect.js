@@ -28,20 +28,64 @@ import { draftFacts, factsMarkdown } from './facts.js';
 import { writeSampleSite } from './sample.js';
 import { readNewSite, mapAddresses, checkRedirects, mapMarkdown, joinRedirects } from './map.js';
 import { whereAnswersSit, oldPages, builtPages, norm } from './answers.js';
-import { renderPage, noRuleWords, rulesWords } from './page.js';
+import { renderPage, noRuleWords, rulesWords, readingNote, limitWords } from './page.js';
 
 const SCORES = [['speed', 'Speed'], ['schema', 'Schema'], ['feeds', 'Feeds'], ['links', 'Links'], ['basics', 'Page basics']];
 const writeJson = (f, v) => fs.writeFileSync(f, `${JSON.stringify(v, (k, x) => (x instanceof Map ? Object.fromEntries(x) : x), 2)}\n`);
 const readJson = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
 const hostOf = (u) => new URL(u).hostname.replace(/^www\./, '');
 
-export async function prospectReport({ address, out, reading = null, oldScores = null, delayMs = 1000, maxPages = 3000, scoreMaxPages = 600, runs = 3, speedPages = 6, chromium, proxy = process.env.HTTPS_PROXY || process.env.https_proxy, log = () => {}, now = () => new Date() }) {
+// The error a run stops with when there is nothing to report on: it names what the reading met,
+// and run.json beside it says the same (run.stopped).
+export class ProspectStopped extends Error {
+  constructor(message) { super(message); this.name = 'ProspectStopped'; this.code = 'PROSPECT_STOPPED'; }
+}
+
+// What a reading leaves out: a redirect of the start address it would not follow, its home page
+// unread, and a stop before every address it knew of was asked for. The reports say each, with
+// the pages that were read.
+export function readingLimits(crawl) {
+  const lim = { pagesRead: crawl.addresses.filter((a) => a.status === 200 && Array.isArray(a.blocks)).length };
+  const r = crawl.site.refused;
+  if (r) lim.refused = { from: r.from, to: r.to, status: r.status, code: r.code || null, why: r.code ? r.why : 'it leaves https, or the public web' };
+  const home = homeAnswer(crawl);
+  if (home) lim.homeUnread = home;
+  if (crawl.timedOut || crawl.capped) lim.cut = { by: crawl.timedOut ? 'time' : 'pages', limitMs: crawl.maxMs ?? null, maxPages: crawl.maxPages ?? null, unread: crawl.unread ?? 0, ms: crawl.ms ?? null };
+  return lim;
+}
+
+// What the home page answered, when it was not read as a page: null when it was.
+function homeAnswer(crawl) {
+  const key = (() => { try { const u = new URL(crawl.site.home); return u.pathname + u.search; } catch { return '/'; } })();
+  const home = crawl.addresses.find((a) => a.path === key) || crawl.addresses.find((a) => a.path === '/');
+  if (home?.status === 200 && Array.isArray(home.blocks)) return null;
+  let what = 'was never asked for';
+  if (home?.skipped === 'robots') what = 'is closed to crawlers by the site\'s robots file';
+  else if (home?.error) what = `could not be reached (${home.error})`;
+  else if (home?.redirect) what = home.redirect.to ? `answered ${home.status}, a redirect to ${home.redirect.to}` : `answered ${home.status}, a redirect to no address`;
+  else if (home?.status != null && home.status !== 200) what = `answered ${home.status}`;
+  else if (home?.status === 200) what = `answered with ${home.type || 'something'} that is not a web page`;
+  return { url: crawl.site.home, what };
+}
+
+// Why no page of a reading could be read, in plain sentences: the redirect it would not follow,
+// what the home page answered, and the limit that stopped it, each that applies.
+export function nothingRead(crawl, address) {
+  const lim = readingLimits(crawl);
+  const S = [];
+  const r = lim.refused;
+  if (r) S.push(`No page of ${address} could be read. ${r.from} answered with a ${r.status} redirect to ${r.to}, and the reading does not follow it, as ${r.why}; nothing answered on ${new URL(r.from).origin} itself.`);
+  else S.push(`No page of ${address} could be read: its home page, ${lim.homeUnread.url}, ${lim.homeUnread.what}, and no other address it asked for answered with a web page.`);
+  if (lim.cut) S.push(`The reading stopped at ${limitWords(lim.cut)}, with ${lim.cut.unread} ${lim.cut.unread === 1 ? 'address' : 'addresses'} it knew of not yet asked for.`);
+  return S.join(' ');
+}
+export async function prospectReport({ address, out, reading = null, oldScores = null, delayMs = 1000, maxPages = 3000, maxMs = undefined, crawlWith = {}, scoreMaxPages = 600, runs = 3, speedPages = 6, chromium, proxy = process.env.HTTPS_PROXY || process.env.https_proxy, log = () => {}, now = () => new Date() }) {
   const t0 = Date.now();
   const startedAt = now().toISOString();
   fs.mkdirSync(out, { recursive: true });
   const steps = [];
   const step = async (name, fn) => { const s = Date.now(); log(`${name}...`); try { return await fn(); } finally { steps.push({ step: name, ms: Date.now() - s }); } };
-  const run = { tool: 'old-site prospect 0.1', address, startedAt, out: path.resolve(out), commit: commitOf(), options: { delayMs, maxPages, scoreMaxPages, runs, speedPages, reading: reading ? path.resolve(reading) : null, oldScores: oldScores ? path.resolve(oldScores) : null }, files: {} };
+  const run = { tool: 'old-site prospect 0.1', address, startedAt, out: path.resolve(out), commit: commitOf(), options: { delayMs, maxPages, maxMs: maxMs ?? null, scoreMaxPages, runs, speedPages, reading: reading ? path.resolve(reading) : null, oldScores: oldScores ? path.resolve(oldScores) : null }, files: {} };
 
   // 1. The reading.
   let crawl;
@@ -60,12 +104,26 @@ export async function prospectReport({ address, out, reading = null, oldScores =
       fs.writeFileSync(path.join(readingDir, 'pages', name), zlib.gzipSync(html));
       kept[p] = name;
     };
-    crawl = await step('read the old site', () => crawlSite({ start: address, delayMs, maxPages, keep, log }));
+    // crawlWith: for the tests alone (a stand-in for the network, a clock).
+    crawl = await step('read the old site', () => crawlSite({ start: address, delayMs, maxPages, ...(maxMs ? { maxMs } : {}), keep, log, ...crawlWith }));
     writeJson(path.join(readingDir, 'crawl.json'), crawl);
     writeJson(path.join(readingDir, 'pages', 'index.json'), kept);
     run.reading = { reused: false, folder: readingDir, startedAt: crawl.startedAt, endedAt: crawl.endedAt, ms: crawl.ms, requests: crawl.requests };
   }
   run.files.reading = path.join(readingDir, 'crawl.json');
+  // A run that cannot go on stops here, says why in run.json, and throws that same reason.
+  const stop = (at, why) => {
+    run.stopped = { at, why };
+    run.endedAt = now().toISOString();
+    run.ms = Date.now() - t0;
+    run.steps = [...steps, { step: at, stopped: true }];
+    // A report left by an earlier run into the same folder would now look like this run's.
+    for (const f of ['report.md', 'report.html']) fs.rmSync(path.join(out, f), { force: true });
+    writeJson(path.join(out, 'run.json'), run);
+    throw new ProspectStopped(`${why} No report was written; ${path.join(out, 'run.json')} says the same.`);
+  };
+  run.reading.limits = readingLimits(crawl);
+  if (!run.reading.limits.pagesRead) stop('read the old site', nothingRead(crawl, address));
 
   // The old site's file for AI assistants: kept by the reading, or asked for now, once.
   const llms = await step('the old site\'s file for assistants', () => oldLlms(crawl, readingDir, out, now));
@@ -84,7 +142,17 @@ export async function prospectReport({ address, out, reading = null, oldScores =
   run.draftOrigin = draftOrigin;
   const siteDir = path.join(out, 'draft-site');
   const builtDir = path.join(out, 'draft-build');
-  const sample = await step('write the draft site', () => writeSampleSite(siteDir, { facts, crawl, updated: startedAt.slice(0, 10), origin: draftOrigin }));
+  const sample = await step('write the draft site', () => {
+    try {
+      return writeSampleSite(siteDir, { facts, crawl, updated: startedAt.slice(0, 10), origin: draftOrigin });
+    } catch (e) {
+      if (!/drafted facts lack/.test(e.message)) throw e;
+      const lim = run.reading.limits;
+      const which = ['a name', 'a one-line description', 'an offer'].filter((_, i) => !(i === 0 ? facts.draft.company?.name : i === 1 ? facts.draft.company?.one_liner : facts.draft.offers?.length));
+      const note = readingNote({ reading: run.reading }).replace(/ So the facts[\s\S]*$/, '');
+      return stop('write the draft site', `From the ${n_(lim.pagesRead, 'page', 'pages')} read of ${address}, the drafted facts lack ${listOf(which)}, which the draft rebuild needs.${note ? ` ${note}` : ''}`);
+    }
+  });
   await step('build the draft', async () => {
     const { buildSite } = await import('../../core/build.js');
     fs.rmSync(builtDir, { recursive: true, force: true });
@@ -248,6 +316,8 @@ export function renderReport({ run, answers, old, draft, facts }) {
   const d = run.scores.draft;
   const m = run.map;
   const own = m.same + m.page;
+  // Of the addresses that get no rule, those the reading asked for: dead, or with no rule possible.
+  const ruled = m.gone - (m.unasked || 0);
   const pct = (n) => `${Math.round((n / Math.max(1, m.addresses)) * 100)}%`;
   const L = [];
   const name = facts?.draft?.company?.name;
@@ -255,6 +325,8 @@ export function renderReport({ run, answers, old, draft, facts }) {
   L.push('');
   L.push(`Prepared ${day(run.endedAt)} from a reading of ${run.address} made ${day(run.reading.endedAt)}. The rebuild is a draft made only for this comparison: it is not published, and every fact in it was drawn from your site and is waiting for you to confirm it.`);
   L.push('');
+  const partial = readingNote(run);
+  if (partial) { L.push(`**Read this first.** ${partial}`); L.push(''); }
 
   // In short.
   const better = [];
@@ -276,7 +348,7 @@ export function renderReport({ run, answers, old, draft, facts }) {
   if (o.error) short.push(`Your site could not be scored this time (${o.error}).`);
   short.push(`${own} of your ${m.addresses} old addresses (${pct(own)}) keep a page of their own, with a redirect where the address changes.`);
   const lost = answers.rows.filter((r) => r.old.place === 'front' && r.draft.place !== 'front').map((r) => r.question.replace(/\?$/, '').toLowerCase());
-  short.push(`Of ${answers.asked} questions a buyer might ask an AI assistant, the answer sits on the home page or in the file written for assistants for ${a.draft.front} on the rebuild, against ${a.old.front} on your site today${lost.length ? `; but ${lost.length === 1 ? 'one moves' : `${lost.length} move`} off the front page on the rebuild (${lost.join('; ')})` : ''}.`);
+  short.push(`Of ${answers.asked} questions a buyer might ask an AI assistant, the answer sits on the home page or in the file written for assistants for ${a.draft.front} on the rebuild, against ${a.old.front} on your site today${run.reading.limits?.homeUnread ? ' (whose home page could not be read, so that count leaves it out)' : ''}${lost.length ? `; but ${lost.length === 1 ? 'one moves' : `${lost.length} move`} off the front page on the rebuild (${lost.join('; ')})` : ''}.`);
   L.push(`**In short.** ${short.join(' ')}`);
   L.push('');
 
@@ -303,7 +375,7 @@ export function renderReport({ run, answers, old, draft, facts }) {
   // Addresses.
   L.push('## Your old addresses');
   L.push('');
-  L.push(`Your site has ${n_(m.addresses, 'address', 'addresses')} that search engines and other sites may know. On the rebuild, ${m.same} ${m.same === 1 ? 'stays' : 'stay'} as ${m.same === 1 ? 'it is' : 'they are'} and ${m.page} more ${m.page === 1 ? 'goes to its' : 'go to their'} own new page; ${m.section} ${m.section === 1 ? 'goes' : 'go'} to the nearest section, ${m.home} to the home page, ${m.collapsed ? `${m.collapsed} ${m.collapsed === 1 ? 'shares' : 'share'} a rule with an address that differs only after "?", ` : ''}${m.gone ? `and ${noRuleWords(m)}` : 'and none is left without a rule'}. That is ${rulesWords(m)}. Each old address was asked of the draft served here: ${m.asPlanned} of ${m.checked} answered as planned.`);
+  L.push(`Your site has ${n_(m.addresses, 'address', 'addresses')} that search engines and other sites may know. On the rebuild, ${m.same} ${m.same === 1 ? 'stays' : 'stay'} as ${m.same === 1 ? 'it is' : 'they are'} and ${m.page} more ${m.page === 1 ? 'goes to its' : 'go to their'} own new page; ${m.section} ${m.section === 1 ? 'goes' : 'go'} to the nearest section, ${m.home} to the home page, ${m.collapsed ? `${m.collapsed} ${m.collapsed === 1 ? 'shares' : 'share'} a rule with an address that differs only after "?", ` : ''}${ruled ? `and ${noRuleWords(m)}` : m.unasked ? '' : 'and none is left without a rule'}${m.unasked ? `${ruled ? `, as ${m.unasked === 1 ? 'does' : 'do'}` : 'and'} ${m.unasked} that the reading stopped before asking for${ruled ? '' : ` ${m.unasked === 1 ? 'gets' : 'get'} the "not found" page`}, until a full reading looks at ${m.unasked === 1 ? 'it' : 'them'}` : ''}. That is ${rulesWords(m)}. Each old address was asked of the draft served here: ${m.asPlanned} of ${m.checked} answered as planned.`);
   L.push('');
 
   // Answers.
@@ -337,6 +409,7 @@ export function renderReport({ run, answers, old, draft, facts }) {
   const readLine = run.reading.reused ? `Reading your site took ${mins(run.reading.ms)} (${run.reading.requests} requests, one a second) on ${day(run.reading.endedAt)}. From that reading to this report took ${mins(run.ms)}.` : `From your address to this report took ${mins(run.ms)}, of which reading your site took ${mins(run.reading.ms)} (${run.reading.requests} requests, one a second).`;
   L.push(`${readLine} Your site's scores ${o.error ? 'are missing' : !run.options.oldScores ? `were read live on ${day(o.readAt)}` : `are from a scoring of ${day(o.readAt)}, not repeated for this report`}; the draft's on ${day(d.readAt)}. Both use the same scorecard: speed on up to ${run.options.speedPages} pages loaded as a phone, ${run.options.runs === 1 ? 'once' : `${run.options.runs} times`} each, on Lighthouse's own curves; schema, feeds, links and page basics from every page a link reaches (${o.pages ?? '-'} on your site, ${d.pages ?? '-'} on the draft).`);
   L.push('');
+  if (partial) { L.push(partial); L.push(''); }
   L.push(`Every figure here is in the run's files: run.json (times, counts and where each comes from), scorecard.md, map.md, answers.json and facts.md.`);
   return `${L.join('\n')}\n`;
 }

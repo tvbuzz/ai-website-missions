@@ -184,7 +184,10 @@ export function mapAddresses(crawl, site, { formPath = site.formPath || '/api/le
     }
     switch (kind) {
       case 'home': return r('/', 'the old home page');
-      case 'unread': return { kind, target: null, gone: a.skipped === 'robots' ? 'the old site asked crawlers not to read it, so search engines hold nothing for it' : `it could not be read (${a.error || a.skipped || 'no answer'})` };
+      case 'unread':
+        // Known (from a link or the sitemap) but never asked for: the reading stopped first.
+        if (!a.skipped && !a.error && a.status == null) return { kind, target: null, unasked: true, gone: 'the reading stopped before asking for it, so nothing is known of it yet' };
+        return { kind, target: null, gone: a.skipped === 'robots' ? 'the old site asked crawlers not to read it, so search engines hold nothing for it' : `it could not be read (${a.error || a.skipped || 'no answer'})` };
       case 'dead': return { kind, target: null, gone: `the old site answered ${a.status}: it was already gone` };
       case 'utility': return { kind, target: null, gone: 'a tool of the old site (a search, a login, a print view, a calendar), with nothing of its own to carry over' };
       case 'feed': return site.feed ? r(site.feed, 'the old feed; readers who follow it get the new one') : { kind, target: null, gone: 'the new site has no feed' };
@@ -250,7 +253,10 @@ export function mapAddresses(crawl, site, { formPath = site.formPath || '/api/le
   const theirs = site.redirects.map((r) => ({ ...r, re: new RegExp(`^${r.from.split('*').map((x) => x.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('(.*)')}$`) }));
   const redirects = [];
   for (const [from, group] of groups) {
-    const lead = group.find((r) => r.old === from) || group.slice().sort((x, y) => (linkedFrom.get(y.old) || 0) - (linkedFrom.get(x.old) || 0))[0];
+    // The address without a query leads, unless the reading never asked for it and another was read.
+    const bareRow = group.find((r) => r.old === from);
+    const cut = group.some((r) => r.unasked);
+    const lead = (bareRow && !(bareRow.unasked && group.some((r) => r.target || r.outside)) ? bareRow : null) || group.slice().sort((x, y) => (cut ? Number(Boolean(y.target || y.outside)) - Number(Boolean(x.target || x.outside)) : 0) || (linkedFrom.get(y.old) || 0) - (linkedFrom.get(x.old) || 0))[0];
     const to = lead.outside || lead.target;
     const set = (row, served, category, extra = {}) => Object.assign(row, { served, category, ...extra });
     // Its own address on the new site: nothing to do.
@@ -278,7 +284,7 @@ export function mapAddresses(crawl, site, { formPath = site.formPath || '/api/le
     for (const row of group) {
       const own2 = row.outside || row.target;
       if (own2 && own2 !== to) set(row, to, 'collapsed', { wanted: own2, note: `the redirect file reads the path only, so this address goes with ${from} to ${to}, not to ${own2}` });
-      else if (!own2) set(row, to, 'collapsed', { wanted: null, note: `the redirect file reads the path only, so this address, dead on the old site, goes with ${from} to ${to}` });
+      else if (!own2) set(row, to, 'collapsed', { wanted: null, note: `the redirect file reads the path only, so this address, ${row.unasked ? 'which the reading stopped before asking for' : 'dead on the old site'}, goes with ${from} to ${to}` });
       else set(row, to, row.outside ? 'page' : row.fallback || 'page');
       if (status !== 301) row.rule_status = status;
     }
@@ -299,7 +305,10 @@ export function mapAddresses(crawl, site, { formPath = site.formPath || '/api/le
     temporary: sorted.filter((r) => r.status !== 301).length,
     // Of `gone`, those still answered on the old site that no rule can hold (a "*" or ":" in the
     // address, a character the redirect file cannot hold...): not dead, just not ruled.
-    unruled: count('unruled'),
+    unruled: rows.filter((r) => r.category === 'unruled' && !r.unasked).length,
+    // Among those that get nothing: addresses the reading knew of but stopped before asking for
+    // (with or without a rule possible). The three are apart: dead = gone - unruled - unasked.
+    unasked: rows.filter((r) => r.unasked && (r.category === 'gone' || r.category === 'unruled')).length,
   };
   // Addresses that share a rule with another and land somewhere less precise: what a small Worker route could still send right.
   counts.collapsed_home = rows.filter((r) => r.category === 'collapsed' && r.served === '/').length;
@@ -361,7 +370,7 @@ export function mapMarkdown(map) {
   const L = [];
   L.push('# Where each old address goes');
   L.push('');
-  L.push(`${c.addresses} addresses of ${map.site}: ${c.same} stay where they are, ${c.page} go to a page of their own on the new site, ${c.section} to the nearest section, ${c.home} to the home page, ${c.collapsed} share a rule with another address that differs only after "?" and land with it, and ${c.gone} get no rule (the 404 page answers them). Together, ${pct(c.same + c.page)} keep a page of their own. ${c.rules} redirect rules, ${c.temporary ? `${c.rules - c.temporary} permanent (301) and ${c.temporary} temporary (302), as the old site had them` : 'all permanent (301)'}.`);
+  L.push(`${c.addresses} addresses of ${map.site}: ${c.same} stay where they are, ${c.page} go to a page of their own on the new site, ${c.section} to the nearest section, ${c.home} to the home page, ${c.collapsed} share a rule with another address that differs only after "?" and land with it, and ${c.gone} get no rule (the 404 page answers them)${c.unasked ? `, ${c.unasked} of them only because the reading stopped before asking for them, until a full reading looks at them` : ''}. Together, ${pct(c.same + c.page)} keep a page of their own. ${c.rules} redirect rules, ${c.temporary ? `${c.rules - c.temporary} permanent (301) and ${c.temporary} temporary (302), as the old site had them` : 'all permanent (301)'}.`);
   L.push('');
   const groups = [['page', 'To a page of their own'], ['same', 'Same address'], ['section', 'To the nearest section'], ['home', 'To the home page'], ['collapsed', 'Sharing a rule (the part after "?" is not read)'], ['site', 'Already answered by the new site\'s own rules'], ['gone', 'No rule: gone on the old site, or a tool'], ['unruled', 'No rule possible']];
   for (const [cat, title] of groups) {

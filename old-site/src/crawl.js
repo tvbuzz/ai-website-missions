@@ -135,10 +135,15 @@ const LOCAL_NAME = /^(localhost|.+\.localhost|.+\.local|.+\.internal|.+\.lan|.+\
 const byNumber = (host) => /^\d+\.\d+\.\d+\.\d+$/.test(host) || host.startsWith('[');
 const offPublic = (u) => byNumber(u.hostname) || LOCAL_NAME.test(u.hostname);
 export function mayFollow(from, to, start) {
-  if (to.protocol !== 'https:' && to.protocol !== 'http:') return false;
-  if (from.protocol === 'https:' && to.protocol !== 'https:') return false;
-  if (to.username || to.password) return false;
-  return offPublic(start) || !offPublic(to);
+  return refusalOf(from, to, start) === null;
+}
+// Why a redirect is not followed, in words a report can show after "as", or null when it is followed.
+export function refusalOf(from, to, start) {
+  if (to.protocol !== 'https:' && to.protocol !== 'http:') return { code: 'not-web', why: `it points to a ${to.protocol.replace(/:$/, '')} address, not to a web page` };
+  if (from.protocol === 'https:' && to.protocol !== 'https:') return { code: 'https-to-http', why: 'it leaves https for plain http' };
+  if (to.username || to.password) return { code: 'credentials', why: 'its address carries a user name or password' };
+  if (!offPublic(start) && offPublic(to)) return { code: 'off-public', why: 'it leaves the public web for a private name or an address by number' };
+  return null;
 }
 
 // maxMs: the whole reading stops after this long, whatever is left, and says so (timedOut).
@@ -164,15 +169,18 @@ export async function crawlSite({ start, delayMs = 1000, maxPages = 3000, maxPer
   const startChain = [];
   let refused = null; // a redirect of the start address that was not followed, and why
   const cached = new Map(); // the home page's answer, read once
-  for (let n = 0; n < 6; n++) {
+  const HOPS = 6;
+  for (let n = 0; ; n++) {
     const r = await fetchOne(home.href);
     if (r.status === 200) cached.set(home.href, r);
     if (r.status >= 300 && r.status < 400 && r.location) {
       let next;
       try { next = new URL(r.location, home); } catch { break; }
-      if (!mayFollow(home, next, startUrl)) { refused = { from: home.href, status: r.status, to: next.href.slice(0, 300), why: 'it leaves the public web, or https' }; break; }
+      const no = refusalOf(home, next, startUrl)
+        || (!hosts.has(next.host) && n > 0 ? { code: 'new-host', why: 'it moves to yet another host name, and the reading follows a move to a new host only once' } : null)
+        || (n >= HOPS ? { code: 'too-many', why: `it comes after ${HOPS} redirects already, the most the reading follows` } : null);
+      if (no) { refused = { from: home.href, status: r.status, to: next.href.slice(0, 300), code: no.code, why: no.why }; break; }
       startChain.push({ from: home.href, status: r.status, to: next.href });
-      if (!hosts.has(next.host) && n > 0) break;
       hosts.add(next.host); hosts.add(twin(next.host));
       home = next;
       continue;
@@ -280,14 +288,17 @@ export async function crawlSite({ start, delayMs = 1000, maxPages = 3000, maxPer
     for (const k of rec.linksTo) enqueue(k, 'link', path, (rec.depth ?? 0) + 1);
   }
 
-  const unread = queue.length;
+  // What is left: addresses known but never asked for. Files that are no page would not be asked
+  // for by any reading, so they are marked as such and not counted as left.
+  for (const p of queue) if (NOT_PAGES.test(p.split('?')[0])) records.get(p).skipped = 'not a page';
+  const unread = queue.filter((p) => !NOT_PAGES.test(p.split('?')[0])).length;
 
   const t1 = now();
   return {
     tool: 'old-site 0.1', startedAt, endedAt: new Date(t1).toISOString(), ms: t1 - t0, requests, delayMs: delay,
     site, robots: { status: robotsRes.status ?? robotsRes.error, text: robotsText.slice(0, 20000), sitemaps: robots.sitemaps, crawlDelay },
     sitemap: { files: sitemap.files, entries: sitemap.entries.length },
-    maxPages, capped, timedOut, unread, skipped: { robots: skipped.robots.length, robotsPaths: skipped.robots.slice(0, 200), limit: skipped.limit.length, offsite: skipped.offsite, traps: skipped.traps.length },
+    maxPages, maxMs, capped, timedOut, unread, skipped: { robots: skipped.robots.length, robotsPaths: skipped.robots.slice(0, 200), limit: skipped.limit.length, offsite: skipped.offsite, traps: skipped.traps.length },
     addresses: [...records.values()],
   };
 }
