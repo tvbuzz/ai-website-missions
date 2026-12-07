@@ -45,7 +45,7 @@ import { applyOutcome, applySettingsFacts, cannotBuildLeft } from '../../review/
 import { STUDIO, goLive } from '../../mcp-server/src/admin.js';
 import { draftFacts } from '../../old-site/src/facts.js';
 import { foldIntoSite, mapIntoSite } from '../../old-site/src/into-site.js';
-import { HOST_FACT_PREFIX, bare, hostFact, hostsPlan, hostsToConfirm, usable } from './hosts.js';
+import { HOST_FACT_PREFIX, bare, norm, checkProof, hostFact, hostsPlan, hostsToConfirm, proofAsk, proofRecord, usable } from './hosts.js';
 
 // The decision-maker's job, as the brief is opened. The account holder is the one person we
 // know of at that moment; the interview asks their real job (question 2), and they can invite
@@ -83,6 +83,10 @@ export function createConductor({
   // its articles, "all" its other pages of words too, at their old addresses, "none" no page.
   // Without it, an old site named in the brief is passed over, as before.
   oldSite = null,
+  // Looks up a name's TXT records, in the shape of node's dns.promises.resolveTxt: the proof a
+  // client gives that an old site's address is theirs (hosts.js, checkProof). By default node's
+  // own resolver; the tests give a stand-in, and no test asks the network.
+  resolveTxt = null,
   log = () => {},
 }) {
   const records = path.join(dataDir, 'clients');
@@ -199,7 +203,7 @@ export function createConductor({
     // The old site's hosts that are not the new site's own: each a question for the
     // decision-maker, unless it was answered before (a brief that came back to "ready").
     const old = { read: true, hosts: crawl.site.hosts, moved_hosts: crawl.site.movedHosts || [] };
-    const asked = hostsToConfirm({ ...rec, origin }, old).filter((q) => !(rec.host_answers || []).some((a) => a.host === q.host));
+    const asked = hostsToConfirm({ ...rec, origin }, old).filter((q) => !(rec.host_answers || []).some((a) => norm(a.host) === q.host));
     if (asked.length) {
       const settingsFile = path.join(dir, 'site.json');
       const settings = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
@@ -230,13 +234,14 @@ export function createConductor({
   }
   // The host names the live site answers on: the new site's own (its origin, from the studio's
   // words) and its twin with or without "www.", and the old site's hosts that a person said are
-  // the client's own, each with its twin; never a host that another client's record gives to
-  // that client (hosts.js). Asked once the site is live; asking again changes nothing.
+  // the client's own and whose proof record the client has added at their DNS, each with its
+  // twin; never a host that another client's record gives to that client (hosts.js). Asked once
+  // the site is live; asking again changes nothing.
   // The one host that is the site's own, which every other host sends on to: the host of the
   // new site's origin, as its pages name it; with no origin, the host the old site itself
   // answered on (where its start address led), so that search engines keep the address they
-  // knew. Only ever one of the hosts to route (want): an old site's host that nobody confirmed,
-  // or that our records give to another site, is never canonical, so no other host is sent to
+  // knew. Only ever one of the hosts to route (want): an old site's host that nobody confirmed or
+  // proved, or that our records give to another site, is never canonical, so no other host is sent to
   // it. Null when neither is among them: then every host serves the site as it is.
   function canonicalHost(rec, want) {
     const of = (u) => { try { return new URL(u).hostname.toLowerCase(); } catch { return null; } };
@@ -256,18 +261,24 @@ export function createConductor({
     return [`Its own address is ${own}.${others.length ? ` ${others.join(' and ')} ${others.length === 1 ? 'sends' : 'send'} every visitor on to the same page there.` : ''}${oldWords}`];
   }
   async function hostsDue(rec) {
-    const { want, held, waiting } = hostsPlan(rec, all());
-    const canonical = canonicalHost(rec, want);
+    const plan = hostsPlan(rec, all());
+    const { held, waiting } = plan;
     const publisher = siteControl.server.publisher;
     if (held.length && JSON.stringify(rec.hosts?.held ?? []) !== JSON.stringify(held)) {
       log({ journey: 'host names held: our records give them to another site', site: rec.site, held });
     }
-    if (!want.length || !rec.site_control || typeof publisher?.attachHosts !== 'function') return rec;
-    const also = { ...(held.length ? { held } : {}), ...(waiting.length ? { waiting } : {}) };
+    if (!plan.want.length || !rec.site_control || typeof publisher?.attachHosts !== 'function') return rec;
+    // A confirmed host is routed only once its proof is found; one routed already stays as it is.
+    const routed = new Set(rec.hosts?.attached || []);
+    const { proven, unproven } = await proofsOf(rec, plan.toProve.filter((h) => !(routed.has(h) && routed.has(`www.${h}`))));
+    const want = plan.want.filter((h) => routed.has(h) || !plan.toProve.includes(bare(h)) || proven.has(bare(h)));
+    const also = { ...(held.length ? { held } : {}), ...(waiting.length ? { waiting } : {}), ...(unproven.length ? { unproven } : {}) };
+    const canonical = canonicalHost(rec, want);
+    const same = (a, b) => JSON.stringify(a ?? []) === JSON.stringify(b ?? []);
     if (rec.hosts?.attached && want.every((h) => rec.hosts.attached.includes(h)) && (rec.hosts.canonical ?? null) === canonical) {
-      // Routed already; what is held or waits is written down when it changes.
-      if (JSON.stringify(rec.hosts.held ?? []) !== JSON.stringify(held) || JSON.stringify(rec.hosts.waiting ?? []) !== JSON.stringify(waiting)) {
-        const { held: h0, waiting: w0, ...kept } = rec.hosts;
+      // Routed already; what is held, waits or waits for its proof is written down when it changes.
+      if (!same(rec.hosts.held, also.held) || !same(rec.hosts.waiting, also.waiting) || !same(rec.hosts.unproven, also.unproven)) {
+        const { held: h0, waiting: w0, unproven: u0, ...kept } = rec.hosts;
         rec.hosts = { ...kept, ...also };
         save(rec);
       }
@@ -275,15 +286,82 @@ export function createConductor({
     }
     try {
       const out = await publisher.attachHosts(rec.site_control.site, want, { canonical });
-      rec.hosts = { attached: out.hosts, canonical: out.canonical ?? null, redirects: out.redirects ?? [], ...also, at: new Date().toISOString() };
+      // A host routed before stays in the list: nothing here takes one off at Cloudflare.
+      rec.hosts = { attached: [...new Set([...routed, ...out.hosts])], canonical: out.canonical ?? null, redirects: out.redirects ?? [], ...also, at: new Date().toISOString() };
       log({ journey: 'host names routed', site: rec.site, hosts: out.hosts, canonical: rec.hosts.canonical });
     } catch (error) {
       // The site is live at its own address all the same; the host names wait for a person.
-      rec.hosts = { wanted: want, canonical, ...also, problem: String(error?.message || error).slice(0, 1000), at: new Date().toISOString() };
+      rec.hosts = { ...(routed.size ? { attached: [...routed] } : {}), wanted: want, canonical, ...also, problem: String(error?.message || error).slice(0, 1000), at: new Date().toISOString() };
       log({ journey: 'host names not routed', site: rec.site, what: rec.hosts.problem });
     }
     save(rec);
     return rec;
+  }
+
+  // The site's token for its proof records: made once, kept on the record. The record on disk
+  // is read first, so that a copy held by a tick under way never makes a second token.
+  function proofToken(rec) {
+    if (!rec.host_proof_token) rec.host_proof_token = read(rec.site)?.host_proof_token;
+    if (!rec.host_proof_token) { rec.host_proof_token = crypto.randomBytes(16).toString('hex'); save(rec); }
+    return rec.host_proof_token;
+  }
+  let resolver = resolveTxt;
+  async function lookTxt(name) {
+    if (!resolver) {
+      const { Resolver } = await import('node:dns/promises');
+      const r = new Resolver({ timeout: 4000, tries: 2 });
+      resolver = (n) => r.resolveTxt(n);
+    }
+    return resolver(name);
+  }
+  // Looks for each host's proof record: { proven: Set of bare hosts, unproven: [{ host, record,
+  // problem? }] }. A proof found is written in the record (host_proofs); the client is asked for
+  // each record still missing, once (askForProof).
+  async function proofsOf(rec, hosts) {
+    const proven = new Set();
+    const unproven = [];
+    if (!hosts.length) return { proven, unproven };
+    const token = proofToken(rec);
+    // A proof seen once for this site's token stands: a client may add the record at their old
+    // DNS provider before their domain moves to our account, where the record may not follow.
+    const seenBefore = new Set((rec.host_proofs || []).filter((p) => p.token === token).map((p) => p.host));
+    for (const host of hosts) {
+      const seen = seenBefore.has(host) ? { proven: true } : await checkProof(host, token, lookTxt);
+      if (seen.proven) {
+        proven.add(host);
+        if (!(rec.host_proofs || []).some((p) => p.host === host && p.token === token)) {
+          rec.host_proofs = [...(rec.host_proofs || []), { host, token, at: new Date().toISOString() }];
+          log({ journey: 'host name proved', site: rec.site, host });
+        }
+      } else {
+        const { type, name, value } = proofRecord(host, token);
+        unproven.push({ host, record: { type, name, value }, ...(seen.problem ? { problem: seen.problem } : {}) });
+      }
+    }
+    askForProof(rec, unproven.map((u) => u.host));
+    return { proven, unproven };
+  }
+  // The client is asked, once for each host, to add its proof record: one mail, one step. Only
+  // for a host that waits on its proof: not one our records give to another client (held), and
+  // not the site's own.
+  function askForProof(rec, hosts) {
+    const asked = new Set((rec.proof_asked || []).map((a) => a.host));
+    const fresh = [...new Set(hosts.map(bare))].filter((h) => !asked.has(h));
+    if (!fresh.length || !rec.email) return rec;
+    const token = proofToken(rec);
+    const at = new Date().toISOString();
+    rec.proof_asked = [...(rec.proof_asked || []), ...fresh.map((host) => ({ host, at }))];
+    queue(rec, { to: rec.email, subject: `One step to bring ${fresh.join(' and ')} to your new site`, text: proofAsk(fresh, token) });
+    log({ journey: 'proof of host names asked', site: rec.site, hosts: fresh });
+    return save(rec);
+  }
+  // The confirmed hosts that would be routed but for their proof, as things stand: asked for at
+  // once when a person confirms them, so that the record can be in place by go-live.
+  function askForConfirmed(rec) {
+    const plan = hostsPlan(rec, all());
+    const routed = new Set(rec.hosts?.attached || []);
+    const proved = new Set((rec.host_proofs || []).filter((p) => p.token === rec.host_proof_token).map((p) => p.host));
+    return askForProof(rec, plan.toProve.filter((h) => !routed.has(h) && !proved.has(h)));
   }
 
   // The decision-maker's answers to the old site's hosts, from a round's outcome, into the
@@ -302,7 +380,7 @@ export function createConductor({
       rec.host_answers = [...(rec.host_answers || []), entry];
       changed = true;
     }
-    if (changed) save(rec);
+    if (changed) askForConfirmed(save(rec));
     return answers.map((f) => f.id.slice('settings:'.length));
   }
 
@@ -320,7 +398,13 @@ export function createConductor({
     rec.host_answers = [...(rec.host_answers || []), ...names.map((host) => ({ host, answer: 'confirm', by, at, how: 'the team\'s go-live record' }))];
     save(rec);
     log({ journey: 'host names confirmed by the team', site, hosts: names, by });
-    return rec;
+    // A confirmation is a claim; the client proves each host by a record at its DNS. The ask goes
+    // to the client by mail, and is in the answer for the team to say in their own words.
+    // Only for a host that would be routed but for its proof: not one held for another client.
+    const toProve = new Set(hostsPlan(rec, all()).toProve);
+    askForConfirmed(rec);
+    const proofs = names.filter((h) => toProve.has(h)).map((h) => ({ host: h, record: (({ type, name, value }) => ({ type, name, value }))(proofRecord(h, proofToken(rec))) }));
+    return { ...rec, proofs };
   }
 
   // ---- seam 3: a round is built and opened; its outcome goes into the brief ---------------

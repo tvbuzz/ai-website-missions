@@ -76,6 +76,11 @@ import { PublishError, LiveMoved } from './publisher.js';
 import { KEY } from './bucket.js';
 
 const SITE = /^[a-z0-9][a-z0-9-]{0,62}$/;
+// Host names as they are compared: lower-case, no final dot, "www." taken off; two names are
+// related when they are one domain or one sits inside the other (blog.x.example in x.example).
+// A host related to another site's is not routed: it is in that site's zone, or holds it.
+const hostKey = (h) => { const n = String(h ?? '').trim().toLowerCase().replace(/\.+$/, ''); return n.startsWith('www.') ? n.slice(4) : n; };
+const relatedHosts = (a, b) => { const x = hostKey(a); const y = hostKey(b); return Boolean(x && y) && (x === y || x.endsWith(`.${y}`) || y.endsWith(`.${x}`)); };
 const LEASE_SECONDS = 600;
 const RECORD = 'record.json';
 const PREVIEWS = 'preview';
@@ -265,31 +270,118 @@ export class GoLivePublisher {
   // routed: Cloudflare refuses a host that is attached to another Worker, but
   // our own record of which site has which host is checked first, so that a
   // host it lists for another site is never taken, whatever Cloudflare shows.
+  // Then each host is claimed for the site in the database (host_claims, one
+  // row a host), so that two sites asking at the same moment end with one.
   async attachHosts(siteId, hosts, { canonical = null } = {}) {
     this.#site(siteId);
     return this.#act(siteId, async (hosting) => {
       if (hosting.live == null) throw new PublishError('Nothing of this site is live yet, so no host name is routed to it');
-      const wanted = [...new Set([...(hosts ?? []), ...(canonical ? [canonical] : [])].map((h) => String(h).trim().toLowerCase()))];
+      const norm = (h) => String(h).trim().toLowerCase().replace(/\.+$/, '');
+      const canon = canonical ? norm(canonical) : null;
+      const wanted = [...new Set([...(hosts ?? []), ...(canon ? [canon] : [])].map(norm))];
       const others = (await this.db.prepare('SELECT id, hosting FROM sites WHERE id <> ? AND hosting IS NOT NULL').bind(siteId).all()).results;
       const heldBy = new Map();
       for (const row of others) {
         let h;
         try { h = JSON.parse(row.hosting); } catch { continue; }
         for (const name of [...(h?.hosts || []), h?.canonical_host, ...(h?.host_redirects || []).map((r) => r?.from)]) {
-          if (typeof name === 'string' && !heldBy.has(name.toLowerCase())) heldBy.set(name.toLowerCase(), row.id);
+          const n = typeof name === 'string' ? name.toLowerCase().replace(/\.+$/, '') : null;
+          if (n && !heldBy.has(n)) heldBy.set(n, row.id);
         }
       }
-      const taken = wanted.filter((h) => heldBy.has(h));
-      if (taken.length) throw new PublishError(`${taken.map((h) => `"${h}" is routed to the site "${heldBy.get(h)}"`).join('; ')} in our records. Nothing was routed: a person decides which site the host belongs to`);
-      const publisher = await this.#publisher(siteId, hosting, 'live', null);
-      const out = await this.#call(siteId, 'attach hosts', () => publisher.attachHosts(hosts, { canonical }));
-      hosting.hosts = [...new Set([...(hosting.hosts || []), ...out.hosts])];
-      if (out.canonical) {
-        hosting.canonical_host = out.canonical;
-        hosting.host_redirects = out.redirects;
+      const said = (h) => {
+        if (heldBy.has(h)) return `"${h}" is routed to the site "${heldBy.get(h)}"`;
+        const near = [...heldBy].find(([g]) => relatedHosts(h, g));
+        return near ? `"${h}" is inside or above "${near[0]}", routed to the site "${near[1]}"` : null;
+      };
+      const taken = wanted.filter((h) => said(h));
+      if (taken.length) throw new PublishError(`${taken.map(said).join('; ')} in our records. Nothing was routed: a person decides which site the host belongs to`);
+      // This site's claims on hosts it no longer asks for, and that are not routed to it, are
+      // given up first: a host it once asked for and that was then dropped is free again.
+      const keep = new Set([...wanted, ...(hosting.hosts || []).map((h) => String(h).toLowerCase())]);
+      const mine = (await this.db.prepare('SELECT host FROM host_claims WHERE site = ?').bind(siteId).all()).results.map((r) => r.host);
+      await this.#releaseClaims(siteId, mine.filter((h) => !keep.has(h)));
+      // Each host is claimed for this site in the database before Cloudflare is asked: of two
+      // sites asking for one host at once, on this server or another, one claim goes in and the
+      // other is refused.
+      await this.#claimHosts(siteId, wanted);
+      try {
+        const publisher = await this.#publisher(siteId, hosting, 'live', null);
+        const out = await this.#call(siteId, 'attach hosts', () => publisher.attachHosts(wanted, { canonical: canon }));
+        hosting.hosts = [...new Set([...(hosting.hosts || []), ...out.hosts])];
+        if (out.canonical) {
+          hosting.canonical_host = out.canonical;
+          hosting.host_redirects = out.redirects;
+        }
+        return { hosts: out.hosts, canonical: out.canonical ?? null, redirects: out.redirects ?? [] };
+      } catch (error) {
+        // The go-live module attaches one host after another, so some may be routed to this
+        // site's Worker already. Cloudflare is asked which: the claims on the rest are given up,
+        // and those on hosts it routes here stay, so that our records never give nobody a host
+        // that Cloudflare routes to this site. If Cloudflare cannot be asked, every claim stays.
+        await this.#settleClaims(siteId, hosting, wanted.filter((h) => !(hosting.hosts || []).includes(h)));
+        throw error;
       }
-      return { hosts: out.hosts, canonical: out.canonical ?? null, redirects: out.redirects ?? [] };
     });
+  }
+
+  async #settleClaims(siteId, hosting, hosts) {
+    if (!hosts.length) return;
+    try {
+      const client = createCloudflareClient({ accountId: this.accountId, apiBase: this.apiBase ?? REAL_API_BASE, transport: createFetchTransport({ env: this.env, fetch: this.fetch, sleep: this.sleep }) });
+      const here = new Set((await client.listDomains()).filter((d) => d.service === hosting.worker).map((d) => String(d.hostname).toLowerCase()));
+      await this.#releaseClaims(siteId, hosts.filter((h) => !here.has(h)));
+    } catch (e) {
+      this.log({ level: 'error', site: siteId, publisher: `after a failed attach, the hosts' claims stay: Cloudflare could not be asked which it routes here: ${String(e?.message || e).slice(0, 300)}` });
+    }
+  }
+
+  // Claims the hosts for the site, in one order for every site (so that two sites asking for
+  // overlapping lists cannot each hold one of the other's): a host's row goes in, or it is there
+  // already. A host whose row names another site refuses the act by name, and the rows this act
+  // put in are taken out, as nothing was asked of Cloudflare; so are they if the database fails
+  // part-way.
+  async #claimHosts(siteId, hosts) {
+    const at = (this.clock ? this.clock() : new Date()).toISOString();
+    const fresh = [];
+    const claim = async (host) => {
+      // A row given up between the insert and the read is asked for once more.
+      for (let i = 0; i < 2; i += 1) {
+        const put = await this.db.prepare('INSERT INTO host_claims (host, site, at) VALUES (?, ?, ?) ON CONFLICT(host) DO NOTHING').bind(host, siteId, at).run();
+        if (put.meta.changes === 1) { fresh.push(host); return null; }
+        const holder = await this.db.prepare('SELECT site FROM host_claims WHERE host = ?').bind(host).first('site');
+        if (holder != null) return holder === siteId ? null : holder;
+      }
+      return 'another site';
+    };
+    let holder = null;
+    let refused = null;
+    try {
+      for (const host of [...hosts].sort()) {
+        holder = await claim(host);
+        if (holder) { refused = host; break; }
+      }
+    } catch (error) {
+      await this.#releaseClaims(siteId, fresh).catch(() => {});
+      throw error;
+    }
+    if (refused) {
+      await this.#releaseClaims(siteId, fresh);
+      throw new PublishError(`"${refused}" is held for the site "${holder}" in our records. Nothing was routed: a person decides which site the host belongs to`);
+    }
+    // A claim of another site on a name inside or above one of these (no key stops that): read
+    // after this site's claims are in, so that of two sites claiming x.example and blog.x.example
+    // at once, at least one sees the other. Both may: then both are refused, and ask again.
+    const others = (await this.db.prepare('SELECT host, site FROM host_claims WHERE site <> ?').bind(siteId).all()).results;
+    for (const host of hosts) {
+      const near = others.find((o) => relatedHosts(host, o.host));
+      if (!near) continue;
+      await this.#releaseClaims(siteId, fresh);
+      throw new PublishError(`"${host}" is inside or above "${near.host}", which is held for the site "${near.site}" in our records. Nothing was routed: a person decides which site the host belongs to`);
+    }
+  }
+  async #releaseClaims(siteId, hosts) {
+    for (const host of hosts) await this.db.prepare('DELETE FROM host_claims WHERE host = ? AND site = ?').bind(host, siteId).run();
   }
 
   async liveVersion(siteId) { return (await this.#hosting(siteId)).live ?? null; }

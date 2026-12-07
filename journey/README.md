@@ -118,14 +118,47 @@ names them.
 Whatever anyone confirmed, a host that our records give to another client's site is never routed
 to this one (`src/hosts.js`): a host routed to another site, another client's own host (their
 origin and its twin), or, against a confirmation here, a host a person confirmed for another
-client. Such a host is listed in the record's `hosts.held`, with the other site, for a person to
+client. Names are compared lower-cased and with no final dot, and a host that sits inside such a
+name (blog.x.example in x.example) or above it (x.example over shop.x.example) is held the same
+way: it is in that client's zone, or holds it. Such a host is listed in the record's `hosts.held`,
+with the other site, for a person to
 settle; the rest are routed. Site control checks the same against its own entries before it
 asks Cloudflare (`mcp-server/src/golive.js`, `attachHosts`). A refusal (the domain is not on the
 Cloudflare account, another Worker holds it, another site's entry holds it, another redirect rule
 already answers on a host) is written into the record and asked again at the next tick; the site
 stays live on its own address meanwhile.
+
+A confirmation is a claim, so a confirmed host is routed only once the client has proved that the
+domain is theirs: they add a TXT record at its DNS, named `_site-proof.<their domain>` and holding
+`site-proof=` and a token of their site's own (`host_proof_token` on the record, 32 random hex
+digits, made once). The conductor looks it up at each tick (`resolveTxt`, node's resolver unless
+the host gives another; the tests give a stand-in and ask no network), and routes the host and its
+twin once the record is there with that exact value. Until then the record's `hosts.unproven`
+lists each host with the record to add (and a lookup that failed, if one did). The client is asked
+once for each host, by mail, as soon as it is confirmed and not held: one step, what to add and
+where. `confirmHosts` answers the same records (`proofs`), for the team to pass on in their own
+words. A proof once seen for the site's token stands (the client may add the record at their old
+DNS provider, before the domain moves to our account, where the record may not follow), and a
+host routed before stays routed and in the record, also after a later attach fails. Another
+client's token at the same name proves nothing for this site; two clients who confirm and prove
+one domain at the same tick are two equal claims, held from both.
+
+What the proof does not settle: Cloudflare attaches a custom domain only in a zone on our own
+account, and once a domain's zone is there, its DNS records are written in our account, not by the
+client. For such a domain the record can only be added by someone with access to our account, so
+the check then rests on that person, as a confirmation did; but no client can pass it alone.
+
+Two sites asking for one host at the same moment end with one: site control claims each host for
+the site in its database (`host_claims`, one row a host) before it asks Cloudflare, so one claim
+goes in and the other site is refused by name, whichever server each act runs on. After a failed
+attach, the claims on hosts that Cloudflare does not route to the site are given up; a site's
+claims on hosts it no longer asks for go at its next attach.
+
 `test/old-site.test.js` walks one invented client through all of it; `test/own-hosts.test.js`
-has two clients on one account, the first one's old site redirecting to the second's domain.
+has two clients on one account, the first one's old site redirecting to the second's domain, a
+domain on the account that no record names (unrouted without the proof record, routed with it),
+and two clients proving one domain; `../mcp-server/test/host-claims.test.js` runs the race on two
+servers over one database.
 
 ## What it does not do yet
 
