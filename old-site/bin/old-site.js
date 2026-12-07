@@ -30,7 +30,7 @@ const USAGE = `Usage:
   node bin/old-site.js confirm <folder> --answers <file> --by <stakeholder id> [--out <file>]
   node bin/old-site.js sample <folder> --out <site folder> [--brief-only]
   node bin/old-site.js join <folder> --site <site folder>
-  node bin/old-site.js prospect <https address> --out <folder> [--reading <folder>] [--old-scores <file>] [--delay-ms 1000] [--max-pages 3000] [--runs 3] [--speed-pages 6]
+  node bin/old-site.js prospect <https address> --out <folder> [--reading <folder>] [--old-scores <file>] [--delay-ms 1000] [--max-pages 3000] [--max-minutes 180] [--runs 3] [--speed-pages 6]
   node bin/old-site.js prospect --test-site --out <folder> [same options]
   node bin/old-site.js prospect-page <run folder>`;
 
@@ -39,7 +39,7 @@ const { values: opt, positionals: [cmd, target] } = parseArgs({
   options: {
     out: { type: 'string' }, 'delay-ms': { type: 'string' }, 'max-pages': { type: 'string' }, 'max-per-path': { type: 'string' },
     site: { type: 'string' }, 'form-path': { type: 'string' }, topic: { type: 'string' }, answers: { type: 'string' }, by: { type: 'string' }, help: { type: 'boolean' }, 'brief-only': { type: 'boolean' },
-    reading: { type: 'string' }, 'old-scores': { type: 'string' }, runs: { type: 'string' }, 'speed-pages': { type: 'string' }, 'test-site': { type: 'boolean' },
+    reading: { type: 'string' }, 'old-scores': { type: 'string' }, runs: { type: 'string' }, 'speed-pages': { type: 'string' }, 'test-site': { type: 'boolean' }, 'max-minutes': { type: 'string' },
   },
 });
 const fail = (msg) => { console.error(msg); process.exit(1); };
@@ -152,9 +152,9 @@ if (cmd === 'crawl') {
   try {
     const { run } = await prospectReport({
       address, out: opt.out, reading: opt.reading, oldScores: opt['old-scores'], chromium,
-      delayMs: whole('delay-ms', 1000), maxPages: whole('max-pages', 3000), runs: whole('runs', 3), speedPages: whole('speed-pages', 6),
+      delayMs: whole('delay-ms', 1000), maxPages: whole('max-pages', 3000), maxMs: whole('max-minutes', 180) * 60_000, runs: whole('runs', 3), speedPages: whole('speed-pages', 6),
       log: (m) => console.error(m),
-    });
+    }).catch((e) => (e.code === 'PROSPECT_STOPPED' ? fail(e.message) : Promise.reject(e)));
     console.log(`The report is in ${path.join(opt.out, 'report.md')} and, designed, ${path.join(opt.out, 'report.html')}, with every file it draws on beside it; ${Math.round(run.ms / 1000)} s from start to report${run.reading.reused ? ', from a reading made before' : ''}.`);
   } finally {
     await served?.close();

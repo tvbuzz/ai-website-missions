@@ -20,6 +20,27 @@ const hostOf = (u) => new URL(u).hostname.replace(/^www\./, '');
 const listOf = (items) => (items.length <= 1 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`);
 const arrow = '<span class="to" aria-label="to">→</span>';
 
+// What a reading left out, in words for the prospect: a first redirect it would not follow, and a
+// stop before every address it knew of was asked for (its time limit, or its cap on pages). Both
+// reports say it in their first screen, since the figures after it cover only what was read.
+// Empty for a whole reading, and for a run saved before readings recorded their limits.
+export function readingNote(run) {
+  const lim = run.reading?.limits;
+  if (!lim || (!lim.refused && !lim.cut)) return '';
+  const pages = (n) => `${n} ${n === 1 ? 'page' : 'pages'}`;
+  const S = [];
+  if (lim.refused) {
+    const { from, to, status, why } = lim.refused;
+    S.push(`Your address ${from} sends visitors on to ${to} (a ${status} redirect). We did not follow it, as ${why}, so we read only what answers on ${new URL(from).origin} itself: ${pages(lim.pagesRead)}.`);
+  }
+  if (lim.cut) {
+    const at = lim.cut.by === 'time' ? `its time limit${lim.cut.limitMs ? ` of ${mins(lim.cut.limitMs)}` : ''}` : `its cap of ${pages(lim.cut.maxPages)}`;
+    S.push(`The reading of your site stopped at ${at}, after ${pages(lim.pagesRead)}, with ${lim.cut.unread} more ${lim.cut.unread === 1 ? 'address' : 'addresses'} it knew of not yet asked for.`);
+  }
+  S.push(`So the facts drawn from your site, the draft built from them, your old addresses and where each answer sits cover only the pages read, and are not complete${run.scores?.old && !run.scores.old.error ? '; your site\'s scores come from a separate scoring of it' : ''}.`);
+  return S.join(' ');
+}
+
 export function renderPage({ run, answers, facts }) {
   const o = run.scores.old;
   const d = run.scores.draft;
@@ -29,6 +50,7 @@ export function renderPage({ run, answers, facts }) {
   const shownHost = /^https:/.test(run.address) ? host : null;
   const name = facts?.draft?.company?.name || host;
   const scored = !o.error && !d.error;
+  const partial = readingNote(run);
 
   // The gains, largest first: the first is the page's headline figure.
   const gains = scored ? ALL.filter(([k]) => d[k] > o[k]).sort((x, y) => (d[y[0]] - o[y[0]]) - (d[x[0]] - o[x[0]])) : [];
@@ -89,6 +111,7 @@ export function renderPage({ run, answers, facts }) {
           <p class="where"><span class="chip chip--${r.old.place}">Today: ${PLACE[r.old.place]}</span> <span class="chip chip--${r.draft.place}">Rebuild: ${PLACE[r.draft.place]}</span></p>
         </li>`;
   const proofGap = run.draft.proofDrafted - run.draft.proofShown;
+  const dead = m.gone - (m.unasked || 0);
   const tableRows = answers.rows.map((r) => `
             <tr><th scope="row">${esc(r.question)}</th><td>${PLACE[r.old.place]}</td><td>${PLACE[r.draft.place]}</td></tr>`).join('');
 
@@ -124,7 +147,8 @@ export function renderPage({ run, answers, facts }) {
       <p class="label">${shownHost ? `${esc(shownHost)} · ` : ''}Site report</p>
       <h1>${headline}</h1>
       <p class="lede">From a reading of ${esc(run.address)} made ${day(run.reading.endedAt)}. The rebuild is a draft made only for this comparison: it is not published, and every fact in it was drawn from your site and is waiting for you to confirm it.${esc(lower)}</p>
-      <div class="stats">${stats.join('')}
+${partial ? `      <p class="caveat" role="note"><strong>Read this first.</strong> ${esc(partial)}</p>
+` : ''}      <div class="stats">${stats.join('')}
       </div>
     </div>
   </header>
@@ -170,7 +194,7 @@ ${run.oldLlms.state === 'none' ? '      <p class="note">Your site has no file wr
         <p class="label">Your old addresses</p>
         <h2 id="addresses">${m.same + m.page} of your ${m.addresses} old addresses keep a page of their own</h2>
       </div>
-      <p class="lede">${m.same} stay as they are and ${m.page} more go to their own new page; ${m.section} go to the nearest section${m.home ? `, ${m.home} to the home page` : ''}${m.gone ? `, and ${m.gone} that ${m.gone === 1 ? 'was' : 'were'} already dead ${m.gone === 1 ? 'gets' : 'get'} the "not found" page` : ''}. That is ${m.rules} permanent redirects. Each old address was asked of the draft: ${m.asPlanned} of ${m.checked} answered as planned.</p>
+      <p class="lede">${m.same} stay as they are and ${m.page} more go to their own new page; ${m.section} go to the nearest section${m.home ? `, ${m.home} to the home page` : ''}${dead ? `, and ${dead} that ${dead === 1 ? 'was' : 'were'} already dead ${dead === 1 ? 'gets' : 'get'} the "not found" page` : ''}${m.unasked ? `; ${m.unasked} that the reading stopped before asking for ${m.unasked === 1 ? 'gets' : 'get'} it too, until a full reading places ${m.unasked === 1 ? 'it' : 'them'}` : ''}. That is ${m.rules} permanent redirects. Each old address was asked of the draft: ${m.asPlanned} of ${m.checked} answered as planned.</p>
     </div>
   </section>
 
@@ -187,7 +211,8 @@ ${run.oldLlms.state === 'none' ? '      <p class="note">Your site has no file wr
 <footer class="band band--surface foot">
   <div class="wrap">
     <h2>How this was made</h2>
-    <p>${readLine} ${scoreLine}</p>
+    <p>${readLine} ${scoreLine}</p>${partial ? `
+    <p>${esc(partial)}</p>` : ''}
     <p>Every figure here is in the run's files: run.json (times, counts and where each comes from), scorecard.md, map.md, answers.json and facts.md. The same figures are in report.md.</p>
   </div>
 </footer>
@@ -279,6 +304,7 @@ h3{margin-top:2.25rem}
 .where{display:flex;flex-wrap:wrap;gap:.4rem;margin-top:.75rem}
 .chip{font-size:.8rem;border-radius:999px;padding:.15rem .6rem;background:var(--surface);color:var(--muted)}
 .chip--front{background:#f3ebe5;color:#6d462b}
+.caveat{margin-top:1.25rem;max-width:60ch;border-left:3px solid var(--accent);background:var(--surface);padding:.8rem 1rem;font-size:1rem}
 .note{margin-top:1.25rem;font-size:.95rem;color:var(--muted);max-width:65ch}
 details{margin-top:2rem;border-top:1px solid var(--line);padding-top:1rem}
 summary{cursor:pointer;font-family:var(--font-head);font-weight:700;color:var(--accent)}
