@@ -40,7 +40,8 @@ test('round 1 of the sample: its three directions, each page a person is shown w
   assert.equal(d1.checks.must_haves_met, false);
   assert.match(d1.checks.reasons.join(' '), /"A way to book a survey call on every page" needs a browser to test/);
   assert.deepEqual(d1.checks.waiting, ["line p7 of the brief's proof", "line p9 of the brief's proof"]);
-  assert.deepEqual(d1.checks.human, [{ id: 'n3', text: 'No stock photographs of handshakes' }]);
+  assert.deepEqual(d1.checks.human, [{ id: 'n3', list: 'must_not', text: 'No stock photographs of handshakes' }]);
+  assert.deepEqual(d1.checks.cannot, [], 'the sample asks for nothing we can\'t build');
   assert.deepEqual(JSON.parse(read(out, 'round.json')), definition);
 
   // Each version's pages are its draft, with the review's frame script, and nothing that sends.

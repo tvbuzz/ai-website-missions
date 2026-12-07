@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { applyOutcome, applySettingsFacts } from '../review/next-round.js';
+import { applyOutcome, applySettingsFacts, cannotBuildLeft } from '../review/next-round.js';
 import { BuildError } from '../core/index.js';
 
 const USAGE = 'Usage: node bin/next-round.js <site folder> --outcome <file> [--write]';
@@ -31,7 +31,7 @@ try {
   for (const f of facts) console.log(`  - ${f.id}: ${f.answer === 'correct' ? `corrected to ${JSON.stringify(f.words)}` : f.answer === 'confirm' ? 'confirmed' : 'dropped'} (it said ${JSON.stringify(f.was)})`);
   const settings = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
   const own = applySettingsFacts(settings, outcome);
-  for (const l of own.left) console.log(`  Left for the team: ${l}.`);
+  for (const l of [...own.left, ...cannotBuildLeft(outcome)]) console.log(`  Left for the team: ${l}.`);
   const settingsChange = JSON.stringify(own.settings) !== JSON.stringify(settings);
   if (!values.write) { console.log(`Nothing written: add --write to change brief.json${settingsChange ? ' and site.json' : ''}.`); process.exit(0); }
   fs.writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`);

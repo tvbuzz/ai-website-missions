@@ -14,6 +14,7 @@ import { clean, idPart, fold, InputError, LIMITS } from './text.js';
 import { newCode, MAX_PEOPLE, StoreError } from './store.js';
 import { tokenTable } from '../../core/foundation/load.js';
 import { logoAsk, logoHeard, chosenLogo } from './logo.js';
+import { cannotBuildNotice, DECIDER_HOW } from './cannot-build.js';
 
 const tokens = tokenTable();
 
@@ -253,6 +254,7 @@ export async function status(store, grant, today) {
       // Rules in words can't be compared by a program: the decision-maker reads them before any
       // direction is made.
       ...(me.is_decider && m.rulesInWords.length ? { rules_in_words_to_read: m.rulesInWords } : {}),
+      ...(me.is_decider && cannotBuildNotice(m.brief.must_haves) ? { cannot_build: cannotBuildNotice(m.brief.must_haves, { how: DECIDER_HOW }) } : {}),
       ...(m.brief.directions ? { directions: m.brief.directions.map((d) => ({ name: d.name, role: d.role, idea: d.organising_idea, first_five_seconds: d.first_five_seconds, ...(d.sets_aside ? { sets_aside: d.sets_aside } : {}), ...(d.risks ? { risks: d.risks } : {}) })) } : {}),
       ...(m.notes.length ? { notes: m.notes } : {}),
       ...(allIn && sitesBothWays(intake.people).length ? { sites_liked_and_turned_down: sitesBothWays(intake.people), about_these: 'One person likes a site another would turn down. It is no card and settles nothing: both views go to the designer, each in the person\'s words.' } : {}),

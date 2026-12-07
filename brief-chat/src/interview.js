@@ -9,6 +9,7 @@
 import { QUESTIONS, byNumber } from './questions.js';
 import { cleanSaid, unsaid, fold, InputError, LIMITS } from './text.js';
 import { individualBrief, playback, briefProblems, checkReadings, checkKeyMessages, allSaid } from './brief.js';
+import { cannotBuildNotice } from './cannot-build.js';
 import { arrive, answered, pasteView } from './paste.js';
 
 export const MAX_OPINION_FOLLOW_UPS = 3;
@@ -105,6 +106,9 @@ export function answer(iv, input, ctx) {
     // An answer that finishes one their paste began keeps the paste's quotes as its evidence.
     iv.answers[n] = { value, said: saidList, at: ctx.now, ...(prior?.evidence && iv.pending ? { source: 'paste_and_chat', evidence: prior.evidence } : {}) };
     if (flagged.length) notice = { not_in_their_words: flagged, so: 'Each is kept as "confirm first": it will not be shown until they confirm it. Next time, use their own words for figures and names.' };
+    // A must-have no site here can have is said at once, with why and what we can do instead.
+    const cannot = cannotBuildNotice(value.must_haves);
+    if (cannot) notice = { ...notice, cannot_build: cannot };
     if (!iv.pending) {
       followUp = q.thin(value, { opinionsLeft: MAX_OPINION_FOLLOW_UPS - iv.opinions_asked, ...ctx });
       if (followUp?.opinion) iv.opinions_asked += 1;
@@ -190,7 +194,8 @@ export function draft(iv, ctx) {
     readings_you_may_offer: p.readings_you_may_offer,
     ...(p.missing.length ? { missing_before_it_can_be_handed_in: p.missing } : {}),
     ...(problems.length ? { problems } : {}),
-    how: 'Read "heard" back as "Here is what I heard", then any readings under "What I read between the lines", then "would_turn_down" as "What I think you would turn down". Ask once what is wrong. Correct with revisit_question, then finish_my_brief.',
+    ...(cannotBuildNotice(p.brief.must_haves) ? { cannot_build: cannotBuildNotice(p.brief.must_haves) } : {}),
+    how: `Read "heard" back as "Here is what I heard", then any readings under "What I read between the lines", then "would_turn_down" as "What I think you would turn down".${cannotBuildNotice(p.brief.must_haves) ? ' Then "cannot_build": what we can\'t build of what they asked for, why, and what we can do instead.' : ''} Ask once what is wrong. Correct with revisit_question, then finish_my_brief.`,
     brief: p.brief,
   };
 }
