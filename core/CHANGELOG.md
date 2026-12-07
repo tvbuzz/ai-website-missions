@@ -4,6 +4,33 @@ Every site records the core version it was built with, in its `build.json` and i
 
 How versions move: a patch for a fix that changes no page's meaning; a minor version for something added to every site (a schema type, a head tag, a check); a major version when a site's folder must change to build again.
 
+## 0.21.1
+
+Built apart on the vivid-default line's own branch (numbered 0.19.2 by the twelfth join), where it numbered itself 0.18.2; the thirteenth join numbers it 0.21.1. Quiet colour is quiet where the brief gives no colour. A fix: no site's folder has to change to build again.
+
+### A muted or moderate brief with no colour of its own gets a main colour within its strength's limit (the quiet-colour line)
+
+The mirror image of 0.19.2. Where neither the palette nor the brand colours give a main colour, the core takes it from the brief's tone, greyer for muted colour and deeper for a formal tone; but that mixing did not always bring a colour within the token table's own limit for the strength the brief asked for (muted 0.09, moderate 0.15, chroma in OKLCH). On a light page the cool blue drawn for muted colour was as strong as a moderate one, and the blue and warm red drawn for moderate colour as strong as a vivid one. A client who asked for calm colour saw a louder site than they asked for.
+
+- **Brought down at its own hue.** A muted or moderate default above its limit is rebuilt in OKLCH at the same hue, 0.01 under the limit (clearly within it, as a vivid default is clearly above the moderate limit, and so rounding to a hex colour cannot take it over), at the lightness nearest its own on which a link reads on the background (4.5 to 1) and white or near-black words read on a button (4.5 to 1). A default within its limit is not touched. The limits are read from `taste-tokens.json` (`/taste/colour/saturation`), with the core's own figures as a fallback.
+- **Readable as before.** Every link and button in these colours reads at 4.5 to 1 or more, and buttons stay in the main colour itself, with no greyer shade.
+- **Nothing else moves.** A palette's or brand's own main colour is never changed, however strong. Vivid defaults draw what they drew at 0.19.2. Every dark-page default with a warmth was already within its limit and is unchanged.
+
+Which sites' main colour changes, from what to what (every one of them a site whose brief gives no main colour, in palette or brand colours; "no warmth" is a brief that gives none; a mixed page draws as a light one):
+
+| Page | Strength | Warmth | Formality | Was (chroma) | Now (chroma) |
+|---|---|---|---|---|---|
+| light or mixed | muted | none | any | #1d4ed8 (0.217) | #495f8d (0.079) |
+| light or mixed | muted | 1, cool | 1 to 3 | #3c5cb5 (0.146) | #4e6291 (0.079) |
+| light or mixed | muted | 1, cool | 4 or 5 | #334b8f (0.116) | #3c4e7c (0.080) |
+| light or mixed | muted | 5, warm | 1 to 3 | #8d4357 (0.102) | #844a58 (0.080) |
+| light or mixed | moderate | none, or 1 | 1 to 3 (none: any) | #1d4ed8 (0.217) | #365aae (0.140) |
+| light or mixed | moderate | 1, cool | 4 or 5 | #1b41a9 (0.172) | #254698 (0.140) |
+| light or mixed | moderate | 5, warm | 1 to 3 | #a3233b (0.163) | #9b3140 (0.140) |
+| dark | muted | none | any | #8ab4ff (0.117) | #98b5e8 (0.080) |
+
+Every other site builds as before, bar the core's version and digest. A site that changes gets the new main colour in its stylesheet and wherever the main colour is used: links, buttons, the accent, and on a mixed page the band's links and buttons.
+
 ## 0.21.0
 
 Built apart on the eleventh join's 0.18.0, where it numbered itself 0.19.0; the thirteenth join numbers it 0.21.0, above the site index's 0.20.0.

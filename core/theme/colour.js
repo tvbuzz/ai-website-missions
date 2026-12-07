@@ -59,7 +59,31 @@ function chromaRoom(L, h) {
 }
 
 // The limits a strength of colour sets, when the caller does not pass the token table's own.
-const STRENGTH = { moderate_max: 0.15, vivid_max: 0.3 };
+const STRENGTH = { muted_max: 0.09, moderate_max: 0.15, vivid_max: 0.3 };
+
+// A muted or moderate main colour no stronger than its strength's limit. Mixing toward grey
+// and the ink does not always bring a colour down far enough: a cool blue drawn for muted
+// colour could be as strong as a moderate one, and the blue and red drawn for moderate colour
+// as strong as a vivid one. A colour within its limit is returned as it is. One above it is
+// rebuilt in OKLCH at the same hue, 0.01 under the limit (clearly within it, as the vivid
+// default is clearly above the moderate limit, and so rounding to a hex colour cannot take it
+// over), at the lightness nearest its own on which a link reads on the background and white
+// or near-black words read on a button. `max` is the limit.
+function quietPrimary(colour, max, background) {
+  const { L: near, C, h } = oklch(colour);
+  if (C <= max) return colour;
+  const reads = (c) => contrast(c, background) >= 4.5 && Math.max(contrast('#ffffff', c), contrast('#111111', c)) >= 4.5;
+  let best = null;
+  for (let L = 0.2; L <= 0.95; L += 0.0025) {
+    for (let want = Math.min(max - 0.01, chromaRoom(L, h)); want > 0; want -= 0.002) {
+      const c = fromOklch(L, want, h);
+      if (oklch(c).C > max) continue;
+      if (reads(c)) { const off = Math.abs(oklch(c).L - near); if (!best || off < best.off) best = { c, off }; }
+      break;
+    }
+  }
+  return best ? best.c : colour;
+}
 
 // A vivid main colour: stronger than the moderate limit, no stronger than the vivid one, and
 // still a link on the background and a button with readable words. Mixing toward the ink, as
@@ -114,14 +138,19 @@ export function defaultPrimary(scheme, tone = {}, background, ink) {
   const side = scheme === 'dark' ? 'dark' : 'light';
   background ??= DEFAULTS[side].background;
   ink ??= DEFAULTS[side].ink;
+  // The limit of a muted or moderate colour (any strength but vivid is held to moderate's).
+  const max = tone.saturation === 'muted'
+    ? Number(tone.chroma?.muted ?? STRENGTH.muted_max)
+    : Number(tone.chroma?.floor ?? STRENGTH.moderate_max);
   let c = HUES[side][tone.warmth];
-  if (!c && tone.saturation !== 'vivid') return DEFAULTS[side].primary;
+  if (!c && tone.saturation !== 'vivid') return quietPrimary(DEFAULTS[side].primary, max, background);
   c ??= DEFAULTS[side].primary;
   if (tone.saturation === 'muted') c = mix(c, '#6b7280', 0.4);
   if (Number(tone.formality) >= 4) c = mix(c, ink, side === 'dark' ? 0.12 : 0.25);
   if (tone.saturation === 'vivid') { const v = vividPrimary(c, tone, background); if (v) return v; }
-  // Whatever the mixing did, a link in this colour can be read on the background.
-  return reach(c, background, 4.5, ink);
+  // Whatever the mixing did, a link in this colour can be read on the background, and the
+  // colour is no stronger than the brief's strength allows.
+  return quietPrimary(reach(c, background, 4.5, ink), max, background);
 }
 
 // The nearest shade of `colour` on which text can be read at `want`: the colour itself
