@@ -25,7 +25,9 @@
 // The first reading of an expert's feed takes the newest FIRST_TAKE items; the
 // older ones are passed, and never come. So does the first reading of a new
 // address for the same expert: a feed moved to another address brings its
-// newest ten, never its whole archive. An item the inbox refused at its first
+// newest ten, never its whole archive; where it gives the same articles new
+// ids, each takes the page the site has for it (core/articles-in.js,
+// movedFeedPage), so it makes no second page. An item the inbox refused at its first
 // hand-over (an empty title, say) is handed over again, as new, once the feed
 // changes it; unchanged, it is not tried again. A date later than the day after
 // the reading is not believed: such an item is dated the day it was read. One
@@ -82,9 +84,14 @@ async function readFeed(env, feed, { nowSeconds, fetch, resolve, wake, limits })
   // Whether this address was read before: a new address starts with no outcome (feeds.js,
   // setFeed), and every reading that read the feed marks its outcome "read", kept through a
   // failure after it.
+  // A failure says so too: "read" is false on an address never read. An outcome kept by the code
+  // before this rule holds no "read" at all: a failed reading there says nothing of the address,
+  // and is taken as read before where the expert has items seen, as that code took it (below).
   const was = feed.outcome;
-  const readBefore = Boolean(was && (was.read || was.kind || was.unchanged));
-  const wasRead = readBefore ? { read: true } : {};
+  const marked = Boolean(was && (was.read === true || was.kind || was.unchanged));
+  const unmarked = Boolean(was && !Object.hasOwn(was, 'read') && !marked);
+  const readBefore = marked || (unmarked && (await seenItems(env.DB, feed.site, feed.account)).size > 0);
+  const wasRead = { read: readBefore };
   let got;
   try {
     got = await fetchFeed(feed.url, { fetch, resolve, etag: feed.etag, lastModified: feed.last_modified, ...limits });

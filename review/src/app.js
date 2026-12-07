@@ -28,7 +28,7 @@ import { linesFor } from './lines.js';
 import { personState, passedOverAt, deciderOf, toScore, sendGate, approveGate, approvalStatement, listOf } from './gates.js';
 import { outcomeOf } from './outcome.js';
 import { workingDaysAfter } from './days.js';
-import { checkFacts, factAnswer } from './facts.js';
+import { checkFacts, factAnswer, factsAnswered } from './facts.js';
 import { choicesFor } from './cannot-build.js';
 
 const MAX_DEFINITION = 256 * 1024;
@@ -297,7 +297,7 @@ export function createReviewStore({ clock = Date.now, log = (line) => console.er
         // Only their own choices for what we can't build, as approval's gate counts them: one written
         // by the one before them, as the role moved, is not shown as made.
         lines, answers: round.answers, ticks: round.ticks, cannot: Object.fromEntries(Object.entries(round.cannot || {}).filter(([, c]) => c.by === me)),
-        facts: { list: round.def.facts || [], answers: round.facts },
+        facts: { list: round.def.facts || [], answers: factsAnswered(round) },
         send: sendGate(round, lines, at),
         approve: Object.fromEntries(round.def.versions.filter((v) => v.choosable).map((v) => [v.id, { why: approveGate(round, lines, v.id, at), statement: approvalStatement(v, round), human: (v.checks?.human || []).map((r) => ({ ...r, list: listOf(round, r) })), cannot: (v.checks?.cannot || []).map((r) => ({ ...r, choices: choicesFor(r) })) }])),
       };

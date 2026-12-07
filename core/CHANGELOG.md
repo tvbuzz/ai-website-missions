@@ -4,6 +4,26 @@ Every site records the core version it was built with, in its `build.json` and i
 
 How versions move: a patch for a fix that changes no page's meaning; a minor version for something added to every site (a schema type, a head tag, a check); a major version when a site's folder must change to build again.
 
+## 0.18.2
+
+A mend found by a separate read of the eleventh join, built apart over it; the twelfth join numbers it 0.18.2.
+
+### A moved feed's articles under new ids keep their own pages (the feed pickup line, mended)
+
+A feed that moves to a new address (a new platform, say) and gives the same articles new ids made a second page, `<slug>-2`, for each of its ten newest: within one route the ids decide, and the pickup took them as new. A feed's article under a new id now takes the one page of the feed with the same address, once normalised, and the same title or the same words, at that page's address and under the new id, so the moved feed's later edits reach it (`articles-in.js`, `movedFeedPage`). Where no page or two pages match, the ids decide as before: items of one feed that share an address stay a page each. Yomli's own hand-over keeps its ids, and a page the client changed keeps their words.
+
+A patch. No site's folder has to change to build again, and a site builds as before, bar the core's version and digest. Outside the core, the same mend has the inbox mark a failed reading of an address never read, and the review count only the present decision-maker's answers to a fact.
+
+## 0.18.1
+
+A mend to the old site's line (0.16.0), built apart on the eleventh join's 0.18.0, where it wrote itself into the 0.16.0 entry; the twelfth join numbers it 0.18.1.
+
+### A figure the client cleared to show stops no build to publish (the old-site line, mended)
+
+A figure of a fact of its own (`id`) that a line of the brief's proof cleared to show (`may_show: "yes"`) also gives is no find, as a waiting line's figures already were: the same number, with a unit where the waiting one has one. A year the old-site tool drafted ("1998") waited beside the client's own "Trading since 1998", which the home page's proof shows, and a build to publish stopped on the client's own words. The entry's words, and a figure no confirmed line gives, still wait; `build.json` names the line that cleared a figure (`figures_cleared_by_proof`).
+
+A patch: a find that was the client's own cleared words is no longer one. No site's folder has to change to build again, and a site builds the same pages, bar the core's version and digest, and a line in `build.json` where a figure was cleared.
+
 ## 0.18.0
 
 A place for proof on every home page. Built apart on its own branch over the tenth join's 0.15.1, where it numbered itself 0.16.0; the eleventh join numbers it 0.18.0, above the old site's 0.16.0 and the carried choices' 0.17.0.
@@ -48,7 +68,6 @@ A client's old site comes into the client's own path: its drafted facts wait in 
 
 - `site.json`'s `unconfirmed` entries may carry `field`, the place in the brief that holds a fact of its own (`/company/since`, `/offers/o2`, `/company/person`; a step into a list names an item by its id), and `source`, the address the words were drawn from. Both are for the review screen, which asks the client to confirm, correct or drop such a fact and writes the answer at that place. The build reads the entry's words as before; `field` without `id` is refused by name.
 - A figure that counts time is the same fact only in the same time. A waiting line's "30+ years" was found in "a 30-minute call", so a draft marked and a build to publish stopped on a sentence that said nothing of it. A figure now carries the time word that follows it (years, months, weeks, days, hours, minutes, seconds, also as "30-minute" or "30 min"), and two figures that both carry one must carry the same. A figure with no time word on either side is found as before.
-- A figure of a fact of its own (`id`) that a line of the brief's proof cleared to show (`may_show: "yes"`) also gives is no find, as a waiting line's figures already were: the same number, with a unit where the waiting one has one. A year the old-site tool drafted ("1998") waited beside the client's own "Trading since 1998", which the home page's proof shows, and a build to publish stopped on the client's own words. The entry's words, and a figure no confirmed line gives, still wait; `build.json` names the line that cleared a figure (`figures_cleared_by_proof`).
 
 A minor version, for the added words; the mend is a fix inside it. No site's folder has to change to build again, and a site builds the same pages, bar the core's version and digest, and a find that was a figure in another time.
 
