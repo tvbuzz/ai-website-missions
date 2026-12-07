@@ -84,13 +84,27 @@ function measure() {
   // Items that lead nowhere (the steps of a method, the points of a problem) are a list too, but
   // not one a page's way of setting out lists draws: they count only where no list leads anywhere.
   const leads = (el) => [...el.querySelectorAll('a[href]')].some((a) => !/^(?:#|mailto:|tel:|https?:)/i.test(a.getAttribute('href')));
-  const listsOf = (linked) => sections.map((sec) => {
+  // The first screen is read as a first screen: a journal's newest articles side by side there
+  // are how it opens, not how the page sets out its lists.
+  const listsOf = (linked) => sections.slice(1).map((sec) => {
     const items = [...sec.querySelectorAll('li, article')].filter((el) => visible(el) && el.querySelector('h2, h3, h4') && !el.parentElement.closest('li, article') && (!linked || leads(el)));
     return { sec, items };
   }).filter((x) => x.items.length >= 2);
   const lists = listsOf(true).length ? listsOf(true) : listsOf(false);
   const offers = lists.sort((a, b) => b.items.length - a.items.length)[0];
-  const itemBoxes = offers ? offers.items.map((el) => { const b = box(el); const s = cs(el); return { x: b.left, y: b.top, w: b.width, h: b.height, boxed: !/rgba\(0, 0, 0, 0\)|transparent/.test(s.backgroundColor) && s.backgroundColor !== cs(offers.sec).backgroundColor || parseFloat(s.borderTopWidth) + parseFloat(s.borderLeftWidth) + parseFloat(s.borderRightWidth) >= 2 && s.borderLeftStyle !== 'none' || (s.boxShadow && s.boxShadow !== 'none'), ruled: (parseFloat(s.borderTopWidth) > 0 && s.borderTopStyle !== 'none') || (parseFloat(s.borderLeftWidth) > 0 && s.borderLeftStyle !== 'none') }; }) : [];
+  // Whether an item reads across, like a row of a table: something of its own (a number, its
+  // words, a result) stands beside its heading on the same line, not above or under it.
+  const across = (el) => {
+    const h = el.querySelector('h2, h3, h4');
+    const hb = box(h);
+    return [...h.parentElement.children].some((c) => {
+      if (c === h || !visible(c)) return false;
+      const cb = box(c);
+      return cb.top < hb.bottom - 2 && cb.bottom > hb.top + 2 && (cb.left >= hb.right - 2 || cb.right <= hb.left + 2);
+    });
+  };
+  const boxesOf = (list) => list.items.map((el) => { const b = box(el); const s = cs(el); return { x: b.left, y: b.top, w: b.width, h: b.height, across: across(el), boxed: !/rgba\(0, 0, 0, 0\)|transparent/.test(s.backgroundColor) && s.backgroundColor !== cs(offers.sec).backgroundColor || parseFloat(s.borderTopWidth) + parseFloat(s.borderLeftWidth) + parseFloat(s.borderRightWidth) >= 2 && s.borderLeftStyle !== 'none' || (s.boxShadow && s.boxShadow !== 'none'), ruled: (parseFloat(s.borderTopWidth) > 0 && s.borderTopStyle !== 'none') || (parseFloat(s.borderLeftWidth) > 0 && s.borderLeftStyle !== 'none') }; });
+  const itemBoxes = offers ? boxesOf(offers) : [];
   const radiusEls = [...buttons, ...(offers ? offers.items : [])];
   const radii = radiusEls.map((el) => { const r = cs(el).borderTopLeftRadius; return r.endsWith('%') ? 999 : parseFloat(r) || 0; });
   const pads = sections.slice(1).map((el) => parseFloat(cs(el).paddingTop) + parseFloat(cs(el).paddingBottom));
@@ -111,6 +125,23 @@ function measure() {
     heights: gaps,
     sections: sections.length,
   };
+}
+
+// How one list is set out, from its items' boxes: boxes in a row, columns with lines, one under
+// another, or uneven.
+export function listLook(items) {
+  const rows = new Set(items.map((b) => Math.round(b.y / 40))).size;
+  const widths = items.map((b) => b.w);
+  // Items of a list are one width in every even way of setting it out; one far wider than
+  // another is a list set out unevenly, also a list of two, the large one over the other.
+  const uneven = Math.max(...widths) > 1.35 * Math.min(...widths);
+  const oneUnderAnother = rows === items.length;
+  // Boxes are boxes, in a row or one under another (an airy page has one column). Unboxed
+  // items one under another are rows when each reads across, its words beside its heading
+  // like a line of a table; blocks of words under a rule each, heading over its words, are
+  // ruled columns, however few columns the page has room for (an airy page has one).
+  const ruledBlocks = items.every((b) => b.ruled && b.across === false);
+  return uneven ? 'asymmetric' : items.every((b) => b.boxed) ? 'cards' : oneUnderAnother && !ruledBlocks ? 'single_column' : 'ruled_columns';
 }
 
 // What the measurements look like to a person, in a taste's terms.
@@ -150,15 +181,8 @@ export function perceive(m, parts = null) {
     else if (big.length && h.h1 && big.some((p) => p.w >= h.w * 0.3)) out['/taste/layout/hero'] = 'split_media';
     else out['/taste/layout/hero'] = 'statement';
   }
-  // How lists are set out: boxes in a row, columns with lines, one under another, or uneven.
-  if (m.items.length >= 2) {
-    const rows = new Set(m.items.map((b) => Math.round(b.y / 40))).size;
-    const widths = m.items.map((b) => b.w);
-    const uneven = Math.max(...widths) > 1.35 * Math.min(...widths);
-    const oneUnderAnother = rows === m.items.length;
-    // Boxes are boxes, in a row or one under another (an airy page has one column).
-    out['/taste/layout/grid'] = uneven && !oneUnderAnother ? 'asymmetric' : m.items.every((b) => b.boxed) ? 'cards' : oneUnderAnother ? 'single_column' : 'ruled_columns';
-  }
+  // How lists are set out, read off the longest list that leads to other pages (measure, above).
+  if (m.items.length >= 2) out['/taste/layout/grid'] = listLook(m.items);
   // Corners: of the buttons and the boxes.
   if (m.radii.length) {
     const r = m.radii.sort((a, b) => a - b)[Math.floor(m.radii.length / 2)];
