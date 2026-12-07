@@ -42,7 +42,10 @@ export function createAssets(siteDir) {
     if (IMAGE.test(rel)) {
       let size;
       try { size = imageSize(buf); } catch { size = {}; }
-      const { width, height } = size;
+      // A camera's photo may be stored on its side with a note to turn it (EXIF orientation 5 to 8);
+      // a browser shows it turned, so its stated width and height are those of the turned picture.
+      const turned = size.orientation >= 5 && size.orientation <= 8;
+      const { width, height } = turned ? { width: size.height, height: size.width } : size;
       if (!width || !height) throw new BuildError(`The image "${rel}" does not state its size`);
       Object.assign(rec, { width: Math.round(width), height: Math.round(height) });
     }

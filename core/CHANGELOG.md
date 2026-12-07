@@ -4,6 +4,20 @@ Every site records the core version it was built with, in its `build.json` and i
 
 How versions move: a patch for a fix that changes no page's meaning; a minor version for something added to every site (a schema type, a head tag, a check); a major version when a site's folder must change to build again.
 
+## 0.15.1
+
+The tenth round of work, joined on the ninth join's 0.15.0. One of its lines changes the core: a photo stored on its side is stated at the size it is shown (the image line). It was built apart on the eighth join's 0.14.0 and numbered itself 0.14.1 there; the tenth join gives it this one version, above 0.15.0. The round's other pieces change no file of the core: an approval that names what can't be built and asks bans as bans (the review and the brief by chat), the old-site tool, expert articles picked up from a feed (the inbox and site control), and the journey showcase's script fixes.
+
+The brief's format is unchanged: `brief.schema.json`, `taste-tokens.json` and `marks.json` are byte for byte as at 0.15.0, so `format.lock.json` is too, and the intake's copy of the format, renewed with this version, holds the same files.
+
+### A photo stored on its side is stated as shown (the image line)
+
+A camera's photo stored on its side, with a note in the file to turn it (EXIF orientation 5 to 8), is shown turned by every browser. The image helper stated its width and height as stored, so the page held a box of the wrong shape until the picture came, and the picture then moved what stood below it. It now states the size of the picture as it is shown. A photo with no such note is stated as before.
+
+Outside the core: site control puts a photo in the home page's main picture space, swaps it and takes it out (swap_image with page "/", edit_page with sections.hero.image), and before each check the image script (`bin/render-assets.js --missing-photo-sizes`) draws a 640 and a 1280 pixel wide copy of each photo the pages show that has none, upright, so that the image helper offers those in the page's source set and a phone is not sent a camera's full-size file.
+
+A patch. No site's folder has to change to build again, and a site builds as before, bar the core's version and digest, and the stated size of a photo stored on its side.
+
 ## 0.15.0
 
 The ninth round of work, built apart on the eighth join's 0.14.0, is one core here: a review round may change how a version is put together (the review-structure line), a second arrangement for every family with one version said plainly where none can be (the agreed-versions line, continued), and a mend to the logo line's SVG check. Each line's entry stands below, under a heading that says which line wrote it. On its own branch only the review-structure line numbered itself 0.15.0; the agreed-versions line kept 0.14.0 and the mend came at the join, so the ninth join gives the three this one version. One other piece of the round changes no file of the core: the taste panels, invented clients with a hidden taste run end to end through the brief and the review.

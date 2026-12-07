@@ -28,7 +28,9 @@ const CHECK = path.join(REPO, 'bin', 'check.js');
 // asks every post for one, the build does not draw it, and a post written by
 // conversation has none: so before the check, the image script draws the
 // missing ones into the check's own copy of the site (and nothing else), and
-// what is checked and published has them. The store is not changed: each
+// what is checked and published has them. It also draws the smaller copies
+// of each photo a client sent that the pages show (a phone is then sent one of
+// those, not the camera's full-size file). The store is not changed: each
 // preview draws them again, the same way.
 const DRAW = path.join(REPO, 'bin', 'render-assets.js');
 
@@ -108,7 +110,7 @@ export function runCheck(store, n, { timeoutMs = 180000, script = CHECK, group =
     // and names the post whose image is missing, as it did before.
     let drawn = [];
     if (draw) {
-      const d = await run(process.execPath, [draw, siteDir, '--missing-article-cards'], { timeoutMs, cwd: REPO, group });
+      const d = await run(process.execPath, [draw, siteDir, '--missing-article-cards', '--missing-photo-sizes'], { timeoutMs, cwd: REPO, group });
       if (d.code === 0) drawn = [...d.out.matchAll(/^\s+social\/([a-z0-9-]+)\.jpg\s/gm)].map((m) => m[1]);
     }
     const r = await run(process.execPath, [script, siteDir, '--out', outDir], { timeoutMs: Math.max(1000, timeoutMs - (Date.now() - started)), cwd: REPO, group });
