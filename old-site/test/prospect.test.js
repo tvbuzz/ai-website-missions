@@ -13,7 +13,8 @@ import { crawlSite } from '../src/crawl.js';
 import { draftFacts } from '../src/facts.js';
 import { writeSampleSite } from '../src/sample.js';
 import { whereAnswersSit, oldPages, builtPages, norm } from '../src/answers.js';
-import { prospectReport } from '../src/prospect.js';
+import { prospectReport, pageFromRun } from '../src/prospect.js';
+import { renderPage } from '../src/page.js';
 import { buildSite } from '../../core/build.js';
 
 let old, crawl, facts, draft, answers;
@@ -104,6 +105,25 @@ test('the whole command: from the address to a report whose every figure is the 
   assert.ok(run.ms >= saved.steps.reduce((n, s) => n + s.ms, 0));
   assert.match(report, /From your address to this report took/);
 
+  // The designed page: the same run, no figure of its own. Every number it shows is in report.md, or
+  // in a fact the answers drew from the old site (shown whole on the page, cut short in report.md).
+  const html = fs.readFileSync(path.join(out, 'report.html'), 'utf8');
+  assert.equal(saved.files.page, path.join(path.resolve(out), 'report.html'));
+  const numbersIn = (s) => new Set(s.match(/\d+(?:\.\d+)?/g) || []);
+  const known = numbersIn(`${report} ${JSON.stringify(JSON.parse(fs.readFileSync(path.join(out, 'answers.json'), 'utf8')).rows.map((r) => r.facts.map((f) => f.value)))}`);
+  const text = html.replace(/<style>[\s\S]*?<\/style>/, '').replace(/<[^>]+>/g, ' ');
+  const strays = [...numbersIn(text)].filter((n) => !known.has(n));
+  assert.deepEqual(strays, [], 'numbers on the page that the run does not give');
+  for (const [k, name] of [['speed', 'Speed'], ['schema', 'Schema'], ['feeds', 'Feeds'], ['links', 'Links']]) {
+    assert.match(html, new RegExp(`<h3>${name}</h3>[\\s\\S]*?<span class="val">${o.scores[k]}</span>[\\s\\S]*?<span class="val">${d.scores[k]}</span>`), name);
+  }
+  // A private page that loads nothing from anywhere: no script, no outside file, closed to search engines.
+  assert.match(html, /<meta name="robots" content="noindex, nofollow">/);
+  assert.doesNotMatch(html, /<script|<link |\b(?:src|href)="https?:/);
+  // From the saved files alone, the page comes out the same.
+  fs.rmSync(path.join(out, 'report.html'));
+  assert.equal(pageFromRun(out).html, html);
+
   // From the same reading and the old site's saved scores: nothing is read again, and the report says so.
   const again = path.join(tmp, 'again');
   const second = await prospectReport({ address: `${old.url}/`, out: again, chromium, reading: path.join(out, 'reading'), oldScores: path.join(out, 'scorecard-old.json'), runs: 1, speedPages: 1 });
@@ -111,4 +131,33 @@ test('the whole command: from the address to a report whose every figure is the 
   assert.deepEqual(second.run.scores.old, run.scores.old);
   assert.match(second.report, /not repeated for this report/);
   assert.match(second.report, /From that reading to this report took/);
+});
+
+test('the designed page says a lower score in its first screen, and escapes what it draws from a site', () => {
+  // An invented run: the figures are made up for this test alone.
+  const sc = (x) => ({ speed: 100, schema: 45, feeds: 50, links: 90, basics: 80, readAt: '2026-01-02T00:00:00Z', pages: 9, draftLock: false, lockPoints: 0, lcpMs: 1500, weightKb: [80, 120], linksOther: [], ...x });
+  const run = {
+    address: 'https://old.example/', endedAt: '2026-01-02T00:00:00Z', ms: 6000, options: { oldScores: null, speedPages: 2, runs: 1 },
+    reading: { reused: false, ms: 5000, requests: 9, endedAt: '2026-01-02T00:00:00Z' },
+    scores: { old: sc({ home: 'https://old.example/' }), draft: sc({ schema: 90, feeds: 100, links: 63, basics: 99, lcpMs: 900, weightKb: [10, 12], draftLock: true, lockPoints: 37 }) },
+    map: { addresses: 10, same: 4, page: 3, section: 2, home: 0, gone: 1, rules: 6, checked: 10, asPlanned: 10 },
+    answers: { old: { front: 1, deeper: 1, none: 0, unknown: 0 }, draft: { front: 2, deeper: 0, none: 0, unknown: 0 } },
+    oldLlms: { state: 'none' }, facts: { drafted: 3, missing: [] }, draft: { unlinked: 0, proofDrafted: 0, proofShown: 0 },
+  };
+  const ans = { asked: 2, rows: [
+    { question: 'Where are they?', facts: [{ value: 'Mill <Lane> & "Yard"' }], old: { place: 'deeper' }, draft: { place: 'front' } },
+    { question: 'What do they do?', facts: [{ value: '<script>alert(1)</script>' }], old: { place: 'front' }, draft: { place: 'front' } },
+  ] };
+  const html = renderPage({ run, answers: ans, facts: { draft: { company: { name: 'Acme <b>Ltd</b>' } } } });
+  assert.match(html, /Acme &lt;b&gt;Ltd&lt;\/b&gt;: the rebuild we would draft from your site scores higher on <em>feeds, schema and page basics<\/em>/);
+  assert.match(html, /It scores lower only on links, 90 to 63, and only because a draft is locked against search engines/);
+  assert.match(html, /Mill &lt;Lane&gt; &amp; &quot;Yard&quot;/);
+  assert.doesNotMatch(html, /<script/);
+  // The page's headline figure is the largest gain; the lighter pages and the answers follow.
+  assert.match(html, /<p class="stat__label">Feeds<\/p><p class="stat__value">50 <span class="to" aria-label="to">→<\/span> 100/);
+  assert.match(html, /80–120 KB/);
+  // A lower score with no lock in it is said as a loss, not explained away.
+  run.scores.draft = { ...run.scores.draft, draftLock: false, lockPoints: 0, speed: 92 };
+  const again = renderPage({ run, answers: ans, facts: {} });
+  assert.match(again, /It scores lower on speed, 100 to 92 and links, 90 to 63\./);
 });

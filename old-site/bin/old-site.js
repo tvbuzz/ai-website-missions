@@ -12,6 +12,7 @@
 //   node bin/old-site.js prospect <https address> --out <folder> [--reading <folder>] [--old-scores <file>] [--runs N] [--speed-pages N]
 //   node bin/old-site.js prospect --test-site --out <folder>   the same, on the invented old site of the tests, served here
 //                                                            from the address to a one-page report for a prospect: see README
+//   node bin/old-site.js prospect-page <run folder>         the report's designed page again, from a run's saved files only
 //
 // <folder> holds what one reading made: crawl.json, then facts.json and facts.md, then
 // map.json, redirects.json and _redirects. Nothing here publishes, deploys or sends anything;
@@ -30,7 +31,8 @@ const USAGE = `Usage:
   node bin/old-site.js sample <folder> --out <site folder> [--brief-only]
   node bin/old-site.js join <folder> --site <site folder>
   node bin/old-site.js prospect <https address> --out <folder> [--reading <folder>] [--old-scores <file>] [--delay-ms 1000] [--max-pages 3000] [--runs 3] [--speed-pages 6]
-  node bin/old-site.js prospect --test-site --out <folder> [same options]`;
+  node bin/old-site.js prospect --test-site --out <folder> [same options]
+  node bin/old-site.js prospect-page <run folder>`;
 
 const { values: opt, positionals: [cmd, target] } = parseArgs({
   allowPositionals: true,
@@ -153,10 +155,15 @@ if (cmd === 'crawl') {
       delayMs: whole('delay-ms', 1000), maxPages: whole('max-pages', 3000), runs: whole('runs', 3), speedPages: whole('speed-pages', 6),
       log: (m) => console.error(m),
     });
-    console.log(`The report is in ${path.join(opt.out, 'report.md')}, with every file it draws on beside it; ${Math.round(run.ms / 1000)} s from start to report${run.reading.reused ? ', from a reading made before' : ''}.`);
+    console.log(`The report is in ${path.join(opt.out, 'report.md')} and, designed, ${path.join(opt.out, 'report.html')}, with every file it draws on beside it; ${Math.round(run.ms / 1000)} s from start to report${run.reading.reused ? ', from a reading made before' : ''}.`);
   } finally {
     await served?.close();
   }
+} else if (cmd === 'prospect-page') {
+  if (!fs.existsSync(path.join(target, 'run.json'))) fail('prospect-page needs the folder of a prospect run (one with a run.json)');
+  const { pageFromRun } = await import('../src/prospect.js');
+  const { file } = pageFromRun(target);
+  console.log(`The designed page is in ${file}, from the run's saved files; nothing was read, scored or built again.`);
 } else {
   fail(USAGE);
 }

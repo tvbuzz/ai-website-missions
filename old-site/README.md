@@ -88,6 +88,14 @@ What the report says, and how:
 - **What an assistant could find.** For each of the assistant test's buyer questions (`check/assistant/questions/sample.json`, bar the three that a site should not answer), the facts drafted from the old site are looked for in each site's pages, read as a web fetch hands them over (title, description, words, email and telephone links; not structured data in scripts), by the same reader on both sides. An answer sits on the home page or in the site's `/llms.txt` (what an assistant reads first), only on a deeper page, or nowhere; where nothing was drafted (who the business is for, what sets it apart), there is nothing to look for. Every fact is shown as unconfirmed. No assistant is asked: this costs nothing and calls no outside model. The paid assistant test is the way to see what an assistant actually answers.
 - **Still needed.** The facts to confirm, the parts of a brief the old site does not give, carried pages that no link of the draft reaches yet, and both host names at go-live.
 
+### The designed page (`report.html`)
+
+Beside `report.md`, the run writes the same report as one designed page, for a prospect to read on a phone or a desktop (`src/page.js`). It opens with the largest score gain (and, where they hold, the lighter pages and the answers moved up front), says in the same first screen any score that is lower and how much of it is the draft lock's, sets the four scores (speed, schema, feeds, links) side by side, shows the buyer questions whose answer moves up front on the rebuild and those that move back, the old addresses kept, and what happens next. It computes no figure of its own: every number on it is one that `report.md` gives, or a fact drawn from the old site and shown whole (the test checks this). One file, in the product's own look, with no script and nothing loaded from elsewhere, and closed to search engines. To write it again from a run's saved files, reading, scoring and building nothing:
+
+```sh
+node bin/old-site.js prospect-page <run folder>
+```
+
 The reading of a real business's site, and its report, hold its words: keep them outside this repository.
 
 ## Known limits
