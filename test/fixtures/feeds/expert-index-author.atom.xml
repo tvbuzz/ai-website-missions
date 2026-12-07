@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Priya Raman: articles</title>
+  <id>tag:experts.example,2026:priya-raman</id>
+  <updated>2026-12-07T06:00:00Z</updated>
+  <link rel="self" href="https://experts.example/p/priya-raman/articles.atom"/>
+  <entry>
+    <title type="html">Why a cold office is often a ventilation problem, &lt;em&gt;not&lt;/em&gt; a heating one</title>
+    <id>tag:experts.example,2026:article:5521</id>
+    <link rel="alternate" href="https://experts.example/p/priya-raman/cold-office-ventilation"/>
+    <published>2026-12-07T06:00:00Z</published>
+    <updated>2026-12-07T06:00:00Z</updated>
+    <author><name>Priya Raman</name></author>
+    <category term="energy-audits" label="Energy audits"/>
+    <summary>Turning the heating up rarely fixes a cold office. Most of the time the air is moving in the wrong places, and the survey shows where.</summary>
+    <content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml"><p>When staff say an office is cold, the first answer is nearly always to turn the heating up. On the surveys we run, that fixes the complaint less than half the time.</p><h2>What the survey usually finds</h2><p>A cold desk is more often a draught than a missing degree: gaps at window frames, doors to stairwells, and ceiling voids opened for cabling and never closed.</p><p>Seal what is easy, check the fans' timers, and only then look at the heating.</p></div></content>
+  </entry>
+  <entry>
+    <title>Three numbers to read on your energy bill before you call anyone</title>
+    <id>tag:experts.example,2026:article:5488</id>
+    <link href="https://experts.example/p/priya-raman/three-numbers-on-your-bill"/>
+    <published>2026-11-30T06:00:00Z</published>
+    <updated>2026-12-01T09:30:00Z</updated>
+    <author><name>Priya Raman</name></author>
+    <summary>Before any survey, three figures on the bill say most of what an owner needs to know about where to start.</summary>
+    <content type="html">&lt;p&gt;Owners often ask what to have ready before an energy survey. The answer is a year of bills, and three figures on them: the use at night against the day, the peak demand, and the standing charge.&lt;/p&gt;&lt;p&gt;None of this needs a meter on the wall. It needs the bills, and an hour.&lt;/p&gt;</content>
+  </entry>
+</feed>

@@ -62,9 +62,11 @@ export async function handleFront(request, env, { toServer, toChecker, ctx = { w
 }
 
 // The Worker's timer: wakes the runner only when a job is due (worker.js says why).
-export function scheduledFront(event, env, ctx, { toServer }) {
+// It also reads the experts' article feeds that are due (the inbox's feed
+// pickup) with the Worker's own fetch; the tests pass a stand-in.
+export function scheduledFront(event, env, ctx, { toServer, fetch }) {
   if (!secretOk(env.FRONT_SECRET) || !secretOk(env.INTERNAL_SECRET)) return;
-  inboxScheduled(event, env, ctx, { toRunner: toRunner(env, toServer) });
+  inboxScheduled(event, env, ctx, { toRunner: toRunner(env, toServer), ...(fetch ? { fetch } : {}) });
 }
 
 async function internal(request, env, url, toChecker) {

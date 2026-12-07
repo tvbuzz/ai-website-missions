@@ -21,6 +21,7 @@ const CHANGES = [
   ['preview', {}],
   ['publish', { version: 1 }],
   ['release_articles', { ids: ['9001'] }],
+  ['set_article_feed', { feed_url: 'https://experts.example/p/priya-raman/articles.xml' }],
   ['undo', { to_version: 1, make_live: true }],
 ];
 const READS = [['get_site', {}], ['get_page', { path: '/' }], ['list_images', {}], ['find_text', { text: 'energy' }], ['get_history', {}]];

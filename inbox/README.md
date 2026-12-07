@@ -66,6 +66,32 @@ Yomli-Signature: v1=<64 hex digits>
 - **The timer.** The front's scheduled run wakes the container only when a job is due, so a quiet week keeps the container asleep.
 - **Social images.** The runner draws none (that needs a browser); a page from Yomli shares the site's own image until one is drawn.
 
+## Articles from a feed, with nothing sent from Yomli's side
+
+Nothing on Yomli's side sends to the door yet, and its code is not ours to change. So a site can also name a feed of its expert's articles (RSS 2.0, Atom or JSON Feed, wherever the expert's long articles are published), and the inbox fetches the new ones itself.
+
+```
+the front's timer (every 5 minutes)
+   └─ feeds that are due (each read every 6 hours)          feeds.js
+        1. fetched from their own address only, bounded      feed-fetch.js
+        2. read as RSS, Atom or JSON Feed                    feed-parse.js
+        3. each item never seen before, as an article in Yomli's shape,
+           credited to the expert's account                  feed-pickup.js
+        4. kept by the door's own step: one file, one import job,
+           the runner woken                                  receive.js, keepHandOver
+   └─ then the runner, as for any hand-over: cleaned, tried in a build, held or live
+```
+
+- **Where it is set.** Per expert of a site (an account its `site.json` names under `yomli.experts`), in the inbox's tables: `setFeed`, `clearFeed` (`feeds.js`), or by conversation with site control's tool `set_article_feed`. The address must be https, on a named public host, on the usual port.
+- **The same path as a hand-over.** The pickup writes no article itself. It makes the feed's new items into one hand-over and keeps it with `keepHandOver`, the step the door uses for Yomli's signed requests. From there it is the runner's job, step for step: the core's cleaning (no script, frame, form, attribute, picture or SVG; only https links stay links), the trial build, the hold for the client's yes where the site asks for it, the credit to the expert the site names (never to a name the feed gives), the receipt.
+- **Once.** Each item is known by its own id (RSS `guid`, Atom `id`, JSON Feed `id`), else its link, and by the expert: `feed-` and 32 hex digits of a hash of the two. An item that was ever seen is written down (`inbox_feed_items`) once its hand-over is kept, and never taken as new again: not after the client takes the site back or takes the article off, and not after the feed is cleared and set again. An item with neither id nor link is passed over.
+- **Edits.** An item seen before whose title, body or summary changed is handed over again marked `update_only`. Like Yomli's newer version of an article, it changes the page the site has (live or held), unless the client changed that page; it is never written in where the site has no such article any more (`local.js`, `importWithEdits`: refused, with the reason).
+- **The first reading** of an expert's feed takes its newest ten items; the older ones are written down as passed and never come. One reading hands over at most twenty articles and 2 MB; what is left is read again ten minutes later, with no etag, so that the server sends the feed in full.
+- **What a stranger's feed cannot do.** A redirect is followed only on the feed's own host (three at most). An address written as numbers, or a private name (`localhost`, `.local`, `.internal` and others), is refused; on this machine a resolver hook (`feed-resolve.js`) also refuses a name that leads to a private address. At most 2 MB is read, whatever the server says, and the whole fetch has 15 seconds. The XML reader keeps no recursion, reads elements at most 64 deep and 60,000 in all, and never expands an entity of a document type; JSON is read field by field. On this machine a feed near the size limit (200 items, 1.8 MB) took 5 ms and 4 MB to read; the costliest kind that is taken, 200 Atom entries written as 57,000 elements, 0.15 s and 28 MB; a JSON Feed nested half a million deep, 0.07 s and 28 MB (no item); a feed nested 200,000 deep is refused in 1 ms.
+- **The timer.** The front's existing cron trigger (`*/5 * * * *`) runs the pickup before it looks for jobs that are due, so a feed's article wakes the runner in the same run. At most ten feeds are read in one run. A feed that fails is read two, four, then eight times less often. A pickup by hand: `pickUpFeeds(env, { fetch, now, site })`.
+- **The database.** Two tables, `inbox_feeds` and `inbox_feed_items`, in site control's schema and its numbered migration `0006_inbox_feeds.sql`.
+- **In a Worker** there is no resolver to ask: the pickup leans on the address rules and on a Worker's fetch not reaching a private network. That, and `redirect: 'manual'` giving the redirect's own answer in a Worker, rest on memory of Cloudflare's pages; a first real run must show them.
+
 ## Joining it to site control
 
 The fourth join did this (site control's read-me, "The Yomli inbox, joined", says how it came out; `mcp-server/src/inbox.js` holds the container's part). The steps it followed:
@@ -103,5 +129,6 @@ So about two dollars a month for a hundred sites at worst, on top of what site c
 
 - A deploy. Joined to site control (above), it runs in the tests on this machine only, as site control does.
 - Joined, a job's writing-in and build run in site control's work process, with its memory and stack limits and a time limit of its own (`inbox-seconds`, 120 by default). On this machine alone (`localPrepare`, the tests here) the runner still builds in its own process, with no such limit.
-- Yomli's side: nothing there sends yet. It needs the site's address, key id and secret, given by the owner; and the receipt route if Yomli wants to show what became of an article.
+- Yomli's side: nothing there sends yet. It needs the site's address, key id and secret, given by the owner; and the receipt route if Yomli wants to show what became of an article. Until then, a feed of the expert's articles brings them (above). The address of The Expert Index's own author feeds is not known here: the tests use feeds written for them (`test/fixtures/feeds`).
+- A feed's article and the same article sent later through the door by Yomli have different ids, and would be two pages. Before Yomli sends, a site should take its articles one way only.
 - The original-copy choice is fixed for now: the client's page names itself as the original. Pointing it at The Expert Index instead would need Yomli to send that page's address, and a setting per site.

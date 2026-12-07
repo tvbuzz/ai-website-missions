@@ -25,6 +25,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseError, answerDatabaseCall, allowedStatement } from './answers.js';
 import { SCHEMA as INBOX_SCHEMA } from '../../inbox/src/queue.js';
+import { FEED_SCHEMA } from '../../inbox/src/feeds.js';
 
 export const SCHEMA = `
 CREATE TABLE IF NOT EXISTS sites (
@@ -77,6 +78,7 @@ CREATE TABLE IF NOT EXISTS uploads (
 CREATE INDEX IF NOT EXISTS uploads_by_site ON uploads(site);
 CREATE INDEX IF NOT EXISTS uploads_by_until ON uploads(until);
 ${INBOX_SCHEMA.map((s) => `${s};`).join('\n')}
+${FEED_SCHEMA.map((s) => `${s};`).join('\n')}
 `;
 
 // The schema, made where it is not there yet. Each statement on its own: D1's

@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:atom="http://www.w3.org/2005/Atom">
+  <channel>
+    <title>Priya Raman: articles</title>
+    <link>https://experts.example/p/priya-raman</link>
+    <description>Long-form articles by Priya Raman, written from her weekly posts.</description>
+    <atom:link href="https://experts.example/p/priya-raman/articles.xml" rel="self" type="application/rss+xml"/>
+    <lastBuildDate>Mon, 07 Dec 2026 06:00:00 GMT</lastBuildDate>
+    <item>
+      <title>Why a cold office is often a ventilation problem, not a heating one</title>
+      <link>https://experts.example/p/priya-raman/cold-office-ventilation</link>
+      <guid isPermaLink="false">ei-article-5521</guid>
+      <dc:creator>Priya Raman</dc:creator>
+      <pubDate>Mon, 07 Dec 2026 06:00:00 GMT</pubDate>
+      <category>Energy audits</category>
+      <category>Offices</category>
+      <description>Turning the heating up rarely fixes a cold office. Most of the time the air is moving in the wrong places, and the survey shows where.</description>
+      <content:encoded><![CDATA[<p>When staff say an office is cold, the first answer is nearly always to turn the heating up. On the surveys we run, that fixes the complaint less than half the time.</p>
+<h2>What the survey usually finds</h2>
+<p>A cold desk is more often a draught than a missing degree. Air comes in through gaps at the window frames, under doors to stairwells, and through ceiling voids that were opened for cabling and never closed.</p>
+<ul><li>Gaps around old window frames</li><li>Ceiling tiles left out after cabling work</li><li>Extract fans that run all night</li></ul>
+<p>Each of these moves warm air out and cold air in. The heating then works harder for the same comfort, and the bill shows it.</p>
+<h2>What to do first</h2>
+<p>Seal what is easy, check the fans' timers, and only then look at the heating. A <a href="https://larkfield.example/insights/what-an-energy-audit-covers/">full energy audit</a> puts the jobs in order of what they save.</p>]]></content:encoded>
+    </item>
+    <item>
+      <title>Three numbers to read on your energy bill before you call anyone</title>
+      <link>https://experts.example/p/priya-raman/three-numbers-on-your-bill</link>
+      <guid isPermaLink="false">ei-article-5488</guid>
+      <dc:creator>Priya Raman</dc:creator>
+      <pubDate>Mon, 30 Nov 2026 06:00:00 GMT</pubDate>
+      <category>Energy audits</category>
+      <description>Before any survey, three figures on the bill say most of what an owner needs to know about where to start.</description>
+      <content:encoded><![CDATA[<p>Owners often ask what to have ready before an energy survey. The answer is a year of bills, and three figures on them.</p>
+<h2>The three figures</h2>
+<ol><li>The use at night and at weekends, against the use in working hours.</li><li>The peak demand, and when in the year it falls.</li><li>The standing charge, against the cost of the energy itself.</li></ol>
+<p>A building that uses half as much at night as by day is heating or lighting rooms nobody is in. A peak in winter points at the heating; a peak in summer at cooling or at a process.</p>
+<p>None of this needs a meter on the wall. It needs the bills, and an hour.</p>]]></content:encoded>
+    </item>
+  </channel>
+</rss>
