@@ -17,6 +17,13 @@
 // several people is one line with all their names. Asks that pull one setting two ways are
 // two lines, and only one of them can be accepted.
 //
+// Two people can also pull one setting back and forth across rounds: stronger colour, then
+// calmer, then stronger again, each accepted in turn until the round limit. A line that would
+// put back a change the decision-maker accepted in an earlier round of the version (a setting,
+// the arrangement, or the home page's order) is a settled point: the screen shows the two side
+// by side, what was settled and what is asked now, and the decision-maker keeps the one or
+// agrees to reopen it for the other, once. A plain accept never builds it again.
+//
 // A line is never refused in silence. Where it would change a setting the brief has locked,
 // or break one of the brief's own rules, it says so; accepted, it goes on as a record that
 // the decision-maker agreed to reopen that point, which the team then takes back to the
@@ -56,6 +63,8 @@ export function linesFor(def, marks, borrows, base) {
   const locked = new Set(def.locked || []);
   const rules = def.rules || [];
   const order = version.section_order || [];
+  // What earlier rounds accepted and built for this version, oldest first (build.js).
+  const history = version.history || [];
   const lines = new Map();
   const line = (key, make) => { if (!lines.has(key)) lines.set(key, { key, asked_by: [], comments: [], parts: [], kept_by: [], on: [], late: false, ...make() }); return lines.get(key); };
   const add = (l, m) => {
@@ -170,12 +179,16 @@ export function linesFor(def, marks, borrows, base) {
     // What the brief locked is never taken in passing, nor dropped in silence: it is a line of
     // its own, which reopens those points and is accepted only as a reopening. The rest of the
     // set is a line the build makes.
-    const changes = differ.filter((c) => !locked.has(c.setting));
+    // A setting the set would put back to what an earlier round changed it from is a settled
+    // point too: a line of its own, as the locked ones are.
+    const back = differ.filter((c) => !locked.has(c.setting) && settingUndone(c, history, version));
+    const changes = differ.filter((c) => !locked.has(c.setting) && !back.includes(c));
     const shut = differ.filter((c) => locked.has(c.setting));
     const label = set.label.toLowerCase();
     if (elsewhere && !differ.length) continue;
     const track = (l) => { add(l, { by: b.by, late: b.late }); if (elsewhere && !l.on.includes(elsewhere.id)) l.on.push(elsewhere.id); };
-    if (changes.length || !shut.length) track(line(`borrow:${b.from}:${b.set}`, () => ({ kind: 'borrow', what: changes.length ? `Take the ${label} of ${other.name}: ${changes.map((c) => settingLabel(c.setting)).join(', ')}` : `Take the ${label} of ${other.name}: they are the same already`, changes })));
+    if (changes.length || (!shut.length && !back.length)) track(line(`borrow:${b.from}:${b.set}`, () => ({ kind: 'borrow', what: changes.length ? `Take the ${label} of ${other.name}: ${changes.map((c) => settingLabel(c.setting)).join(', ')}` : `Take the ${label} of ${other.name}: they are the same already`, changes })));
+    if (back.length) track(line(`borrow:${b.from}:${b.set}:settled`, () => ({ kind: 'borrow', what: `Take the ${label} of ${other.name} where an earlier round settled it: ${back.map((c) => `${settingLabel(c.setting)} from ${sayValue(c.setting, c.from)} to ${sayValue(c.setting, c.to)}`).join(', ')}`, changes: back })));
     if (shut.length) track(line(`borrow:${b.from}:${b.set}:locked`, () => ({ kind: 'borrow', what: `Take the ${label} of ${other.name} where the brief locked it: ${shut.map((c) => `${settingLabel(c.setting)} from ${sayValue(c.setting, c.from)} to ${sayValue(c.setting, c.to)}`).join(', ')}`, changes: shut })));
   }
 
@@ -187,8 +200,14 @@ export function linesFor(def, marks, borrows, base) {
     if (same(to, order)) { l.kind = 'record'; l.what = `${l.what}: it is already at the end`; l.changes = []; continue; }
     // An order change accepted in an earlier round of this version, which this line would put
     // back: held for the decision-maker as a settled point, never built again on a plain accept.
-    const undone = undoneBy(l.op, order, version.order_history || []);
-    if (undone) l.undoes = { round: undone.round, what: undone.what };
+    const undone = undoneBy(l.op, order, history.filter((h) => h.setting === SECTION_ORDER));
+    if (undone) l.undoes = [{ round: undone.round, setting: SECTION_ORDER, what: undone.what, settled: undone.settled === true, keep: `Keep the order round ${undone.round} settled`, change: 'Change the order back' }];
+  }
+  // The same for every other setting: a line whose change would put one back.
+  for (const l of lines.values()) if (l.kind !== 'order' && l.changes.length) {
+    const undoes = l.changes.map((c) => [c, settingUndone(c, history, version)]).filter(([, h]) => h)
+      .map(([c, h]) => ({ round: h.round, setting: c.setting, what: h.what, settled: h.settled === true, keep: `Keep the ${settingLabel(c.setting)} ${sayValue(c.setting, c.looks ? c.look_from : c.from)}`, change: `Change it to ${sayValue(c.setting, c.to)}` }));
+    if (undoes.length) l.undoes = undoes;
   }
 
   // What a line would reopen or break, who marked its part "keep", and which lines pull the same way.
@@ -199,17 +218,24 @@ export function linesFor(def, marks, borrows, base) {
   // strong sentence) keeps what was agreed, and reopens nothing. Worked out for every line
   // before any line's alternatives, which read the other line's (together, below).
   for (const l of all) l.reopens = l.changes.filter((c) => locked.has(c.looks ?? c.setting) && !(c.looks && same(c.to, version.settings[c.looks]))).map((c) => `The ${settingLabel(c.looks ?? c.setting)} was agreed and locked in the brief`);
-  // A line that undoes an order change accepted before is a settled point too: two people can
-  // otherwise move the same parts past each other round after round, each move accepted in
-  // turn. It is kept for the decision-maker to settle, as a reopening: a real change of mind
-  // stays possible, and goes to the team with both asks in view.
-  for (const l of all) if (l.undoes) l.reopens.push(`The order of the home page was settled in round ${l.undoes.round} ("${l.undoes.what}"), and this puts it back`);
+  // A line that undoes a change accepted before is a settled point too: two people can
+  // otherwise pull one setting, or the same two parts of the home page, back and forth round
+  // after round, each ask accepted in turn. It is kept for the decision-maker to settle once,
+  // as a choice between the two (each undo says what keeping and changing would mean), and
+  // accepted only as a reopening: a real change of mind stays possible, and goes to the team
+  // with both asks in view.
+  for (const l of all) for (const u of l.undoes || []) l.reopens.push(`The ${settingLabel(u.setting)} was settled in round ${u.round}${u.settled ? ', by the decision-maker choosing between the two,' : ''} ("${u.what}"), and this puts it back`);
   for (const l of all) {
     l.breaks = rules.filter((r) => l.changes.some((c) => ruleBroken(r, c.looks ?? c.setting, c.to))).map((r) => ({ rule: r.id, list: r.list, text: r.text }));
     l.kept_by = [...new Set(keeps.filter((k) => l.parts.some((p) => p.page === k.page && p.part === k.part) && !l.asked_by.includes(k.by)).map((k) => k.by))];
     const touches = new Set(l.changes.map((c) => c.setting));
     l.alternatives = all.filter((o) => o !== l && (o.changes.some((c) => touches.has(c.setting) && c.setting !== SECTION_ORDER) || together(l, o))).map((o) => o.key);
     l.askers = l.asked_by.map(roleOf);
+    // The first time a point comes back, the decision-maker settles it: what they choose is
+    // built (outcome.js), and is then a settlement, which only a reopening with the team undoes.
+    // A line that also reopens a lock or breaks a rule, or that undoes a settlement, is a
+    // reopening alone.
+    if (l.undoes && !l.breaks.length && l.reopens.length === l.undoes.length && l.undoes.every((u) => !u.settled)) l.settles = true;
   }
   return all;
 
@@ -238,6 +264,40 @@ function toward(step, from, wanted) {
   if (i < 0 && typeof from === 'number') { let best = Infinity; step.values.forEach((x, j) => { const d = Math.abs(x - from); if (d < best) { best = d; i = j; } }); }
   const j = step.values.findIndex((x) => same(x, wanted));
   return i >= 0 && j >= 0 && Math.sign(j - i) === Math.sign(step.by);
+}
+
+// The accepted change of a version's earlier rounds that a change to one setting would undo, if
+// any: the latest change to that setting, where the version still has what it gave, and the
+// new value goes back the way it came: to what it was, or, for a setting with steps (strength
+// of colour, weight of headings), toward it. A third value of a setting without steps (another
+// typeface) is a new choice, and undoes nothing. An arrangement that came from the version's
+// own look (none of its own before) goes back to that look.
+export function settingUndone(change, history, version = {}) {
+  const last = history.findLast((h) => h.setting === change.setting);
+  if (!last || !same(last.to, change.from)) return null;
+  const key = KEY_OF[change.setting];
+  const was = last.from ?? (key ? version.origin?.looks?.[key] : null);
+  if (same(change.to, was)) return last;
+  const at = placeOf(change.setting);
+  if (!at) return null;
+  const [now, back, next] = [change.from, was, change.to].map(at);
+  if ([now, back, next].some((x) => x == null)) return null;
+  return Math.sign(back - now) !== 0 && Math.sign(back - now) === Math.sign(next - now) ? last : null;
+}
+
+// Where a value stands along a setting that goes in steps, as a number, or null.
+function placeOf(setting) {
+  const step = Object.values(ASPECTS).flatMap((a) => Object.values(a.ways)).map((w) => w.step).find((st) => st?.setting === setting && !('to' in st));
+  if (!step) return null;
+  if (step.range) return (v) => (Number.isFinite(Number(v)) && v !== null ? Number(v) : null);
+  return (v) => {
+    const i = step.values.findIndex((x) => same(x, v));
+    if (i >= 0) return i;
+    if (typeof v !== 'number') return null;
+    let best = null; let d = Infinity;
+    step.values.forEach((x, j) => { if (Math.abs(x - v) < d) { d = Math.abs(x - v); best = j; } });
+    return best;
+  };
 }
 
 // The order change of a version's earlier rounds that an order line would undo, if any: the

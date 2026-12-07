@@ -46,6 +46,7 @@ import { parseVersion, roundsOf } from '../core/theme/versions.js';
 import { directionsBuilt } from '../core/theme/samples.js';
 import { looksOf } from '../core/theme/structure.js';
 import { cannotBuild, choicesFor } from './src/cannot-build.js';
+import { SETTLED } from './src/outcome.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -116,17 +117,22 @@ function originOf(directionManifest) {
   return { looks: looksOf(directionManifest.theme.structure), section_order: directionManifest.theme.section_order };
 }
 
-// The changes to the home page's order that the rounds before made to this version, oldest
-// first, each with the round that accepted it: a line that would put one back is held for the
-// decision-maker (lines.js).
-export function orderHistoryOf(brief, versionId) {
+// The changes the rounds before accepted and built for this version, oldest first, each with
+// the round that accepted it: its settings, its arrangement and its home page's order. A line
+// that would put one back is held for the decision-maker, as a choice between the two
+// (lines.js). Records a person makes name no setting, and are not among them. A change the
+// decision-maker made by choosing between the two is marked settled: one that would put it
+// back again is a reopening for the team alone.
+export function historyOf(brief, versionId) {
   const v = parseVersion(brief, versionId);
   if (!v || !v.round) return [];
+  const order = (c) => c.setting !== '/section_order' || (Array.isArray(c.from) && Array.isArray(c.to));
   return roundsOf(brief, v.direction, v.round).flatMap((r) => (r.changes || [])
-    .filter((c) => c.setting === '/section_order' && Array.isArray(c.from) && Array.isArray(c.to))
-    .map((c) => ({ round: r.n, from: c.from, to: c.to, what: String(c.what || 'A change to the order of the home page').slice(0, 600) })))
-    .slice(-40);
+    .filter((c) => typeof c.setting === 'string' && c.setting.startsWith('/') && 'to' in c && order(c))
+    .map((c) => ({ round: r.n, setting: c.setting, from: c.from ?? null, to: c.to, what: String(c.what || `A change to the ${c.setting === '/section_order' ? 'order of the home page' : 'settings'}`).slice(0, 600), ...(String(c.what || '').startsWith(SETTLED) ? { settled: true } : {}) })))
+    .slice(-HISTORY_MAX);
 }
+export const HISTORY_MAX = 80;
 
 // The parts the home page can take that this version does not show: the brief's content has
 // them, or the direction's own order named them.
@@ -378,7 +384,7 @@ export async function buildReview({ siteDir, outDir, asOfRound, browser = true, 
           looks: looksOf(built.manifest.theme.structure), arrangement: built.manifest.theme.arrangement || {},
           origin: originOf((await build(v.direction)).manifest),
           addable: addableOf(brief, d, built.manifest.theme.section_order),
-          ...(orderHistoryOf(brief, v.id).length ? { order_history: orderHistoryOf(brief, v.id) } : {}),
+          ...(historyOf(brief, v.id).length ? { history: historyOf(brief, v.id) } : {}),
           pages: pagesOf(built.manifest, built.pub), checks: checksOf(built, rules),
         },
         built,
