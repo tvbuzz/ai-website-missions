@@ -189,11 +189,12 @@ export function linesFor(def, marks, borrows, base) {
   // What a line would reopen or break, who marked its part "keep", and which lines pull the same way.
   const keeps = own.filter((m) => m.verdict === 'keep');
   const all = [...lines.values()];
+  // An arrangement changes how a setting looks: it is held to that setting's lock and rules.
+  // A look that is the locked value's own (a sentence alone, for a first screen agreed as one
+  // strong sentence) keeps what was agreed, and reopens nothing. Worked out for every line
+  // before any line's alternatives, which read the other line's (together, below).
+  for (const l of all) l.reopens = l.changes.filter((c) => locked.has(c.looks ?? c.setting) && !(c.looks && same(c.to, version.settings[c.looks]))).map((c) => `The ${settingLabel(c.looks ?? c.setting)} was agreed and locked in the brief`);
   for (const l of all) {
-    // An arrangement changes how a setting looks: it is held to that setting's lock and rules.
-    // A look that is the locked value's own (a sentence alone, for a first screen agreed as one
-    // strong sentence) keeps what was agreed, and reopens nothing.
-    l.reopens = l.changes.filter((c) => locked.has(c.looks ?? c.setting) && !(c.looks && same(c.to, version.settings[c.looks]))).map((c) => `The ${settingLabel(c.looks ?? c.setting)} was agreed and locked in the brief`);
     l.breaks = rules.filter((r) => l.changes.some((c) => ruleBroken(r, c.looks ?? c.setting, c.to))).map((r) => ({ rule: r.id, list: r.list, text: r.text }));
     l.kept_by = [...new Set(keeps.filter((k) => l.parts.some((p) => p.page === k.page && p.part === k.part) && !l.asked_by.includes(k.by)).map((k) => k.by))];
     const touches = new Set(l.changes.map((c) => c.setting));
