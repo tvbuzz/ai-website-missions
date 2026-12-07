@@ -612,7 +612,11 @@ test('set_article_feed says the client\'s yes is asked only where the expert\'s 
   const w = await inboxWorld(t);
   const FEED = 'https://experts.example/p/priya-raman/articles.xml';
   const rss = fs.readFileSync(path.join(here, '..', '..', 'test', 'fixtures', 'feeds', 'expert-index-author.rss.xml'), 'utf8');
-  const web = async (url) => (url === FEED ? new Response(rss, { headers: { 'content-type': 'application/rss+xml' } }) : new Response('Not found', { status: 404 }));
+  // The pickup looks the feed's name up over https first (inbox/src/feed-dns.js), as in the test above.
+  const web = async (url) => {
+    if (String(url).startsWith('https://cloudflare-dns.com/dns-query?')) return Response.json({ Status: 0, Answer: new URL(url).searchParams.get('type') === 'A' ? [{ name: 'experts.example', type: 1, TTL: 60, data: '93.184.216.34' }] : [] });
+    return url === FEED ? new Response(rss, { headers: { 'content-type': 'application/rss+xml' } }) : new Response('Not found', { status: 404 });
+  };
   const timer = async () => { scheduledFront({}, w.env, w.ctx, { toServer: w.toServer, fetch: web }); await w.settle(); };
   const studio = { account: 'acct-north', assistant: { name: 'studio setup' } };
   const settle = async (site, expert, live) => {
