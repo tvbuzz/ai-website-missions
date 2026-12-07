@@ -114,6 +114,8 @@ export const S = {
   // What a buyer asks before getting in touch (foundation/buying.js): on the home page, the
   // contact page and in llms.txt. Each question is also the FAQPage question that answer goes with.
   buyingHeading: 'Working with',
+  // The file for AI assistants: the brief's proof that the site may show.
+  proofHeading: 'Results, clients and credentials',
   askCost: 'What does it cost?',
   askStart: 'How do I start, and how long does each step take?',
   askContact: 'How do I get in touch?',

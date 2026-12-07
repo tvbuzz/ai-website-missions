@@ -22,6 +22,18 @@ const FAMILY = { statement: 'statement', split_media: 'showcase', data_led: 'fig
 // How lists are shaped: one for each value of /taste/layout/grid.
 const SHAPE = { cards: 'cards', ruled_columns: 'ruled', single_column: 'rows', asymmetric: 'feature' };
 const INSIDE = { statement: 'centred', showcase: 'split', figures: 'figures', journal: 'journal', evidence: 'evidence' };
+// Where a family puts its proof on the home page when the section order gives it no place
+// (blocks/pages/home.js): the proof bar after the first of the sections named that the page has,
+// the case studies likewise. Proof that leads stands right under the first screen; a sentence or
+// figures that lead are followed at once by what backs them; words beside a picture show what is
+// offered first, a journal its articles, and then the proof.
+const PROOF_AT = {
+  evidence: { bar: ['hero'], cases: ['proof_bar'] },
+  figures: { bar: ['hero'], cases: ['offers', 'method', 'proof_bar'] },
+  statement: { bar: ['hero'], cases: ['offers', 'method', 'proof_bar'] },
+  showcase: { bar: ['offers', 'hero'], cases: ['proof_bar'] },
+  journal: { bar: ['insights', 'hero'], cases: ['proof_bar'] },
+};
 
 // Every first screen the blocks can draw, by the first-screen setting that leads to it. Where a
 // setting has more than one, the settings beside it and the content decide (see structureOf).
@@ -100,6 +112,7 @@ export function structureOf(settings = {}, limits = {}) {
     insights: (family === 'journal' && !byGrid) || shape === 'rows' ? 'list' : shape === 'ruled' ? 'ruled' : 'cards',
     proofBar: family === 'figures' || family === 'evidence' ? 'band' : 'ruled',
     inside: INSIDE[family],
+    proofAt: PROOF_AT[family],
     pictures,
     // Small labels are set in capitals only where the brief asks for headings in capitals.
     // Words that open a full-width first screen stand at the left edge, or in the middle where

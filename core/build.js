@@ -39,7 +39,11 @@ import { BuildError, esc, raw, hash, sha256b64, isoFull, longDate, wordCount, re
 import { resolveTheme, themeCss, directionsDistinct } from './theme/resolve.js';
 import { directionsBuilt } from './theme/samples.js';
 import { header, footer } from './blocks/frame.js';
-import { home, copyFor, wordsFor } from './blocks/pages/home.js';
+import { home, copyFor, wordsFor, heldBack } from './blocks/pages/home.js';
+
+// The kinds of the brief's proof the file for AI assistants states: what a buyer asks about
+// results, clients and credentials.
+const LLMS_PROOF = ['statistic', 'years_in_business', 'case_study', 'testimonial', 'client_name', 'partner', 'certification', 'award'];
 import * as simple from './blocks/pages/simple.js';
 import * as articlePages from './blocks/pages/articles.js';
 
@@ -181,6 +185,12 @@ function siteModel({ brief, settings: s }, assets, pages, notes, { look, draft }
     // The company's own pages elsewhere: the settings' list, then the brief's (what the client's people gave), once each.
     sameAs: [...new Set([...(s.organization.same_as || []), ...(c.profiles || [])])].filter(Boolean),
     contactType: org.contact_type,
+    // Awards and certifications from the brief's proof, for the schema data: only a line the client
+    // let be shown (may_show "yes", never one that waits) and that names a public page where a
+    // stranger can check it. Figures, clients and customers' words have no honest place there:
+    // no review, rating or client list is ever written into it.
+    awards: brief.proof.filter((p) => p.type === 'award' && p.may_show === 'yes' && p.source_url).map((p) => p.text),
+    credentials: brief.proof.filter((p) => p.type === 'certification' && p.may_show === 'yes' && p.source_url).map((p) => ({ name: p.text, url: p.source_url })),
     people: everyone.filter((p) => draft || p.to_confirm !== true).map((p) => ({ id: p.id, name: p.name, jobTitle: p.job_title, bio: p.bio, sameAs: p.same_as, imageFile: p.image, image: p.image && image(p.image) })),
     // The licence and the editorial standards are placeholders until the settings say otherwise.
     termsWait: s.legal.to_confirm === true,
@@ -581,6 +591,10 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
     warnings.push(`llms.txt leaves out ${dropped.length === 1 ? 'a key message' : `${dropped.length} key messages`} of the brief that ${figure ? `hold${dropped.length === 1 ? 's' : ''} a figure` : `state${dropped.length === 1 ? 's' : ''} what`} the brief's proof has not confirmed (${quotedList(dropped)})`);
   }
   if (never.length) warnings.push(`llms.txt leaves out ${never.length === 1 ? 'a key message' : `${never.length} key messages`} of the brief that state${never.length === 1 ? 's' : ''} what the brief says may not be shown (${quotedList(never)})`);
+  // The brief's proof, as the file for AI assistants says it: one text in every direction, so the
+  // lines this build may show, bar what the copy of any direction held back on purpose.
+  const heldByCopy = heldBack(brief, [input.home.sections, ...Object.values(input.home.directions || {}).map((x) => x?.sections)]);
+  const llmsProof = proof.filter((p) => LLMS_PROOF.includes(p.type) && !heldByCopy.includes(p.id));
   // In a draft every page is marked noindex, so the list of pages is taken from all of them.
   const listed = draft ? pages.filter((p) => p.kind !== 'notfound' && p.kind !== 'thanks' && p.source?.noindex !== true) : indexable;
   const files = {
@@ -588,7 +602,7 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
     'feed.json': jsonFeed(site, articles, { draft }),
     'sitemap.xml': xmlSafe(sitemap(indexable)),
     'robots.txt': robots(site, site.forms.action, { draft }),
-    'llms.txt': llmsTxt(site, listed, messages, { draft: draftNotice }),
+    'llms.txt': llmsTxt(site, listed, messages, { draft: draftNotice, proof: llmsProof }),
     '_headers': headersFile(site, { formAction: site.forms.action, tags: site.tags, styleHashes: [sha256b64(inlineCss)], hstsSubdomains: settings.security?.hsts_include_subdomains === true }),
     '_redirects': redirectsFile(settings.redirects),
   };
@@ -729,6 +743,8 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
     theme: { direction: theme.direction, ...(theme.arrangement ? { arrangement: theme.arrangement } : {}), templates: theme.templates, structure: { ...theme.structure, vars: undefined, first_screen: homePage.firstScreen }, section_order: theme.sectionOrder, settings: theme.settings, contrasts: theme.contrasts },
     schema_builders: registry.names(),
     home_sections: homePage.sections,
+    // The places for proof the core added to the home page, where the section order gave none (blocks/pages/home.js).
+    ...(homePage.proofPlaced?.length ? { home_proof_placed: homePage.proofPlaced } : {}),
     pages: pages.map((p) => ({
       path: p.path, file: p.file, kind: p.kind, title: p.title, modified: p.modified, indexed: !p.noindex, ...(draft ? { listed: listed.includes(p) } : {}), forms: p.forms || 0, sha: hash(p.html, 12),
       ...(p.kind === 'article' ? { social_image: p.image ? 'own' : 'shared' } : {}),

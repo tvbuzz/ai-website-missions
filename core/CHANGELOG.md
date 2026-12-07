@@ -4,6 +4,24 @@ Every site records the core version it was built with, in its `build.json` and i
 
 How versions move: a patch for a fix that changes no page's meaning; a minor version for something added to every site (a schema type, a head tag, a check); a major version when a site's folder must change to build again.
 
+## 0.16.0
+
+A place for proof on every home page. Built on its own branch over the tenth join's 0.15.1; the old-site line (built apart on another branch) also numbered itself 0.16.0, so the join that takes both gives them their numbers.
+
+### Every home page has a place for proof (the home-proof line)
+
+A brief's figures, the names behind the business and its cases left the front page wherever the section order gave them no place: a brief drafted from an old site lists only the first screen, the offers and the closing band, and one direction's order may leave the proof bar out. A client who sees their results and client names gone from the front page of a rebuild turns it down, however sound the rest is.
+
+- **Placed by the family.** Where the order has no proof bar, case studies or closing results, the home page puts them where the direction's family puts proof (`structure.proofAt`): right under the first screen where proof, figures or a sentence lead; after the offers where words stand beside a picture; after the articles in a journal. The case studies follow the offers, or the proof bar. An order that has its places keeps them where they are.
+- **Only what the brief says.** Each placed section draws only lines of the brief's proof that this build may show (in a draft, what waits, marked). A brief with no proof to show gets no section, and no "nothing to show" note. Where the copy picks the proof bar's lines by hand (`show`), a figure or a name it picked nowhere stays out of a section the core placed too.
+- **Names in a row of their own.** A line that lists names after saying what they are ("Clients include: A, B and C") is drawn as its own words over a row of the names; a line that runs names together with no comma stays one line, for the client to split. Names the first screen shows are not named again in the proof bar.
+- **A sign stays with its figure.** "40+ kitchens" and "12%of food costs" are drawn as 40+ and 12%, where the numeral took the number alone and left the sign at the head of the label.
+- **The file for AI assistants** (`llms.txt`) says the brief's figures, cases, customers' words, clients, partners, awards and certifications in the brief's own words, each with the page where a stranger can check it, under "Results, clients and credentials": only lines this build may show, bar any the copy of a direction held back on purpose. It is one text in every direction. A draft marks what waits, as everywhere.
+- **Schema, where it is honest.** The organisation's node names an award (`award`) and a certification (`hasCredential`) from the brief's proof, only for a line the client let be shown (never one that waits, in a draft either) and that names a public page to check it by. Figures, client names and customers' words get no schema: no review, rating or list of clients is written.
+- `build.json` names the sections the core placed (`home_proof_placed`).
+
+A minor version: something added to every site. No site's folder has to change to build again. A site whose order had every place for its proof builds as before, bar the core's version and digest, one line of the stylesheet, and the new part of `llms.txt`; a site whose award or certification may be shown and names its page gains it in the schema data.
+
 ## 0.15.1
 
 The tenth round of work, joined on the ninth join's 0.15.0. Two changes reach the core: a photo stored on its side is stated at the size it is shown (the image line), and a mend to the SVG check, at the join. The image line was built apart on the eighth join's 0.14.0 and numbered itself 0.14.1 there; the tenth join gives both this one version, above 0.15.0. The round's other pieces change no file of the core: an approval that names what can't be built and asks bans as bans (the review and the brief by chat), the old-site tool, expert articles picked up from a feed (the inbox and site control), and the journey showcase's script fixes.

@@ -90,12 +90,14 @@ ${more.length ? html`<div class="more-reading"><h2 class="more-reading__title">$
       return { part: quotation(ctx, quoteFor(ctx, d.quote, { first: true }), { cls: 'hero__panel' }) };
     case 'names': { // hero-proof-led: who stands behind the company
       const names = proof.filter((p) => NAMES.includes(p.type));
+      for (const p of names) ctx.shown.add(p.id);
       return { part: names.length ? html`<ul class="hero__panel proof-list" role="list">${names.map((p) => html`<li>${p.text}${toConfirm(p, S)}</li>`)}</ul>` : '' };
     }
     case 'quote-wide': // hero-proof-led, centred: a customer's own words, wide under the words
       return { part: quotation(ctx, quoteFor(ctx, d.quote, { first: true }), { cls: 'hero__quote' }), under: true };
     case 'names-wide': { // hero-proof-led, centred: who stands behind the company, in a row under the words
       const names = proof.filter((p) => NAMES.includes(p.type));
+      for (const p of names) ctx.shown.add(p.id);
       return { part: names.length ? html`<ul class="hero__band proof-list proof-list--row" role="list">${names.map((p) => html`<li>${p.text}${toConfirm(p, S)}</li>`)}</ul>` : '', under: true };
     }
     case 'statement': // hero-statement: words only, the headline carries the first screen

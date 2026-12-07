@@ -25,6 +25,8 @@ export default {
     openingHoursSpecification: site.openingHours?.length ? site.openingHours.map((h) => ({ '@type': 'OpeningHoursSpecification', dayOfWeek: h.days, opens: h.opens, closes: h.closes })) : undefined,
     areaServed: site.areaServed,
     sameAs: site.sameAs,
+    award: site.awards?.length ? site.awards : undefined,
+    hasCredential: site.credentials?.length ? site.credentials.map((c) => ({ '@type': 'EducationalOccupationalCredential', name: c.name, credentialCategory: 'certification', url: c.url })) : undefined,
     contactPoint: site.urls.contact && { '@type': 'ContactPoint', contactType: site.contactType, url: site.urls.contact, email: site.email, telephone: site.telephone },
   }),
 };

@@ -18,14 +18,15 @@ test('the 0.15.0 entry says the lock was written anew, in each of its parts', ()
   assert.doesNotMatch(e, /format\.lock\.json` is unchanged/);
 });
 
-test('0.15.1 is one version, the newest, holding the image line and the SVG mend', () => {
+test('0.15.1 is one version, holding the image line and the SVG mend', () => {
   const log = text('core', 'CHANGELOG.md');
   const heads = log.split(/^## /m).filter((s) => /^\d/.test(s)).map((s) => s.split('\n')[0]);
-  assert.deepEqual(heads.slice(0, 3), ['0.15.1', '0.15.0', '0.14.0']);
+  // The core has moved on since (0.16.0, the home-proof line); the tenth join's entry stands, just under it.
+  assert.deepEqual(heads.slice(heads.indexOf('0.15.1'), heads.indexOf('0.15.1') + 3), ['0.15.1', '0.15.0', '0.14.0']);
   assert.equal(heads.filter((h) => h === '0.15.1').length, 1);
-  assert.equal(JSON.parse(text('core', 'package.json')).version, '0.15.1');
-  const lock = JSON.parse(text('package-lock.json'));
-  assert.equal(lock.packages.core.version, '0.15.1');
+  const newest = JSON.parse(text('core', 'package.json')).version;
+  assert.equal(heads[0], newest);
+  assert.equal(JSON.parse(text('package-lock.json')).packages.core.version, newest);
   const e = entry(log, '0.15.1');
   const linesOf = [...e.matchAll(/^### .*\(the (.+) line(?:, mended)?\)$/gm)].map((m) => m[1]);
   assert.deepEqual(linesOf, ['image', 'logo']);

@@ -32,20 +32,60 @@ export function wordsFor(source, direction) {
   return out;
 }
 
+// Every home page has a place for the business's proof: its figures, the names behind it and its
+// cases. A section order that leaves them out (a brief drafted from an old site, say, or one
+// direction's order) gets them where the direction's family puts them (theme/structure.js,
+// proofAt): the proof bar, the case studies, and then a closing word from a customer with any
+// figure not yet shown. Each is drawn only when the brief has proof this build may show, so a
+// brief with none gets no empty section. What the copy says of a section (its heading, which lines
+// it shows) is kept. Returns the order and the sections it added.
+export const PROOF_SECTIONS = ['proof_bar', 'case_studies', 'results'];
+const PICKED_KINDS = ['statistic', 'years_in_business', 'client_name', 'partner', 'certification', 'award', 'press', 'publication'];
+
+// Where the copy picks the lines of proof a section shows, a line it picked in none of `copies`
+// was held back on purpose: a section the core placed leaves it out too, and so does the file for
+// AI assistants. A "show" list picks among figures and names (the proof bar's); a case-study list
+// whose items name their lines (items: proof: p10) picks among the cases. Only lines of a kind the
+// copy picks among are held back. The ids, or none where no copy picks.
+export function heldBack(brief, copies) {
+  const parts = copies.flatMap((c) => Object.entries(c || {}));
+  const ids = new Set(brief.proof.map((p) => p.id));
+  const shown = parts.flatMap(([, x]) => (Array.isArray(x?.show) ? x.show : [])).filter((id) => ids.has(id));
+  const cases = parts.filter(([type]) => type === 'case_studies').flatMap(([, x]) => (Array.isArray(x?.items) ? x.items.map((it) => it?.proof) : [])).filter((id) => ids.has(id));
+  return brief.proof.filter((p) => (shown.length && PICKED_KINDS.includes(p.type) && !shown.includes(p.id))
+    || (cases.length && p.type === 'case_study' && !cases.includes(p.id))).map((p) => p.id);
+}
+export function withProof(order, proofAt = {}) {
+  const out = [...order];
+  const added = [];
+  const place = (type, after) => {
+    if (out.includes(type)) return;
+    const at = (after || []).map((t) => out.indexOf(t)).find((i) => i >= 0);
+    out.splice((at ?? out.indexOf('hero')) + 1, 0, type);
+    added.push(type);
+  };
+  place('proof_bar', proofAt.bar);
+  place('case_studies', proofAt.cases);
+  place('results', ['case_studies']);
+  return { order: out, added };
+}
+
 export function home(ctx) {
   const { theme, page, brief } = ctx;
   const copy = copyFor(page.source, theme.direction);
+  const placed = withProof(theme.sectionOrder, theme.structure.proofAt);
   // Every home page says what it costs, how it starts and how to reach the business
   // (blocks/buying.js): before the closing band or the form, or last, where the order does not place it.
-  const close = theme.sectionOrder.findIndex((t) => t === 'cta_band' || t === 'contact_form');
-  const order = theme.sectionOrder.includes('buying') ? theme.sectionOrder
-    : close < 0 ? [...theme.sectionOrder, 'buying'] : [...theme.sectionOrder.slice(0, close), 'buying', ...theme.sectionOrder.slice(close)];
+  const close = placed.order.findIndex((t) => t === 'cta_band' || t === 'contact_form');
+  const order = placed.order.includes('buying') ? placed.order
+    : close < 0 ? [...placed.order, 'buying'] : [...placed.order.slice(0, close), 'buying', ...placed.order.slice(close)];
   if (order.filter((t) => t === 'hero').length !== 1) throw new BuildError('The home page needs exactly one hero section; the section order has ' + order.filter((t) => t === 'hero').length);
   if (!copy.hero?.headline) throw new BuildError('content/home.md: sections.hero.headline is missing');
+  const leave = heldBack(brief, [copy]);
   const shown = [], empty = [];
   const out = order.map((type) => {
     if (!sections[type]) throw new BuildError(`The section order names "${type}", which the building blocks do not have (they have: ${Object.keys(sections).join(', ')})`);
-    const d = copy[type] || {};
+    const d = placed.added.includes(type) && leave.length ? { ...(copy[type] || {}), leave } : copy[type] || {};
     const part = sections[type](ctx, d);
     (part ? shown : empty).push(type);
     if (!part) return '';
@@ -57,6 +97,8 @@ export function home(ctx) {
   const missing = brief.content.home_sections.filter((s) => s.required && !shown.includes(s.type)).map((s) => s.type);
   if (missing.length) throw new BuildError(`The brief requires these home sections, and the build could not show them (not in the section order, or no content for them): ${missing.join(', ')}`);
   page.sections = shown;
-  page.emptySections = empty;
+  // A place for proof that the core added and the brief had nothing for is no section the order asked for.
+  page.emptySections = empty.filter((t) => !placed.added.includes(t));
+  page.proofPlaced = placed.added.filter((t) => shown.includes(t));
   return html`${out}`;
 }
