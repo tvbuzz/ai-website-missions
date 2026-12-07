@@ -4,6 +4,26 @@ Every site records the core version it was built with, in its `build.json` and i
 
 How versions move: a patch for a fix that changes no page's meaning; a minor version for something added to every site (a schema type, a head tag, a check); a major version when a site's folder must change to build again.
 
+## 0.17.0
+
+Built apart on the tenth join's 0.15.1, with the journey's choice logging (the impossible-ask line) joined in; the eleventh join numbers it 0.17.0, above the old site's 0.16.0. Two gaps that the journey left: a choice the decision-maker made in one review round, for a must-have no site here can have, was asked again at approval; and a link chosen in place of a social feed was promised in the approval's words and never built, since the core put no social link in the footer.
+
+The brief's format changes in `brief.schema.json` alone (`approval.cannot_build`); `taste-tokens.json` and `marks.json` are as at 0.15.1 and 0.16.0. Its lock (`core/schema/format.lock.json`) is written anew for it. The intake's copy of the format is renewed with the eleventh join, outside this repository.
+
+### A choice for what can't be built holds from round to round (the carried-choice line)
+
+A round's outcome now carries the choice made for each must-have we can't build whichever way the round was decided, sent on to the next round or approved, with the round it was made in. The brief keeps it in `approval.cannot_build`: the must-have's id and words, what it is (`kind`), the way chosen and its words, who chose, the day and the round. What a round's outcome lists is what holds: a choice the decision-maker cleared in the round, or one that a new decision-maker did not make again, is no longer kept. Each round sent on also keeps the choices as they stood when it was decided (`approval.rounds[].cannot_build`); one item form (`$defs/cannot_choice`) serves both lists. Only an approval leaves the team work to add.
+
+The next round's review starts from it (`cannot_chosen` in the round's definition), as the decision-maker's own choice: approval does not ask again, the screen says in which round it was made and that it stands until they change it, and they may change or clear it. A choice is carried only while it still fits: the must-have says the same words, the way chosen is still offered, and the one who chose still decides. Looking at an earlier round again (`--as-of-round`) starts from the choices as the round before it kept them, whatever was chosen since.
+
+### Social pages in the footer of every page (the footer-social line)
+
+Each of the company's pages elsewhere that is a page on a social network (Instagram, Facebook, LinkedIn, X, TikTok, YouTube, Pinterest, Threads, Bluesky), from the settings' `organization.same_as` and then the brief's `company.profiles`, is now a link in the footer of every page, in every design direction, named by its network. The links are read from the same list as the schema data's sameAs, so the two never differ. A page elsewhere that is not on a social network, such as an entry in a register, stays in the schema data alone, as before. A network's own home page, a plain http address, an address a browser would write otherwise (a space, a backslash, a capital in the host), one with a name, password or port before the host, and a second page on one network are not linked; each stays in the schema data alone, as before, so no site's settings stop a build that built before.
+
+A link chosen in place of a social feed (`approval.cannot_build`, kind `social_feed`, choice `link`) is one of these, on the network the decision-maker was shown in the words of the way they chose. Where the company's pages elsewhere hold no address on that network, the build says so by name: who chose it, at which round, in place of what, and where to add the address.
+
+A minor version: something added to every site. No site's folder has to change to build again. A site builds as before, bar the core's version and digest, and a footer list of links where its settings or its brief give a page on a social network. The sample gives none, so its pages are as at 0.16.0 bar the version and digest, and one more rule in the stylesheet.
+
 ## 0.16.0
 
 A client's old site comes into the client's own path: its drafted facts wait in the brief and the settings until the client answers them on the review screen. The core gains two optional words on an entry of the settings' list of what is unconfirmed, and a mend to how that list's figures are compared.

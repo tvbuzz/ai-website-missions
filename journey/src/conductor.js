@@ -35,7 +35,7 @@ import { sitesToStart, siteStarted, wentLive, standingOf, briefNotOpenedFor } fr
 import { createIntake, exportBriefs } from '../../brief-chat/src/intake.js';
 import { writeSite } from '../../brief-chat/src/site-folder.js';
 import { buildReview } from '../../review/build.js';
-import { applyOutcome, applySettingsFacts } from '../../review/next-round.js';
+import { applyOutcome, applySettingsFacts, cannotBuildLeft } from '../../review/next-round.js';
 import { STUDIO, goLive } from '../../mcp-server/src/admin.js';
 import { draftFacts } from '../../old-site/src/facts.js';
 import { foldIntoSite, mapIntoSite } from '../../old-site/src/into-site.js';
@@ -301,8 +301,16 @@ export function createConductor({
       fs.writeFileSync(`${briefFile}.new`, `${JSON.stringify(next, null, 2)}\n`);
       fs.renameSync(`${briefFile}.new`, briefFile);
     }
-    round.applied = { kind: outcome.decision.kind, version: outcome.decision.version, by: outcome.decision.by, at: outcome.decision.at };
+    // What the decision-maker chose for each must-have no site here can have: the team adds what
+    // was chosen in its place (a link to their Instagram page, say), or nothing where it is left
+    // out. Kept on the round and on the approval the next step carries, and logged for the team
+    // as bin/next-round.js prints it: the brief keeps the must-have in the client's words, so
+    // nothing else would say what to add.
+    const choices = (outcome.decision.cannot_build || []).map((c) => ({ rule: c.rule, text: c.text, choice: c.choice, ...(c.instead ? { instead: c.instead } : {}), by: c.by, at: c.at }));
+    const left = cannotBuildLeft(outcome);
+    round.applied = { kind: outcome.decision.kind, version: outcome.decision.version, by: outcome.decision.by, at: outcome.decision.at, ...(choices.length ? { cannot_build: choices, left_for_team: left } : {}) };
     save(rec);
+    if (left.length) log({ journey: 'choices left for the team', site: rec.site, round: outcome.round, left });
     if (outcome.decision.kind === 'approved') return step(rec, 'going_live', { approved: round.applied });
     return openRound(rec);
   }

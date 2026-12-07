@@ -75,8 +75,38 @@ function checkDefinition(d) {
   need(Array.isArray(d.locked ?? []) && Array.isArray(d.rules ?? []), 'locked and rules must be lists');
   need(Number.isInteger(d.conflicts_open ?? 0), 'conflicts_open must be a whole number');
   bad.push(...checkFacts(d.facts));
+  bad.push(...checkCarried(d));
   return bad;
 }
+
+// The choices for must-haves we can't build that the round starts from, carried from an earlier
+// round by the brief (review/build.js, carriedChoices): each about such a must-have of a version
+// that can be chosen, one of the ways offered for it, made by the round's decision-maker in an
+// earlier round. The store keeps them as the decision-maker's own choices, which they may change.
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+function checkCarried(d) {
+  if (d.cannot_chosen === undefined) return [];
+  const list = d.cannot_chosen;
+  if (!Array.isArray(list) || list.length > 20) return ['cannot_chosen must be a list of up to 20 choices'];
+  const decider = Array.isArray(d.people) ? d.people.find((p) => p?.decider)?.id : undefined;
+  const offered = (d.versions || []).filter((v) => v?.choosable).flatMap((v) => (Array.isArray(v.checks?.cannot) ? v.checks.cannot : []));
+  const bad = [];
+  const seen = new Set();
+  for (const c of list) {
+    const r = offered.find((x) => x?.id === c?.rule);
+    // A rule that is not well formed is refused by checkCannot; its ways are not read here.
+    if (!r || !checkCannot([r]) || !choicesFor(r).some((x) => x.id === c.choice)) { bad.push(`a choice carried from an earlier round is not one of the ways offered for a must-have of this round that we can't build (${String(c?.rule).slice(0, 40)})`); continue; }
+    if (seen.has(c.rule)) bad.push(`two choices are carried for ${c.rule}`);
+    seen.add(c.rule);
+    if (c.by !== decider) bad.push(`the choice carried for ${c.rule} was made by ${String(c.by).slice(0, 40)}, who does not decide this round`);
+    if (!DAY.test(String(c.at)) || Number.isNaN(Date.parse(`${c.at}T00:00:00Z`)) || new Date(`${c.at}T00:00:00Z`).toISOString().slice(0, 10) !== c.at) bad.push(`the choice carried for ${c.rule} has no day it was made`);
+    if (!Number.isInteger(c.round) || c.round < 1 || c.round >= d.n) bad.push(`the choice carried for ${c.rule} is not from an earlier round`);
+  }
+  return bad;
+}
+
+// A carried choice is kept at the start of the day it was made: the brief keeps the day alone.
+const carriedAt = (c) => Math.floor(Date.parse(`${c.at}T00:00:00Z`) / 1000);
 
 // --- what the store keeps, read back as one round ---------------------------------------------
 async function loadRound(db, id) {
@@ -96,9 +126,10 @@ async function loadRound(db, id) {
   ]);
   const row = r.results[0];
   if (!row) return null;
+  const def = JSON.parse(row.definition);
   return {
     id: row.id, n: row.n, state: row.state, base: row.base, opened_at: row.opened_at, decided_at: row.decided_at, decided_by: row.decided_by, acts: row.acts,
-    def: JSON.parse(row.definition),
+    def,
     outcome: row.outcome ? JSON.parse(row.outcome) : null,
     people: people.results.map((p) => ({ ...p, decider: p.decider === 1 })),
     marks: marks.results.map((m) => ({ ...m, late: m.late === 1, aspect: m.aspect ?? undefined, way: m.way ?? undefined })),
@@ -109,8 +140,12 @@ async function loadRound(db, id) {
     ticks: ticks.results,
     // The decision-maker's answer to each fact the round lists as unconfirmed.
     facts: Object.fromEntries(facts.results.map((f) => [f.fact, { answer: f.answer, ...(f.words != null ? { words: f.words } : {}), by: f.by, at: f.at }])),
-    // The decision-maker's choice for each must-have no site here can have.
-    cannot: Object.fromEntries(cannot.results.map((c) => [c.rule, { choice: c.choice, by: c.by, at: c.at }])),
+    // The decision-maker's choice for each must-have no site here can have. One carried from an
+    // earlier round, and not changed since, says which round it was made in.
+    cannot: Object.fromEntries(cannot.results.map((c) => {
+      const was = (def.cannot_chosen || []).find((x) => x.rule === c.rule && x.choice === c.choice && x.by === c.by && carriedAt(x) === c.at);
+      return [c.rule, { choice: c.choice, by: c.by, at: c.at, ...(was ? { from_round: was.round } : {}) }];
+    })),
     // How the decision moved in this round, in order: handed over by the decision-maker, or
     // named by the account holder after five working days of silence.
     moves: moves.results.map((h) => {
@@ -214,6 +249,12 @@ export function createReviewStore({ clock = Date.now, log = (line) => console.er
       statements.push(env.DB.prepare('INSERT INTO people (round_id, id, role, decider, token_hash, account) VALUES (?1, ?2, ?3, ?4, ?5, ?6)').bind(id, p.id, p.role, p.decider ? 1 : 0, await sha256hex(token), randomId('a')));
     }
     statements.push(env.DB.prepare('INSERT INTO history (round_id, by, account, act, body, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)').bind(id, 'account', 'admin', 'open', JSON.stringify({ site: d.site, n: d.n, versions: d.versions.map((v) => v.id), people: d.people.map((p) => p.id) }), at));
+    // A choice made in an earlier round for a must-have we can't build holds here, as the
+    // decision-maker's own, until they change it: approval does not ask for it again.
+    for (const c of d.cannot_chosen || []) {
+      statements.push(env.DB.prepare('INSERT INTO cannot_build (round_id, rule, choice, by, at) VALUES (?1, ?2, ?3, ?4, ?5)').bind(id, c.rule, c.choice, c.by, carriedAt(c)));
+      statements.push(env.DB.prepare('INSERT INTO history (round_id, by, account, act, body, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)').bind(id, 'account', 'admin', 'cannot-carried', JSON.stringify({ rule: c.rule, choice: c.choice, by: c.by, round: c.round }), at));
+    }
     try { await env.DB.batch(statements); } catch (e) {
       // Two asks with one key at the same moment: the second finds the first's round.
       if (key != null && /UNIQUE|constraint/i.test(String(e?.message || e))) {

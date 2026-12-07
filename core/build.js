@@ -39,6 +39,7 @@ import { BuildError, esc, raw, hash, sha256b64, isoFull, longDate, wordCount, re
 import { resolveTheme, themeCss, directionsDistinct } from './theme/resolve.js';
 import { directionsBuilt } from './theme/samples.js';
 import { header, footer } from './blocks/frame.js';
+import { socialLinks, chosenWithoutAddress } from './foundation/social.js';
 import { home, copyFor, wordsFor } from './blocks/pages/home.js';
 import * as simple from './blocks/pages/simple.js';
 import * as articlePages from './blocks/pages/articles.js';
@@ -156,6 +157,9 @@ function siteModel({ brief, settings: s }, assets, pages, notes, { look, draft }
   const contactPath = pages.find((p) => p.template === 'contact')?.path;
   const primaryHref = s.actions?.primary || contactPath || '/';
   const u = (p) => origin + p;
+  const sameAs = [...new Set([...(s.organization.same_as || []), ...(c.profiles || [])])].filter(Boolean);
+  const social = socialLinks(sameAs);
+  notes.push(...chosenWithoutAddress(brief, social));
   const site = {
     origin,
     name: s.site_name || c.name,
@@ -179,7 +183,9 @@ function siteModel({ brief, settings: s }, assets, pages, notes, { look, draft }
     openingHours: org.opening_hours || [],
     areaServed: s.organization.area_served,
     // The company's own pages elsewhere: the settings' list, then the brief's (what the client's people gave), once each.
-    sameAs: [...new Set([...(s.organization.same_as || []), ...(c.profiles || [])])].filter(Boolean),
+    sameAs,
+    // Those of them on a social network, linked from the footer of every page: read from the same list, so the two never differ.
+    social,
     contactType: org.contact_type,
     people: everyone.filter((p) => draft || p.to_confirm !== true).map((p) => ({ id: p.id, name: p.name, jobTitle: p.job_title, bio: p.bio, sameAs: p.same_as, imageFile: p.image, image: p.image && image(p.image) })),
     // The licence and the editorial standards are placeholders until the settings say otherwise.
