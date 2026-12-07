@@ -52,6 +52,10 @@ function entry(ctx, s, fallback) {
   return { label: s.label, value: s.value, note: s.note, item, source };
 }
 
+// Whether a figure of these may be shown in this build, without marking any held or shown. One
+// that names a line the brief does not have counts: drawing it stops the build with the reason.
+export const anyShown = (ctx, stats) => (stats || []).some((s) => s.proof == null || !ctx.brief.proof.some((p) => p.id === s.proof) || ctx.proof.some((p) => p.id === s.proof));
+
 // Headline figures, as a list of value and label. `fallback` is the source of a figure that names none.
 // A figure may carry a note of its own (note: "by the client's own count"): it stands under
 // that figure's label, and nowhere else. `max` shows the first few only.

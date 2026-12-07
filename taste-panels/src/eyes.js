@@ -80,6 +80,13 @@ function measure() {
   const bigFigures = hero ? [...hero.querySelectorAll('*')].filter((el) => visible(el) && el.children.length === 0 && /^\s*[£$€]?\d[\d,.]*\s*(%|x|k|m|\+)?\s*$/i.test(el.textContent || '') && parseFloat(cs(el).fontSize) >= 1.6 * parseFloat(cs(body).fontSize)).length : 0;
   const quotes = hero ? [...hero.querySelectorAll('blockquote, q')].filter(visible).length : 0;
   const heroLinksWithHeadings = hero ? [...hero.querySelectorAll('a')].filter((a) => visible(a) && a.querySelector('h2, h3')).length + [...hero.querySelectorAll('article')].filter(visible).length : 0;
+  // Proof that is no quotation, as a person sees it beside or under the words (the h1's own block
+  // left out): a list of plain lines, none a link or a heading, as the names behind a company are
+  // listed; and a link that is no button and no figure's source, naming a story the figures are from.
+  const words = h1 && inHero(h1) ? h1.parentElement : null;
+  const apart = (el) => !(words && words.contains(el));
+  const plainLists = hero ? [...hero.querySelectorAll('ul, ol')].filter((l) => visible(l) && apart(l) && l.children.length > 0 && ![...l.children].some((li) => li.querySelector('a, h2, h3, h4'))).length : 0;
+  const namedLinks = hero ? [...hero.querySelectorAll('a')].filter((a) => visible(a) && apart(a) && !a.closest('dl, blockquote, figure') && /rgba\(0, 0, 0, 0\)|transparent/.test(cs(a).backgroundColor)).length : 0;
   // The list of offers: the section that holds the most links to inside pages with headings in them.
   const lists = sections.map((sec) => {
     const items = [...sec.querySelectorAll('li, article')].filter((el) => visible(el) && el.querySelector('h2, h3, h4') && !el.parentElement.closest('li, article'));
@@ -100,7 +107,7 @@ function measure() {
     h2: h2s.length ? { family: cs(h2s[0]).fontFamily, weight: cs(h2s[0]).fontWeight, transform: cs(h2s[0]).textTransform, size: parseFloat(cs(h2s[0]).fontSize) } : null,
     bodySize: parseFloat(cs(body).fontSize),
     pictures: pictures.length,
-    hero: hb ? { x: hb.left, y: hb.top, w: hb.width, h: hb.height, pics: heroPics, h1: h1b && inHero(h1) ? { x: h1b.left, y: h1b.top, w: h1b.width, h: h1b.height } : null, bigFigures, quotes, articles: heroLinksWithHeadings } : null,
+    hero: hb ? { x: hb.left, y: hb.top, w: hb.width, h: hb.height, pics: heroPics, h1: h1b && inHero(h1) ? { x: h1b.left, y: h1b.top, w: h1b.width, h: h1b.height } : null, bigFigures, quotes, articles: heroLinksWithHeadings, plainLists, namedLinks } : null,
     items: itemBoxes,
     radii,
     pads,
@@ -140,9 +147,11 @@ export function perceive(m, parts = null) {
   const h = m.hero;
   if (h) {
     const big = h.pics.filter((p) => p.w * p.h >= 0.12 * h.w * h.h);
-    if (h.quotes) out['/taste/layout/hero'] = 'proof_led';
+    // A customer's words, or the names behind the company, are proof; figures under the name of
+    // the case they come from are a client's result, also proof; figures alone are figures.
+    if (h.quotes || h.plainLists) out['/taste/layout/hero'] = 'proof_led';
     else if (h.articles >= 1) out['/taste/layout/hero'] = 'editorial_lead';
-    else if (h.bigFigures >= 2) out['/taste/layout/hero'] = 'data_led';
+    else if (h.bigFigures >= 2) out['/taste/layout/hero'] = h.namedLinks ? 'proof_led' : 'data_led';
     else if (big.length && h.h1 && big.some((p) => p.w >= h.w * 0.3)) out['/taste/layout/hero'] = 'split_media';
     else out['/taste/layout/hero'] = 'statement';
   }
