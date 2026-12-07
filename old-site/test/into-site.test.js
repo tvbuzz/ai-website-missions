@@ -98,8 +98,10 @@ test('the old site\'s facts go in as unconfirmed, with where each came from; the
   for (const p of ['/how-it-works/', '/testimonials/']) assert.ok(kept.includes(p), `${p} is carried (${kept.join(', ')})`);
   assert.ok(!kept.includes('/about-us/') && !kept.includes('/team/'), 'the about pages map onto the new about page');
   assert.equal(out.siteIndex, kept.length);
+  // The site index: its opening words here, its list the core's, at each build (core 0.17.0).
   const index = fs.readFileSync(path.join(dir, 'content/pages/site-index.md'), 'utf8');
-  for (const p of kept) assert.ok(index.includes(`](${p})`), `the site index links ${p}`);
+  assert.match(index, /^template: page$/m);
+  assert.equal(settings.site_index, SITE_INDEX);
   assert.deepEqual(settings.footer.columns.at(-1), { title: 'More', links: [{ label: 'Every page', href: SITE_INDEX }] });
   // Folded twice, the same: nothing is added again.
   const again = foldIntoSite(dir, { crawl, facts, keep: 'all', today: '2026-12-07' });
@@ -128,10 +130,17 @@ test('every old address gets its permanent redirect, checked against the site se
   assert.equal(read(dir, 'site.json').redirects.length, settings.redirects.length);
   // A draft: every carried page is built, and reached from the site index, which every page's footer links.
   const out = path.join(tmp, 'mapped-built');
-  await buildSite({ siteDir: dir, outDir: out, draft: true, quiet: true });
+  const draft = await buildSite({ siteDir: dir, outDir: out, draft: true, quiet: true });
   const html = (p) => fs.readFileSync(path.join(out, 'public', p, 'index.html'), 'utf8');
   for (const p of folded.carried.pages) assert.match(html(SITE_INDEX), new RegExp(`href="${p.path}"`), `${p.path} is linked`);
   assert.match(html('/'), new RegExp(`href="${SITE_INDEX}"`));
+  // Every page of the site, carried or not, is reached by a link from the home page.
+  assert.deepEqual(draft.warnings.filter((w) => /^no link leads to/.test(w)), [], draft.warnings.join(' | '));
+  const linkedTo = new Set(draft.pages.flatMap((p) => [...p.html.matchAll(/<a\b[^>]*\shref="([^"#?]*)/g)].filter(() => p.path !== '/404/').map(([, h]) => h)));
+  const section = settings.articles?.path || '/articles/';
+  const carriedPaths = [...folded.carried.pages.map((p) => p.path), ...folded.carried.articles.map((a) => `${section}${a.slug}/`)];
+  assert.equal(carriedPaths.length, folded.carried.pages.length + folded.carried.articles.length);
+  for (const p of carriedPaths) assert.ok(linkedTo.has(p), `${p} has an internal link`);
   assert.match(fs.readFileSync(path.join(out, 'public', '_redirects'), 'utf8'), /^\/how-it-works\.html \/how-it-works\/ 301$/m);
   // A build to publish stops while the old site's facts wait.
   await assert.rejects(buildSite({ siteDir: dir, outDir: path.join(tmp, 'mapped-publish'), quiet: true }), (e) => /waits to be confirmed|unconfirmed/.test((e.problems || [e.message]).join('\n')));

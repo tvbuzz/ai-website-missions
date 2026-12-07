@@ -213,25 +213,48 @@ export function createConductor({
   // words) and the old site's, each with its twin with or without "www.". Asked once the site is
   // live; asking again changes nothing.
   const twin = (h) => (h.startsWith('www.') ? h.slice(4) : `www.${h}`);
+  const usable = (h) => Boolean(h) && !/^(localhost|127\.|\[)/.test(h) && !h.includes(':');
   function hostsWanted(rec) {
     const out = new Set();
-    const add = (h) => { if (h && !/^(localhost|127\.|\[)/.test(h) && !h.includes(':')) { out.add(h); out.add(twin(h)); } };
+    const add = (h) => { if (usable(h)) { out.add(h); out.add(twin(h)); } };
     if (rec.origin) add(new URL(rec.origin).hostname);
     for (const h of rec.old_site?.read ? rec.old_site.hosts || [] : []) add(h.toLowerCase());
     return [...out];
   }
+  // The one host that is the site's own, which every other host sends on to: the host of the
+  // new site's origin, as its pages name it; with no origin, the host the old site itself
+  // answered on (where its start address led), so that search engines keep the address they
+  // knew. Null when neither is known: then every host serves the site as it is.
+  function canonicalHost(rec) {
+    const of = (u) => { try { return new URL(u).hostname.toLowerCase(); } catch { return null; } };
+    const own = rec.origin ? of(rec.origin) : null;
+    if (usable(own)) return own;
+    const old = rec.old_site?.read && rec.old_site.origin ? of(rec.old_site.origin) : null;
+    return usable(old) ? old : null;
+  }
+  // The live mail's line on the host names, when they were routed.
+  function hostsLine(rec) {
+    const attached = rec.hosts?.attached || [];
+    if (!attached.length) return [];
+    const oldWords = rec.old_site?.read ? ' The addresses of your old site lead to their new pages there, with permanent redirects.' : '';
+    const own = rec.hosts.canonical;
+    const others = attached.filter((h) => h !== own);
+    if (!own || !attached.includes(own)) return [`It answers on ${attached.join(' and ')} too.${oldWords}`];
+    return [`Its own address is ${own}.${others.length ? ` ${others.join(' and ')} ${others.length === 1 ? 'sends' : 'send'} every visitor on to the same page there.` : ''}${oldWords}`];
+  }
   async function hostsDue(rec) {
     const want = hostsWanted(rec);
+    const canonical = canonicalHost(rec);
     const publisher = siteControl.server.publisher;
     if (!want.length || !rec.site_control || typeof publisher?.attachHosts !== 'function') return rec;
-    if (rec.hosts?.attached && want.every((h) => rec.hosts.attached.includes(h))) return rec;
+    if (rec.hosts?.attached && want.every((h) => rec.hosts.attached.includes(h)) && (rec.hosts.canonical ?? null) === canonical) return rec;
     try {
-      const out = await publisher.attachHosts(rec.site_control.site, want);
-      rec.hosts = { attached: out.hosts, at: new Date().toISOString() };
-      log({ journey: 'host names routed', site: rec.site, hosts: out.hosts });
+      const out = await publisher.attachHosts(rec.site_control.site, want, { canonical });
+      rec.hosts = { attached: out.hosts, canonical: out.canonical ?? null, redirects: out.redirects ?? [], at: new Date().toISOString() };
+      log({ journey: 'host names routed', site: rec.site, hosts: out.hosts, canonical: rec.hosts.canonical });
     } catch (error) {
       // The site is live at its own address all the same; the host names wait for a person.
-      rec.hosts = { wanted: want, problem: String(error?.message || error).slice(0, 1000), at: new Date().toISOString() };
+      rec.hosts = { wanted: want, canonical, problem: String(error?.message || error).slice(0, 1000), at: new Date().toISOString() };
       log({ journey: 'host names not routed', site: rec.site, what: rec.hosts.problem });
     }
     save(rec);
@@ -336,7 +359,7 @@ export function createConductor({
     const fee = await feeFor(rec);
     queue(rec, { to: rec.email, subject: 'Your site is live', text: [
       `Your site is live at ${address}`,
-      ...(rec.hosts?.attached?.length ? [`It answers on ${rec.hosts.attached.join(' and ')} too.${rec.old_site?.read ? ' The addresses of your old site lead to their new pages there, with permanent redirects.' : ''}`] : []),
+      ...hostsLine(rec),
       `From now on you change it by talking to your assistant. Add this address as a connector: ${server.mcpUrl}`,
       `It signs you in with a code mailed to this address (${rec.email}). Then ask for what you want: "swap that photo", "write up this idea and post it today".`,
       // Only what is so: the fee line is there when sign-up says the fee runs.

@@ -81,6 +81,7 @@ import { offersOfBuild, compareOffers, sayOffers, offersField, OffersRefused, OF
 const WAITS = Symbol('the store has no such site yet');
 import { BUILD_JSON, carriesDraftStrip, draftGate, draftWordOf, headersUnread, isPage, readingOf, readPage, readXmlFile, refuseDraftSwitch, unreadWords } from './draft.js';
 import { contentTypeOf } from './mime.js';
+import { planHosts, redirectRule, refFor, holdsOurRules, withOurRules } from './hosts.js';
 
 const VERIFY_AGENT = 'ai-website-publisher/0.1 (checks that a site serves the files of its build)';
 
@@ -1305,18 +1306,23 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
   }
 
   // Routes host names to the site's Worker, as Custom Domains: the site's own
-  // host, and the twin with or without "www.", so that an old address on
-  // either host still reaches the site and its redirects. Only once something
-  // is live, and only for the Worker the record holds. A host that is attached
-  // to another Worker of the account is refused by name, and nothing is moved
-  // off it. The record keeps the hosts attached.
-  async function attachHosts(hosts, { zoneId = null } = {}) {
-    const wanted = [...new Set((hosts ?? []).map((h) => String(h).toLowerCase()))];
-    if (!wanted.length) throw new Error('attachHosts needs at least one host name');
-    for (const host of wanted) {
-      if (!/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(host)) throw new Error(`"${host}" is not a host name: write it as www.example.com, with no scheme and no path`);
-      if (host.endsWith('.workers.dev')) throw new Error(`"${host}" is an address of Cloudflare's own, and is not attached`);
-    }
+  // host, and the twin with or without "www.", and an old site's hosts, so
+  // that an old address on any of them still reaches the site and its
+  // redirects. Only once something is live, and only for the Worker the record
+  // holds. A host that is attached to another Worker of the account is refused
+  // by name, and nothing is moved off it.
+  //
+  // canonical names the host that is the site's own, the one its pages name
+  // as their address. Every other host then sends each request on, with a 301,
+  // to the same path on that host, by a redirect rule in its zone (hosts.js),
+  // so that search engines see one site, and an old path on the other host
+  // reaches its new page through the canonical host's _redirects. Without
+  // canonical every host serves the site as it is, as before.
+  //
+  // The record keeps the hosts attached, the canonical one, and the redirects.
+  async function attachHosts(hosts, { zoneId = null, canonical = null } = {}) {
+    const plan = planHosts(hosts, { canonical });
+    const wanted = plan.hosts;
     const data = await readHeld();
     if (!data.worker) throw new Error(`The record of site "${settings.site}" names no Worker yet: publish and make a version live first`);
     if (!data.live) throw new Error(`Nothing of site "${settings.site}" is live yet: a host name is attached once a version is live, so that it never shows an empty Worker`);
@@ -1324,18 +1330,40 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
     const taken = new Map((await client.listDomains()).map((d) => [String(d.hostname).toLowerCase(), d.service]));
     const elsewhere = wanted.filter((h) => taken.has(h) && taken.get(h) !== workerName);
     if (elsewhere.length) throw new Error(`${elsewhere.map((h) => `"${h}" is attached to the Worker "${taken.get(h)}"`).join('; ')}. Nothing was attached: a person decides whether to move it`);
+    // The zones of the hosts that are sent on, found before anything is attached, so that a
+    // host whose zone is not on the account stops the run with nothing changed.
+    const zones = new Map(); // zone id -> { name, rules: [] }
+    for (const move of plan.redirects) {
+      const zone = await client.zoneOf(move.from);
+      if (!zone) throw new Error(`No zone of this Cloudflare account holds "${move.from}", so it cannot be sent on to "${move.to}". Nothing was attached: add the domain to the account first`);
+      if (!zones.has(zone.id)) zones.set(zone.id, { name: zone.name, rules: [] });
+      zones.get(zone.id).rules.push(redirectRule(move, settings.site));
+    }
     const attached = [];
     for (const host of wanted) {
       if (taken.get(host) !== workerName) await client.attachDomain(host, workerName, { zoneId });
       attached.push(host);
     }
+    // The redirect rules, zone by zone: every rule the zone had is sent back with ours.
+    const redirected = [];
+    for (const [id, zone] of zones) {
+      const existing = await client.redirectRules(id);
+      if (!holdsOurRules(existing, zone.rules)) await client.setRedirectRules(id, withOurRules(existing, zone.rules));
+      for (const rule of zone.rules) redirected.push({ from: plan.redirects.find((m) => rule.ref === refFor(m.from)).from, to: plan.canonical, zone: zone.name });
+    }
     await record.withLock(async () => {
       const fresh = await readRecord();
       fresh.hosts = [...new Set([...(fresh.hosts ?? []), ...attached])];
+      if (plan.canonical) {
+        fresh.canonicalHost = plan.canonical;
+        const kept = (fresh.hostRedirects ?? []).filter((r) => !redirected.some((x) => x.from === r.from));
+        fresh.hostRedirects = [...kept, ...redirected.map(({ from, to }) => ({ from, to }))];
+      }
       await record.write(fresh);
     });
     log(`Host names of site "${settings.site}" now reach the Worker "${workerName}": ${attached.join(', ')}`);
-    return { hosts: attached };
+    if (redirected.length) log(`${redirected.map((r) => r.from).join(', ')} ${redirected.length === 1 ? 'sends' : 'send'} every address on to the same path on ${plan.canonical}, with a 301`);
+    return { hosts: attached, canonical: plan.canonical, redirects: redirected.map(({ from, to }) => ({ from, to })) };
   }
 
   return { publish, previewUrl, makeLive, takeBack, listVersions, history, status, verify, exportBuild, attachHosts };

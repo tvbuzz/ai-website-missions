@@ -181,23 +181,28 @@ export function foldIntoSite(siteDir, { crawl, facts, keep = 'articles', today =
   return { added, kept, left, carried, siteIndex: listed };
 }
 
-// The site index: every page carried from the old site that no menu reaches, listed, and linked
-// from the footer of every page. The articles have their own listing, which the menu reaches.
+// The site index: a page that lists every page of the site, linked from the footer of every page,
+// so that no page carried from the old site, nor any other page the menu misses, is reached by
+// nothing. The list is the core's (site.json's site_index, core 0.17.0): it lists, at each build,
+// every page that is no article, list or topic, by section, and any page that nothing else
+// reaches; this writes only the page's opening words. The articles have their own listing. Made
+// when anything was carried; taken away again when nothing was. Answers how many carried pages
+// it lists.
 function siteIndex(siteDir, settings, brief, carried, today) {
-  const nav = new Set((settings.navigation || []).flatMap((l) => [l.href, ...(l.children || []).map((c) => c.href)]));
-  const pages = carried.pages.filter((p) => !nav.has(p.path));
   const file = path.join(siteDir, 'content', 'pages', `${SITE_INDEX.slice(1, -1)}.md`);
   const columns = (settings.footer?.columns || []).map((c) => ({ ...c, links: c.links.filter((l) => l.href !== SITE_INDEX) })).filter((c) => c.links.length);
-  if (!pages.length) {
+  if (!carried.pages.length && !carried.articles.length) {
     fs.rmSync(file, { force: true });
+    if (settings.site_index === SITE_INDEX) delete settings.site_index;
     if (settings.footer) settings.footer.columns = columns;
     return 0;
   }
   const name = brief.company.name;
-  const list = pages.sort((a, b) => a.title.localeCompare(b.title)).map((p) => `- [${p.title.replace(/([[\]\\])/g, '\\$1')}](${p.path})`).join('\n');
-  fs.writeFileSync(file, `---\ntemplate: page\npath: ${SITE_INDEX}\ntitle: ${JSON.stringify('Every page')}\ndescription: ${JSON.stringify(`Every page of ${name}'s site that the menu does not list, kept from the old site at the addresses they had.`)}\nupdated: ${today}\n---\n\nPages kept from ${name}'s old site, at the addresses they had there:\n\n${list}\n`);
+  const articles = settings.articles?.path || '/articles/';
+  fs.writeFileSync(file, `---\ntemplate: page\npath: ${SITE_INDEX}\ntitle: ${JSON.stringify('Every page')}\ndescription: ${JSON.stringify(`Every page of ${name}'s site, by section, with the pages kept from the old site at the addresses they had.`)}\nupdated: ${today}\n---\n\nEvery page of ${name}'s site, by section. The articles are listed on [their own page](${articles}).\n`);
+  settings.site_index = SITE_INDEX;
   settings.footer = { ...(settings.footer || {}), columns: [...columns, { title: 'More', links: [{ label: 'Every page', href: SITE_INDEX }] }] };
-  return pages.length;
+  return carried.pages.length;
 }
 
 // The old addresses' redirects, into site.json: the rules this module wrote before (previous: their

@@ -74,6 +74,7 @@ export async function startFakeCloudflare({
   const databases = new Map(); // id -> a database with D1's own calls (prepare, bind, all), as a test gives it
   const domains = new Map(); // host -> worker name
   const refusedZones = []; // zones a test says are not on the account
+  const zones = new Map(); // zone name -> { id, name, rules: null | [] }: the account's zones, made as they are asked for
   const calls = []; // every request received, for the tests to count
   const rateCalls = []; // every call of a rate limit binding, for the tests to see
   const moduleDir = await mkdtemp(join(tmpdir(), 'fake-cloudflare-'));
@@ -787,6 +788,67 @@ export async function startFakeCloudflare({
     return [{ results: out.results, success: true, meta: out.meta ?? {} }];
   }
 
+  // ---- Zones and their redirect rules -------------------------------------
+  // A zone of the account: any name of two labels that a test did not refuse,
+  // or one a test added (addZone). READ, in Cloudflare's pages: List Zones
+  // (GET /zones, filtered by name and account.id) and the Rulesets API's zone
+  // entry point for the phase http_request_dynamic_redirect (GET answers 404
+  // while there is none; PUT { rules } replaces every rule, and makes the
+  // entry point if there is none). A redirect rule ("Single Redirects") runs
+  // before the request reaches the Worker. The fake applies only the rules of
+  // the form the publisher writes: http.host eq "<host>", sent to
+  // concat("https://<host>", http.request.uri.path), with the query kept.
+  function zoneNamed(name) {
+    const lower = String(name).toLowerCase();
+    if (refusedZones.includes(lower)) return null;
+    if (!zones.has(lower)) {
+      if (lower.split('.').length !== 2) return null;
+      zones.set(lower, { id: createHash('sha256').update(`zone:${lower}`).digest('hex').slice(0, 32), name: lower, rules: null });
+    }
+    return zones.get(lower);
+  }
+  const zoneById = (id) => [...zones.values()].find((zone) => zone.id === id) ?? null;
+
+  function checkRule(rule) {
+    if (!rule || typeof rule !== 'object') throw new Refusal(400, 20021, 'each rule is an object');
+    if (rule.action !== 'redirect') throw new Refusal(400, 20021, 'a rule of this phase has the action "redirect"');
+    if (typeof rule.expression !== 'string' || !rule.expression) throw new Refusal(400, 20021, 'a rule needs an expression');
+    const target = rule.action_parameters?.from_value?.target_url;
+    if (!target || (typeof target.value !== 'string' && typeof target.expression !== 'string')) throw new Refusal(400, 20021, 'a redirect needs a target_url with a value or an expression');
+    const code = rule.action_parameters.from_value.status_code ?? 301;
+    if (![301, 302, 303, 307, 308].includes(code)) throw new Refusal(400, 20021, 'status_code is one of 301, 302, 303, 307, 308');
+  }
+
+  function setRules(zone, rules) {
+    if (!Array.isArray(rules)) throw new Refusal(400, 20021, 'rules must be a list');
+    rules.forEach(checkRule);
+    zone.rules = rules.map((rule) => ({ ...structuredClone(rule), id: rule.id ?? randomUUID().replace(/-/g, ''), version: '1', last_updated: new Date(clock()).toISOString() }));
+    return { id: `${zone.id.slice(0, 16)}-redirects`, kind: 'zone', phase: 'http_request_dynamic_redirect', rules: zone.rules };
+  }
+
+  // The redirect that the zone of a host answers for a request, or null.
+  function zoneRedirect(url) {
+    const host = url.hostname.toLowerCase();
+    const labels = host.split('.');
+    for (let i = 0; i <= labels.length - 2; i += 1) {
+      const zone = zones.get(labels.slice(i).join('.'));
+      if (!zone) continue;
+      if (!zone.rules) return null;
+      for (const rule of zone.rules) {
+        if (rule.enabled === false) continue;
+        const on = /^http\.host eq "([^"]+)"$/.exec(rule.expression);
+        if (!on || on[1] !== host) continue;
+        const from = rule.action_parameters.from_value;
+        const to = /^concat\("(https:\/\/[^"]+)", http\.request\.uri\.path\)$/.exec(from.target_url.expression ?? '');
+        if (!to) throw new Error(`The fake applies no redirect rule of this form: ${JSON.stringify(from.target_url)}`);
+        const query = from.preserve_query_string ? url.search : '';
+        return new Response(null, { status: from.status_code ?? 301, headers: { location: `${to[1]}${url.pathname}${query}` } });
+      }
+      return null;
+    }
+    return null;
+  }
+
   // ---- The HTTP server ----------------------------------------------------
 
   async function route(request, raw) {
@@ -809,6 +871,27 @@ export async function startFakeCloudflare({
         return { status: 200, body: envelope(await queryDatabase(decodeURIComponent(match[1]), json())) };
       }
       throw new Refusal(404, 7003, 'No route for that URI');
+    }
+
+    if (method === 'GET' && url.pathname === '/client/v4/zones') {
+      requireApiToken(request);
+      const name = url.searchParams.get('name');
+      const of = url.searchParams.get('account.id');
+      if (!name) throw new Refusal(400, 1001, 'the fake lists zones by name only');
+      const zone = of && of !== accountId ? null : zoneNamed(name);
+      return { status: 200, body: envelope(zone ? [{ id: zone.id, name: zone.name, status: 'active', account: { id: accountId } }] : []) };
+    }
+    if ((match = /^\/client\/v4\/zones\/([^/]+)\/rulesets\/phases\/([^/]+)\/entrypoint$/.exec(url.pathname))) {
+      requireApiToken(request);
+      const zone = zoneById(decodeURIComponent(match[1]));
+      if (!zone) throw new Refusal(404, 1001, 'no zone of that id on this account');
+      if (match[2] !== 'http_request_dynamic_redirect') throw new Refusal(404, 7003, 'the fake keeps the redirect phase only');
+      if (method === 'GET') {
+        if (!zone.rules) throw new Refusal(404, 10003, 'could not find entrypoint ruleset in the http_request_dynamic_redirect phase');
+        return { status: 200, body: envelope({ id: `${zone.id.slice(0, 16)}-redirects`, kind: 'zone', phase: 'http_request_dynamic_redirect', rules: zone.rules }) };
+      }
+      if (method === 'PUT') return { status: 200, body: envelope(setRules(zone, json().rules)) };
+      throw new Refusal(405, 7001, 'method not allowed');
     }
 
     const prefix = `/client/v4/accounts/${accountId}/workers`;
@@ -1102,9 +1185,11 @@ export async function startFakeCloudflare({
   async function siteFetch(input, init = {}) {
     let request = new Request(input, { ...init, redirect: 'manual' });
     for (let hop = 0; hop < 5; hop += 1) {
-      const version = versionFor(new URL(request.url).host);
-      if (!version) return new Response('The fake hosts nothing at this address', { status: 404 });
-      const response = await serve(version, request);
+      // A zone's redirect rule answers before the request reaches the Worker.
+      const ruled = zoneRedirect(new URL(request.url));
+      const version = ruled ? null : versionFor(new URL(request.url).host);
+      if (!ruled && !version) return new Response('The fake hosts nothing at this address', { status: 404 });
+      const response = ruled ?? (await serve(version, request));
       const location = response.headers.get('location');
       if (response.status >= 300 && response.status < 400 && location && init.redirect !== 'manual') {
         request = new Request(new URL(location, request.url), { headers: request.headers });
@@ -1204,10 +1289,24 @@ export async function startFakeCloudflare({
     },
     // The host names attached to a Worker, as the edge routes them.
     hostsOf: (workerName) => [...domains.entries()].filter(([, name]) => name === workerName).map(([host]) => host),
-    // A zone that is not on the account: attaching a host in it is refused.
+    // A zone that is not on the account: attaching a host in it is refused,
+    // and List Zones does not name it.
     refuseZone(zone) {
       refusedZones.push(String(zone).toLowerCase());
     },
+    // A zone of the account whose name is not of two labels (example.co.uk).
+    addZone(name) {
+      const lower = String(name).toLowerCase();
+      zones.set(lower, { id: createHash('sha256').update(`zone:${lower}`).digest('hex').slice(0, 32), name: lower, rules: null });
+    },
+    // A redirect rule that a person wrote in the dashboard, beforehand.
+    addRedirectRule(zoneName, rule) {
+      const zone = zoneNamed(zoneName);
+      if (!zone) throw new Error(`No zone ${zoneName}`);
+      setRules(zone, [...(zone.rules ?? []), rule]);
+    },
+    // The zone's redirect rules as they stand, or null while it has none.
+    redirectRulesOf: (zoneName) => structuredClone(zoneNamed(zoneName)?.rules ?? null),
     // "Versions older than 30 days are deleted, unless they are one of the
     // Worker's 100 most recent versions or are currently deployed."
     forgetVersion(workerName, versionId) {

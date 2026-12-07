@@ -96,9 +96,15 @@ stops going live, for a person. A site that cannot be read is passed over, and t
 mail says so.
 
 Once the site is live, the conductor routes its host names to it: the new site's own (its
-origin, from the studio's words) and the old site's, each with and without "www.". A refusal
-(the domain is not on the Cloudflare account, another Worker holds it) is written into the
-record and asked again at the next tick; the site stays live on its own address meanwhile.
+origin, from the studio's words) and the old site's, each with and without "www.". One of them
+is canonical: the host of the new site's origin, the address its pages name (with no origin, the
+host the old site itself answered on). Every other host sends each request on, with a 301, to the
+same path there, by a redirect rule in its zone, and the canonical host sends an old path on to
+its new page; so an old "www" address takes two hops and lands on its page (publisher/README.md,
+"Host names"). The record keeps the hosts, the canonical one and the redirects, and the live mail
+names them. A refusal (the domain is not on the Cloudflare account, another Worker holds it,
+another redirect rule already answers on a host) is written into the record and asked again at
+the next tick; the site stays live on its own address meanwhile.
 `test/old-site.test.js` walks one invented client through all of it.
 
 ## What it does not do yet
