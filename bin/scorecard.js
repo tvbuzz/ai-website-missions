@@ -26,7 +26,7 @@ import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { buildSite } from '../core/index.js';
 import { startServer } from '../check/server.js';
-import { scoreSite, SPEED_CURVES, THROTTLE } from '../check/scorecard.js';
+import { scoreSite, siteTotals, SPEED_CURVES, THROTTLE } from '../check/scorecard.js';
 
 const require = createRequire(import.meta.url);
 const USAGE = 'Usage: node bin/scorecard.js [label=]<site folder | built folder | static folder | https address> ... [--direction <id>] [--draft] [--max-pages N] [--speed-pages N] [--runs N] [--json <file>] [--md <file>]';
@@ -117,9 +117,10 @@ export function renderMarkdown(results) {
   const L = [];
   L.push('# Scorecard: speed, schema, feeds and links, with page basics beside them');
   L.push('');
-  L.push(table(['Site', 'Speed', 'Schema', 'Feeds', 'Links', 'Page basics', 'Largest paint (median)', 'Page weight', 'Pages read', 'How it was served'],
-    results.map((r) => (r.error ? [r.label, '-', '-', '-', '-', '-', '-', '-', '-', `not scored: ${r.error}`]
-      : [r.label, r.scores.speed, r.scores.schema, r.scores.feeds, r.scores.links, r.scores.basics ?? '-', speedFigures(r).lcp, speedFigures(r).weight, `${r.pages}${r.capped ? ' (limit reached)' : ''}`, r.kind]))));
+  // The two totals sit after the four parts they sum, and before page basics, which is in neither.
+  L.push(table(['Site', 'Speed', 'Schema', 'Feeds', 'Links', 'Total of 400', 'Publishable total', 'Page basics', 'Largest paint (median)', 'Page weight', 'Pages read', 'How it was served'],
+    results.map((r) => (r.error ? [r.label, '-', '-', '-', '-', '-', '-', '-', '-', '-', '-', `not scored: ${r.error}`]
+      : [r.label, r.scores.speed, r.scores.schema, r.scores.feeds, r.scores.links, siteTotals(r)?.plain ?? '-', siteTotals(r)?.publishable ?? '-', r.scores.basics ?? '-', speedFigures(r).lcp, speedFigures(r).weight, `${r.pages}${r.capped ? ' (limit reached)' : ''}`, r.kind]))));
   L.push('');
   const units = Object.values(SPEED_CURVES).map((c) => c.unit);
   for (const r of results.filter((x) => !x.error)) {
@@ -127,6 +128,12 @@ export function renderMarkdown(results) {
     L.push('');
     L.push(`Read ${r.readAt} from ${r.home}. ${r.pages} pages crawled, ${r.articles} of them read as articles.${r.homeRedirect ? ` The address given answered ${r.homeRedirect.statuses.join(', then ')} to ${r.homeRedirect.to}, so that site was read.` : ''}${r.aliases.length ? ` Addresses on ${r.aliases.map((a) => a.from).join(', ')} (the site's own future address) were read as this site.` : ''}${r.draft ? ' **This site closes itself to search engines (a draft):** ' + `${r.links.draftGatePoints} of its links points are lost to that alone.` : ''}`);
     L.push('');
+    const t = siteTotals(r);
+    if (t) {
+      L.push(t.lockPoints ? `Total ${t.plain} of 400 as served; publishable total ${t.publishable}, with the ${t.lockPoints} points the draft lock costs set aside.`
+        : `Total ${t.plain} of 400; publishable total the same${r.draft ? ': the draft lock costs nothing here' : ', since the site is open to search'}.`);
+      L.push('');
+    }
     if (r.capped) { L.push(`**The crawl stopped at its limit of ${r.maxPages} pages:** pages beyond it were not read, and the orphan part counts half.`); L.push(''); }
     if (r.targetsSkipped) { L.push(`**${r.targetsSkipped} internal link targets beyond the limit of ${r.maxTargets} were not checked:** the links part counts only those checked.`); L.push(''); }
     if (r.notAsked?.length) { L.push(`Addresses on other hosts, not asked, since a site on this machine is scored without leaving it (${r.notAsked.length}): ${r.notAsked.slice(0, 10).join(', ')}${r.notAsked.length > 10 ? ', ...' : ''}. Each counts as not answering.`); L.push(''); }
@@ -166,6 +173,7 @@ export function renderMarkdown(results) {
   L.push('- **Page basics** (a fifth number, kept apart so that it cannot dilute the four): each crawled page\'s head and headings, as served. Parts, each the share of pages that have it: a title (20); a meta description (15); exactly one main heading, with text (15); an alt attribute on every picture, empty for one that only decorates (15); a share card, title a third and picture two thirds, from Open Graph or Twitter tags (15); a language tag on the page (10); titles that no other page repeats (5); descriptions that no other page repeats (5). These are the page-level checks of Lighthouse\'s SEO audit, with its language check and a share card added for previews in chat and social apps.');
   L.push('- **Feeds**: the RSS or Atom feed the home page names (else the first any page names, else one at a usual address). Parts: named in the home page\'s head (20) and in other pages\' heads (10); answers and parses (10); channel title, address and description (5); each item complete with a readable date (10); each item\'s address answers with no redirect (15); the newest dated posts of the site are in it (10: a post is a page whose Open Graph type is article, or that sits one level under the feed\'s own listing; a page that types itself otherwise, such as a case study typed "website", is not one, whatever its data holds); full text (5), authors (5), categories (5); its own address, language and last update (5). A JSON Feed is noted, not scored: search engines and feed readers use RSS and Atom.');
   L.push('- **Links**: a breadth-first crawl from the home page through every internal link, as files are handed out (no scripts run), addresses compared without fragment or tracking tags (any other query is kept). A site served on this machine is read without asking any other host. Each part is the share found; a part shows all its points, and a score 100, only when nothing was lost (speed keeps Lighthouse\'s rounding). Parts: internal link targets that answer (30; every 1% broken costs 5% of these); a sitemap that parses (5), whose entries answer without a redirect and are indexable and canonical (5), that lists the indexable pages (5), with last-modified dates (5, present: their accuracy is not checked); a robots file that answers (3), lets in Googlebot, Bingbot, GPTBot, OAI-SearchBot, ClaudeBot and PerplexityBot (4), and names the sitemap (3); self-canonical pages whose address answers (10); no sitemap page that no link reaches (10; unmeasured counts half); pages within three clicks of home (5); three or more links in a page\'s own text (5); pages open to indexing (10). A draft that closes itself on purpose (its robots file shuts every crawler out, or its home page or most of its pages say noindex) keeps every part in its score, and the report says how many of the points lost are the gate\'s: the robots file\'s way in for crawlers, pages open to indexing and the sitemap\'s cover of them; and, when its sitemap lists no address, the parts only a listed address can earn (entries that answer, their dates, the robots file naming the sitemap, the orphan count).');
+  L.push('- **Totals**: the total of 400 is speed, schema, feeds and links added up, as served; page basics are in neither total. The publishable total is the same sum with only the links parts that a draft loses by closing itself to search on purpose (the parts named just above as the gate\'s) counted at full points. Whether a site is such a draft is read from the site itself, as it is served: its robots file, and its pages\' noindex. Nothing else is set aside, so a fault of the site\'s own still costs it in both. A site open to search gets the same number twice.');
   L.push('- Judgements in these choices: the weights within schema, feeds and links are this script\'s, not a published standard; what counts as an article is read from Open Graph, the data, or a blog-like address, and what counts as a post the feed should carry from Open Graph or the feed\'s own listing; a page\'s "own text" is its main element without nav, header and footer; a score is the points won out of the points that apply.');
   return L.join('\n');
 }

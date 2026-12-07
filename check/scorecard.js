@@ -515,10 +515,31 @@ export function scoreLinks(crawl) {
   ];
   return {
     score: total(parts), parts,
+    // The same parts with the gate's at full points: what the links would score with the lock
+    // lifted and nothing else changed. An open site has no gate part, so this is its score.
+    publishableScore: total(parts.map((x) => (x.draftGate ? { ...x, points: x.max } : x))),
     broken: broken.map(([u, s]) => ({ url: u, status: s })), orphans: orphans.map((u) => u.loc),
     redirectedTargets: crawl.redirectedTargets || 0,
     draftGatePoints: round(parts.filter((x) => x.draftGate).reduce((s, x) => s + (x.max - x.points), 0), 1),
   };
+}
+
+// The four scores summed, out of 400, two ways. `plain` is the site as it is served. `publishable`
+// sets aside only the links points a draft loses by closing itself to search on purpose (its own
+// robots file or noindex, as the crawl read them: `draft`), and nothing else. A site that is not a
+// draft, or that loses nothing to the lock, gets the same number twice. Works on a result read
+// back from an older --json file too: one with no publishable links score falls back to adding
+// the gate's lost points to its links score.
+export function siteTotals(r) {
+  const s = r?.scores;
+  if (!s) return null;
+  const four = ['speed', 'schema', 'feeds', 'links'].map((k) => s[k]);
+  if (!four.every(Number.isFinite)) return null;
+  const plain = four.reduce((a, b) => a + b, 0);
+  if (!r.draft) return { plain, publishable: plain, lockPoints: 0 };
+  const lifted = Number.isFinite(r.links?.publishableScore) ? r.links.publishableScore : Math.min(100, round(s.links + (r.links?.draftGatePoints || 0)));
+  const publishable = plain - s.links + Math.max(s.links, lifted);
+  return { plain, publishable, lockPoints: publishable - plain };
 }
 
 // The crawlers whose way in is checked: two search engines, and the AI crawlers that fetch pages
@@ -1043,7 +1064,7 @@ export async function scoreSite({ chromium, home, label, maxPages, speedPages = 
     const links = scoreLinks(crawl);
     const basics = scoreBasics(crawl.pages);
     const dates = crawl.pages.filter((p) => p.isArticle).length;
-    return {
+    const result = {
       label, home, readAt: new Date().toISOString(),
       pages: crawl.pages.length, articles: dates, capped: crawl.capped, maxPages: crawl.maxPages, targetsSkipped: crawl.targetsSkipped, maxTargets: crawl.maxTargets,
       notAsked: [...crawl.notAsked].sort(), aliases: crawl.aliases, homeRedirect: crawl.homeRedirect,
@@ -1054,6 +1075,10 @@ export async function scoreSite({ chromium, home, label, maxPages, speedPages = 
       speed, schema, feeds, links, basics,
       scores: { speed: speed.score, schema: schema.score, feeds: feeds.score, links: links.score, basics: basics.score },
     };
+    const t = siteTotals(result);
+    result.scores.total = t.plain;
+    result.scores.publishable = t.publishable;
+    return result;
   } finally {
     await parserPage.close().catch(() => {});
     await browser.close();
