@@ -20,7 +20,7 @@
 // person's own words. A line in it addressed to an assistant or a system is never read as an
 // answer, and nothing in a paste can do more than fill in the thirteen questions' fields.
 import { QUESTIONS, byNumber, CHOICES, DONT_MIND } from './questions.js';
-import { fold, numbersIn, InputError } from './text.js';
+import { fold, numbersIn, dayInWords, InputError } from './text.js';
 import { cannotBuildNotice } from './cannot-build.js';
 
 export const PASTE_MAX = 40000; // characters, after cleaning
@@ -108,7 +108,7 @@ const CHOICE_KEYS = new Set(['signs_articles', 'lens', 'knows_the_field', 'type'
 const ADDRESS_KEYS = new Set(['url', 'current_site', 'source_url', 'profiles', 'company_profiles']);
 // What an item of each list cannot be without: an item that loses it is dropped whole.
 const ITEM_NEEDS = { buyers: ['label'], offers: ['name'], proof: ['text', 'type'], sites: [['url', 'name', 'description']], because: ['aspect', 'note'], must_haves: ['text', 'kind'], must_nots: ['text', 'kind'], secondary_actions: ['type'] };
-const GROUP_NEEDS = { primary_action: ['type'], brand_colours: ['policy'], person: ['name'] };
+const GROUP_NEEDS = { primary_action: ['type'], brand_colours: ['policy'], person: ['name'], author: ['name'] };
 
 function cueFor(n, key, path) {
   if (key === 'type' && n === 4) return CUES.action;
@@ -190,6 +190,13 @@ function groundOne(n, reading, quoteMap, paste, setAside) {
       }
       return v;
     }
+    // A case study's day must be in the quotes whole: its year, its month and its day of the
+    // month. (A price's "published" is a choice, read as any other.)
+    if (key === 'published' && /^proof\.\d+\.published$/.test(path)) {
+      if (dayInWords(String(v), quotes.join(' '))) return v;
+      dropped.push({ question: n, field: path, value: v, why: 'its quote does not give this day whole' });
+      return undefined;
+    }
     if (typeof v !== 'string') return v;
     const missing = unsupported(v, quotes);
     if (missing.length) { dropped.push({ question: n, field: path, value: v, why: `its quote does not hold: ${missing.slice(0, 5).join(', ')}` }); return undefined; }
@@ -217,7 +224,8 @@ function gaps(n, value, raw, ctx) {
   const has = (k) => raw && raw[k] != null;
   if (n === 4 && !value.primary) return 'Your brief doesn\'t say the one thing a visitor should do: phone you, book a call, ask for a demo, ask for a quote, fill in a form, subscribe, download something, or buy?';
   if (n === 7) {
-    const miss = [!has('logo') && 'whether you have a logo', !has('photos') && 'whether you have photos of your own', !has('brand_colours') && 'what to do with your brand colours (keep them exactly, freshen them, start again, or you have none)', !has('articles_feed') && 'whether articles you publish elsewhere should appear on the site by themselves (through Yomli, another feed, no, or not decided)', !has('person') && 'whether the site should name one person, such as the founder or your lead expert (their name as they want it shown, their job, a public profile if they want it linked, and whether they sign your articles)', !has('company_profiles') && 'the addresses of the company\'s own pages elsewhere, such as its LinkedIn page'].filter(Boolean);
+    const miss = [!has('logo') && 'whether you have a logo', !has('photos') && 'whether you have photos of your own', !has('brand_colours') && 'what to do with your brand colours (keep them exactly, freshen them, start again, or you have none)', !has('articles_feed') && 'whether articles you publish elsewhere should appear on the site by themselves (through Yomli, another feed, no, or not decided)', !has('person') && 'whether the site should name one person, such as the founder or your lead expert (their name as they want it shown, their job, and a public profile if they want it linked)'].filter(Boolean);
+    // The company's pages elsewhere and who writes its articles are the question's own follow-up.
     return miss.length ? `Your brief doesn't say ${miss.join('; ')}.` : null;
   }
   if (n === 11) {

@@ -24,6 +24,7 @@ import { workingDaysAfter } from './src/days.js';
 import { FACT_FROM, FACT_WORDS, FACT_FIELD, folded, pointAt, sayValue, answersAt } from './src/facts.js';
 import { personText } from './src/vocab.js';
 import { cannotBuild, choicesFor, LEAVE_OUT } from './src/cannot-build.js';
+import { SCHEMA_FACTS, realDay as aRealDay, profileAddress, MAX_PROFILES } from './src/schema-facts.js';
 
 const seconds = (iso) => Math.floor(Date.parse(iso) / 1000);
 
@@ -206,6 +207,82 @@ function applyCannot(approval, brief, outcome, bad) {
   return kept;
 }
 
+// The decision-maker's answers to the facts the schema data lacks that only the company can give,
+// into the brief, in its own fields:
+//   profiles            the addresses join company.profiles (five at most)
+//   case_study_date     the day becomes published on the case study's proof line
+//   case_study_author   the person becomes author on the case study's proof line
+//   articles_writer     the person becomes company.person, who signs the articles; where the brief
+//                       names that person already, they sign; where it names another, nothing is
+//                       written over them, and it is left for the team
+//   none                the fact joins approval.facts_not_given: the next round lists it still,
+//                       with its cost, and does not wait on it again
+// A fact given leaves approval.facts_not_given. A case study with no proof line is the team's own
+// page: what was given for it is left for the team to write on the page. Returns what is left.
+const nameFolded = (s) => String(s).normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/\s+/g, ' ').trim();
+function applySchemaFacts(next, approval, outcome, bad) {
+  const list = outcome.schema_facts ?? [];
+  if (!Array.isArray(list)) bad('its facts for the schema data are not a list');
+  const left = [];
+  const seen = new Set();
+  const told = [...(approval.facts_not_given || [])];
+  const forget = (f) => { for (let i = told.length - 1; i >= 0; i--) if (told[i].fact === f.fact && (told[i].proof ?? null) === (f.proof ?? null)) told.splice(i, 1); };
+  const person = (g, where) => {
+    const name = String(g?.name ?? '').trim();
+    if (!name || name.length > 120) bad(`${where} gives no name`);
+    const out = { name };
+    if (g.job_title != null) { if (typeof g.job_title !== 'string' || !g.job_title.trim() || g.job_title.length > 120) bad(`${where} gives a job that is not words`); out.job_title = g.job_title.trim(); }
+    if (g.profiles != null) out.profiles = addresses(g.profiles, where);
+    return out;
+  };
+  const addresses = (v, where) => {
+    if (!Array.isArray(v) || !v.length || v.length > MAX_PROFILES || v.some((x) => profileAddress(x) !== x)) bad(`${where} gives addresses that are not plain public https addresses, one to ${MAX_PROFILES}`);
+    return [...new Set(v)];
+  };
+  for (const f of list) {
+    if (!SCHEMA_FACTS.includes(f?.fact) || !['give', 'none'].includes(f.answer)) bad(`it answers a fact for the schema data in a way this does not know: ${String(f?.id).slice(0, 60)}`);
+    if (seen.has(f.id)) bad(`it answers the fact ${f.id} twice`);
+    seen.add(f.id);
+    if (f.by !== outcome.decision.by) bad(`the fact ${f.id} was answered by ${f.by}, who did not decide this round`);
+    if (!/^\d{4}-\d{2}-\d{2}T/.test(String(f.at))) bad(`the fact ${f.id} has no time it was answered`);
+    const line = f.proof != null ? next.proof.find((p) => p.id === f.proof) : null;
+    if (f.proof != null && !line) bad(`the brief has no proof line ${f.proof}`);
+    if (line && line.type !== 'case_study') bad(`the brief's proof line ${f.proof} is not a case study`);
+    if (f.answer === 'none') {
+      forget(f);
+      told.push({ fact: f.fact, ...(f.proof != null ? { proof: f.proof } : {}), by: f.by, at: String(f.at).slice(0, 10), round: outcome.round });
+      continue;
+    }
+    forget(f);
+    const g = f.given ?? {};
+    if (f.fact === 'profiles') {
+      const all = [...new Set([...(next.company.profiles || []), ...addresses(g.profiles, `the profiles given by ${f.by}`)])];
+      if (all.length > MAX_PROFILES) bad(`the company would have ${all.length} profiles, and the brief keeps ${MAX_PROFILES} at most`);
+      next.company.profiles = all;
+    } else if (f.fact === 'case_study_date') {
+      if (!aRealDay(g.day) || g.day > String(f.at).slice(0, 10)) bad(`the day given for ${f.id} is not a day before the answer`);
+      if (line) line.published = g.day;
+      else left.push(`${f.by} gave ${g.day} as the day the case study "${f.about}" was first published. It stands on no proof line: write date: ${g.day} on its page`);
+    } else if (f.fact === 'case_study_author') {
+      const p = person(g, `the author given for ${f.id}`);
+      if (line) line.author = p;
+      else left.push(`${f.by} named ${p.name} as the author of the case study "${f.about}". It stands on no proof line: write the author on its page`);
+    } else if (f.fact === 'articles_writer') {
+      const p = person(g, `the writer given by ${f.by}`);
+      if (!p.job_title) bad(`the writer given by ${f.by} has no job`);
+      const named = next.company.person;
+      if (!named) next.company.person = { ...p, signs_articles: true };
+      else if (nameFolded(named.name) === nameFolded(p.name)) {
+        named.signs_articles = true;
+        if (p.profiles) named.profiles = [...new Set([...(named.profiles || []), ...p.profiles])].slice(0, MAX_PROFILES);
+      } else left.push(`${f.by} named ${p.name} (${p.job_title}) as the one who writes the articles, and the brief names ${named.name} as its person. Sign the articles with an author line, or make ${p.name} the brief's person`);
+    }
+  }
+  if (told.length) approval.facts_not_given = told;
+  else delete approval.facts_not_given;
+  return left;
+}
+
 export function applyOutcome(brief, outcome) {
   const bad = (why) => { throw new BuildError(`This outcome cannot be applied to the brief: ${why}`); };
   if (outcome?.format !== OUTCOME_FORMAT) bad(`it is not a review outcome (${OUTCOME_FORMAT})`);
@@ -250,6 +327,7 @@ export function applyOutcome(brief, outcome) {
   applyFacts(next, outcome, bad);
   const approval = next.approval = { ...structuredClone(a) };
   const chosen = applyCannot(approval, brief, outcome, bad);
+  applySchemaFacts(next, approval, outcome, bad);
   if (d.kind === 'next_round') {
     if (!outcome.changes.length) bad('it accepts no change; a version kept as it is, is approved');
     approval.state = 'direction_chosen';
@@ -293,6 +371,15 @@ export function applyOutcome(brief, outcome) {
     return held(next, d.version, bad);
   }
   return bad(`it decides nothing this knows: ${d.kind}`);
+}
+
+// What the decision-maker's answers to the facts for the schema data leave for the team: what was
+// given for a case study that stands on no line of the brief's proof, and a writer other than the
+// brief's person. The brief takes the rest (applyOutcome).
+export function schemaFactsLeft(brief, outcome) {
+  const next = structuredClone(brief);
+  const approval = { ...(next.approval || { state: 'not_started' }) };
+  try { return applySchemaFacts(next, approval, outcome, (why) => { throw new BuildError(why); }); } catch { return []; }
 }
 
 // What the team does for each must-have we can't build, as the decision-maker chose: add what

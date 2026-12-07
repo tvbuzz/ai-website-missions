@@ -113,6 +113,28 @@ export function numbersIn(text) {
   return [...new Set(out)];
 }
 
+// A day as the brief writes one (2025-06-02), and whether a person's words give that day: the
+// day written so, or its year, the day of the month and the month, by name or figure ("2 June
+// 2025", "June 2nd, 2025", "02/06/2025"). A month and a year alone give no day.
+const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+export function realDay(s) {
+  if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const t = new Date(`${s}T00:00:00Z`);
+  return !Number.isNaN(t.getTime()) && t.toISOString().slice(0, 10) === s;
+}
+export function dayInWords(day, said) {
+  if (!realDay(day)) return false;
+  if (String(said ?? '').includes(day)) return true;
+  const [y, m, d] = day.split('-').map(Number);
+  const figures = String(said ?? '').match(/\d+/g) || [];
+  const has = (n) => figures.some((f) => Number(f) === n);
+  const w = ` ${fold(said)} `;
+  const month = MONTHS[m - 1];
+  const named = w.split(' ').some((x) => x.length >= 3 && month.startsWith(x.replace(/\.$/, '')));
+  const dayFigure = new RegExp(`(^|[^0-9])0?${d}(st|nd|rd|th)?([^0-9]|$)`).test(String(said ?? ''));
+  return has(y) && dayFigure && (named || has(m));
+}
+
 // The names in a text: words with a capital letter that do not open a sentence (with
 // firstToo, those that do as well), and words that mix letters and digits. "I" is no name.
 export function namesIn(text, { firstToo = false } = {}) {

@@ -210,6 +210,9 @@ test('a client names their old site in the brief, confirms or corrects its facts
     assert.ok(why.some((w) => /Facts to confirm/.test(w)), `approval waits while facts are open: ${why.join(' ')}`);
     for (const f of facts) if (f !== phone && f !== legal) assert.equal((await asMe('PUT', 'fact', { fact: f.id, answer: 'confirm' })).status, 200, f.id);
     for (const h of r1.versions.find((v) => v.id === chosen).checks.human) assert.equal((await asMe('PUT', 'tick', { version: chosen, rule: h.id })).status, 200);
+    // The facts only the company can give, asked again beside approval: the practice said in the
+    // chat that it has none of them, so the decision-maker answers each that there is none.
+    for (const f of (await asMe('GET', 'state')).data.decide.schema_facts.list) assert.equal((await asMe('PUT', 'schema-fact', { fact: f.id, answer: 'none' })).status, 200, f.id);
     const state = (await asMe('GET', 'state')).data.decide.approve[chosen];
     ({ why } = state);
     assert.deepEqual(why, [], `what still holds approval back: ${why.join(' ')}`);

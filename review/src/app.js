@@ -29,6 +29,7 @@ import { personState, passedOverAt, deciderOf, toScore, sendGate, approveGate, a
 import { outcomeOf } from './outcome.js';
 import { workingDaysAfter } from './days.js';
 import { checkFacts, factAnswer, factsAnswered } from './facts.js';
+import { checkSchemaFacts, schemaAnswer, schemaFactsAnswered } from './schema-facts.js';
 import { choicesFor } from './cannot-build.js';
 
 const MAX_DEFINITION = 256 * 1024;
@@ -75,6 +76,7 @@ function checkDefinition(d) {
   need(Array.isArray(d.locked ?? []) && Array.isArray(d.rules ?? []), 'locked and rules must be lists');
   need(Number.isInteger(d.conflicts_open ?? 0), 'conflicts_open must be a whole number');
   bad.push(...checkFacts(d.facts));
+  bad.push(...checkSchemaFacts(d.schema_facts));
   bad.push(...checkCarried(d));
   return bad;
 }
@@ -111,7 +113,7 @@ const carriedAt = (c) => Math.floor(Date.parse(`${c.at}T00:00:00Z`) / 1000);
 // --- what the store keeps, read back as one round ---------------------------------------------
 async function loadRound(db, id) {
   const q = (sql) => db.prepare(sql).bind(id);
-  const [r, people, marks, scores, views, borrows, answers, ticks, moves, facts, cannot] = await db.batch([
+  const [r, people, marks, scores, views, borrows, answers, ticks, moves, facts, cannot, given] = await db.batch([
     q('SELECT * FROM rounds WHERE id = ?1'),
     q('SELECT id, role, decider, account, link_from, handed_in_at, last_act_at FROM people WHERE round_id = ?1 ORDER BY rowid'),
     q('SELECT by, version, page, part, verdict, aspect, way, comment, at, late FROM marks WHERE round_id = ?1 ORDER BY at, rowid'),
@@ -123,6 +125,7 @@ async function loadRound(db, id) {
     q("SELECT by, act, body, at FROM history WHERE round_id = ?1 AND act IN ('hand-over', 'decider') ORDER BY seq"),
     q('SELECT fact, answer, words, by, at FROM facts WHERE round_id = ?1'),
     q('SELECT rule, choice, by, at FROM cannot_build WHERE round_id = ?1'),
+    q('SELECT fact, answer, given, by, at FROM schema_facts WHERE round_id = ?1'),
   ]);
   const row = r.results[0];
   if (!row) return null;
@@ -140,6 +143,8 @@ async function loadRound(db, id) {
     ticks: ticks.results,
     // The decision-maker's answer to each fact the round lists as unconfirmed.
     facts: Object.fromEntries(facts.results.map((f) => [f.fact, { answer: f.answer, ...(f.words != null ? { words: f.words } : {}), by: f.by, at: f.at }])),
+    // The decision-maker's answer to each fact the schema data lacks that only the company can give.
+    given: Object.fromEntries(given.results.map((g) => [g.fact, { answer: g.answer, ...(g.given != null ? { given: JSON.parse(g.given) } : {}), by: g.by, at: g.at }])),
     // The decision-maker's choice for each must-have no site here can have. One carried from an
     // earlier round, and not changed since, says which round it was made in.
     cannot: Object.fromEntries(cannot.results.map((c) => {
@@ -298,6 +303,7 @@ export function createReviewStore({ clock = Date.now, log = (line) => console.er
         // by the one before them, as the role moved, is not shown as made.
         lines, answers: round.answers, ticks: round.ticks, cannot: Object.fromEntries(Object.entries(round.cannot || {}).filter(([, c]) => c.by === me)),
         facts: { list: round.def.facts || [], answers: factsAnswered(round) },
+        schema_facts: { list: round.def.schema_facts || [], answers: schemaFactsAnswered(round) },
         send: sendGate(round, lines, at),
         approve: Object.fromEntries(round.def.versions.filter((v) => v.choosable).map((v) => [v.id, { why: approveGate(round, lines, v.id, at), statement: approvalStatement(v, round), human: (v.checks?.human || []).map((r) => ({ ...r, list: listOf(round, r) })), cannot: (v.checks?.cannot || []).map((r) => ({ ...r, choices: choicesFor(r) })) }])),
       };
@@ -394,7 +400,7 @@ export function createReviewStore({ clock = Date.now, log = (line) => console.er
     }
 
     // The decision-maker's acts. Everyone else is told whose they are.
-    const decisions = ['PUT base', 'PUT answer', 'PUT tick', 'PUT fact', 'DELETE fact', 'PUT cannot', 'DELETE cannot', 'POST send', 'POST approve', 'POST hand-over'];
+    const decisions = ['PUT base', 'PUT answer', 'PUT tick', 'PUT fact', 'DELETE fact', 'PUT schema-fact', 'DELETE schema-fact', 'PUT cannot', 'DELETE cannot', 'POST send', 'POST approve', 'POST hand-over'];
     if (!decisions.includes(`${request.method} ${path}`)) return refuse(404, 'no_route', 'Nothing answers at this address.');
     if (!self.decider) return refuse(403, 'not_decider', `Only ${deciderOf(round)?.role ?? 'the decision-maker'} decides in this round.`);
     if (who.link === 'replaced') return refuse(403, 'replaced_link', 'This link was given by the account holder in place of your own, so it can mark but not decide: nobody but you may act as the decision-maker. Hand the role to another person, or wait: after five working days of silence the account holder can name a new decision-maker, who gets a link that decides.');
@@ -410,6 +416,19 @@ export function createReviewStore({ clock = Date.now, log = (line) => console.er
       if (!a.ok) return refuse(422, 'invalid', a.reason);
       return done('fact', a.kept, (t) => [env.DB.prepare(`INSERT INTO facts (round_id, fact, answer, words, by, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
         ON CONFLICT (round_id, fact) DO UPDATE SET answer = excluded.answer, words = excluded.words, by = excluded.by, at = excluded.at`).bind(round.id, a.kept.fact, a.kept.answer, a.kept.words ?? null, who.person, t)]);
+    }
+    if (path === 'schema-fact') {
+      // A fact the site's schema data lacks that only the company can give: the decision-maker
+      // gives it, or answers that there is none.
+      const fact = (round.def.schema_facts || []).find((f) => f.id === b.fact);
+      if (request.method === 'DELETE') {
+        if (!round.given[fact?.id]) return refuse(404, 'no_answer', 'You have given no answer to that fact.');
+        return done('unschema-fact', { fact: fact.id }, () => [env.DB.prepare('DELETE FROM schema_facts WHERE round_id = ?1 AND fact = ?2').bind(round.id, fact.id)]);
+      }
+      const a = schemaAnswer(fact, b, new Date(at * 1000).toISOString().slice(0, 10));
+      if (!a.ok) return refuse(422, 'invalid', a.reason);
+      return done('schema-fact', a.kept, (t) => [env.DB.prepare(`INSERT INTO schema_facts (round_id, fact, answer, given, by, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+        ON CONFLICT (round_id, fact) DO UPDATE SET answer = excluded.answer, given = excluded.given, by = excluded.by, at = excluded.at`).bind(round.id, a.kept.fact, a.kept.answer, a.kept.given ? JSON.stringify(a.kept.given) : null, who.person, t)]);
     }
     if (path === 'cannot') {
       // A must-have no site here can have: the decision-maker chooses one of the ways we can do
@@ -491,6 +510,7 @@ export function createReviewStore({ clock = Date.now, log = (line) => console.er
     db.prepare('DELETE FROM ticks WHERE round_id = ?1').bind(round.id),
     db.prepare('DELETE FROM facts WHERE round_id = ?1').bind(round.id),
     db.prepare('DELETE FROM cannot_build WHERE round_id = ?1').bind(round.id),
+    db.prepare('DELETE FROM schema_facts WHERE round_id = ?1').bind(round.id),
   ];
 
   // --- the account holder's acts ------------------------------------------------------------

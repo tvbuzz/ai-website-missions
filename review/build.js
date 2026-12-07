@@ -19,6 +19,12 @@
 // pages it stands on: the decision-maker confirms, corrects or drops each before approving
 // (src/facts.js), and the next build follows their answers (next-round.js).
 //
+// And it lists every fact the site's schema data lacks that only the company can give (round.json's
+// `schema_facts`: its pages elsewhere, a case study's first day or author, who writes the articles),
+// with what each costs on the schema score: the decision-maker gives each, or answers that there is
+// none, before approving (src/schema-facts.js). One the brief says was answered so in an earlier
+// round is listed still, with when, and approval does not wait on it again.
+//
 // A version's checks are the build's own record of the brief's rules, with the rules that need
 // a browser counted in one (Playwright, where it is installed), as the check command counts
 // them. A rule only a person can check goes to the decision-maker as a box to tick. A version
@@ -203,6 +209,18 @@ export function carriedChoices(brief, definition) {
   }).map((c) => ({ rule: c.rule, choice: c.choice, by: c.by, at: c.at, round: c.round }));
 }
 
+// What the schema data of the round's drafts lacks that only the company can give, once for the
+// round (the versions differ in look, not in facts), with what each costs. One the brief records
+// as not given at an earlier round says so, and the round does not wait on it again.
+export function schemaFactsFor(brief, versions) {
+  const built = (versions.find((v) => v.def.choosable) || versions[0])?.built;
+  const told = brief.approval?.facts_not_given || [];
+  return (built?.schemaFacts?.missing || []).map((f) => {
+    const was = told.find((t) => t.fact === f.fact && (t.proof ?? null) === (f.proof ?? null));
+    return { ...f, ...(was ? { not_given: { by: was.by, at: was.at, round: was.round } } : {}) };
+  });
+}
+
 // What the drafts mark "to confirm", once for the round: each fact that waits for the company,
 // as the brief or the settings word it, and where each version's draft marks it.
 export function factsOf(brief, settings, versions) {
@@ -347,6 +365,7 @@ export async function buildReview({ siteDir, outDir, asOfRound, browser = true, 
       versions: versions.map((x) => x.def), people, locked, rules,
       conflicts_open: (brief.conflicts || []).filter((c) => (c.resolution?.state ?? 'open') === 'open').length,
       facts: factsOf(brief, JSON.parse(fs.readFileSync(path.join(from, 'site.json'), 'utf8')), versions),
+      schema_facts: schemaFactsFor(brief, versions),
     };
     const carried = carriedChoices(brief, definition);
     if (carried.length) definition.cannot_chosen = carried;
@@ -377,11 +396,13 @@ export async function buildReview({ siteDir, outDir, asOfRound, browser = true, 
       found.push({ version: def.id, name: def.name, choosable: def.choosable, pages: def.pages.length, draft_mark: built.manifest.draft_mark, checks: { must_haves_met: def.checks.must_haves_met, must_nots_clear: def.checks.must_nots_clear, proof_confirmed: def.checks.proof_confirmed, human: def.checks.human.length, cannot_build: def.checks.cannot.map((r) => r.text), reasons: def.checks.reasons, waiting: def.checks.waiting }, warnings: built.warnings });
     }
     write('public/_headers', `${headers.join('\n')}\n`);
-    const record = { round: plan.n, site: siteId, brief_id: brief.brief_id, as_of_round: asOfRound ?? null, browser_rules: playwright ? 'counted in a browser' : 'not tested: no browser', versions: found, people: people.map((p) => ({ id: p.id, role: p.role, decider: p.decider })), facts: definition.facts.map((f) => ({ id: f.id, from: f.from, on: f.on })) };
+    const record = { round: plan.n, site: siteId, brief_id: brief.brief_id, as_of_round: asOfRound ?? null, browser_rules: playwright ? 'counted in a browser' : 'not tested: no browser', versions: found, people: people.map((p) => ({ id: p.id, role: p.role, decider: p.decider })), facts: definition.facts.map((f) => ({ id: f.id, from: f.from, on: f.on })), schema_facts: definition.schema_facts.map((f) => ({ id: f.id, cost: f.cost, ...(f.not_given ? { not_given: f.not_given } : {}) })) };
     write('review.json', `${JSON.stringify(record, null, 2)}\n`);
     if (!quiet) {
       console.log(`Built round ${plan.n} of the review of ${definition.company}: ${versions.map((x) => `${x.def.id} (${x.def.name}${x.def.choosable ? '' : x.def.earlier ? ', shown earlier' : ', to compare'})`).join(', ')} -> ${path.relative(process.cwd(), out) || out}`);
       for (const f of found) if (f.checks.reasons.length || f.checks.waiting.length) console.log(`  ${f.version}: approval waits on ${[...f.checks.reasons, ...f.checks.waiting.map((w) => `${w}, to confirm`)].join('; ')}`);
+      const ask = definition.schema_facts.filter((f) => !f.not_given);
+      if (ask.length) console.log(`  approval asks the client for ${ask.length} fact${ask.length === 1 ? '' : 's'} only the company can give, worth about ${Math.round(ask.reduce((n, f) => n + f.cost, 0) * 10) / 10} points of the schema score: ${ask.map((f) => f.id).join(', ')}`);
     }
     return { out, definition, record };
   } finally {

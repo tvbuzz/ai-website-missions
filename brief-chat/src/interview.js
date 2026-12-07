@@ -7,7 +7,7 @@
 // another app, calls start_interview and is told where the person stands, what they have said
 // so far, and the question to ask next.
 import { QUESTIONS, byNumber } from './questions.js';
-import { cleanSaid, unsaid, fold, InputError, LIMITS } from './text.js';
+import { cleanSaid, unsaid, fold, dayInWords, InputError, LIMITS } from './text.js';
 import { individualBrief, playback, briefProblems, checkReadings, checkKeyMessages, allSaid } from './brief.js';
 import { cannotBuildNotice } from './cannot-build.js';
 import { arrive, answered, pasteView } from './paste.js';
@@ -105,7 +105,7 @@ export function answer(iv, input, ctx) {
     const flagged = holdUnsaid(value, [allSaidBut(iv, n), ...saidList].join('\n'), n);
     // An answer that finishes one their paste began keeps the paste's quotes as its evidence.
     iv.answers[n] = { value, said: saidList, at: ctx.now, ...(prior?.evidence && iv.pending ? { source: 'paste_and_chat', evidence: prior.evidence } : {}) };
-    if (flagged.length) notice = { not_in_their_words: flagged, so: 'Each is kept as "confirm first": it will not be shown until they confirm it. Next time, use their own words for figures and names.' };
+    if (flagged.length) notice = { not_in_their_words: flagged, so: 'Each piece of proof is kept as "confirm first": it will not be shown until they confirm it. A case study\'s day or writer that is not in their words is left out. Next time, use their own words for figures, days and names.' };
     // A must-have no site here can have is said at once, with why and what we can do instead.
     const cannot = cannotBuildNotice(value.must_haves);
     if (cannot) notice = { ...notice, cannot_build: cannot };
@@ -141,6 +141,22 @@ function holdUnsaid(value, said, n) {
   const flagged = [];
   if (n === 6) {
     for (const p of value.proof || []) {
+      // A case study's day and writer are kept only as they said them: a day whose year, month
+      // and day are not all in their words, or a name that is not, is left out, and said, so
+      // the follow-up asks for it.
+      if (p.published && !dayInWords(p.published, said)) {
+        flagged.push(`"${p.text}": the day ${p.published}`);
+        p.note = [p.note, `First published on ${p.published}, as read, is not a day in their own words; left out.`].filter(Boolean).join(' ');
+        delete p.published;
+      }
+      if (p.author) {
+        const gone = [...unsaid(p.author.name, said, { strict: true }), ...(p.author.job_title ? unsaid(p.author.job_title, said) : [])];
+        if (gone.length) {
+          flagged.push(`"${p.text}": its writer, ${gone.join(', ')}`);
+          p.note = [p.note, `Written by ${p.author.name}, as read, is not in their own words; left out.`].filter(Boolean).join(' ');
+          delete p.author;
+        }
+      }
       // On proof every capital word counts, and on a named kind (a client, a partner, an award,
       // a paper, a certificate) a name of several capital words must be in their words whole.
       const missing = unsaid(p.text, said, { strict: true });

@@ -12,10 +12,12 @@
 //     decision-maker: a must-have as seen, a must-not as absent), a choice made for each
 //     must-have no site here can have (cannot-build.js: what we do instead, or leave it out),
 //     every fact that waits answered by the decision-maker (confirmed,
-//     corrected or dropped: facts.js), and no change of it still accepted.
+//     corrected or dropped: facts.js), every fact the schema data lacks that only the company
+//     can give answered (given, or none: schema-facts.js), and no change of it still accepted.
 //     Silence, the end of a window, a remark, another person's press and a payment approve nothing.
 import { workingDaysAfter } from './days.js';
 import { factsOpen } from './facts.js';
+import { schemaFactsOpen } from './schema-facts.js';
 import { choicesFor, choiceWords } from './cannot-build.js';
 
 export const passedOverAt = (round) => workingDaysAfter(round.opened_at);
@@ -74,6 +76,10 @@ export function approveGate(round, lines, versionId, now) {
     const open = factsOpen(round);
     if (open.length) why.push(`Some facts on the pages still wait for the company to confirm them: confirm, correct or drop ${open.length === 1 ? 'it' : `each of the ${open.length}`} under "Facts to confirm" (${open.map((f) => `"${f.says.length > 60 ? `${f.says.slice(0, 60)}…` : f.says}"`).join('; ')}).`);
   } else if (c.proof_confirmed !== true) why.push(`Some facts on the pages still wait for the company to confirm them${c.waiting?.length ? ` (${c.waiting.join('; ')})` : ''}.`);
+  // What the schema data lacks that only the company can give: the client is asked for each before
+  // approval. Given, or answered that there is none; one answered so in an earlier round is not asked again.
+  const missing = schemaFactsOpen(round);
+  if (missing.length) why.push(`Some facts for search engines and AI assistants only your company can give: give ${missing.length === 1 ? 'it' : `each of the ${missing.length}`}, or answer that there is none, under "Facts only you can give" (${missing.map((f) => { const w = f.fact === 'profiles' ? 'your company\'s pages elsewhere' : f.fact === 'articles_writer' ? `who writes your articles: ${f.says}` : f.says; return `"${w.length > 60 ? `${w.slice(0, 60)}…` : w}"`; }).join('; ')}).`);
   // A must-have no site here can have waits for the decision-maker's choice, never for a tick
   // that would say it is there. A must-not's tick says the thing is absent: it is asked as such.
   const unchosen = cannotOpen(round, v);

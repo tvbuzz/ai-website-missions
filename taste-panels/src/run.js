@@ -166,6 +166,14 @@ export async function runPanel(panel, { eyes, reader = 'keyword', maxRounds = 6,
           must(await me.put('cannot', { rule: c.id, choice: pick.id }), `the decision-maker chooses, in place of "${c.text}": ${pick.text}`);
           (r.cannot_build ??= []).push({ asked: c.text, chose: pick.id });
         }
+        // The facts the schema data lacks that only the company can give: a panel's client is
+        // invented and keeps no records, so the decision-maker answers each that there is none,
+        // as a person without them would. Nothing is made up, and the build is unchanged.
+        for (const f of state.decide.schema_facts?.list || []) {
+          if (f.not_given || state.decide.schema_facts.answers?.[f.id]) continue;
+          must(await me.put('schema-fact', { fact: f.id, answer: 'none' }), `the decision-maker answers that there is none: ${f.says}`);
+          (r.schema_facts_none ??= []).push(f.id);
+        }
         const s2 = must(await me.get('state'), 'the decision-maker reads the approval');
         const gate = s2.decide.approve[base];
         if (gate.why.length) { r.decision = 'approval_refused'; r.why = gate.why; }

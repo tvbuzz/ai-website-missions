@@ -20,12 +20,15 @@
 // Both carry the decision-maker's answer to each fact the round listed as unconfirmed (`facts`):
 // confirmed, corrected (with the words as they should stand) or dropped, who answered and when,
 // and what the fact said when they answered. The next build follows them (next-round.js).
+// And, where the round listed any, the answer to each fact the schema data lacks that only the
+// company can give (`schema_facts`): what was given, or that there is none, who and when.
 //
 // Beside it: the changes kept for after approval, the declined ones, and the scores of everyone
 // who handed in, so that the product can learn which settings people change most between the
 // first look and the end.
 import { SECTION_ORDER, moved } from './lines.js';
 import { factsOutcome } from './facts.js';
+import { schemaFactsOutcome } from './schema-facts.js';
 import { ARRANGEMENT, STRUCTURE_POINTS, placeAdded, structurePoints } from './vocab.js';
 import { choicesFor, LEAVE_OUT } from './cannot-build.js';
 
@@ -129,6 +132,7 @@ export function outcomeOf(round, lines, decision) {
     },
     changes,
     facts: factsOutcome(round),
+    ...(schemaFactsOutcome(round).length ? { schema_facts: schemaFactsOutcome(round) } : {}),
     later: answered('later').map(brief),
     declined: answered('decline').map(brief),
     scores: round.scores.filter((s) => round.people.some((p) => p.id === s.by && p.handed_in_at != null)).map((s) => ({ by: s.by, version: s.version, score: s.score, ...(s.works ? { works: s.works } : {}), ...(s.turn_down ? { turn_down: s.turn_down } : {}) })),

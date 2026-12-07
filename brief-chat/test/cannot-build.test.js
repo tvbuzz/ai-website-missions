@@ -23,6 +23,8 @@ async function to12(ask) {
   await ask('answer', { question: 5, said: 'Sourdough, delivered daily. We price by the size of the daily order, on request.', reading: { offers: [{ name: 'Daily sourdough', one_liner: 'Delivered by seven.' }], pricing: { published: false, line: 'We price by the size of the daily order.' } } });
   await ask('answer', { question: 6, said: 'Nothing yet.', skipped: true });
   await ask('answer', { question: 7, said: 'Logo yes. No photos. Colours I do not mind. No articles.', reading: { logo: 'have', photos: 'need', brand_colours: { policy: 'dont_mind' }, articles_feed: 'none' } });
+  // The follow-up asks for the pages elsewhere and who writes the articles; none is an answer.
+  await ask('answer', { question: 7, said: 'None.', reading: { logo: 'have', photos: 'need', brand_colours: { policy: 'dont_mind' }, articles_feed: 'none' } });
   await ask('answer', { question: 8, said: 'The miller down the road: big photos of loaves.', reading: { sites: [{ name: 'The miller down the road', because: [{ aspect: 'imagery', note: 'Big photos of loaves.' }], not_this: 'Their prices on the home page.' }] } });
   await ask('answer', { question: 9, skipped: true });
   await ask('answer', { question: 10, skipped: true });

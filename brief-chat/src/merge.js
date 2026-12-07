@@ -171,12 +171,22 @@ export function merge({ people, decisions = {}, opened = {}, today, since = toda
     let i = proof.findIndex((x) => sameClaim(x, item));
     if (i < 0) {
       i = proof.length;
-      proof.push({ id: `p${i + 1}`, type: item.type, text: item.text, may_show: item.may_show, ...(item.source_url ? { source_url: item.source_url } : {}), ...(item.note ? { note: item.note } : {}) });
+      proof.push({ id: `p${i + 1}`, type: item.type, text: item.text, may_show: item.may_show, ...(item.source_url ? { source_url: item.source_url } : {}), ...(item.note ? { note: item.note } : {}), ...(item.published ? { published: item.published } : {}), ...(item.author ? { author: structuredClone(item.author) } : {}) });
       proofSays.push([]);
       const nums = numbersIn(item.text);
       proofKey.push(`proof:${item.type}:${nums.length ? nums.join(',') : fold(item.text)}`);
     } else {
       if (!proof[i].source_url && item.source_url) proof[i].source_url = item.source_url;
+      // A case study's day and writer: the first person's who gave them; another's, if it
+      // differs, is kept on record in the note.
+      if (item.published) {
+        if (!proof[i].published) proof[i].published = item.published;
+        else if (proof[i].published !== item.published) proof[i].note = [proof[i].note, `Also said to be first published on ${item.published} (${p.id}).`].filter(Boolean).join(' ');
+      }
+      if (item.author) {
+        if (!proof[i].author) proof[i].author = structuredClone(item.author);
+        else if (fold(proof[i].author.name) !== fold(item.author.name)) proof[i].note = [proof[i].note, `Also said to be written by ${item.author.name} (${p.id}).`].filter(Boolean).join(' ');
+      }
       if (fold(proof[i].text) !== fold(item.text)) proof[i].note = [proof[i].note, `Also said as "${item.text}" (${p.id}).`].filter(Boolean).join(' ');
     }
     const own = proofSays[i].find((w) => w.by === p.id);

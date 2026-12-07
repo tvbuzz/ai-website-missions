@@ -40,6 +40,7 @@ import { resolveTheme, themeCss, directionsDistinct } from './theme/resolve.js';
 import { directionsBuilt } from './theme/samples.js';
 import { header, footer } from './blocks/frame.js';
 import { socialLinks, chosenWithoutAddress } from './foundation/social.js';
+import { schemaFactsOf } from './foundation/schema-facts.js';
 import { home, copyFor, wordsFor, heldBack } from './blocks/pages/home.js';
 
 // The kinds of the brief's proof the file for AI assistants states: what a buyer asks about
@@ -366,7 +367,7 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
       // states no publication date, and the build says so.
       p.caseStudy.published = src.date ? isoFull(src.date) : null;
       p.caseStudy.author = authorOf(src);
-      if (!src.date) warnings.push(`${src.source} gives no "date", the day the case study was first published, so its article data states no datePublished; search engines and AI readers then cannot tell how fresh it is. Add the day from the company's own records (date: YYYY-MM-DD), never a guess`);
+      if (!src.date) warnings.push(`${src.source} gives no "date", the day the case study was first published, so its article data states no datePublished; search engines and AI readers then cannot tell how fresh it is. Add the day from the company's own records (date: YYYY-MM-DD${src.proof != null ? `, or "published" on the brief's proof line ${src.proof}, which the review asks the client for` : ''}), never a guess`);
     }
     if (src.template === 'case_studies') p.items = [];
     p.noindex = src.template === 'thanks' || src.noindex === true;
@@ -748,6 +749,8 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
     vars: { LEAD_PATH: leadPath || '', THANKS_PATH: site.forms.thanks, CAMPAIGN_TAGS: site.campaignTags, ...(site.forms.visitorCookie && !formAway ? { VISITOR_COOKIE: 'on' } : {}), ...(site.campaignTags === 'unasked' && !formAway ? { CAMPAIGN_FROM_ADDRESS: 'on' } : {}) },
   }, null, 2)}\n`, out);
 
+  // What the schema data lacks that only the company can give, and what each costs on the score.
+  const schemaFacts = schemaFactsOf(site, pages);
   const manifest = {
     core: { name: core.name, version: core.version, digest: coreDigest },
     brief: { id: brief.brief_id, status: brief.status, schema_version: brief.schema_version },
@@ -787,6 +790,9 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
       ...(p.says.length ? { says: p.says } : {}),
     })),
     rules, proof_withheld: withheld,
+    // The facts for the schema data that only the company can give, missing from this build: the
+    // review asks the client for each, with its cost in points of the schema score's 100.
+    schema_facts: schemaFacts,
     // What this build looked for in everything it wrote, and where a draft carries it marked.
     unconfirmed: {
       watched: watchList(waiting.facts),
@@ -800,5 +806,5 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
     console.log(`Built ${pages.length} pages for ${site.name} with core ${core.version}${theme.direction ? `, direction "${theme.direction.id}"${theme.direction.version ? ` as version "${theme.direction.version}"` : ''}` : ''} -> ${path.relative(process.cwd(), out) || out}`);
     for (const w of warnings) console.log(`  note: ${w}`);
   }
-  return { out, pub, site, theme, pages, articles, manifest, rules, warnings, draft, draftNotice, waiting: waiting.facts };
+  return { out, pub, site, theme, pages, articles, manifest, rules, warnings, draft, draftNotice, waiting: waiting.facts, schemaFacts };
 }

@@ -4,6 +4,27 @@ Every site records the core version it was built with, in its `build.json` and i
 
 How versions move: a patch for a fix that changes no page's meaning; a minor version for something added to every site (a schema type, a head tag, a check); a major version when a site's folder must change to build again.
 
+## 0.19.0
+
+Built apart on the eleventh join's base, where it numbered itself 0.17.0 over the carried choices' 0.16.0; the twelfth join numbers it 0.19.0, above 0.18.3. The facts that the site's schema data needs and only the company can give are now asked for before approval, and the review screen says which are still missing and what each costs on the schema score: the company's own pages elsewhere (sameAs), the day each case study was first published and who wrote it, and who writes the articles, by name.
+
+The brief's format changes in `brief.schema.json` alone; `taste-tokens.json` and `marks.json` are as at 0.18.3. Its lock (`core/schema/format.lock.json`) is written anew for it. The intake keeps a copy of the format, outside this repository; it is renewed with the twelfth join, and `node bin/format-lock.js --compare <folder>` says whether the two agree.
+
+### What the brief may now hold (the schema-facts line)
+
+- A line of proof of type `case_study` may carry `published`, the day the case study was first published (a date, from the company's records, never a guess), and `author`, who wrote it: `name`, and as they give them `job_title` and up to five `profiles` (https addresses). Any other type of proof takes neither; the format refuses them there.
+- `approval.facts_not_given` lists the facts the decision-maker answered "there is none" to in a review round: which fact (`profiles`, `case_study_date`, `case_study_author` or `articles_writer`), the line of proof it is about where there is one, who answered, the day and the round. One item form (`$defs/fact_not_given`) serves it.
+
+Who writes the articles was already in the brief: `company.person` with `signs_articles`. The company's pages elsewhere were too: `company.profiles`.
+
+### What the core does with them
+
+A case study's page takes its day and its writer from its line of proof (the page's `proof` line), where the page gives none of its own: its `date` is the line's `published`, and its `author` the line's `author`, with the profiles as the person's sameAs. What the page says itself wins. A page whose `updated` day is earlier than the day its line of proof gives stops the build, by name, as a page's own date does.
+
+Each build lists the facts its schema data still lacks that only the company can give, with what each costs on the schema score, from the scorecard's own weights: no pages elsewhere costs 3 points; a case study with no day costs its share of "articles complete" (10 points shared over every article page); one with no writer costs its share of "authors are people with a profile" (half that share when the writer is named with no profile); and articles with no writer cost that share for each article. The build returns the list (`schemaFacts`) and writes it to its manifest (`schema_facts`). The client's review lists it beside approval, and the round is not approved until the decision-maker gives each fact or answers that there is none; the brief by chat and a pasted brief ask for each before.
+
+A minor version: something added to every site. No site's folder has to change to build again, and a site builds as before, bar the core's version and digest; a case study's page states a day and a writer where its brief's line of proof gives them and the page does not. The sample lacks none of these facts, so its pages are as at 0.18.3 bar the version and digest.
+
 ## 0.18.3
 
 Built apart on the tenth join's 0.15.1, where it numbered itself 0.15.2; the twelfth join numbers it 0.18.3.
