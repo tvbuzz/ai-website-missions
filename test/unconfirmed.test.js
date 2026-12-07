@@ -284,7 +284,7 @@ test('what the gate takes from a line of the proof, and what it leaves alone', (
   const short = watcher(facts([{ id: 'q', type: 'testimonial', text: '"Spotless work." Site manager', may_show: 'confirm_first' }]));
   assert.deepEqual(short('One client called it spotless work, and paid early.').map((h) => h.words), ['spotless work']);
   assert.deepEqual(short('Ask the site manager.').map((h) => h.words), []);
-  assert.deepEqual(facts(rate)[0].numbers, [{ core: '47', unit: true }, { core: '16', unit: true }, { core: '3', unit: true }, { core: '30', unit: false }]);
+  assert.deepEqual(facts(rate)[0].numbers, [{ core: '47', unit: true }, { core: '16', unit: true }, { core: '3', unit: true }, { core: '30', unit: false, per: 'month' }]);
   // The settings can ask for the bare number all the same.
   const wide = watcher(facts(rate, { unconfirmed: [{ proof: 'r', words: ['47'] }] }));
   assert.deepEqual(wide('We have 47 vans.').map((h) => h.words), ['47']);
@@ -300,6 +300,21 @@ test('what the gate takes from a line of the proof, and what it leaves alone', (
   assert.deepEqual(who('For Dovecote Dairy, for Marrow Lane School and for Pell and Sons.'), ['n2:Dovecote Dairy', 'n2:Marrow Lane School']);
   assert.deepEqual(who('The press called us a small firm that tells owners what not to buy.'), ['n3:a small firm that tells owners what not to buy']);
   assert.deepEqual(who('A firm of building surveyors agreed to be named, and others did not.'), []);
+});
+
+test('a figure that counts time is the same fact only in the same time: "30 minutes" is not "30+ years"', () => {
+  const look = watcher(facts([{ id: 'y', type: 'years_in_business', text: '30+ years of fitting kitchens', may_show: 'confirm_first' }]));
+  const figures = (t) => look(t).map((h) => h.words);
+  // Another time: no find.
+  assert.deepEqual(figures('A first call takes 30 minutes.'), []);
+  assert.deepEqual(figures('Book a 30-minute visit, or a 30 min call, or 30 days of support.'), []);
+  // The same time, or none: still found.
+  assert.deepEqual(figures('We have 30 years behind us, 30+ years in all.'), ['30', '30']);
+  assert.deepEqual(figures('Over 30 of them.'), ['30']);
+  assert.deepEqual(figures('A 30-year record.'), ['30']);
+  // A bare figure in the line is still found beside any time.
+  const bare = watcher(facts([{ id: 'b', type: 'statistic', text: 'Over 30 kitchens fitted', may_show: 'confirm_first' }]));
+  assert.deepEqual(bare('Done in 30 minutes.').map((h) => h.words), ['30']);
 });
 
 // ---------------------------------------------------------------------------

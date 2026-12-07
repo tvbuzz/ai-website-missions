@@ -248,6 +248,49 @@ test('facts of the site\'s own settings: a person and a fact of its own are list
   loadSite(r.site, { allowDraft: true });
 });
 
+// A fact drawn from the client's old site stands in the brief, at a place (field), with the page
+// it came from (source). The round lists it with that page; confirmed, it simply stays; corrected
+// or dropped, the brief follows, and the old words are held so that no page can still say them.
+test('facts from the old site: listed with the page each came from, then confirmed, corrected or dropped in the brief itself', async () => {
+  const OLD = 'https://www.larkfield-old.example.com';
+  const note = 'From your old site, please confirm: drafted from its pages.';
+  const r = await roundOne((s) => {
+    s.unconfirmed = [
+      { id: 'old-site-free-first', field: '/buying/pricing/free_first', words: ['The first twenty-minute call is free.'], source: `${OLD}/prices.html`, note },
+      { id: 'old-site-based-in', field: '/company/based_in', words: ['Leeds, United Kingdom'], source: `${OLD}/contact.html`, note },
+      { id: 'old-site-legal-name', field: '/company/legal_name', words: ['Larkfield Energy Audits Ltd'], source: `${OLD}/`, note },
+    ];
+    return s;
+  }, (b) => { b.company.legal_name = 'Larkfield Energy Audits Ltd'; });
+  const facts = r.r1.definition.facts.filter((f) => f.kind === 'old_site_fact');
+  assert.deepEqual(facts.map((f) => [f.id, f.field, f.says, f.may.join(), f.source]), [
+    ['settings:old-site-free-first', '/buying/pricing/free_first', 'The first twenty-minute call is free.', 'confirm,correct,drop', `${OLD}/prices.html`],
+    ['settings:old-site-based-in', '/company/based_in', 'Leeds, United Kingdom', 'confirm,correct,drop', `${OLD}/contact.html`],
+    ['settings:old-site-legal-name', '/company/legal_name', 'Larkfield Energy Audits Ltd', 'confirm,correct,drop', `${OLD}/`],
+  ]);
+  const send = await sendWithOneChange(r);
+  await handAllIn(r.md, r.assessor, r.office);
+  const answers = [['settings:old-site-free-first', 'correct', 'The first call is free, and short.'], ['settings:old-site-based-in', 'confirm'], ['settings:old-site-legal-name', 'drop']];
+  for (const f of r.r1.definition.facts) if (!answers.some(([id]) => id === f.id)) answers.push([f.id, 'confirm']);
+  for (const [fact, answer, words] of answers) assert.equal((await r.md.put('fact', { fact, answer, words })).status, 200, fact);
+  const outcome = await send();
+  const { brief } = applyOutcome(readBrief(r.site), outcome);
+  assert.equal(brief.buying.pricing.free_first, 'The first call is free, and short.', 'corrected in the brief itself');
+  assert.equal(brief.company.based_in, 'Leeds, United Kingdom', 'confirmed: it stays');
+  assert.equal(brief.company.legal_name, undefined, 'dropped: gone from the brief');
+  const settings = JSON.parse(fs.readFileSync(path.join(r.site, 'site.json'), 'utf8'));
+  const { settings: next } = applySettingsFacts(settings, outcome);
+  assert.deepEqual(next.unconfirmed.filter((e) => e.field), [], 'nothing from the old site waits any more');
+  const held = Object.fromEntries(next.unconfirmed.map((e) => [e.id, e]));
+  assert.deepEqual(held['old-site-free-first-old-r1'].words, ['The first twenty-minute call is free.'], 'the corrected words are held, so no page still says them');
+  assert.deepEqual(held['old-site-legal-name-old-r1'].words, ['Larkfield Energy Audits Ltd']);
+  assert.equal(held['old-site-based-in-old-r1'], undefined, 'a confirmed fact holds nothing back');
+  assert.deepEqual(applySettingsFacts(next, outcome).settings, next, 'applied twice, the same');
+  writeBrief(r.site, brief);
+  fs.writeFileSync(path.join(r.site, 'site.json'), `${JSON.stringify(next, null, 2)}\n`);
+  loadSite(r.site, { allowDraft: true });
+});
+
 test('on the screen: the decision-maker sees each fact beside approval, confirms one, corrects another in their own words, and the store keeps both', { skip: browser.skip }, async () => {
   browser.need();
   const out = tmp('facts-screen');

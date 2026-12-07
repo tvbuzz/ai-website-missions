@@ -142,6 +142,8 @@ select{min-height:44px;padding:.35rem .6rem;border:1px solid var(--line);border-
 .facts__left{font-weight:600}
 .fact__says{font-weight:600;margin-bottom:.2rem;overflow-wrap:anywhere}
 .fact__where{color:var(--ink-2);font-size:.92rem;margin-bottom:.35rem}
+.fact__source{color:var(--ink-2);font-size:.92rem;margin-bottom:.2rem}
+.fact__address{overflow-wrap:anywhere}
 .fact__answer{font-size:.92rem;font-weight:600}
 .fact__answer--confirm{color:var(--keep)}.fact__answer--drop{color:var(--drop)}.fact__answer--correct{color:var(--change)}
 .fact__fix{display:grid;gap:.5rem;margin-top:.5rem}

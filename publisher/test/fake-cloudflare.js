@@ -73,6 +73,7 @@ export async function startFakeCloudflare({
   const workers = new Map(); // name -> worker
   const databases = new Map(); // id -> a database with D1's own calls (prepare, bind, all), as a test gives it
   const domains = new Map(); // host -> worker name
+  const refusedZones = []; // zones a test says are not on the account
   const calls = []; // every request received, for the tests to count
   const rateCalls = []; // every call of a rate limit binding, for the tests to see
   const moduleDir = await mkdtemp(join(tmpdir(), 'fake-cloudflare-'));
@@ -844,6 +845,26 @@ export async function startFakeCloudflare({
       const target = workerByIdOrName(decodeURIComponent(match[1]));
       return { status: 200, body: envelope(publicVersion(target, findVersion(target, decodeURIComponent(match[2])))) };
     }
+    // Custom Domains: a host name attached to a Worker. Written from the
+    // pages on Custom Domains (a host is routed whole to one Worker; the
+    // zone must be the account's own). UNDOCUMENTED here, as the API
+    // reference could not be read: the PUT body { hostname, service,
+    // environment }, the answer, that GET lists them, and that the fake
+    // takes any host whose zone a test did not refuse (refuseZone below).
+    if (method === 'PUT' && rest === '/domains') {
+      const body = json();
+      const hostname = String(body.hostname ?? '').toLowerCase();
+      if (!hostname || typeof body.service !== 'string') throw new Refusal(400, 100117, 'hostname and service are required');
+      worker(body.service);
+      if (refusedZones.some((zone) => hostname === zone || hostname.endsWith(`.${zone}`))) throw new Refusal(409, 100116, `the zone of ${hostname} is not on this account`);
+      const other = domains.get(hostname);
+      if (other && other !== body.service) throw new Refusal(409, 100117, `${hostname} is already attached to ${other}`);
+      domains.set(hostname, body.service);
+      return { status: 200, body: envelope({ id: createHash('sha256').update(hostname).digest('hex').slice(0, 32), hostname, service: body.service, environment: body.environment ?? 'production' }) };
+    }
+    if (method === 'GET' && rest === '/domains') {
+      return { status: 200, body: envelope([...domains.entries()].map(([hostname, service]) => ({ hostname, service, environment: 'production' }))) };
+    }
     if (method === 'POST' && (match = /^\/scripts\/([^/]+)\/subdomain$/.exec(rest))) {
       return { status: 200, body: envelope(setSubdomain(decodeURIComponent(match[1]), json())) };
     }
@@ -1001,6 +1022,35 @@ export async function startFakeCloudflare({
     return serve(live, request);
   }
 
+  // A rule of _redirects for a path, as the pages on redirects describe one:
+  // "[source] [destination] [code?]", the default code 302, the top-most rule
+  // for a source wins, a "*" splat and ":name" placeholders. Query strings
+  // are not matched ("Query Parameters ❌"), and a request's own is kept.
+  // UNDOCUMENTED: that the request's query string is carried over to the
+  // destination. Proxying (200) is not played: the fake refuses such a file.
+  function redirectFor(text, pathname, search) {
+    if (!text) return null;
+    for (const line of String(text).split('\n')) {
+      const parts = line.trim().split(/\s+/);
+      if (!parts[0] || parts[0].startsWith('#') || parts.length < 2) continue;
+      const [source, destination, code = '302'] = parts;
+      if (!['301', '302', '303', '307', '308'].includes(code)) throw new Error(`The fake plays no _redirects rule with the code ${code}`);
+      const names = [];
+      const pattern = source.split(/(\*|:[A-Za-z]\w*)/).map((piece) => {
+        if (piece === '*') { names.push('splat'); return '(.*)'; }
+        if (/^:[A-Za-z]\w*$/.test(piece)) { names.push(piece.slice(1)); return '([^/]+)'; }
+        return piece.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      }).join('');
+      const m = new RegExp(`^${pattern}$`).exec(pathname);
+      if (!m) continue;
+      let to = destination;
+      names.forEach((name, i) => { to = to.replace(`:${name}`, m[i + 1]); });
+      if (search && !to.includes('?')) to += search;
+      return new Response(null, { status: Number(code), headers: { location: to } });
+    }
+    return null;
+  }
+
   async function serve(version, request) {
     const pathname = new URL(request.url).pathname;
     version.scriptRuns ??= [];
@@ -1008,6 +1058,13 @@ export async function startFakeCloudflare({
       version.scriptRuns.push(pathname);
       return runScript(version, request);
     }
+    // "_redirects ... will be parsed by Workers and its rules will be applied
+    // to static asset responses"; "Redirects are always followed, regardless
+    // of whether or not an asset matches the incoming request"; they "are not
+    // applied to requests served by your Worker code". So: after a script
+    // that runs first, before any asset.
+    const redirected = redirectFor(version.rules?._redirects, pathname, new URL(request.url).search);
+    if (redirected) return redirected;
     // "By default, if you configure static assets and a Worker script,
     // Cloudflare checks for a matching asset first."
     const found = findAsset(version, decodeURIComponent(pathname));
@@ -1144,6 +1201,12 @@ export async function startFakeCloudflare({
     attachDomain(host, workerName) {
       worker(workerName);
       domains.set(host, workerName);
+    },
+    // The host names attached to a Worker, as the edge routes them.
+    hostsOf: (workerName) => [...domains.entries()].filter(([, name]) => name === workerName).map(([host]) => host),
+    // A zone that is not on the account: attaching a host in it is refused.
+    refuseZone(zone) {
+      refusedZones.push(String(zone).toLowerCase());
     },
     // "Versions older than 30 days are deleted, unless they are one of the
     // Worker's 100 most recent versions or are currently deployed."

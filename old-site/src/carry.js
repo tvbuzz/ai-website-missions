@@ -75,3 +75,33 @@ export function carryArticles(crawl, siteDir, { topic, author = 'team', limit = 
   }
   return { carried, skipped };
 }
+
+// Every other page of words (documentation, landing pages, policies), carried as a plain page at
+// its old address, as a move that keeps the old site's content would. Not the pages in usedOld
+// (the home, about and contact pages, an offer's page, a carried article), not a copy of another
+// address, not an address the new site already takes (taken), nor one under the articles' folder
+// (section). Answers [{ old, path, title }].
+const firstPara = (a) => (a?.blocks || []).find((b) => !['nav', 'header', 'footer', 'aside'].includes(b.zone) && b.tag === 'p' && b.text.length > 60)?.text || '';
+export function carryPages(crawl, siteDir, { taken = new Set(), usedOld = new Set(), section = '/articles/', updated = new Date().toISOString().slice(0, 10) } = {}) {
+  const pages = crawl.addresses.filter((a) => a.status === 200 && a.blocks && !a.noindex);
+  const kept = [];
+  for (const a of pages) {
+    if (usedOld.has(a.path) || a.path.includes('?') || (a.canonical && a.canonical !== a.path)) continue;
+    // Pages of words, and articles outside the main article folder (documentation, say), which keep their own address.
+    const k = oldKind(a);
+    if (!['page', 'service', 'buying', 'legal', 'about', 'contact', 'article'].includes(k) || (k === 'article' && a.path.startsWith(section))) continue;
+    const p = a.path.replace(/\.[a-z0-9]{2,5}$/i, '').replace(/\/?$/, '/').toLowerCase();
+    if (taken.has(p) || /[^a-z0-9/_-]/.test(p) || p.startsWith(section)) continue;
+    const body = markdownOf(a);
+    if (body.split(/\s+/).length < 40) continue;
+    const title = squash((a.headings || []).find((h) => h.level === 1)?.text || String(a.title || '').split(/\s+[|–—·-]\s+/)[0]);
+    if (!title) continue;
+    taken.add(p);
+    const file = path.join(siteDir, 'content', 'pages', `${p.replace(/^\/|\/$/g, '')}.md`);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const description = squash(a.description || firstPara(a) || title).slice(0, 300);
+    fs.writeFileSync(file, `---\ntemplate: ${k === 'legal' ? 'legal' : 'page'}\npath: ${p}\ntitle: ${yaml(title)}\ndescription: ${yaml(description)}\nupdated: ${updated}\n---\n\n${body}\n`);
+    kept.push({ old: a.path, path: p, title });
+  }
+  return kept;
+}

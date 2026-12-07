@@ -10,12 +10,21 @@
 //      │  seam 3: an outcome goes into the brief; a next round, or approval   (review/)
 //   site control       the approved site, seeded and made live      (mcp-server/, publisher/)
 //      │  seam 4: going live starts the monthly fee                 (signup/ again)
+//      │          and routes the client's own host names to it, both with and without www.
 //   the client         changes the site by talking to their assistant, through site control
 //
 // tick() does whatever is due, for every client, and nothing else: it is meant to run on a
 // timer, like the sign-up module's own. Each step is written down in the client's record
 // before the next begins, and each is safe to run again, so a tick that stops half-way is
 // finished by the next one.
+//
+// A client who names their old site in the brief (its address, company.current_site) has it
+// read once, at seam 2 (oldSite.read, which the host gives: the old-site module's reader, or a
+// stand-in). What it says goes into the site folder as words nobody at the client has said
+// yet: the review lists each, with the page it came from, to confirm, correct or drop, and a
+// build to publish stops while any waits. Its pages are carried as the client chose
+// (oldSite.keep), and every old address gets its permanent redirect, checked against the new
+// site before round 1 and again, on the approved site, before it goes live.
 //
 // Mail to the client goes through `mail`, a function the host gives: no mail service is
 // chosen yet, so this module only says what it would send, and to which address.
@@ -28,6 +37,8 @@ import { writeSite } from '../../brief-chat/src/site-folder.js';
 import { buildReview } from '../../review/build.js';
 import { applyOutcome, applySettingsFacts } from '../../review/next-round.js';
 import { STUDIO, goLive } from '../../mcp-server/src/admin.js';
+import { draftFacts } from '../../old-site/src/facts.js';
+import { foldIntoSite, mapIntoSite } from '../../old-site/src/into-site.js';
 
 // The decision-maker's job, as the brief is opened. The account holder is the one person we
 // know of at that moment; the interview asks their real job (question 2), and they can invite
@@ -60,6 +71,11 @@ export function createConductor({
   siteControl,             // { server, check }: site control, and the check a site passes before it goes live
   words,                   // async (record, brief) => the studio's words for the site, or null while they are being written
   mail = async () => {},   // async ({ to, subject, text }): what would be mailed to the client
+  // The client's old site: read(address, record) answers a reading of it (the old-site
+  // module's crawlSite), or null when it cannot be read. keep: "articles" (the default) carries
+  // its articles, "all" its other pages of words too, at their old addresses, "none" no page.
+  // Without it, an old site named in the brief is passed over, as before.
+  oldSite = null,
   log = () => {},
 }) {
   const records = path.join(dataDir, 'clients');
@@ -135,8 +151,91 @@ export function createConductor({
     fs.rmSync(dir, { recursive: true, force: true });
     // The client's own logo, if anyone on the brief sent one; else the site wears its name.
     writeSite(dir, out.merged, w, { logo: out.logo });
-    step(rec, 'review', { site_dir: dir });
+    const old = await carryOldSite(rec, dir, out.merged);
+    step(rec, 'review', { site_dir: dir, ...(w.origin ? { origin: w.origin } : {}), ...(old ? { old_site: old } : {}) });
     return openRound(rec);
+  }
+
+  // ---- the client's old site, when the brief names one --------------------------------------
+  // Read once: the reading is kept in this module's folder, and a later tick (or a brief that
+  // came back to "ready" after a change) folds the same reading again into the new site folder.
+  // A site that cannot be read is passed over, and the record says so: the client's new site
+  // does not wait on their old one.
+  const oldDir = (rec) => path.join(dataDir, 'old-sites', rec.site.replace(/[^A-Za-z0-9_-]/g, '_'));
+  async function readingOf(rec, address) {
+    const f = path.join(oldDir(rec), 'reading.json');
+    if (fs.existsSync(f)) {
+      const kept = JSON.parse(fs.readFileSync(f, 'utf8'));
+      if (kept.address === address) return kept.crawl;
+    }
+    const crawl = await oldSite.read(address, rec);
+    if (!crawl) return null;
+    fs.mkdirSync(oldDir(rec), { recursive: true });
+    fs.writeFileSync(`${f}.new`, `${JSON.stringify({ address, at: new Date().toISOString(), crawl })}\n`, { mode: 0o600 });
+    fs.renameSync(`${f}.new`, f);
+    return crawl;
+  }
+  async function carryOldSite(rec, dir, merged) {
+    const address = merged.company?.current_site;
+    if (!address || !oldSite?.read) return null;
+    const crawl = await readingOf(rec, address);
+    if (!crawl) {
+      log({ journey: 'old site not read', site: rec.site, address });
+      return { address, read: false };
+    }
+    const facts = draftFacts(crawl);
+    const folded = foldIntoSite(dir, { crawl, facts, keep: oldSite.keep || 'articles', today: today() });
+    const mapped = await mapIntoSite(dir, crawl);
+    // A rule that leads somewhere wrong is not built into a round: a person looks first.
+    if (mapped.checks.wrong.length) throw new Error(`The old site's redirects do not all lead where they should: ${mapped.checks.wrong.slice(0, 5).map((w) => JSON.stringify(w)).join('; ')}`);
+    fs.writeFileSync(path.join(oldDir(rec), 'facts.json'), `${JSON.stringify(facts, null, 2)}\n`);
+    log({ journey: 'old site carried', site: rec.site, facts: folded.added.length, rules: mapped.rules.length });
+    return {
+      address, read: true, origin: crawl.site.origin, hosts: crawl.site.hosts,
+      facts_waiting: folded.added.length, kept_as_said: folded.kept.length,
+      articles: folded.carried.articles.length, pages: folded.carried.pages.length,
+      rules: mapped.rules,
+    };
+  }
+  // Before the approved site goes live, its redirects are mapped again onto the site as
+  // approved (a round can drop a page) and checked once more. The rules are the same unless
+  // the site changed; a wrong one stops going live, with the reason, for a person.
+  async function remapOldSite(rec) {
+    if (!rec.old_site?.read) return;
+    const crawl = await readingOf(rec, rec.old_site.address);
+    if (!crawl) throw new Error('The old site\'s reading is gone from this module\'s folder, so its redirects cannot be checked before going live.');
+    const mapped = await mapIntoSite(rec.site_dir, crawl, { previous: rec.old_site.rules });
+    if (mapped.checks.wrong.length) throw new Error(`On the approved site, the old site's redirects do not all lead where they should: ${mapped.checks.wrong.slice(0, 5).map((w) => JSON.stringify(w)).join('; ')}`);
+    rec.old_site.rules = mapped.rules;
+    save(rec);
+  }
+  // The host names the live site answers on: the new site's own (its origin, from the studio's
+  // words) and the old site's, each with its twin with or without "www.". Asked once the site is
+  // live; asking again changes nothing.
+  const twin = (h) => (h.startsWith('www.') ? h.slice(4) : `www.${h}`);
+  function hostsWanted(rec) {
+    const out = new Set();
+    const add = (h) => { if (h && !/^(localhost|127\.|\[)/.test(h) && !h.includes(':')) { out.add(h); out.add(twin(h)); } };
+    if (rec.origin) add(new URL(rec.origin).hostname);
+    for (const h of rec.old_site?.read ? rec.old_site.hosts || [] : []) add(h.toLowerCase());
+    return [...out];
+  }
+  async function hostsDue(rec) {
+    const want = hostsWanted(rec);
+    const publisher = siteControl.server.publisher;
+    if (!want.length || !rec.site_control || typeof publisher?.attachHosts !== 'function') return rec;
+    if (rec.hosts?.attached && want.every((h) => rec.hosts.attached.includes(h))) return rec;
+    try {
+      const out = await publisher.attachHosts(rec.site_control.site, want);
+      rec.hosts = { attached: out.hosts, at: new Date().toISOString() };
+      log({ journey: 'host names routed', site: rec.site, hosts: out.hosts });
+    } catch (error) {
+      // The site is live at its own address all the same; the host names wait for a person.
+      rec.hosts = { wanted: want, problem: String(error?.message || error).slice(0, 1000), at: new Date().toISOString() };
+      log({ journey: 'host names not routed', site: rec.site, what: rec.hosts.problem });
+    }
+    save(rec);
+    return rec;
   }
 
   // ---- seam 3: a round is built and opened; its outcome goes into the brief ---------------
@@ -162,6 +261,8 @@ export function createConductor({
     const lines = definition.people.map((p) => `${p.role}${p.decider ? ' (decides)' : ''}: ${review.address}/#t=${opened.links[p.id]}`);
     queue(rec, { to: rec.email, subject: `Your site: round ${n} of the design is ready to look at`, text: [
       n === 1 ? `Your brief is in. Here are ${definition.versions.length} versions of your site, each a different direction.` : 'Here is the next version of your site, beside the one before it.',
+      ...(n === 1 && rec.old_site?.read && definition.facts?.length ? [`We read your old site (${rec.old_site.address}). What it says that you have not told us yourself is on the pages as a draft: under "Facts to confirm", each shows the page of your old site it came from. Confirm it, correct it, or drop it; nothing of it goes live until you have.`] : []),
+      ...(n === 1 && rec.old_site && !rec.old_site.read ? [`We could not read your old site (${rec.old_site.address}), so nothing from it is on these pages.`] : []),
       'Each person has a link of their own. Keep yours, and pass each other one to its person:',
       ...lines,
     ].join('\n\n') });
@@ -214,6 +315,7 @@ export function createConductor({
     // once by its id), the site, and its first version from the approved site folder.
     let store;
     if (!rec.site_control) {
+      await remapOldSite(rec);
       const account = await accountFor(rec, ids);
       try { store = await server.sites.open(ids.site); } catch (error) {
         if (error?.code !== 'no_site') throw error;
@@ -227,12 +329,14 @@ export function createConductor({
     // db: the core roll-out's hold is asked, as for any first go-live (rollout.js).
     if (!store.live()) await goLive({ store, publisher: server.publisher, db: server.db, check });
     const address = await server.publisher.liveUrl(ids.site);
+    await hostsDue(rec);
     // That the site is live is a fact; the fee follows. If Stripe cannot be reached now,
     // the sign-up module's own timer starts the fee later, since it was told the site is live,
     // and the conductor asks again at each tick until sign-up gives a settled answer.
     const fee = await feeFor(rec);
     queue(rec, { to: rec.email, subject: 'Your site is live', text: [
       `Your site is live at ${address}`,
+      ...(rec.hosts?.attached?.length ? [`It answers on ${rec.hosts.attached.join(' and ')} too.${rec.old_site?.read ? ' The addresses of your old site lead to their new pages there, with permanent redirects.' : ''}`] : []),
       `From now on you change it by talking to your assistant. Add this address as a connector: ${server.mcpUrl}`,
       `It signs you in with a code mailed to this address (${rec.email}). Then ask for what you want: "swap that photo", "write up this idea and post it today".`,
       // Only what is so: the fee line is there when sign-up says the fee runs.
@@ -320,7 +424,7 @@ export function createConductor({
       case 'words': return wordsIn(rec);
       case 'review': return outcomeIn(rec);
       case 'going_live': return goLiveNow(rec);
-      case 'live': return editingDue(await feeDue(rec));
+      case 'live': return editingDue(await feeDue(await hostsDue(rec)));
       default: return rec;
     }
   }

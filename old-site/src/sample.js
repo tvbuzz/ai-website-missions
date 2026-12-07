@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeSite } from '../../brief-chat/src/site-folder.js';
-import { carryArticles, markdownOf } from './carry.js';
+import { carryArticles, carryPages, markdownOf } from './carry.js';
 import { oldKind } from './map.js';
 import { squash } from './html.js';
 
@@ -109,30 +109,13 @@ sections:
   fs.rmSync(path.join(dir, 'content', 'articles'), { recursive: true, force: true });
   const carried = carryArticles(crawl, dir, { topic: 'articles', folder: section });
   // Every other page of words, at its old address, as a plain page.
-  const kept = [];
+  let kept = [];
   if (otherPages) {
     const taken = new Set(['/', '/about/', '/contact/', '/thanks/', '/privacy/', '/content-licence/', '/editorial-standards/', section, ...offerPages.map((p) => p.path)]);
     const usedOld = new Set([home, about, contact].filter(Boolean).map((a) => a.path));
     for (const f of facts.facts) if (f.pointer === '/offers/-') usedOld.add(pathOf(f.from.url));
     for (const c of carried.carried) usedOld.add(c.old);
-    for (const a of pages) {
-      if (usedOld.has(a.path) || a.path.includes('?') || (a.canonical && a.canonical !== a.path)) continue;
-      // Pages of words, and articles outside the main article folder (documentation, say), which keep their own address.
-      const k = oldKind(a);
-      if (!['page', 'service', 'buying', 'legal', 'about', 'contact', 'article'].includes(k) || (k === 'article' && a.path.startsWith(section))) continue;
-      const p = a.path.replace(/\.[a-z0-9]{2,5}$/i, '').replace(/\/?$/, '/').toLowerCase();
-      if (taken.has(p) || /[^a-z0-9/_-]/.test(p) || p.startsWith(section)) continue;
-      const body = markdownOf(a);
-      if (body.split(/\s+/).length < 40) continue;
-      const title = squash((a.headings || []).find((h) => h.level === 1)?.text || String(a.title || '').split(/\s+[|–—·-]\s+/)[0]);
-      if (!title) continue;
-      taken.add(p);
-      const file = path.join(dir, 'content', 'pages', `${p.replace(/^\/|\/$/g, '')}.md`);
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      const description = squash(a.description || firstPara(a) || title).slice(0, 300);
-      fs.writeFileSync(file, `---\ntemplate: ${oldKind(a) === 'legal' ? 'legal' : 'page'}\npath: ${p}\ntitle: ${JSON.stringify(title)}\ndescription: ${JSON.stringify(description)}\nupdated: ${updated}\n---\n\n${body}\n`);
-      kept.push({ old: a.path, path: p });
-    }
+    kept = carryPages(crawl, dir, { taken, usedOld, section, updated }).map(({ old, path: p }) => ({ old, path: p }));
   }
   return { dir, brief, offers: offerPages.length, section, carried, pages: kept };
 }

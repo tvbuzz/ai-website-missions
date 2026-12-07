@@ -4,6 +4,15 @@ Every site records the core version it was built with, in its `build.json` and i
 
 How versions move: a patch for a fix that changes no page's meaning; a minor version for something added to every site (a schema type, a head tag, a check); a major version when a site's folder must change to build again.
 
+## 0.16.0
+
+A client's old site comes into the client's own path: its drafted facts wait in the brief and the settings until the client answers them on the review screen. The core gains two optional words on an entry of the settings' list of what is unconfirmed, and a mend to how that list's figures are compared.
+
+- `site.json`'s `unconfirmed` entries may carry `field`, the place in the brief that holds a fact of its own (`/company/since`, `/offers/o2`, `/company/person`; a step into a list names an item by its id), and `source`, the address the words were drawn from. Both are for the review screen, which asks the client to confirm, correct or drop such a fact and writes the answer at that place. The build reads the entry's words as before; `field` without `id` is refused by name.
+- A figure that counts time is the same fact only in the same time. A waiting line's "30+ years" was found in "a 30-minute call", so a draft marked and a build to publish stopped on a sentence that said nothing of it. A figure now carries the time word that follows it (years, months, weeks, days, hours, minutes, seconds, also as "30-minute" or "30 min"), and two figures that both carry one must carry the same. A figure with no time word on either side is found as before.
+
+A minor version, for the added words; the mend is a fix inside it. No site's folder has to change to build again, and a site builds the same pages, bar the core's version and digest, and a find that was a figure in another time.
+
 ## 0.15.1
 
 The tenth round of work, joined on the ninth join's 0.15.0. Two changes reach the core: a photo stored on its side is stated at the size it is shown (the image line), and a mend to the SVG check, at the join. The image line was built apart on the eighth join's 0.14.0 and numbered itself 0.14.1 there; the tenth join gives both this one version, above 0.15.0. The round's other pieces change no file of the core: an approval that names what can't be built and asks bans as bans (the review and the brief by chat), the old-site tool, expert articles picked up from a feed (the inbox and site control), and the journey showcase's script fixes.

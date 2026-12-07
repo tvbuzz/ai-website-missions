@@ -1304,7 +1304,41 @@ export function createPublisher({ settings, stateDir, client, clock = () => new 
     return { version: number, files: build.files.length, ...(version.draft === true ? { draft: true } : {}) };
   }
 
-  return { publish, previewUrl, makeLive, takeBack, listVersions, history, status, verify, exportBuild };
+  // Routes host names to the site's Worker, as Custom Domains: the site's own
+  // host, and the twin with or without "www.", so that an old address on
+  // either host still reaches the site and its redirects. Only once something
+  // is live, and only for the Worker the record holds. A host that is attached
+  // to another Worker of the account is refused by name, and nothing is moved
+  // off it. The record keeps the hosts attached.
+  async function attachHosts(hosts, { zoneId = null } = {}) {
+    const wanted = [...new Set((hosts ?? []).map((h) => String(h).toLowerCase()))];
+    if (!wanted.length) throw new Error('attachHosts needs at least one host name');
+    for (const host of wanted) {
+      if (!/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(host)) throw new Error(`"${host}" is not a host name: write it as www.example.com, with no scheme and no path`);
+      if (host.endsWith('.workers.dev')) throw new Error(`"${host}" is an address of Cloudflare's own, and is not attached`);
+    }
+    const data = await readHeld();
+    if (!data.worker) throw new Error(`The record of site "${settings.site}" names no Worker yet: publish and make a version live first`);
+    if (!data.live) throw new Error(`Nothing of site "${settings.site}" is live yet: a host name is attached once a version is live, so that it never shows an empty Worker`);
+    await sameWorkerAgain({ client, settings, recorded: data.worker });
+    const taken = new Map((await client.listDomains()).map((d) => [String(d.hostname).toLowerCase(), d.service]));
+    const elsewhere = wanted.filter((h) => taken.has(h) && taken.get(h) !== workerName);
+    if (elsewhere.length) throw new Error(`${elsewhere.map((h) => `"${h}" is attached to the Worker "${taken.get(h)}"`).join('; ')}. Nothing was attached: a person decides whether to move it`);
+    const attached = [];
+    for (const host of wanted) {
+      if (taken.get(host) !== workerName) await client.attachDomain(host, workerName, { zoneId });
+      attached.push(host);
+    }
+    await record.withLock(async () => {
+      const fresh = await readRecord();
+      fresh.hosts = [...new Set([...(fresh.hosts ?? []), ...attached])];
+      await record.write(fresh);
+    });
+    log(`Host names of site "${settings.site}" now reach the Worker "${workerName}": ${attached.join(', ')}`);
+    return { hosts: attached };
+  }
+
+  return { publish, previewUrl, makeLive, takeBack, listVersions, history, status, verify, exportBuild, attachHosts };
 }
 
 // The address a file is served at, under Cloudflare's html_handling setting.

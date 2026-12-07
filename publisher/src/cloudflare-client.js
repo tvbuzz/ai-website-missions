@@ -512,6 +512,39 @@ export function createCloudflareClient({ accountId, apiBase = REAL_API_BASE, tra
 
     // "The first deployment in the list is the latest deployment actively
     // serving traffic."
+    // Attaches a host name to a Worker as a Custom Domain: every path of the
+    // host then reaches the Worker. READ, in Cloudflare's pages on Custom
+    // Domains: they "can be attached to your Worker via the Cloudflare
+    // dashboard, Wrangler or the API"; the host's zone must be an active zone
+    // of the same account; and Cloudflare makes the DNS record and the
+    // certificate. ASSUMED, from the API reference ("Attach to Domain"),
+    // which could not be read here: PUT /accounts/{account}/workers/domains
+    // with { hostname, service, environment }, answered with the domain as
+    // attached, and the same call again for a host that is already attached
+    // to the same Worker is a yes. A real run settles it; the fake follows
+    // these assumptions and marks them.
+    async attachDomain(hostname, service, { zoneId = null } = {}) {
+      const body = { hostname, service, environment: 'production', ...(zoneId ? { zone_id: zoneId } : {}) };
+      const { result } = await call({
+        step: 'attach a host name',
+        method: 'PUT',
+        url: `${account}/workers/domains`,
+        token: 'api',
+        ...json(body),
+        show: body,
+        retry: true,
+      });
+      return result ?? {};
+    },
+
+    // The host names attached to Workers of the account, as
+    // [{ hostname, service }]. ASSUMED like the call above: GET on the same
+    // address lists them.
+    async listDomains() {
+      const { result } = await call({ step: 'list the host names', method: 'GET', url: `${account}/workers/domains`, token: 'api', retry: true });
+      return Array.isArray(result) ? result.map((d) => ({ hostname: d?.hostname, service: d?.service })) : [];
+    },
+
     async currentDeployment(name) {
       const { result } = await call({
         step: 'read what is live',

@@ -240,7 +240,9 @@
           "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$", "description": "A name for a fact of its own, which the brief's proof does not hold." },
           "words": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 }, "description": "Words or figures that state the fact. Compared without capitals, accents and punctuation; a figure alone (17%) is found as a figure. A date alone, to the day or to the month (April 2018, 2018-04-01), also waits as a date: it is held against every date the build writes." },
           "instead": { "type": "boolean", "default": false, "description": "With proof: look for these words in place of what the build takes from the line itself. The way out when a figure or a one-word name of that line is found in sentences that say something else." },
-          "note": { "type": "string", "description": "Why, for the next reader of this file. Never printed." }
+          "note": { "type": "string", "description": "Why, for the next reader of this file. Never printed." },
+          "field": { "type": "string", "pattern": "^(/[A-Za-z0-9_-]+)+$", "description": "With id: the place in the brief that holds the fact, as a JSON pointer (/company/since, /buying/contact/phone), where a step into a list names an item by its id (/offers/o2) and a person's place is /company/person. For a fact the brief holds that nobody at the client has said yet, as one drawn from their old site: the review screen asks them to confirm it, correct it or drop it, and their answer is written there." },
+          "source": { "type": "string", "pattern": "^https?://", "description": "The address the words were drawn from, as the review screen shows it. Never printed on the site." }
         }
       }
     },
