@@ -13,9 +13,9 @@ const GROUPS = [
   ['Terms', (p) => p.kind === 'legal'],
 ];
 const one = (s) => String(s).replace(/\s+/g, ' ').trim();
-// A name, a title or a page's description, where a square bracket would open or close a
-// link of its own.
-const label = (s) => one(s).replace(/[\\[\]]/g, '\\$&');
+// A name, a title, a page's description or a line of the brief's proof, where a square bracket
+// would open or close a link of its own and an angle bracket a tag: the client's words as typed.
+const label = (s) => one(s).replace(/[\\[\]<>]/g, '\\$&');
 
 export function llmsPages(pages) {
   return pages.filter((p) => !p.noindex && GROUPS.some(([, f]) => f(p)));

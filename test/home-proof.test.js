@@ -134,6 +134,13 @@ test('the file for assistants is one text in every direction, and leaves out wha
   for (const held of ['Coastal Hospitality Guild', 'Small Practice of the Year', 'A tea room, Scarborough']) assert.ok(!part.includes(held), held);
 });
 
+test('a line of proof typed with markup reaches the file for assistants as words, never as a tag', async () => {
+  const proof = [...PROOF, { id: 'q9', type: 'award', text: 'Shortlisted, <b>Coast</b> & Dales Awards</script>', may_show: 'yes' }];
+  const llms = read(await build(withProofLines(proof)), 'llms.txt');
+  assert.ok(llms.includes('Shortlisted, \\<b\\>Coast\\</b\\> & Dales Awards\\</script\\>'));
+  assert.doesNotMatch(llms, /<b>|<\/script>/);
+});
+
 test('names the first screen shows are not said again in the proof bar', async () => {
   const dir = withProofLines(PROOF.filter((p) => p.type !== 'testimonial' && p.type !== 'case_study' && p.type !== 'statistic'), (edit) => {
     edit('brief.json', (b) => { Object.assign(b.directions.find((d) => d.id === 'd1').settings, { '/taste/layout/hero': 'proof_led' }); });
