@@ -12,7 +12,7 @@
 //
 // Each question has: its words; the fields of its reading; read(), which checks a reading and
 // returns the stored answer; and thin(), which says what to ask once more, if anything.
-import { clean, address, fold, InputError, LIMITS } from './text.js';
+import { clean, address, fold, realDay, InputError, LIMITS } from './text.js';
 
 export const LENSES = ['commercial', 'brand', 'subject_expert', 'sales', 'operations', 'technical', 'legal'];
 export const ACTIONS = ['phone_call', 'book_call', 'request_demo', 'get_quote', 'contact_form', 'subscribe', 'download', 'buy'];
@@ -139,17 +139,38 @@ function profilesOf(v, where, key) {
   const bad = given.filter((g) => !address(g));
   return { ...(ok.length ? { [key]: ok } : {}), ...(bad.length ? { [`${key}_not_addresses`]: bad } : {}) };
 }
+// A person goes in by name: "the team", "our staff" or the company itself is no person, and is
+// what a site without a named writer says already.
+const NO_PERSON = /^(the\s+|our\s+)?(team|whole team|staff|editors?|editorial team|marketing( team)?|everyone|us|we|company|office|admin)$/i;
+function personName(v, where) {
+  const name = words(v, where, LIMITS.word);
+  if (name && NO_PERSON.test(name.trim())) throw new InputError(`${where} is "${name}": a person goes here by name, as they want it shown. A team is no person; leave it out if they named nobody`);
+  return name;
+}
 // The one person the site should name, as the person answering gave them. A name is never
 // guessed: with no name there is no person.
 function personOf(v) {
   if (v == null) return {};
   const f = fields(v, ['name', 'job_title', 'profiles', 'signs_articles'], 'reading.person');
-  const name = words(f.name, 'reading.person.name', LIMITS.word);
+  const name = personName(f.name, 'reading.person.name');
   if (!name) return {};
   const job = words(f.job_title, 'reading.person.job_title', LIMITS.word);
   const signs = bool(f.signs_articles, 'reading.person.signs_articles');
   return { person: { name, ...(job ? { job_title: job } : {}), ...profilesOf(f.profiles, 'reading.person.profiles', 'profiles'), ...(signs != null ? { signs_articles: signs } : {}) } };
 }
+
+// Who wrote a case study: a named person, as the person answering gave them.
+function writerOf(v, where) {
+  if (v == null) return null;
+  const f = fields(v, ['name', 'job_title', 'profiles'], where);
+  const name = personName(f.name, `${where}.name`);
+  if (!name) return null;
+  const job = words(f.job_title, `${where}.job_title`, LIMITS.word);
+  return { name, ...(job ? { job_title: job } : {}), ...profilesOf(f.profiles, `${where}.profiles`, 'profiles') };
+}
+// The case studies a reading leaves without the day they were first published or who wrote
+// them: search engines and AI assistants read both, and only the company can give them.
+const caseStudiesLacking = (proof) => (proof || []).filter((p) => p.type === 'case_study' && p.may_show !== 'no' && (!p.published || !p.author));
 
 // ---------------------------------------------------------------------------------------------
 // The questions.
@@ -281,24 +302,41 @@ export const QUESTIONS = [
   },
   {
     n: 6, part: 'The business',
-    words: () => 'What would make a stranger believe you: figures, named clients, case studies, testimonials, awards, press, partners, certificates, publications, years in business. Up to five. For each: may it be shown as it stands (yes), only after you check it (ask first), or not at all (no)? If a public page proves it, its address.',
-    reading: { proof: `a list of up to five: {type: ${PROOF_TYPES.join(' | ')}, text, may_show: yes | confirm_first | no, source_url: only an address they gave, note: where it comes from when no page proves it}` },
+    words: () => 'What would make a stranger believe you: figures, named clients, case studies, testimonials, awards, press, partners, certificates, publications, years in business. Up to five. For each: may it be shown as it stands (yes), only after you check it (ask first), or not at all (no)? If a public page proves it, its address. For each case study: the day it was first published, and who wrote it (their name as it should be shown, their job, and a public profile of theirs if they want it linked).',
+    reading: { proof: `a list of up to five: {type: ${PROOF_TYPES.join(' | ')}, text, may_show: yes | confirm_first | no, source_url: only an address they gave, note: where it comes from when no page proves it, published: on a case study only, the day it was first published as YYYY-MM-DD, only a day they gave whole (year, month and day), author: on a case study only, {name: as they gave it, job_title, profiles: only addresses they gave}, a named person who wrote it, never "the team"}` },
     read(r) {
       const f = fields(r, ['proof'], 'reading');
       const { items, dropped } = list(f.proof, 'reading.proof', 5, (p, w) => {
-        const g = fields(p, ['type', 'text', 'may_show', 'source_url', 'note'], w);
+        const g = fields(p, ['type', 'text', 'may_show', 'source_url', 'note', 'published', 'author'], w);
         const text = words(g.text, `${w}.text`, LIMITS.sentence);
         if (!text) return null;
+        const type = choice(g.type, PROOF_TYPES, `${w}.type`, { optional: false });
         const given = words(g.source_url, `${w}.source_url`, 300);
         const url = given ? address(given) : null;
+        // The day a case study was first published, and who wrote it: on a case study alone.
+        const day = words(g.published, `${w}.published`, 20);
+        if (day && type !== 'case_study') throw new InputError(`${w}.published: only a case study takes the day it was first published`);
+        if (day && !realDay(day)) throw new InputError(`${w}.published is "${day}": write the day as YYYY-MM-DD, a day on the calendar, and only a day they gave whole`);
+        const author = writerOf(g.author, `${w}.author`);
+        if (author && type !== 'case_study') throw new InputError(`${w}.author: only a case study takes who wrote it`);
         const note = [words(g.note, `${w}.note`, LIMITS.sentence), given && !url ? `Source given as "${given}", which is not a full web address.` : ''].filter(Boolean).join(' ');
-        return { type: choice(g.type, PROOF_TYPES, `${w}.type`, { optional: false }), text, may_show: choice(g.may_show, MAY_SHOW, `${w}.may_show`), ...(url ? { source_url: url } : {}), ...(note ? { note } : {}) };
+        return { type, text, may_show: choice(g.may_show, MAY_SHOW, `${w}.may_show`), ...(url ? { source_url: url } : {}), ...(note ? { note } : {}), ...(day ? { published: day } : {}), ...(author ? { author } : {}) };
       });
       return { proof: items, dropped };
     },
+    // One follow-up: whether an item may be shown, and the day and the writer of each case
+    // study that lacks them.
     thin(a) {
+      const asks = [];
       const p = a.proof.find((x) => !x.may_show);
-      return p ? ask('may_show', `"${p.text}": may it be shown as it stands, only after you check it, or not at all?`) : null;
+      if (p) asks.push(`"${p.text}": may it be shown as it stands, only after you check it, or not at all?`);
+      const cases = caseStudiesLacking(a.proof);
+      if (cases.length) {
+        const which = cases.map((c) => `"${c.text}"`).join('; ');
+        const want = [cases.some((c) => !c.published) && 'on what day it was first published', cases.some((c) => !c.author) && 'who wrote it: a named person, not "the team", with their job and a public profile if they want it linked'].filter(Boolean).join(', and ');
+        asks.push(`${cases.length > 1 ? `For each case study (${which})` : `For the case study ${which}`}: ${want}? Search engines and AI assistants trust a case study that has both. If there is none, say so.`);
+      }
+      return asks.length ? ask(p ? 'may_show' : 'case_study', asks.join(' Then: ')) : null;
     },
   },
   {
@@ -325,12 +363,21 @@ export const QUESTIONS = [
         ...profilesOf(f.company_profiles, 'reading.company_profiles', 'company_profiles'),
       };
     },
-    // A person named with no job is asked for it once; an address that is not one, once.
+    // One follow-up, for all that is open: a named person's job; an address that is not one;
+    // and what search engines and AI assistants read that only the company can give: its own
+    // pages elsewhere, and who writes its articles.
     thin(a) {
-      if (a.person && !a.person.job_title) return ask('person', `What is ${a.person.name}'s job, as the site should show it?`);
+      const asks = [];
+      if (a.person && !a.person.job_title) asks.push(`What is ${a.person.name}'s job, as the site should show it?`);
       const bad = a.person?.profiles_not_addresses?.[0] || a.company_profiles_not_addresses?.[0];
-      if (bad) return ask('profiles', `"${bad}" doesn't read as a web address. What is the address of that page?`);
-      return null;
+      if (bad) asks.push(`"${bad}" doesn't read as a web address. What is the address of that page?`);
+      const facts = [
+        !a.company_profiles?.length && !a.company_profiles_not_addresses?.length && 'the addresses of the company\'s own pages elsewhere, such as its LinkedIn page',
+        !a.person ? 'who writes your articles: their name as it should be shown, and their job (a named person, not "the team")'
+          : a.person.signs_articles !== true ? `whether ${a.person.name} writes your articles, or else who does: their name and job (a named person, not "the team")` : null,
+      ].filter(Boolean);
+      if (facts.length) asks.push(`Search engines and AI assistants read ${facts.length > 1 ? 'two things' : 'one thing'} only you can give: ${facts.join('; and ')}. If there is none, say so.`);
+      return asks.length ? ask(a.person && !a.person.job_title ? 'person' : bad ? 'profiles' : 'schema_facts', asks.join(' ')) : null;
     },
   },
   {

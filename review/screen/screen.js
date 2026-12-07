@@ -287,6 +287,7 @@
         h('button', { type: 'button', class: 'btn btn--primary', disabled: d.send.length > 0, onclick: () => call('POST', 'send', {}).then(() => say('Sent: the next drafts will be built from your choice and the changes you accepted.')).catch(() => {}) }, `Send the accepted changes for the next drafts`),
         d.send.length ? h('ul', { class: 'why' }, d.send.map((w) => h('li', {}, w))) : null) : null,
       factsBox(d),
+      givenBox(d),
       cannotBox(d),
       approveBox(d),
       state.outcome ? h('p', { class: 'done' }, state.outcome.decision.kind === 'approved' ? `Approved: version ${state.outcome.decision.version}.` : `Decided: the next drafts are built from ${v(state.outcome.decision.version)?.name ?? state.outcome.decision.version}, with ${state.outcome.changes.length} change${state.outcome.changes.length === 1 ? '' : 's'}.`) : null);
@@ -345,6 +346,57 @@
             h('div', { class: 'editor__actions' },
               h('button', { type: 'button', class: 'btn btn--primary', onclick: () => send('correct', ui.correctDraft ?? '') }, 'Save the correction'),
               h('button', { type: 'button', class: 'btn btn--quiet', onclick: () => { ui.correcting = null; render(); } }, 'Cancel'))) : null);
+      })));
+  }
+
+  // What the site's schema data lacks that only the company can give: its pages elsewhere, a case
+  // study's first day or author, who writes the articles. Each says what it is worth on the schema
+  // score; the decision-maker gives it, or answers that there is none. Typed words are set as text.
+  const GIVE_ASK = {
+    profiles: 'The addresses of your company\'s own pages elsewhere, such as its LinkedIn page or its entry in a register. They tell search engines and AI assistants that this site is your company\'s.',
+    case_study_date: 'The day this case study was first published, from your records. Never a guess: without it, the site states no day.',
+    case_study_author: 'Who wrote this case study: a named person, their job, and a public profile of theirs. Without one, the case study is signed by the business.',
+    articles_writer: 'Who writes your articles: a named person, their job, and a public profile of theirs. Without one, the articles are signed by the business.',
+  };
+  const GIVE_ANSWERED = (f, a) => (a.answer === 'none' ? 'You answered that there is none: the site goes without it.'
+    : f.fact === 'profiles' ? `Given: ${a.given.profiles.join(', ')}`
+      : f.fact === 'case_study_date' ? `Given: ${a.given.day}`
+        : `Given: ${[a.given.name, a.given.job_title].filter(Boolean).join(', ')}${a.given.profiles?.length ? ` (${a.given.profiles.join(', ')})` : ''}`);
+  function givenBox(d) {
+    const list = d.schema_facts?.list ?? [];
+    if (!list.length) return null;
+    const open = state.round.state === 'open';
+    const answers = d.schema_facts.answers || {};
+    const asked = list.filter((f) => !f.not_given);
+    const left = asked.filter((f) => !answers[f.id]).length;
+    const worth = Math.round(list.reduce((n, f) => n + (answers[f.id]?.answer === 'give' ? 0 : f.cost), 0) * 10) / 10;
+    ui.giving = ui.giving || {};
+    return h('section', { class: 'facts facts--give', 'aria-labelledby': 'give-title' },
+      h('h3', { id: 'give-title' }, 'Facts only you can give'),
+      h('p', { class: 'hint' }, 'Search engines and AI assistants read a data layer on each page that says who your company is, when each case study was written and by whom. We never make these up, so they are missing until you give them. Each says what it is worth on the site\'s schema score, out of 100. Give each one, or answer that there is none: the site is built either way.'),
+      h('p', { class: 'facts__left' }, `${left ? `${left} of ${asked.length} still to answer.` : `All ${asked.length} answered.`}${worth ? ` Still missing: about ${worth} points.` : ''}`),
+      h('ol', {}, list.map((f) => {
+        const a = answers[f.id];
+        const draft = ui.giving[f.id] = ui.giving[f.id] || { profiles: '', day: '', name: '', job_title: '' };
+        const send = (body) => call('PUT', 'schema-fact', { fact: f.id, ...body }).then(() => { delete ui.giving[f.id]; say(`Answered: ${f.says.slice(0, 80)}`); render(); }).catch(() => {});
+        const field = (key, label, attrs = {}) => h('label', {}, h('span', {}, label), h('input', { type: 'text', maxlength: 300, value: draft[key], 'data-key': `give:${f.id}:${key}`, disabled: !open, oninput: (e) => { draft[key] = e.target.value; }, ...attrs }));
+        const addresses = (text) => text.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);
+        const give = () => send(f.fact === 'profiles' ? { answer: 'give', profiles: addresses(draft.profiles) }
+          : f.fact === 'case_study_date' ? { answer: 'give', day: draft.day }
+            : { answer: 'give', name: draft.name, ...(draft.job_title ? { job_title: draft.job_title } : {}), ...(addresses(draft.profiles).length ? { profiles: addresses(draft.profiles) } : {}) });
+        return h('li', { class: 'fact', 'data-schema-fact': f.id },
+          h('p', { class: 'fact__says' }, f.fact === 'profiles' ? 'Your company\'s pages elsewhere' : f.fact === 'articles_writer' ? `Who writes your articles (${f.says})` : f.says),
+          h('p', { class: 'fact__where' }, GIVE_ASK[f.fact], f.has === 'name' ? ' The name is known; a profile of theirs is missing.' : '', ` Worth about ${f.cost} point${f.cost === 1 ? '' : 's'}.`),
+          f.not_given && !a ? h('p', { class: 'fact__answer' }, `In round ${f.not_given.round} you answered that there is none. Approval does not wait on it; give it if you have it now.`) : null,
+          a ? h('p', { class: `fact__answer fact__answer--${a.answer}` }, GIVE_ANSWERED(f, a)) : null,
+          open ? h('div', { class: 'fact__fix' },
+            f.fact === 'profiles' ? field('profiles', 'Addresses, starting https://, one per line or separated by spaces')
+              : f.fact === 'case_study_date' ? field('day', 'The day it was first published', { type: 'date' })
+                : [field('name', 'Their name, as it should be shown'), field('job_title', `Their job${f.fact === 'articles_writer' ? '' : ' (if you want it shown)'}`), field('profiles', 'A public profile of theirs, starting https:// (if they want it linked)')],
+            h('div', { class: 'choices', role: 'group', 'aria-label': `Answer: ${f.says.slice(0, 80)}` },
+              h('button', { type: 'button', class: 'choice choice--keep', 'aria-pressed': a?.answer === 'give' ? 'true' : 'false', 'data-key': `give:${f.id}:give`, onclick: give }, 'Save'),
+              h('button', { type: 'button', class: 'choice', 'aria-pressed': a?.answer === 'none' ? 'true' : 'false', 'data-key': `give:${f.id}:none`, onclick: () => send({ answer: 'none' }) }, 'There is none'),
+              a ? h('button', { type: 'button', class: 'btn btn--quiet', onclick: () => call('DELETE', 'schema-fact', { fact: f.id }).catch(() => {}) }, 'Clear my answer') : null)) : null);
       })));
   }
 

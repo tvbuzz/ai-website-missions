@@ -163,7 +163,13 @@ export function individualBrief(iv, ctx) {
   else { primary = { type: 'contact_form', label: 'Get in touch', note: 'Not chosen: I named no action.' }; notes.push('No main action was named, so the main button is a contact form by default: not your choice.'); }
   const secondary = (q4?.secondary || []).filter((s) => s.type !== primary.type).map((s) => ({ type: s.type, label: s.label || s.type.replace(/_/g, ' ') }));
   const q6 = A(6);
-  const proof = (q6?.proof || []).map((p, i) => ({ id: `p${i + 1}`, type: p.type, text: p.text, may_show: p.may_show || 'confirm_first', ...(p.source_url ? { source_url: p.source_url } : {}), ...(p.note || !p.may_show ? { note: [p.note, p.may_show ? '' : 'Not answered: whether it may be shown, so it waits for a check.'].filter(Boolean).join(' ') } : {}) }));
+  // A case study's first day and its writer, as they gave them: what its page states for search
+  // engines and AI assistants. A writer's address that is not one stays out.
+  const caseStudyFacts = (p) => (p.type !== 'case_study' ? {} : {
+    ...(p.published ? { published: p.published } : {}),
+    ...(p.author ? { author: { name: p.author.name, ...(p.author.job_title ? { job_title: p.author.job_title } : {}), ...(p.author.profiles?.length ? { profiles: p.author.profiles } : {}) } } : {}),
+  });
+  const proof = (q6?.proof || []).map((p, i) => ({ id: `p${i + 1}`, type: p.type, text: p.text, may_show: p.may_show || 'confirm_first', ...(p.source_url ? { source_url: p.source_url } : {}), ...(p.note || !p.may_show ? { note: [p.note, p.may_show ? '' : 'Not answered: whether it may be shown, so it waits for a check.'].filter(Boolean).join(' ') } : {}), ...caseStudyFacts(p) }));
   if (q6?.dropped) notes.push(`Only the first five pieces of proof are kept (${q6.dropped} more left out).`);
   if (q5?.dropped) notes.push(`Only the first five offers are kept (${q5.dropped} more left out).`);
   if (q3?.dropped) notes.push(`Only the first three buyers are kept (${q3.dropped} more left out).`);

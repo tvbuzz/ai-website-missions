@@ -2,7 +2,7 @@
 // the people it came from. It reads the whole brief, field by field, rather than a list of the
 // places the tests expect, so a value invented anywhere is found.
 import { unsupported } from '../../src/paste.js';
-import { fold } from '../../src/text.js';
+import { fold, dayInWords } from '../../src/text.js';
 import { tasteLeaves } from '../../src/merge.js';
 
 // Words the brief writes itself, never a person's: defaults and the notes it adds.
@@ -28,7 +28,12 @@ export function untraced(brief, words, { requireEvidence = false } = {}) {
   brief.audience.forEach((a, i) => { check(`audience[${i}].label`, a.label, own); check(`audience[${i}].wants`, a.wants, own); check(`audience[${i}].worries`, a.worries, own); });
   if (!brief.goals.primary_action.note) check('goals.primary_action.label', brief.goals.primary_action.label, own);
   brief.offers.forEach((o, i) => { check(`offers[${i}].name`, o.name, own); check(`offers[${i}].one_liner`, o.one_liner, own); });
-  brief.proof.forEach((p, i) => check(`proof[${i}].text`, p.text, own));
+  brief.proof.forEach((p, i) => {
+    check(`proof[${i}].text`, p.text, own);
+    // A case study's writer and first day are theirs too: the day whole, in their words.
+    if (p.author) { check(`proof[${i}].author.name`, p.author.name, own); check(`proof[${i}].author.job_title`, p.author.job_title, own); }
+    if (p.published && !dayInWords(p.published, of(own))) problems.push(`proof[${i}].published: ${p.published} is not a day in their words`);
+  });
   for (const side of ['liked', 'disliked']) {
     brief.references[side].forEach((r, i) => {
       const by = r.by || own;

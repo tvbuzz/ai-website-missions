@@ -21,7 +21,7 @@ test('the 0.15.0 entry says the lock was written anew, in each of its parts', ()
 test('0.15.1 is one version, holding the image line and the SVG mend', () => {
   const log = text('core', 'CHANGELOG.md');
   const heads = log.split(/^## /m).filter((s) => /^\d/.test(s)).map((s) => s.split('\n')[0]);
-  // The core has moved on since (0.16.0); the tenth join's entry stands, just under it.
+  // The core has moved on since (0.16.0, then 0.17.0); the tenth join's entry stands, just under it.
   const at = heads.indexOf('0.15.1');
   assert.deepEqual(heads.slice(at, at + 3), ['0.15.1', '0.15.0', '0.14.0']);
   assert.equal(heads.filter((h) => h === '0.15.1').length, 1);

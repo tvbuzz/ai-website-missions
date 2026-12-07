@@ -25,6 +25,8 @@ async function through7(ask) {
   await ask('answer', Q5);
   await ask('answer', { question: 6, said: 'Nothing yet.', skipped: true });
   await ask('answer', { question: 7, said: 'Logo yes. No photos. Colours I do not mind. No articles.', reading: { logo: 'have', photos: 'need', brand_colours: { policy: 'dont_mind' }, articles_feed: 'none' } });
+  // The follow-up asks for the pages elsewhere and who writes the articles; none is an answer.
+  await ask('answer', { question: 7, said: 'None.', reading: { logo: 'have', photos: 'need', brand_colours: { policy: 'dont_mind' }, articles_feed: 'none' } });
 }
 
 test('a new conversation is told the first question and how to run the interview', async () => {

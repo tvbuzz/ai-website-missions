@@ -27,7 +27,9 @@ const first = [
 // The next evening, in a new conversation: the server says where they stand.
 const second = [
   ['start_interview', {}, { expect: { state: 'resuming', question: 7 } }],
-  ['answer', { question: 7, said: 'We have a logo. We have photos of the treatment rooms. Our green, keep it exactly, it is #2E6B4F. No articles.', reading: { logo: 'have', photos: 'have_own', brand_colours: { policy: 'keep_exact', colours: ['#2E6B4F'] }, articles_feed: 'none', brand_guidelines: 'none' } }],
+  ['answer', { question: 7, said: 'We have a logo. We have photos of the treatment rooms. Our green, keep it exactly, it is #2E6B4F. No articles.', reading: { logo: 'have', photos: 'have_own', brand_colours: { policy: 'keep_exact', colours: ['#2E6B4F'] }, articles_feed: 'none', brand_guidelines: 'none' } }, { expect: 'follow_up' }],
+  // No pages elsewhere, and no articles: the follow-up asks, once, and "none" is an answer.
+  ['answer', { question: 7, said: 'No pages elsewhere. And no articles, so nobody writes them.', reading: { logo: 'have', photos: 'have_own', brand_colours: { policy: 'keep_exact', colours: ['#2E6B4F'] }, articles_feed: 'none', brand_guidelines: 'none' } }],
   // A liked site, with no reason: the server asks what on the screen makes it so.
   ['answer', { question: 8, said: 'Our local running shop\'s site, it just feels friendly.', reading: { sites: [{ name: 'The local running shop', because: [{ aspect: 'overall_feel', note: 'friendly' }] }] } }, { expect: 'follow_up' }],
   ['answer', { question: 8, said: 'Real photos of people running on the canal path near the shop, and the opening hours right at the top. With our name on it the shouting sale banners would feel wrong.', reading: { sites: [{ name: 'The local running shop', because: [{ aspect: 'imagery', note: 'Real photos of people running on the canal path.' }, { aspect: 'layout', note: 'The opening hours right at the top.' }], not_this: 'The shouting sale banners.' }] } }],

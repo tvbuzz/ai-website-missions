@@ -104,6 +104,6 @@ test('one person alone ends in a brief the generator builds', async (t) => {
   assert.ok(b.directions.length >= 2);
   // Each follow-up in the script was asked once, and the resume found question 7.
   const followUps = run.transcript.filter((x) => x.result?.follow_up).length;
-  assert.equal(followUps, 5);
+  assert.equal(followUps, 6, 'the five as before, and question 7\'s on the facts only the company can give');
   await buildsEveryDirection(t, dir, b);
 });

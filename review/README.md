@@ -75,6 +75,22 @@ Only the decision-maker answers, from their own link, once they have handed in; 
 
 What a person must still do: rewrite copy that restates a fact in its own words, once that fact is corrected or dropped (the build stops and names the file); a fact the brief and the settings do not mark waits for nobody, and is not listed. Prices, first steps, contact details and the brief's named person are what the client's people said, and are not marked "to confirm", so they are not listed either.
 
+## Facts only you can give
+
+Search engines and AI assistants read a page's schema data to tell who the business is, and when and by whom a case study was written. Four facts no build can make up: the company's own pages elsewhere (its LinkedIn page, its entry in a register), the day each case study was first published, who wrote each case study, and who writes the articles. Each build lists each one missing with what it costs on the scorecard's schema score (out of 100), from the scorecard's own weights (`core/foundation/schema-facts.js`). The round lists them once, from the first version a person may choose (`round.json`, `schema_facts`: the fact, the words it is about, its proof line and pages, its cost), and the decision-maker answers each beside approval, under "Facts only you can give" (`src/schema-facts.js`), which shows each fact's worth in points and how many points are still missing:
+
+| Answer | For | What the next build does |
+|---|---|---|
+| Give it | the pages elsewhere | One to five public https addresses (no name, password or port before the host, no markup). They join the brief's `company.profiles`, five at most, and become the sameAs of the schema data and, for a social network, a link in the footer. |
+| | a case study's day | A day on the calendar, not after the day of the answer. It becomes the proof line's `published`, and the case study's page states it. |
+| | a case study's writer | A named person (a team is refused): a name, a job, and their profiles if they want them linked. It becomes the proof line's `author`. |
+| | who writes the articles | A named person with their job, and profiles as above. With no person in the brief, they become `company.person`, who signs the articles; the same person signs them; another name than the brief's person is left for the team, and said. |
+| There is none | every fact | Nothing is stated. The brief keeps the answer (`approval.facts_not_given`: the fact, its proof line, who, the day and the round). The next round shows the fact as still missing, with its cost and when it was answered, and does not wait on it. Given later, it leaves that list. |
+
+Approval waits until each fact is answered, as it waits for the facts to confirm. Only the decision-maker answers (`PUT` or `DELETE /api/review/schema-fact`), from their own link, once they have handed in; the last answer counts, every one is in the history, and a new decision-maker answers them again. What they type is outside text: cleaned, bounded, refused where it holds a character that shows as nothing, set as text on the screen and escaped by the build. The outcome carries each answer (`schema_facts`: the fact, its words, its cost, the answer, what was given, who and when), whether the round ends in the next drafts or an approval; `node bin/next-round.js --write` writes them into the brief and says what is left for the team. It refuses an answer given by anyone but the one who decided, a day after the answer, a case study's fact on a line that is no case study, and a fact given twice.
+
+A case study whose page names no line of the brief's proof is listed by its page; its day and writer, given, are left for the team to write on the page, and said.
+
 ## Who may do what
 
 Decided by the token alone, never by anything in a body or an address. No token is kept, only its SHA-256.
@@ -100,7 +116,7 @@ Decided by the token alone, never by anything in a body or an address. No token 
 
 ## Where things are kept
 
-One D1 database for every site's rounds (`migrations/0001_init.sql`, `0004_facts.sql` for the answers to facts, and `0005_cannot_build.sql` for the choices about what we can't build): the round and its definition, its people, marks (one per person, version, page and part: the last one counts), scores, views, sets taken, the decision-maker's answers, ticks and answers to facts, and the history of every act as it came, so nothing a person did is lost when they change their mind. A round reads back in one batch; every statement binds the round its token names; a write is one batch, as one transaction: the change, its line in the history, and the round's count of acts (at most 6,000 a round, 600 marks a person).
+One D1 database for every site's rounds (`migrations/0001_init.sql`, `0004_facts.sql` for the answers to facts, `0005_cannot_build.sql` for the choices about what we can't build, and `0006_schema_facts.sql` for the facts only the company can give): the round and its definition, its people, marks (one per person, version, page and part: the last one counts), scores, views, sets taken, the decision-maker's answers, ticks and answers to facts, and the history of every act as it came, so nothing a person did is lost when they change their mind. A round reads back in one batch; every statement binds the round its token names; a write is one batch, as one transaction: the change, its line in the history, and the round's count of acts (at most 6,000 a round, 600 marks a person).
 
 ## How the outcome reaches the next build
 
@@ -109,6 +125,7 @@ The store writes the outcome once, when the round is decided (`GET /v1/round/out
 - **Next round.** The version becomes the chosen direction and the accepted changes become the approval's next round, in the brief's own form `{ setting, from, to, what, asked_by, problem }`. A comment goes in `problem`, with the role of who wrote it. The changes to the order of the home page are worked out in turn: leaving out first, then moving. The version must build before anything is written: a change made on top of something else than what the person saw, or on a locked setting, stops there.
 - **Approval.** The brief's approval takes the version, who approved, when, the two widths, the checks, the ticks, the sentence and the account of the link that pressed; the decision-maker's account is set from it where the brief had none.
 - **Facts,** either way: each answer goes into the brief's proof, and into `site.json` for a person or a fact of the settings, as "Facts to confirm" says.
+- **Facts only the company can give,** either way: each into the brief, as "Facts only you can give" says.
 
 It refuses an outcome of another brief, one already in, one decided on an older version, one not made by the brief's decision-maker or by a person the decision moved to as the rules allow, and one decided from a link the account holder gave in place of someone's own. Where the decision moved, the brief's decision-maker becomes the one who decided; the brief's format has no place for the move itself, which the outcome keeps. What was kept for after launch and what was declined stay in the outcome and the store; the brief's format has no place for them.
 

@@ -198,7 +198,7 @@ export function loadSite(siteDir, { allowDraft = false } = {}) {
   };
 
   const home = read('home')('content/home.md');
-  const pages = walk(dir, 'content/pages').map(read('page'));
+  const pages = walk(dir, 'content/pages').map(read('page')).map((p) => withProofFacts(p, brief));
   const articles = walk(dir, 'content/articles').map((f) => ({ ...read('article')(f), slug: path.basename(f, '.md') }))
     // The brief's person signs the company's articles only where the client said so, and only
     // an article that names no author: "team", a person named in the article and an article
@@ -260,7 +260,7 @@ export function loadSite(siteDir, { allowDraft = false } = {}) {
       else {
         const bad = notADate(p.source, 'date', p.date);
         if (bad) problems.push(bad);
-        else if (p.updated && !notADate(p.source, 'updated', p.updated) && toDate(p.updated) < toDate(p.date)) problems.push(`${p.source}: "updated" is earlier than "date"`);
+        else if (p.updated && !notADate(p.source, 'updated', p.updated) && toDate(p.updated) < toDate(p.date)) problems.push(p.dateFrom ? `${p.source}: "updated" (${p.updated}) is earlier than the day ${p.dateFrom} gives as the case study's first publication (${p.date}). Set "updated" to the day the page last changed, or correct the day in the brief` : `${p.source}: "updated" is earlier than "date"`);
       }
     }
     // A case study may name who wrote it; no other page takes an author.
@@ -302,6 +302,24 @@ export function loadSite(siteDir, { allowDraft = false } = {}) {
   }
   if (problems.length) throw new BuildError(problems);
   return { dir, brief, settings, home, pages, articles, notes };
+}
+
+// A case study that stands on a line of the brief's proof takes the day it was first published
+// (published) and who wrote it (author) from that line, where its own page gives neither. The
+// client's people give them at the intake or at a review round; the page's own lines win, as
+// the team wrote them on purpose. The page notes where each came from, for the build's words.
+export function withProofFacts(page, brief) {
+  if (page.template !== 'case_study' || page.proof == null) return page;
+  const item = (brief.proof || []).find((x) => x.id === page.proof);
+  if (!item || (item.published === undefined && item.author === undefined)) return page;
+  const out = { ...page };
+  if (page.date === undefined && item.published !== undefined) { out.date = item.published; out.dateFrom = `the brief's proof line ${item.id}`; }
+  if (page.author === undefined && item.author !== undefined) {
+    const a = item.author;
+    out.author = { name: a.name, ...(a.job_title ? { job_title: a.job_title } : {}), ...(a.profiles?.length ? { same_as: [...a.profiles] } : {}) };
+    out.authorFrom = `the brief's proof line ${item.id}`;
+  }
+  return out;
 }
 
 // The brief's person, joined to the settings' people. Returns the id of the person who signs

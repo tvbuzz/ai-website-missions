@@ -536,6 +536,41 @@
             "type": "string",
             "description": "Anything the item needs said. Also where the claim comes from when there is no public page for source_url: 'our own figure, from the sales system'."
           },
+          "published": {
+            "type": "string",
+            "format": "date",
+            "description": "A case study only: the day it was first published, from the company's own records, as the client's people gave it; never a guess. Generator: the case study's datePublished, where its page has no date line of its own. Without one, the article data states no publication date, and the review lists it as a fact only the company can give."
+          },
+          "author": {
+            "type": "object",
+            "required": [
+              "name"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "description": "As they want it shown."
+              },
+              "job_title": {
+                "type": "string",
+                "minLength": 1
+              },
+              "profiles": {
+                "type": "array",
+                "maxItems": 5,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "format": "uri",
+                  "pattern": "^https://"
+                },
+                "description": "Their own public profiles elsewhere, only those the client's people gave. Generator: the author's sameAs."
+              }
+            },
+            "description": "A case study only: who wrote it, a named person, as the client's people gave them. Generator: the case study's author (a Person, with its profiles as sameAs), where its page names none. Without one, the business signs it, and the review lists it as a fact only the company can give."
+          },
           "confirmed_by": {
             "type": "string",
             "description": "Stakeholder id of the person who confirmed the wording and the permission, when may_show became 'yes'."
@@ -543,6 +578,21 @@
           "confirmed_at": {
             "type": "string",
             "format": "date"
+          }
+        },
+        "if": {
+          "properties": {
+            "type": {
+              "not": {
+                "const": "case_study"
+              }
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "published": false,
+            "author": false
           }
         }
       }
@@ -2766,6 +2816,14 @@
           "items": {
             "$ref": "#/$defs/cannot_choice"
           }
+        },
+        "facts_not_given": {
+          "type": "array",
+          "maxItems": 40,
+          "description": "Each fact for the site's schema data that only the company can give (its profile addresses, a case study's first publication day or author, who writes its articles) that the decision-maker said at a review round the company does not have, or will not give. The next round's review shows it as still missing, with what it costs, and does not wait on it again; given later, it leaves this list. Written by our tooling from a round's outcome, never by hand.",
+          "items": {
+            "$ref": "#/$defs/fact_not_given"
+          }
         }
       }
     },
@@ -2817,6 +2875,45 @@
         }
       },
       "description": "A choice for one must-have no site built here can have."
+    },
+    "fact_not_given": {
+      "type": "object",
+      "required": [
+        "fact",
+        "by",
+        "at",
+        "round"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "fact": {
+          "enum": [
+            "profiles",
+            "case_study_date",
+            "case_study_author",
+            "articles_writer"
+          ],
+          "description": "profiles: the company's own pages elsewhere (sameAs); case_study_date and case_study_author: of the case study on the proof line named; articles_writer: the named person who writes the company's articles."
+        },
+        "proof": {
+          "type": "string",
+          "description": "The proof line of the case study, for case_study_date and case_study_author."
+        },
+        "by": {
+          "type": "string",
+          "description": "The stakeholder id of the decision-maker who said so."
+        },
+        "at": {
+          "type": "string",
+          "format": "date"
+        },
+        "round": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The review round it was said in."
+        }
+      },
+      "description": "A fact for the schema data that the decision-maker said the company does not have, or will not give."
     }
   }
 }

@@ -42,8 +42,12 @@ test('a person with no job is asked for it once; an address that is not one is a
 
 test('by chat: the person and the profiles go into the brief, the merged brief keeps them, and the site names the person', async () => {
   const script = structuredClone({ INTAKE: kestrel.INTAKE, CONVERSATIONS: kestrel.CONVERSATIONS });
-  const turn = script.CONVERSATIONS[0].turns.find(([tool, args]) => tool === 'answer' && args.question === 7)
-    || script.CONVERSATIONS.flatMap((c) => c.turns).find(([tool, args]) => tool === 'answer' && args.question === 7);
+  const conv = script.CONVERSATIONS.find((c) => c.turns.some(([tool, args]) => tool === 'answer' && args.question === 7));
+  const at = conv.turns.findIndex(([tool, args]) => tool === 'answer' && args.question === 7);
+  const turn = conv.turns[at];
+  // With the person and the company's pages given at once, question 7 asks no more.
+  conv.turns.splice(at + 1, 1);
+  turn[2] = {};
   turn[1] = {
     question: 7,
     said: `${turn[1].said} Name me on the site: Rowan Hale, owner and lead physiotherapist, I write all our notes. My profile is profiles.example.com/rowan-hale. Our page elsewhere is register.example.com/kestrel-lane.`,
@@ -121,11 +125,14 @@ test('a pasted "signs the articles" needs words that say so', () => {
 test('merged: the decider named nobody, a colleague named someone: the merged brief names them; pages elsewhere from everyone, once each', async () => {
   const quillmere = await import('./scripts/quillmere.js');
   const script = structuredClone({ INTAKE: quillmere.INTAKE, CONVERSATIONS: quillmere.CONVERSATIONS });
-  const q7of = (who) => script.CONVERSATIONS.filter((c) => c.who === who).flatMap((c) => c.turns).find(([tool, args]) => tool === 'answer' && args.question === 7);
+  // Each person's answer to question 7 is their last turn on it: the follow-up's, which asks for
+  // the company's pages elsewhere and who writes the articles.
+  const q7of = (who) => script.CONVERSATIONS.filter((c) => c.who === who).flatMap((c) => c.turns).filter(([tool, args]) => tool === 'answer' && args.question === 7).at(-1);
   const mk = q7of('mk');
-  mk[1] = { ...mk[1], said: `${mk[1].said} Put our founder on the site: Iris Vale, founder. Our page is register.example.com/quillmere.`, reading: { ...mk[1].reading, person: { name: 'Iris Vale', job_title: 'Founder' }, company_profiles: ['register.example.com/quillmere'] } };
+  mk[1] = { ...mk[1], said: 'Put our founder on the site: Iris Vale, founder. Our page is register.example.com/quillmere.', reading: { ...mk[1].reading, person: { name: 'Iris Vale', job_title: 'Founder' }, company_profiles: ['register.example.com/quillmere'] } };
   const md = q7of('md');
-  md[1] = { ...md[1], said: `${md[1].said} We are on register.example.com/quillmere too, and profiles.example.com/quillmere.`, reading: { ...md[1].reading, company_profiles: ['register.example.com/quillmere', 'profiles.example.com/quillmere'] } };
+  const { person: _named, ...mdReading } = md[1].reading;
+  md[1] = { ...md[1], said: 'We are on register.example.com/quillmere, and profiles.example.com/quillmere. Nobody writes articles yet.', reading: { ...mdReading, company_profiles: ['register.example.com/quillmere', 'profiles.example.com/quillmere'] } };
   const run = await runScript(script);
   const out = exportBriefs(run.srv.store, run.intake, run.srv.clock.today());
   assert.deepEqual(out.merged.company.person, { name: 'Iris Vale', job_title: 'Founder' });
