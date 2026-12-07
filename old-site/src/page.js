@@ -13,6 +13,22 @@ const ALL = [...SCORES.map(([k, n]) => [k, n]), ['basics', 'Page basics']];
 const PLACE = { front: 'Home page or assistant file', deeper: 'Deeper page only', none: 'Not found', unknown: 'Nothing to look for' };
 
 const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const n_ = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+// The old addresses that get no rule, in words: those dead on the old site, then those still
+// answered there that no rule can hold. And the rules, permanent or kept temporary as the old site
+// had them. Shared with the written report.
+export function noRuleWords(m) {
+  const dead = m.gone - (m.unruled || 0);
+  const parts = [];
+  if (dead) parts.push(`${dead} that ${dead === 1 ? 'was' : 'were'} already dead ${dead === 1 ? 'gets' : 'get'} the "not found" page`);
+  if (m.unruled) parts.push(`${m.unruled} that no redirect rule can hold (an address with "*" or ":" in it, or with characters the redirect file cannot take) ${m.unruled === 1 ? 'gets' : 'get'} it too`);
+  return parts.join(', and ');
+}
+export function rulesWords(m) {
+  const t = m.temporary || 0;
+  return t ? `${n_(m.rules - t, 'permanent redirect', 'permanent redirects')} and ${n_(t, 'temporary one', 'temporary ones')}, kept temporary as your site had ${t === 1 ? 'it' : 'them'}` : n_(m.rules, 'permanent redirect', 'permanent redirects');
+}
 const day = (iso) => String(iso || '').slice(0, 10);
 const cut = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 const kbRange = (r) => (!r ? '' : r[0] === r[1] ? `${r[0]} KB` : `${r[0]}–${r[1]} KB`);
@@ -99,7 +115,7 @@ export function renderPage({ run, answers, facts }) {
     '<strong>You tell us your taste, your audience and your goals.</strong> We drew none of them from your site: you tell us what you like and dislike.',
     '<strong>We show you versions to choose from,</strong> and you pick the one you want.',
     ...(run.draft.unlinked ? [`<strong>Menus or an index reach the ${run.draft.unlinked} carried pages</strong> that keep your old words at their old addresses but that no page of the rebuild links to yet.`] : []),
-    `<strong>At go-live, both forms of your address</strong> (with and without "www") point at the new site, so all ${m.rules} permanent redirects work.`,
+    `<strong>At go-live, both forms of your address</strong> (with and without "www") point at the new site, so all ${m.rules} redirects work.`,
   ];
 
   const readLine = run.reading.reused
@@ -170,7 +186,7 @@ ${run.oldLlms.state === 'none' ? '      <p class="note">Your site has no file wr
         <p class="label">Your old addresses</p>
         <h2 id="addresses">${m.same + m.page} of your ${m.addresses} old addresses keep a page of their own</h2>
       </div>
-      <p class="lede">${m.same} stay as they are and ${m.page} more go to their own new page; ${m.section} go to the nearest section${m.home ? `, ${m.home} to the home page` : ''}${m.gone ? `, and ${m.gone} that ${m.gone === 1 ? 'was' : 'were'} already dead ${m.gone === 1 ? 'gets' : 'get'} the "not found" page` : ''}. That is ${m.rules} permanent redirects. Each old address was asked of the draft: ${m.asPlanned} of ${m.checked} answered as planned.</p>
+      <p class="lede">${m.same} stay as they are and ${m.page} more go to their own new page; ${m.section} go to the nearest section${m.home ? `, ${m.home} to the home page` : ''}${m.gone ? `, and ${esc(noRuleWords(m))}` : ''}. That is ${esc(rulesWords(m))}. Each old address was asked of the draft: ${m.asPlanned} of ${m.checked} answered as planned.</p>
     </div>
   </section>
 

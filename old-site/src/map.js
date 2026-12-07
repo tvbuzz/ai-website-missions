@@ -297,6 +297,9 @@ export function mapAddresses(crawl, site, { formPath = site.formPath || '/api/le
     site_rule: count('site'),
     rules: sorted.length,
     temporary: sorted.filter((r) => r.status !== 301).length,
+    // Of `gone`, those still answered on the old site that no rule can hold (a "*" or ":" in the
+    // address, a character the redirect file cannot hold...): not dead, just not ruled.
+    unruled: count('unruled'),
   };
   // Addresses that share a rule with another and land somewhere less precise: what a small Worker route could still send right.
   counts.collapsed_home = rows.filter((r) => r.category === 'collapsed' && r.served === '/').length;

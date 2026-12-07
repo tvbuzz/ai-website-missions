@@ -1,6 +1,6 @@
 # Old site
 
-Most clients come with a site already. This tool reads it, drafts the facts part of their brief from it, and plans the move: every old address gets a page of the new site to go to, with a permanent redirect, so that what search engines and other sites knew of the old address carries over.
+Most clients come with a site already. This tool reads it, drafts the facts part of their brief from it, and plans the move: every old address gets a page of the new site to go to, with a redirect (permanent, but for an old temporary one to another site, which stays temporary), so that what search engines and other sites knew of the old address carries over.
 
 It is a module of its own. It imports from `core/` (the brief's schema), `check/` (the robots reader and the local server) and `brief-chat/` (the site-folder writer, for the sample only), and changes none of their files.
 
@@ -31,7 +31,7 @@ Its last line says how many addresses it found (by the sitemaps and by links), h
 
 Who the business is (name, legal name, one line, a fuller description, where it is, since when, its profiles), what it sells, the people it names, how to reach it, what it costs, what happens first, and the evidence it shows (figures, customers' words, customers named, memberships and awards). Each fact carries the words of the page it was drawn from, that page's address, the rule that found it, and the mark "From your old site, please confirm". A fact the site states two ways (two legal names, three founding years, two email addresses) is drafted once, with a note that names the others. What no rule finds is listed as missing, never guessed. Taste (what they like and dislike) is not drawn at all.
 
-Every line of evidence is drafted as `confirm_first`: a build shows none of it, and a public build refuses page words that state it, until someone at the client confirms it.
+Every line of evidence is drafted as `confirm_first`: a public build shows none of it, and refuses page words that state it, until someone at the client confirms it; a draft shows it marked as waiting (in the home page's proof and in `llms.txt`).
 
 `confirm` takes their answers (`"confirm"`, `"drop"`, or `{ "correct": ... }` for each fact) and gives the brief's parts, each as their word, with who said so and when. A fact with no answer is left out, never taken as a yes. The parts are checked against the brief's schema. A fact's id comes from what it says and where it was read, not from its place in the list, so answers still name the same facts after a fresh reading; a fact that changed is new, and its old answer is listed as unknown.
 
@@ -45,7 +45,7 @@ Every line of evidence is drafted as `confirm_first`: a build shows none of it, 
 4. What has no page of its own goes to the nearest section above it that has one; a file goes where the page that linked to it goes; anything else goes to the home page.
 5. What was dead on the old site, or only a tool (a search, a log-in, a print view), gets no rule: the new site's 404 page answers it.
 
-It writes `map.json` (every address, where it goes and why), `map.md` (the same for a person), `redirects.json` and `_redirects` (one line per rule: `/old /new 301`). It then serves the new site here with the rules added and asks for every old path: each must answer with its planned redirect to a page that answers 200, or 200 itself where the address stays. `join` writes the rules into the site folder's `site.json`, so that the generator's own build writes the same `_redirects` into its `public/` folder, where the go-live Worker serves it.
+It writes `map.json` (every address, where it goes and why), `map.md` (the same for a person), `redirects.json` and `_redirects` (one line per rule: `/old /new 301`, or `302` for an old temporary redirect to another site). It then serves the new site here with the rules added and asks for every old path: each must answer with its planned redirect to a page that answers 200, or 200 itself where the address stays. `join` writes the rules into the site folder's `site.json`, so that the generator's own build writes the same `_redirects` into its `public/` folder, where the go-live Worker serves it.
 
 ### What the redirect file cannot do
 
@@ -60,7 +60,7 @@ It writes `map.json` (every address, where it goes and why), `map.md` (the same 
 
 `foldIntoSite(siteDir, { crawl, facts, keep })` carries a reading into a client's site folder, as written from their brief. A fact goes in only where the client left the place empty: what they said always wins, and the answer lists what was kept so. Each fact that goes in waits in `site.json`'s `unconfirmed`, with its place in the brief (`field`) and the page it came from (`source`); a line of proof joins the brief's proof as `confirm_first`, with `source_url`. The review lists each to confirm, correct or drop, and a build to publish stops while any waits. `keep` is `articles` (the default), `all` (the other pages of words too, at their old addresses) or `none`. Carried pages are listed on a site index page that every footer links. Folded twice, nothing is added twice.
 
-`mapIntoSite(siteDir, crawl, { previous })` writes the permanent redirects into `site.json`, after checking each against a draft build of the site; `previous` names the rules it wrote before, which are taken out first. The journey's conductor calls both before round 1, and the second again on the approved site before it goes live.
+`mapIntoSite(siteDir, crawl, { previous })` writes the redirects into `site.json`, after checking each against a draft build of the site; `previous` names the rules it wrote before, which are taken out first. The journey's conductor calls both before round 1, and the second again on the approved site before it goes live.
 
 ## The sample (`sample`)
 
@@ -91,7 +91,7 @@ It reads the site (or takes a reading made before, with `--reading`), drafts the
 What the report says, and how:
 
 - **Scores.** Both sites by the same scorecard. A draft is locked against search engines until the client confirms its facts, so its links score is held down: the report says how many of the points lost are the lock's, from the scorecard's own count, and names any other loss. A live old site's speed is measured over the network, the draft's on this machine: the report says so beside the speed.
-- **Old addresses.** How many keep a page of their own, go to a section or the home page, or were dead already, and how many answered as planned when asked of the draft served here.
+- **Old addresses.** How many keep a page of their own, go to a section or the home page, or get no rule (dead already, or still answered but with an address no rule can hold), how many rules are kept temporary, and how many answered as planned when asked of the draft served here.
 - **What an assistant could find.** For each of the assistant test's buyer questions (`check/assistant/questions/sample.json`, bar the three that a site should not answer), the facts drafted from the old site are looked for in each site's pages, read as a web fetch hands them over (title, description, words, email and telephone links; not structured data in scripts), by the same reader on both sides. An answer sits on the home page or in the site's `/llms.txt` (what an assistant reads first), only on a deeper page, or nowhere; where nothing was drafted (who the business is for, what sets it apart), there is nothing to look for. Every fact is shown as unconfirmed. No assistant is asked: this costs nothing and calls no outside model. The paid assistant test is the way to see what an assistant actually answers.
 - **Still needed.** The facts to confirm, the parts of a brief the old site does not give, carried pages that no link of the draft reaches yet, and both host names at go-live.
 

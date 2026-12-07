@@ -28,7 +28,7 @@ import { draftFacts, factsMarkdown } from './facts.js';
 import { writeSampleSite } from './sample.js';
 import { readNewSite, mapAddresses, checkRedirects, mapMarkdown, joinRedirects } from './map.js';
 import { whereAnswersSit, oldPages, builtPages, norm } from './answers.js';
-import { renderPage } from './page.js';
+import { renderPage, noRuleWords, rulesWords } from './page.js';
 
 const SCORES = [['speed', 'Speed'], ['schema', 'Schema'], ['feeds', 'Feeds'], ['links', 'Links'], ['basics', 'Page basics']];
 const writeJson = (f, v) => fs.writeFileSync(f, `${JSON.stringify(v, (k, x) => (x instanceof Map ? Object.fromEntries(x) : x), 2)}\n`);
@@ -274,7 +274,7 @@ export function renderReport({ run, answers, old, draft, facts }) {
     short.push(lockOnly ? `It scores lower only on links, and only because a draft is locked against search engines: all ${d.lockPoints} points it loses there are the lock's, which a published site does not have${run.draft.unlinked ? ` (once open, its ${run.draft.unlinked} pages that no link reaches yet would cost some of them: see below)` : ''}.` : `It scores lower on ${listOf(worse)}${d.draftLock ? `, partly because a draft is locked against search engines (${d.lockPoints} links points)` : ''}.`);
   }
   if (o.error) short.push(`Your site could not be scored this time (${o.error}).`);
-  short.push(`${own} of your ${m.addresses} old addresses (${pct(own)}) keep a page of their own, with a permanent redirect where the address changes.`);
+  short.push(`${own} of your ${m.addresses} old addresses (${pct(own)}) keep a page of their own, with a redirect where the address changes.`);
   const lost = answers.rows.filter((r) => r.old.place === 'front' && r.draft.place !== 'front').map((r) => r.question.replace(/\?$/, '').toLowerCase());
   short.push(`Of ${answers.asked} questions a buyer might ask an AI assistant, the answer sits on the home page or in the file written for assistants for ${a.draft.front} on the rebuild, against ${a.old.front} on your site today${lost.length ? `; but ${lost.length === 1 ? 'one moves' : `${lost.length} move`} off the front page on the rebuild (${lost.join('; ')})` : ''}.`);
   L.push(`**In short.** ${short.join(' ')}`);
@@ -303,7 +303,7 @@ export function renderReport({ run, answers, old, draft, facts }) {
   // Addresses.
   L.push('## Your old addresses');
   L.push('');
-  L.push(`Your site has ${n_(m.addresses, 'address', 'addresses')} that search engines and other sites may know. On the rebuild, ${m.same} ${m.same === 1 ? 'stays' : 'stay'} as ${m.same === 1 ? 'it is' : 'they are'} and ${m.page} more ${m.page === 1 ? 'goes to its' : 'go to their'} own new page; ${m.section} ${m.section === 1 ? 'goes' : 'go'} to the nearest section, ${m.home} to the home page, ${m.collapsed ? `${m.collapsed} ${m.collapsed === 1 ? 'shares' : 'share'} a rule with an address that differs only after "?", ` : ''}and ${m.gone} that ${m.gone === 1 ? 'was' : 'were'} already dead ${m.gone === 1 ? 'gets' : 'get'} the "not found" page. That is ${n_(m.rules, 'permanent redirect', 'permanent redirects')}. Each old address was asked of the draft served here: ${m.asPlanned} of ${m.checked} answered as planned.`);
+  L.push(`Your site has ${n_(m.addresses, 'address', 'addresses')} that search engines and other sites may know. On the rebuild, ${m.same} ${m.same === 1 ? 'stays' : 'stay'} as ${m.same === 1 ? 'it is' : 'they are'} and ${m.page} more ${m.page === 1 ? 'goes to its' : 'go to their'} own new page; ${m.section} ${m.section === 1 ? 'goes' : 'go'} to the nearest section, ${m.home} to the home page, ${m.collapsed ? `${m.collapsed} ${m.collapsed === 1 ? 'shares' : 'share'} a rule with an address that differs only after "?", ` : ''}${m.gone ? `and ${noRuleWords(m)}` : 'and none is left without a rule'}. That is ${rulesWords(m)}. Each old address was asked of the draft served here: ${m.asPlanned} of ${m.checked} answered as planned.`);
   L.push('');
 
   // Answers.
