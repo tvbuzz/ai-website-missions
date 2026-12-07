@@ -11,7 +11,7 @@
 //   4. map every old address to a page of the draft, and check each one served here;
 //   5. score the old site (live, unless a saved scorecard is given) and the draft (served here);
 //   6. place the answers to the assistant test's buyer questions on each site, offline;
-//   7. write report.md and run.json.
+//   7. write report.md, the same figures as a designed page (report.html), and run.json.
 //
 // The draft builds closed to search engines, as every draft does until the client confirms its
 // facts: the report says how many of its links points that lock costs, since a published site
@@ -28,6 +28,7 @@ import { draftFacts, factsMarkdown } from './facts.js';
 import { writeSampleSite } from './sample.js';
 import { readNewSite, mapAddresses, checkRedirects, mapMarkdown, joinRedirects } from './map.js';
 import { whereAnswersSit, oldPages, builtPages, norm } from './answers.js';
+import { renderPage } from './page.js';
 
 const SCORES = [['speed', 'Speed'], ['schema', 'Schema'], ['feeds', 'Feeds'], ['links', 'Links'], ['basics', 'Page basics']];
 const writeJson = (f, v) => fs.writeFileSync(f, `${JSON.stringify(v, (k, x) => (x instanceof Map ? Object.fromEntries(x) : x), 2)}\n`);
@@ -166,13 +167,25 @@ export async function prospectReport({ address, out, reading = null, oldScores =
   run.map = { ...map.counts, checked: map.checks.asked, asPlanned: map.checks.ok };
   run.scores = { old: summary(old), draft: summary(draft) };
   run.answers = answers.totals;
+  run.files.page = path.join(out, 'report.html');
   writeJson(path.join(out, 'run.json'), run);
   const md = renderReport({ run, answers, old, draft, facts });
   fs.writeFileSync(path.join(out, 'report.md'), md);
+  fs.writeFileSync(path.join(out, 'report.html'), renderPage({ run, answers, facts }));
   run.ms = Date.now() - t0; // the report written, too
   run.reportWrittenAt = now().toISOString();
   writeJson(path.join(out, 'run.json'), run);
   return { run, report: md };
+}
+
+// The designed page again, from a run's saved files alone: nothing is read, scored or built.
+// For a run made before the page existed, or after the page's design changes.
+export function pageFromRun(folder) {
+  const run = readJson(path.join(folder, 'run.json'));
+  const html = renderPage({ run, answers: readJson(path.join(folder, 'answers.json')), facts: readJson(path.join(folder, 'facts.json')) });
+  const file = path.join(folder, 'report.html');
+  fs.writeFileSync(file, html);
+  return { file, html };
 }
 
 function commitOf() {
