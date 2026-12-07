@@ -47,9 +47,14 @@ function oklch([r, g, b]) {
 }
 const rgb = (css) => { const m = /rgba?\(([^)]+)\)/.exec(css || ''); if (!m) return null; const p = m[1].split(/[ ,/]+/).filter(Boolean).map(Number); return p.length >= 4 && p[3] === 0 ? null : p.slice(0, 3); };
 
+// A figure as people read one: a number standing alone, with a sign, a share or a unit of time
+// after it ("9 days", "40%", "3,400", "£12k", "24 hours"), not a number inside a sentence.
+// Handed to the page as its source, since the measuring runs there.
+export const FIGURE = /^\s*[£$€]?\d[\d,.]*\s*(%|x|k|m|\+|per ?cent|(?:days?|weeks?|months?|years?|hours?|hrs?|minutes?|mins?|seconds?|secs?)\b)?\s*$/i;
+
 // What is measured on the page, in the page. Plain DOM and geometry: element kinds a person sees
 // (pictures, buttons, headings, quotes, figures), never class names.
-function measure() {
+function measure(figure) {
   const vw = window.innerWidth;
   const cs = (el) => getComputedStyle(el);
   const box = (el) => el.getBoundingClientRect();
@@ -72,12 +77,13 @@ function measure() {
     ...(h1 ? [cs(h1).color] : []),
   ];
   // The first screen: the first section, and what stands in it.
+  const FIGURE = new RegExp(figure.source, figure.flags);
   const hero = sections[0];
   const hb = hero ? box(hero) : null;
   const inHero = (el) => hero && hero.contains(el);
   const heroPics = pictures.filter(inHero).map((el) => { const b = box(el); return { x: b.left, y: b.top, w: b.width, h: b.height }; });
   const h1b = h1 ? box(h1) : null;
-  const bigFigures = hero ? [...hero.querySelectorAll('*')].filter((el) => visible(el) && el.children.length === 0 && /^\s*[£$€]?\d[\d,.]*\s*(%|x|k|m|\+)?\s*$/i.test(el.textContent || '') && parseFloat(cs(el).fontSize) >= 1.6 * parseFloat(cs(body).fontSize)).length : 0;
+  const bigFigures = hero ? [...hero.querySelectorAll('*')].filter((el) => visible(el) && el.children.length === 0 && FIGURE.test(el.textContent || '') && parseFloat(cs(el).fontSize) >= 1.6 * parseFloat(cs(body).fontSize)).length : 0;
   const quotes = hero ? [...hero.querySelectorAll('blockquote, q')].filter(visible).length : 0;
   const heroLinksWithHeadings = hero ? [...hero.querySelectorAll('a')].filter((a) => visible(a) && a.querySelector('h2, h3')).length + [...hero.querySelectorAll('article')].filter(visible).length : 0;
   // The list of offers: the section that holds the most links to inside pages with headings in them.
@@ -192,7 +198,7 @@ export async function openEyes() {
   return {
     async see(url, parts) {
       await page.goto(url, { waitUntil: 'load' });
-      const m = await page.evaluate(measure);
+      const m = await page.evaluate(measure, { source: FIGURE.source, flags: FIGURE.flags });
       return { measured: m, seen: perceive(m, parts) };
     },
     close: () => browser.close(),

@@ -135,12 +135,26 @@ function readChoices(text) {
   return { reading: r, quotes };
 }
 
+// A list of things, split at its commas and "and"s, except where an "and" belongs to the name
+// of one part ("the questions and answers"): two pieces that name no part alone, and name one
+// joined, stay one.
+function listItems(text) {
+  const bits = text.split(/,\s*|\s+and\s+/).map((x) => x.trim()).filter(Boolean);
+  const out = [];
+  for (const b of bits) {
+    const prev = out.at(-1);
+    if (prev !== undefined && !sectionOf(prev) && !sectionOf(b) && sectionOf(`${prev} and ${b}`)) out[out.length - 1] = `${prev} and ${b}`;
+    else out.push(b);
+  }
+  return out;
+}
+
 function readRules(text) {
   const r = { must_haves: [], must_nots: [], pictures_never: [], words_never: [], walk_away: [] };
   const quotes = {};
   for (const s of sentences(text)) {
     const l = s.toLowerCase();
-    const items = s.replace(/^(Must have|Never|No pictures of)\s+/i, '').replace(/\.$/, '').split(/,\s*|\s+and\s+/).map((x) => x.trim()).filter(Boolean);
+    const items = listItems(s.replace(/^(Must have|Never|No pictures of)\s+/i, '').replace(/\.$/, ''));
     if (/^must have/.test(l)) for (const t of items) { const section = sectionOf(t); r.must_haves.push({ text: t, kind: section ? 'section' : 'content', ...(section ? { section } : {}) }); quotes[`must_haves.${r.must_haves.length - 1}`] = s; }
     else if (/^never/.test(l)) for (const t of items) { const section = sectionOf(t); r.must_nots.push({ text: t, kind: section ? 'section' : 'content', ...(section ? { section } : {}) }); quotes[`must_nots.${r.must_nots.length - 1}`] = s; }
     else if (/^no pictures of/.test(l)) { r.pictures_never.push(...items); quotes.pictures_never = s; }
