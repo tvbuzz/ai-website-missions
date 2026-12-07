@@ -519,12 +519,14 @@ export function createCloudflareClient({ accountId, apiBase = REAL_API_BASE, tra
     // of the same account; and Cloudflare makes the DNS record and the
     // certificate. ASSUMED, from the API reference ("Attach to Domain"),
     // which could not be read here: PUT /accounts/{account}/workers/domains
-    // with { hostname, service, environment }, answered with the domain as
-    // attached, and the same call again for a host that is already attached
-    // to the same Worker is a yes. A real run settles it; the fake follows
-    // these assumptions and marks them.
+    // with { hostname, service, zone_id? } (the fields of DomainUpdateParams
+    // in Cloudflare's own TypeScript library, package cloudflare 7.5.0, where
+    // "environment" is retired and no longer sent), answered with the domain
+    // as attached, and the same call again for a host that is already
+    // attached to the same Worker is a yes. A real run settles it; the fake
+    // follows these assumptions and marks them.
     async attachDomain(hostname, service, { zoneId = null } = {}) {
-      const body = { hostname, service, environment: 'production', ...(zoneId ? { zone_id: zoneId } : {}) };
+      const body = { hostname, service, ...(zoneId ? { zone_id: zoneId } : {}) };
       const { result } = await call({
         step: 'attach a host name',
         method: 'PUT',

@@ -115,7 +115,7 @@ export function keyMaker(hosts, origin) {
 // Reads the kept pages of a crawl again, with this version of the reader, without asking the
 // site for anything: page(path) gives a page's HTML as it came, or null.
 export function rereadCrawl(crawl, page) {
-  const keyOf = keyMaker(crawl.site.hosts, crawl.site.origin);
+  const keyOf = keyMaker([...crawl.site.hosts, ...(crawl.site.movedHosts || [])], crawl.site.origin);
   let n = 0;
   for (const rec of crawl.addresses) {
     const html = rec.status === 200 ? page(rec.path) : null;
@@ -162,10 +162,15 @@ export async function crawlSite({ start, delayMs = 1000, maxPages = 3000, maxPer
   };
 
   // The home page settles the site's host: follow the start address's redirects on the
-  // start host and its twin, and on nothing else.
+  // start host and its twin, and on nothing else. A first redirect to another domain is
+  // followed too, so that a site that moved is read where it is now; but only the start host
+  // and its twin are the old site's own (site.hosts). The other domain is kept apart
+  // (site.movedHosts): a redirect can lead anywhere, another business's site included, so
+  // nothing here makes it the client's.
   let home = new URL(start);
   const startUrl = new URL(start);
-  const hosts = new Set([home.host, twin(home.host)]);
+  const own = new Set([home.host, twin(home.host)]);
+  const hosts = new Set(own); // every host the reading treats as the site, for its links and sitemaps
   const startChain = [];
   let refused = null; // a redirect of the start address that was not followed, and why
   const cached = new Map(); // the home page's answer, read once
@@ -195,7 +200,8 @@ export async function crawlSite({ start, delayMs = 1000, maxPages = 3000, maxPer
     const o = await fetchOne(other.href);
     twinHost = { url: other.href, status: o.status ?? null, error: o.error || null, to: o.location ? new URL(o.location, other).href : null };
   }
-  const site = { start, home: home.href, origin, hosts: [...hosts], startChain, twinHost, ...(refused ? { refused } : {}) };
+  const moved = [...hosts].filter((h) => !own.has(h));
+  const site = { start, home: home.href, origin, hosts: [...own], ...(moved.length ? { movedHosts: moved } : {}), startChain, twinHost, ...(refused ? { refused } : {}) };
 
   const keyOf = keyMaker(hosts, origin);
   const full = (path) => `${origin}${path}`;
