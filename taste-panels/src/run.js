@@ -156,6 +156,13 @@ export async function runPanel(panel, { eyes, reader = 'keyword', maxRounds = 6,
         for (const width of ['desktop', 'phone']) must(await me.post('view', { version: base, width }), `the decision-maker opens ${base} at a ${width}'s width`);
         // What only a person can check: the decision-maker ticks each, having looked.
         for (const h of state.decide.approve[base]?.human || []) must(await me.put('tick', { version: base, rule: h.id }), `the decision-maker ticks "${h.text}"`);
+        // A must-have no site here can have is no box to tick: the decision-maker takes the first
+        // way we can do in its place, as a person who still wants the thing would.
+        for (const c of state.decide.approve[base]?.cannot || []) {
+          const pick = c.choices.find((x) => x.id !== 'leave_out') ?? c.choices[0];
+          must(await me.put('cannot', { rule: c.id, choice: pick.id }), `the decision-maker chooses, in place of "${c.text}": ${pick.text}`);
+          (r.cannot_build ??= []).push({ asked: c.text, chose: pick.id });
+        }
         const s2 = must(await me.get('state'), 'the decision-maker reads the approval');
         const gate = s2.decide.approve[base];
         if (gate.why.length) { r.decision = 'approval_refused'; r.why = gate.why; }

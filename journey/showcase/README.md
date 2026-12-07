@@ -21,17 +21,20 @@ export SHOWCASE_OUT=<folder for the page>   SHOWCASE_WORK=<scratch folder>
 | `1-signup.mjs` | plans, sign-up, payment, the welcome mail, the account page | the sign-up Worker in Node on the database stand-in, with its own stand-in for Stripe and its stand-in mailbox |
 | `2-brief.mjs` | the brief's sign-in, four people's briefs (pasted, and by chat), the logo, the board | the brief interview's server in Node; the people's words and the assistant's readings from its test data |
 | `3-samples.mjs` | sample first screens and everyone's reactions | `bin/samples.js`, `samples/serve.js`, then `bin/samples-apply.js` |
-| `4-review.mjs` | two versions, two rounds of review, approval | `bin/review.js`, `review/serve.js`, `bin/next-round.js` |
+| `4-review.mjs` | two versions, two rounds of review, the choice in place of the Instagram feed, approval | `bin/review.js`, `review/serve.js`, `bin/next-round.js` |
 | `5-live.mjs` | going live, a Yomli article arriving, site control by conversation | the front, site control and the publisher's stand-in for Cloudflare, as `mcp-server/test/inbox.test.js` sets them up |
 | `6-transcripts.mjs` | the two conversations, drawn as chats | from the record of real tool calls that steps 2 and 5 keep |
 | `7-page.mjs` | the page itself, `index.html` beside `shots/` | |
 | `8-pdf.mjs` | the same page as a PDF | Chromium's print |
 
 Cloudflare's local runtime is never started: the Workers run in Node with the stand-ins their
-tests use. Two changes to the invented client are made here and said on the page: the marketing
-lead's "our Instagram feed on the home page" is taken out of the brief (the builder makes no feed,
-and approval cannot pass while that must-have stands), and the Yomli expert is written into the
-site's settings by hand (no tool sets it). One-time codes and links are blurred in the pictures.
+tests use. The four briefs are the test's as they are. The marketing lead's "our Instagram feed on
+the home page" is something no site built here can have: the brief server says so at their paste,
+the must-have stays in the brief, and at approval step 4 has the owner choose a link to their
+Instagram page in its place, on the screen (`bin/next-round.js` then prints it as left for the
+team; nothing adds the link by itself). One change to the invented client is made here and said on
+the page: the Yomli expert is written into the site's settings by hand (no tool sets it). One-time
+codes and links are blurred in the pictures.
 
 ## Scores
 

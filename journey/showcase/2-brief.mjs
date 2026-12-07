@@ -16,19 +16,11 @@ import { createIntake, interviewStep, exportBriefs } from '../../brief-chat/src/
 import { writeSite } from '../../brief-chat/src/site-folder.js';
 import * as fennick from '../../brief-chat/test/pastes/fennick.js';
 
-// One change to the test's four briefs: the marketing lead's must-have "our Instagram feed on the
-// home page" is left out of their paste and its reading. The generator builds no Instagram feed,
-// so the decision-maker could not truthfully tick it, and approval would be held for good
-// (as it was at the eighth join). The showcase says so beside the screens.
-const INSTAGRAM = '\n\n**Must have:** our Instagram feed on the home page.';
-const mod = {
-  ...fennick,
-  PEOPLE: fennick.PEOPLE.map((p) => p.who !== 'marketing' ? p : {
-    ...p,
-    text: (() => { if (!p.text.includes(INSTAGRAM)) throw new Error('the marketing paste changed'); return p.text.replace(INSTAGRAM, ''); })(),
-    reading: { ...p.reading, answers: p.reading.answers.filter((a) => a.question !== 13) },
-  }),
-};
+// The four briefs are the test's, word for word. The marketing lead's must-have "our Instagram
+// feed on the home page" is one no site built here can have: the server says so in its reply to
+// their paste, the must-have stays in the brief, and at approval the owner chooses what the site
+// does in its place (step 4).
+const mod = fennick;
 
 const work = path.join(WORK, 'fennick');
 fs.rmSync(work, { recursive: true, force: true });
