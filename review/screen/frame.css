@@ -1,0 +1,8 @@
+/* Inside a page shown in the review screen: the parts a person can mark, and their marks. */
+[data-review-part]{position:relative;cursor:pointer}
+[data-review-part]:hover,[data-review-part]:focus-visible{outline:3px solid #2563eb;outline-offset:-3px}
+[data-review-part][data-review-picked]{outline:4px solid #1d4ed8;outline-offset:-4px}
+[data-review-badge]::after{content:attr(data-review-badge);position:absolute;top:.5rem;right:.5rem;z-index:5;padding:.15rem .55rem;border-radius:999px;font:600 13px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;background:#4b5563;color:#fff;pointer-events:none}
+[data-review-mark="Change"]::after{background:#1d4ed8}
+[data-review-mark="Keep"]::after{background:#166534}
+[data-review-mark="Drop"]::after{background:#991b1b}

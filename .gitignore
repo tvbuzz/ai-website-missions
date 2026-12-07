@@ -1,0 +1,8 @@
+node_modules/
+dist/
+# The go-live module's record of a published site: it holds every published file's bytes.
+# Ignored wherever it is kept in this checkout, not only under publisher/.
+.publisher-state/
+# The brief-by-chat module's data: each intake, with people's answers in their own words, and
+# the digests of their codes. Never committed, wherever it is kept.
+.brief-chat-data/

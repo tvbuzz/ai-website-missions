@@ -1,0 +1,256 @@
+{
+  "schema_version": "0.1",
+  "origin": "https://larkfield.example",
+  "language": "en-GB",
+  "notice": "A sample site: Larkfield is a fictional company, made to show what the generator builds.",
+  "organization": {
+    "logo": "logo.svg",
+    "logo_on_dark": "logo-dark.svg",
+    "email": "hello@larkfield.example",
+    "telephone": "+44 113 496 0123",
+    "address": {
+      "locality": "Leeds",
+      "region": "West Yorkshire",
+      "country": "GB"
+    },
+    "area_served": "Yorkshire and the North of England",
+    "legal_name": "Larkfield Energy Audits Ltd",
+    "founding_date": "2012"
+  },
+  "people": [
+    {
+      "id": "priya-raman",
+      "name": "Priya Raman",
+      "job_title": "Managing director",
+      "bio": "Priya started Larkfield after a decade of commissioning heating systems that had been sized by guesswork."
+    },
+    {
+      "id": "tom-akerele",
+      "name": "Tom Akerele",
+      "job_title": "Lead energy assessor",
+      "bio": "Tom leads the surveys and checks every report before it leaves the building."
+    },
+    {
+      "id": "hannah-whitlow",
+      "name": "Hannah Whitlow",
+      "job_title": "Retrofit coordinator",
+      "bio": "Hannah turns audit findings into phased plans that contractors can price."
+    }
+  ],
+  "editorial_team": {
+    "name": "Larkfield Editorial",
+    "description": "The assessors at Larkfield, writing about what they find on surveys."
+  },
+  "navigation": [
+    {
+      "label": "Services",
+      "href": "/energy-audit/",
+      "children": [
+        {
+          "label": "Energy audit",
+          "href": "/energy-audit/"
+        },
+        {
+          "label": "Retrofit plan",
+          "href": "/retrofit-plan/"
+        },
+        {
+          "label": "Certificates and reports",
+          "href": "/certificates/"
+        }
+      ]
+    },
+    {
+      "label": "Case studies",
+      "href": "/case-studies/"
+    },
+    {
+      "label": "Insights",
+      "href": "/insights/"
+    },
+    {
+      "label": "About",
+      "href": "/about/"
+    },
+    {
+      "label": "Contact",
+      "href": "/contact/"
+    }
+  ],
+  "footer": {
+    "columns": [
+      {
+        "title": "Services",
+        "links": [
+          {
+            "label": "Energy audit",
+            "href": "/energy-audit/"
+          },
+          {
+            "label": "Retrofit plan",
+            "href": "/retrofit-plan/"
+          },
+          {
+            "label": "Certificates and reports",
+            "href": "/certificates/"
+          }
+        ]
+      },
+      {
+        "title": "Insights",
+        "links": [
+          {
+            "label": "All articles",
+            "href": "/insights/"
+          },
+          {
+            "label": "Energy audits",
+            "href": "/insights/topics/energy-audits/"
+          },
+          {
+            "label": "Retrofit",
+            "href": "/insights/topics/retrofit/"
+          },
+          {
+            "label": "Rules and certificates",
+            "href": "/insights/topics/rules-and-certificates/"
+          }
+        ]
+      },
+      {
+        "title": "Company",
+        "links": [
+          {
+            "label": "About",
+            "href": "/about/"
+          },
+          {
+            "label": "Contact",
+            "href": "/contact/"
+          },
+          {
+            "label": "The audit checklist",
+            "href": "/audit-checklist/"
+          }
+        ]
+      }
+    ]
+  },
+  "actions": {
+    "primary": "/contact/",
+    "secondary": [
+      "/audit-checklist/",
+      "/insights/"
+    ]
+  },
+  "articles": {
+    "path": "/insights/",
+    "title": "Insights",
+    "description": "What our assessors find on surveys: where commercial buildings lose energy, and what is worth doing about it.",
+    "per_page": 4,
+    "updated": "2026-09-08"
+  },
+  "topics": [
+    {
+      "slug": "energy-audits",
+      "name": "Energy audits",
+      "description": "How a survey works, what the meter data shows, and how to read the report."
+    },
+    {
+      "slug": "retrofit",
+      "name": "Retrofit",
+      "description": "Insulation, heating and controls for buildings that are already standing."
+    },
+    {
+      "slug": "rules-and-certificates",
+      "name": "Rules and certificates",
+      "description": "Energy performance certificates and what owners and landlords are asked for."
+    }
+  ],
+  "yomli": {
+    "publish": "on_arrival",
+    "experts": [
+      {
+        "account": "yomli-0001",
+        "person": "priya-raman",
+        "topics": [
+          "energy-audits"
+        ],
+        "reviewer": "tom-akerele"
+      }
+    ]
+  },
+  "lead_offers": [
+    {
+      "key": "audit-checklist",
+      "kind": "download",
+      "title": "The pre-survey checklist",
+      "text": "Twelve things to look at in your own building before you pay anyone to survey it.",
+      "button": "Send me the checklist",
+      "page": "/audit-checklist/",
+      "download": "https://larkfield.example/files/pre-survey-checklist.pdf"
+    },
+    {
+      "key": "briefing",
+      "kind": "newsletter",
+      "title": "The monthly briefing",
+      "text": "One email a month: what we found on surveys, and what changed in the rules.",
+      "button": "Subscribe"
+    },
+    {
+      "key": "survey-call",
+      "kind": "enquiry",
+      "title": "Book a survey call",
+      "text": "Twenty minutes on the phone about your building. No charge.",
+      "button": "Book a survey call"
+    }
+  ],
+  "next_steps": {
+    "services": {
+      "energy-audits": "/energy-audit/",
+      "retrofit": "/retrofit-plan/",
+      "rules-and-certificates": "/certificates/"
+    }
+  },
+  "forms": {
+    "action": "/api/lead",
+    "thanks": "/thanks/",
+    "privacy_note": "We use your details to reply to you, and for nothing else."
+  },
+  "analytics": {
+    "tags": [
+      {
+        "id": "visits",
+        "src": "https://analytics.example/count.js"
+      }
+    ],
+    "consent": "ask_in_europe"
+  },
+  "legal": {
+    "privacy": "/privacy/",
+    "licence": "/content-licence/",
+    "editorial_standards": "/editorial-standards/"
+  },
+  "social_image": {
+    "src": "social/default.jpg",
+    "alt": "Larkfield Energy Audits: independent energy audits and retrofit plans for small commercial buildings"
+  },
+  "icons": {
+    "svg": "icon.svg",
+    "png48": "icons/icon-48.png",
+    "png192": "icons/icon-192.png",
+    "apple": "icons/apple-touch-icon.png"
+  },
+  "redirects": [
+    {
+      "from": "/blog/*",
+      "to": "/insights/:splat",
+      "status": 301
+    },
+    {
+      "from": "/services/",
+      "to": "/energy-audit/",
+      "status": 301
+    }
+  ]
+}

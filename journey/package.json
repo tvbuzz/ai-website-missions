@@ -1,0 +1,11 @@
+{
+  "name": "@ai-website/journey",
+  "private": true,
+  "version": "0.1.0",
+  "description": "One client carried from a paid sign-up to a live site and a first change by conversation: the glue between sign-up, the brief by chat, the review, site control and the go-live module. Stand-ins only.",
+  "type": "module",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "test": "node --test --test-concurrency=1 --disable-warning=ExperimentalWarning \"test/*.test.js\""
+  }
+}

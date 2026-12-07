@@ -1,0 +1,12 @@
+{
+  "name": "@ai-website/review",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Where a client's people compare the versions of their site, mark them part by part, and one named person decides. A Cloudflare Worker with a D1 database, and a builder that makes one round's screen from the brief. Never deployed.",
+  "type": "module",
+  "main": "src/worker.js",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "test": "node --test --disable-warning=ExperimentalWarning \"test/*.test.js\""
+  }
+}

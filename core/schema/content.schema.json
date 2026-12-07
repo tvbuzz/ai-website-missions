@@ -1,0 +1,694 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ai-website:content-front-matter:0.1",
+  "title": "Front matter of a content file",
+  "description": "The types of every front-matter field a template reads. A field that holds text must hold text: a YAML line with a colon in it (\"- Controls first: they cost least\") is read as a map, and a map printed on a page is \"[object Object]\". Fields no template reads are allowed and never printed. Numbers are kept as the text the author typed; an empty field counts as left out.",
+  "$defs": {
+    "text": {
+      "type": "string",
+      "minLength": 1
+    },
+    "texts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/text"
+      }
+    },
+    "day": {
+      "type": "string",
+      "minLength": 1
+    },
+    "qa": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "q",
+          "a"
+        ],
+        "properties": {
+          "q": {
+            "$ref": "#/$defs/text"
+          },
+          "a": {
+            "$ref": "#/$defs/text"
+          }
+        }
+      }
+    },
+    "figures": {
+      "type": "array",
+      "description": "Figures. Each may name the line of the brief's proof it stands on (proof: p1): the brief then says whether it may be shown, and gives its source. Or it names its own source.",
+      "items": {
+        "type": "object",
+        "required": [
+          "label",
+          "value"
+        ],
+        "properties": {
+          "label": {
+            "$ref": "#/$defs/text"
+          },
+          "value": {
+            "$ref": "#/$defs/text"
+          },
+          "proof": {
+            "$ref": "#/$defs/text"
+          },
+          "source": {
+            "$ref": "#/$defs/source"
+          },
+          "note": {
+            "$ref": "#/$defs/text",
+            "description": "A remark on this one figure (how it was counted, what it leaves out). It stands under the figure's label, and belongs to no other."
+          }
+        }
+      }
+    },
+    "titled": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "title"
+        ],
+        "properties": {
+          "title": {
+            "$ref": "#/$defs/text"
+          },
+          "text": {
+            "$ref": "#/$defs/text"
+          },
+          "result": {
+            "$ref": "#/$defs/text"
+          }
+        }
+      }
+    },
+    "links": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "label",
+          "href"
+        ],
+        "properties": {
+          "label": {
+            "$ref": "#/$defs/text"
+          },
+          "href": {
+            "$ref": "#/$defs/text"
+          }
+        }
+      }
+    },
+    "section": {
+      "type": "object",
+      "description": "The words of one home section. Every section may have a heading; each kind reads its own few fields.",
+      "properties": {
+        "eyebrow": {
+          "$ref": "#/$defs/text"
+        },
+        "heading": {
+          "$ref": "#/$defs/text"
+        },
+        "headline": {
+          "$ref": "#/$defs/text"
+        },
+        "lead": {
+          "$ref": "#/$defs/text"
+        },
+        "text": {
+          "$ref": "#/$defs/text"
+        },
+        "offer": {
+          "$ref": "#/$defs/text"
+        },
+        "link_label": {
+          "$ref": "#/$defs/text"
+        },
+        "image": {
+          "$ref": "#/$defs/picture",
+          "description": "The first screen's picture; or a picture beside the words of the problem, the method or the about section, while the direction's imagery setting leaves room for it."
+        },
+        "stats": {
+          "$ref": "#/$defs/figures",
+          "description": "Figures: on the first screen, in the results section, and in the proof bar, where each is drawn as a large numeral with its label, its own note and its source."
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "title": {
+                "$ref": "#/$defs/text"
+              },
+              "text": {
+                "$ref": "#/$defs/text"
+              },
+              "result": {
+                "$ref": "#/$defs/text"
+              },
+              "q": {
+                "$ref": "#/$defs/text"
+              },
+              "a": {
+                "$ref": "#/$defs/text"
+              },
+              "proof": {
+                "$ref": "#/$defs/text"
+              },
+              "href": {
+                "type": "string",
+                "pattern": "^/([a-z0-9][a-z0-9-]*/)*$"
+              },
+              "source": {
+                "$ref": "#/$defs/source"
+              },
+              "offer": {
+                "$ref": "#/$defs/text",
+                "description": "In the offers section: the id of an offer of the brief, to give it another title and line here (a step of a path in place of the offer's name). Listed so, the offers stand in this order."
+              }
+            }
+          }
+        },
+        "steps": {
+          "$ref": "#/$defs/titled"
+        },
+        "plans": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "price"
+            ],
+            "properties": {
+              "name": {
+                "$ref": "#/$defs/text"
+              },
+              "price": {
+                "$ref": "#/$defs/text"
+              },
+              "period": {
+                "$ref": "#/$defs/text"
+              },
+              "text": {
+                "$ref": "#/$defs/text"
+              },
+              "features": {
+                "$ref": "#/$defs/texts"
+              }
+            }
+          }
+        },
+        "quote": {
+          "$ref": "#/$defs/text",
+          "description": "The id of a quotation in the brief's proof, to place with this section."
+        },
+        "show": {
+          "$ref": "#/$defs/ids",
+          "description": "Which offers (in the offers section) or proof lines (in the proof bar) stand here. Without it, all that may be shown."
+        },
+        "leave_out": {
+          "type": "array",
+          "description": "In the words for one direction only: the fields of this section's shared words that this direction leaves out (for example the eyebrow).",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*$"
+          }
+        },
+        "case": {
+          "type": "string",
+          "pattern": "^/([a-z0-9][a-z0-9-]*/)*$",
+          "description": "First screen, where proof leads: the address of the case study that the first screen opens with. Without it, the first case study."
+        }
+      }
+    },
+    "common": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "$ref": "#/$defs/text"
+        },
+        "description": {
+          "$ref": "#/$defs/text"
+        },
+        "updated": {
+          "$ref": "#/$defs/day"
+        },
+        "full_title": {
+          "$ref": "#/$defs/text"
+        },
+        "og_title": {
+          "$ref": "#/$defs/text"
+        },
+        "og_description": {
+          "$ref": "#/$defs/text"
+        },
+        "nav_title": {
+          "$ref": "#/$defs/text"
+        },
+        "eyebrow": {
+          "$ref": "#/$defs/text"
+        },
+        "headline": {
+          "$ref": "#/$defs/text"
+        },
+        "lead": {
+          "$ref": "#/$defs/text"
+        },
+        "noindex": {
+          "type": "boolean"
+        },
+        "faq": {
+          "$ref": "#/$defs/qa"
+        },
+        "mark": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]*$",
+          "description": "The page's name for the links that lead to it (data-link), for example method."
+        }
+      }
+    },
+    "home": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/common"
+        }
+      ],
+      "type": "object",
+      "properties": {
+        "sections": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/section"
+          }
+        },
+        "directions": {
+          "type": "object",
+          "description": "Words for one direction only, by the direction's id in the brief. Laid over the shared words field by field; leave_out drops a shared field; full_title is the title tag of the home page in that direction.",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "sections": {
+                "type": "object",
+                "additionalProperties": {
+                  "$ref": "#/$defs/section"
+                }
+              },
+              "full_title": {
+                "$ref": "#/$defs/text"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    "page": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/common"
+        }
+      ],
+      "type": "object",
+      "properties": {
+        "template": {
+          "$ref": "#/$defs/text"
+        },
+        "path": {
+          "$ref": "#/$defs/text"
+        },
+        "chrome": {
+          "enum": [
+            "minimal",
+            "full"
+          ]
+        },
+        "offer": {
+          "$ref": "#/$defs/text",
+          "description": "A service page: the brief's offer it is about. A case study: the offer whose service page it leads to next."
+        },
+        "service_type": {
+          "$ref": "#/$defs/text"
+        },
+        "lead_offers": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/text"
+            },
+            {
+              "$ref": "#/$defs/texts"
+            }
+          ]
+        },
+        "cta": {
+          "type": "object",
+          "properties": {
+            "heading": {
+              "$ref": "#/$defs/text"
+            },
+            "text": {
+              "$ref": "#/$defs/text"
+            }
+          }
+        },
+        "routes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "title",
+              "href",
+              "label"
+            ],
+            "properties": {
+              "title": {
+                "$ref": "#/$defs/text"
+              },
+              "text": {
+                "$ref": "#/$defs/text"
+              },
+              "href": {
+                "$ref": "#/$defs/text"
+              },
+              "label": {
+                "$ref": "#/$defs/text"
+              }
+            }
+          }
+        },
+        "form_heading": {
+          "$ref": "#/$defs/text"
+        },
+        "button": {
+          "$ref": "#/$defs/text"
+        },
+        "people_heading": {
+          "$ref": "#/$defs/text"
+        },
+        "next": {
+          "$ref": "#/$defs/links"
+        },
+        "proof": {
+          "$ref": "#/$defs/text",
+          "description": "Case study: the line of the brief's proof the page stands on. The page is built only when that line may be shown."
+        },
+        "facts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "label",
+              "value"
+            ],
+            "properties": {
+              "label": {
+                "$ref": "#/$defs/text"
+              },
+              "value": {
+                "$ref": "#/$defs/text"
+              }
+            }
+          }
+        },
+        "results": {
+          "$ref": "#/$defs/figures"
+        },
+        "figures": {
+          "$ref": "#/$defs/figures",
+          "description": "Figures on a service page, the company's page, a landing page or a plain page, shown under the page's opening. Each names a line of the brief's proof (proof: p1) or its own source, as a case study's results do."
+        },
+        "figures_heading": {
+          "$ref": "#/$defs/text"
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        },
+        "image": {
+          "$ref": "#/$defs/picture",
+          "description": "The page's picture: beside the opening's words in a direction whose inside pages are split, above the body in the others."
+        },
+        "date": {
+          "$ref": "#/$defs/day",
+          "description": "Case study: the day it was first published, as the company's own records give it. Its article data takes it as datePublished. Without it the data states no publication date, and the build says so: a date nobody gave is never written."
+        },
+        "author": {
+          "$ref": "#/$defs/author",
+          "description": "Case study: who wrote it, in the forms an article takes. Without it the business is the author, as before."
+        },
+        "order": {
+          "$ref": "#/$defs/text",
+          "description": "Case study: its place in every list of case studies (1, 2, ...). Without it, the order of the file names."
+        },
+        "quote": {
+          "$ref": "#/$defs/text",
+          "description": "The id of a quotation in the brief's proof, for a direction that shows a customer's words under the opening."
+        },
+        "proof_bar": {
+          "type": "object",
+          "description": "A proof bar under the page's opening, as on the home page: figures as numerals, and names (press, partners, clients) from the brief's proof.",
+          "properties": {
+            "heading": {
+              "$ref": "#/$defs/text"
+            },
+            "show": {
+              "$ref": "#/$defs/ids"
+            },
+            "stats": {
+              "$ref": "#/$defs/figures"
+            }
+          },
+          "additionalProperties": false
+        },
+        "directions": {
+          "type": "object",
+          "description": "Words for one direction only, by the direction's id in the brief: the opening (eyebrow, headline, lead, image), the title tag (full_title), the closing call (cta) and a few headings. The page's title, description, questions and figures are the same in every direction.",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "eyebrow": {
+                "$ref": "#/$defs/text"
+              },
+              "headline": {
+                "$ref": "#/$defs/text"
+              },
+              "lead": {
+                "$ref": "#/$defs/text"
+              },
+              "full_title": {
+                "$ref": "#/$defs/text"
+              },
+              "cta": {
+                "type": "object",
+                "properties": {
+                  "heading": {
+                    "$ref": "#/$defs/text"
+                  },
+                  "text": {
+                    "$ref": "#/$defs/text"
+                  }
+                }
+              },
+              "image": {
+                "$ref": "#/$defs/picture"
+              },
+              "figures_heading": {
+                "$ref": "#/$defs/text"
+              },
+              "people_heading": {
+                "$ref": "#/$defs/text"
+              },
+              "form_heading": {
+                "$ref": "#/$defs/text"
+              },
+              "button": {
+                "$ref": "#/$defs/text"
+              },
+              "leave_out": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_]*$"
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "after": {
+          "type": "object",
+          "description": "The site's thank-you page: the words of the thank-you page the build makes for each download and newsletter (title, description, headline, lead, next), by the offer's key or its kind (download, newsletter). Left out, that page takes this page's words.",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "title": {
+                "$ref": "#/$defs/text"
+              },
+              "full_title": {
+                "$ref": "#/$defs/text"
+              },
+              "description": {
+                "$ref": "#/$defs/text"
+              },
+              "headline": {
+                "$ref": "#/$defs/text"
+              },
+              "lead": {
+                "$ref": "#/$defs/text"
+              },
+              "next": {
+                "$ref": "#/$defs/links"
+              }
+            }
+          }
+        }
+      }
+    },
+    "article": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/common"
+        }
+      ],
+      "type": "object",
+      "properties": {
+        "date": {
+          "$ref": "#/$defs/day"
+        },
+        "topics": {
+          "$ref": "#/$defs/texts"
+        },
+        "author": {
+          "$ref": "#/$defs/author"
+        },
+        "reviewer": {
+          "$ref": "#/$defs/text"
+        },
+        "lead_offer": {
+          "$ref": "#/$defs/text"
+        },
+        "image": {
+          "$ref": "#/$defs/text"
+        },
+        "image_alt": {
+          "type": "string"
+        },
+        "yomli": {
+          "type": "object",
+          "description": "Written by the import of Yomli's articles (core/articles-in.js), never by hand: Yomli's id for the article, the expert's account, and a digest of the file as the import wrote it, by which a later import sees that the client changed the file since.",
+          "required": [
+            "id",
+            "account"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/text"
+            },
+            "account": {
+              "$ref": "#/$defs/text"
+            },
+            "written": {
+              "type": "string"
+            },
+            "held_for": {
+              "enum": [
+                "yes",
+                "build"
+              ]
+            },
+            "held_because": {
+              "type": "string"
+            }
+          }
+        },
+        "in_short": {
+          "type": "object",
+          "required": [
+            "text"
+          ],
+          "properties": {
+            "text": {
+              "$ref": "#/$defs/text"
+            },
+            "points": {
+              "$ref": "#/$defs/texts"
+            }
+          }
+        }
+      }
+    },
+    "source": {
+      "type": "object",
+      "required": [
+        "label"
+      ],
+      "description": "Where a figure comes from: words, and a link when there is a page to link to (an address on this site, or a full https address).",
+      "properties": {
+        "label": {
+          "$ref": "#/$defs/text"
+        },
+        "href": {
+          "type": "string",
+          "pattern": "^(/([a-z0-9][a-z0-9-]*/)*(#[a-z0-9-]+)?|https://\\S+)$"
+        }
+      }
+    },
+    "ids": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/text"
+      },
+      "description": "Ids of the brief: proof lines (p1) or offers (o1)."
+    },
+    "picture": {
+      "type": "object",
+      "required": [
+        "src"
+      ],
+      "description": "A picture from the site's assets folder, and the words that describe it to someone who cannot see it.",
+      "properties": {
+        "src": {
+          "$ref": "#/$defs/text"
+        },
+        "alt": {
+          "type": "string"
+        }
+      }
+    },
+    "author": {
+      "type": [
+        "string",
+        "object"
+      ],
+      "minLength": 1,
+      "description": "Who wrote it. Text: the id of a person in site.json (people), or \"team\" for the editorial team. Or the person written out here, as an article from outside the site arrives (an expert article, for one): name, and optionally job_title, url (their own page) and same_as (their profiles elsewhere). The same name on several articles is one person in the data. A person who is in site.json is taken from there. Leave it out, or write team, and the article is the business's, as before: a name is never invented.",
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/text"
+        },
+        "job_title": {
+          "$ref": "#/$defs/text"
+        },
+        "url": {
+          "type": "string",
+          "pattern": "^https://[^\\s/?#]+\\.[^\\s/?#]+(/\\S*)?$"
+        },
+        "same_as": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^https://[^\\s/?#]+\\.[^\\s/?#]+(/\\S*)?$"
+          }
+        }
+      }
+    }
+  }
+}

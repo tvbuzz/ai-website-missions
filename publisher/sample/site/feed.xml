@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0"><channel><title>Sample Site</title><link>https://www.example.com/</link><description>A sample feed</description>
+<item><title>First post</title><link>https://www.example.com/blog/first-post/</link><guid>https://www.example.com/blog/first-post/</guid></item>
+</channel></rss>

@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="520" viewBox="0 0 880 520" role="img" aria-label="Where a typical older commercial building loses heat">
+  <rect width="880" height="520" fill="#F1EFE7"/>
+  <g fill="none" stroke="#17201B" stroke-width="3" stroke-linejoin="round">
+    <path d="M190 400V190l250-90 250 90v210z" fill="#FBFAF6"/>
+    <path d="M190 190h500"/>
+    <rect x="250" y="240" width="90" height="80"/><rect x="395" y="240" width="90" height="80"/><rect x="540" y="240" width="90" height="80"/>
+    <rect x="405" y="345" width="70" height="55"/>
+    <path d="M120 400h640"/>
+  </g>
+  <g fill="none" stroke="#A8501A" stroke-width="4" stroke-linecap="round">
+    <path d="M440 92V40m-12 14 12-14 12 14"/>
+    <path d="M300 130 262 84m2 20-2-20 20 4"/>
+    <path d="M580 130l38-46m-2 20 2-20-20 4"/>
+    <path d="M182 280h-60m14-12-14 12 14 12"/>
+    <path d="M698 280h60m-14-12 14 12-14 12"/>
+    <path d="M440 408v50m-12-14 12 14 12-14"/>
+  </g>
+  <g font-family="ui-monospace, Menlo, Consolas, monospace" font-size="17" fill="#17201B">
+    <text x="462" y="52">roof</text>
+    <text x="52" y="258">walls</text>
+    <text x="712" y="258">glazing</text>
+    <text x="462" y="462">floor</text>
+    <text x="250" y="232">draughts round every opening</text>
+  </g>
+</svg>

@@ -1,0 +1,26 @@
+{
+  "about": "The marks a built page carries, for the test of a brief's rule to look for. A rule's test (must_haves[].check, must_nots[].check) of type element_present or element_absent is a CSS selector; when it names a data- mark, the mark must be one of these. The build hands a rule whose test names any other data- mark to a person, and says so: such a test would pass or fail without testing anything. A test in the repository builds the sample sites and fails if a page carries a data- mark that is not listed here, or if a mark listed under marks is on no page.",
+  "marks": {
+    "data-section": "On each section of the home page, with the section's type as its value (hero, proof_bar, offers, method, results, case_studies, insights, about, team, faq, pricing, lead_magnet, cta_band, contact_form, newsletter, problem, and buying: what it costs, how it starts and how to reach the business, which every home page shows), and on the main parts of inside pages (hero, body, posts, related, offer, routes, results, team, faq, contact_form, cta_band, and buying on the contact page).",
+    "data-part": "On a customer's quotation, wherever a page shows one. Value: quote.",
+    "data-action": "On every button that carries one of the brief's actions. Value: primary (goals.primary_action; in the header of every page, on the first screen and in every closing band) or secondary.",
+    "data-link": "On every link that leads to a page with a name. Value: the page's name. home, about, contact and articles are named by the build; any other page is named by the line 'mark' in its own content file (for example mark: method).",
+    "data-form": "On every lead form. Value: contact (it has a message field), newsletter or download.",
+    "data-stat": "On every figure a page shows: a headline figure, a statistic from the brief's proof, a case study's result.",
+    "data-source": "Inside a figure, on what names where the figure comes from: a link to the source, or plain words when there is no public page. A figure with no source has neither a link nor this mark. Also on the source link beside a publication, a partner or another name in the proof bar, when the brief gives that line a source.",
+    "data-draft": "On the strip at the top of every page of a draft build.",
+    "data-lead-form": "On every lead form; the forms script finds the form by it.",
+    "data-form-fields": "On the part of a lead form that holds its fields.",
+    "data-form-status": "On the line of a lead form that says how the sending went.",
+    "data-success": "On a lead form: the words shown when it was sent.",
+    "data-error": "On a lead form: the words shown when it was not.",
+    "data-privacy-choices": "On the footer control that reopens the privacy choice, on a site that sets a tracking tag."
+  },
+  "at_run_time": {
+    "data-consent": "On the buttons of the privacy panel, which the consent script draws in the visitor's browser. Not in the built file.",
+    "data-tag": "On a tracking tag's script element, once the consent script has added it. Not in the built file."
+  },
+  "never": {
+    "data-carousel": "No building block rotates, slides or auto-advances its content, so no page carries this mark and its absence holds by construction."
+  }
+}

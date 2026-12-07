@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="960" viewBox="0 0 1280 960">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#DCE6DF"/><stop offset="1" stop-color="#F6F3EA"/></linearGradient>
+    <linearGradient id="brick" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#B9603A"/><stop offset="1" stop-color="#8F4526"/></linearGradient>
+  </defs>
+  <rect width="1280" height="960" fill="url(#sky)"/>
+  <rect y="760" width="1280" height="200" fill="#C9C4B4"/>
+  <rect x="140" y="300" width="1000" height="470" fill="url(#brick)"/>
+  <path d="M140 300 300 190h680l160 110z" fill="#3E4A44"/>
+  <g fill="#E9F0EC" stroke="#2A332E" stroke-width="6">
+    <rect x="210" y="370" width="150" height="130"/><rect x="420" y="370" width="150" height="130"/><rect x="710" y="370" width="150" height="130"/><rect x="920" y="370" width="150" height="130"/>
+    <rect x="210" y="570" width="150" height="130"/><rect x="920" y="570" width="150" height="130"/>
+  </g>
+  <rect x="560" y="560" width="160" height="210" fill="#1F6B4F" stroke="#2A332E" stroke-width="6"/>
+  <g stroke="#2A332E" stroke-width="4" opacity=".5"><path d="M285 370v130M495 370v130M785 370v130M995 370v130M285 570v130M995 570v130"/></g>
+  <circle cx="820" cy="700" r="26" fill="#17201B"/>
+  <path d="M790 860c0-70 10-120 30-134s40 4 40 134z" fill="#17201B"/>
+  <rect x="852" y="748" width="46" height="34" rx="4" fill="#F0B36A" stroke="#17201B" stroke-width="4"/>
+  <path d="M898 765h30" stroke="#17201B" stroke-width="5"/>
+</svg>

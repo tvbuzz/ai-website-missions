@@ -1,0 +1,177 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ai-website.example/schema/yomli-article.schema.json",
+  "title": "Articles handed over by Yomli",
+  "description": "What the import takes from Yomli: a file that holds one article, a list of articles, or { \"articles\": [...] }. Yomli's sending side was not read: this is the shape the receiving side asks for, and the adapter in core/foundation/inbound/yomli.js is the one place that changes if Yomli sends another.",
+  "type": "object",
+  "required": [
+    "id",
+    "account",
+    "title",
+    "body"
+  ],
+  "properties": {
+    "id": {
+      "type": [
+        "string",
+        "integer"
+      ],
+      "description": "Yomli's own id for the article. The same id twice is the same article: the second import updates the first page, at the same address."
+    },
+    "account": {
+      "type": [
+        "string",
+        "integer"
+      ],
+      "description": "The Yomli account of the expert who wrote it. The site's settings name each account whose articles it takes, and who that is on the site; any other is refused."
+    },
+    "author_name": {
+      "type": "string",
+      "description": "Yomli's name for the expert. Read for a note only: the name a page shows comes from the site's settings, never from here."
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300
+    },
+    "dek": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "One line under the title. The page's description, when it is long enough."
+    },
+    "teaser": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "A short summary. The page's description when the dek is missing or too short."
+    },
+    "summary": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Taken as the teaser when there is no teaser."
+    },
+    "why_it_matters": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Shown in the article's \"In short\" box."
+    },
+    "body": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The article, as Markdown or HTML. Cleaned before it is written: no script, no frame, no attribute, no picture, only https links."
+    },
+    "body_format": {
+      "enum": [
+        "markdown",
+        "html"
+      ],
+      "description": "Left out, the import tells HTML from Markdown by the text."
+    },
+    "faq": {
+      "type": [
+        "array",
+        "string",
+        "null"
+      ],
+      "description": "Questions and answers: a list of { question, answer } (or { q, a }), or that list as JSON text.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "question": {
+            "type": "string"
+          },
+          "answer": {
+            "type": "string"
+          },
+          "q": {
+            "type": "string"
+          },
+          "a": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "sources": {
+      "type": [
+        "array",
+        "string",
+        "null"
+      ],
+      "description": "Where the article draws from: a list of addresses or of { title, url }, or that list as JSON text.",
+      "items": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "title": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              },
+              "href": {
+                "type": "string"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "slug": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Yomli's slug. The page's address on first import; it never changes afterwards."
+    },
+    "topics": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "description": "Words that match a topic of the site, by its slug or its name, are used first."
+    },
+    "written_for": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date",
+      "description": "The week's day the article was written for."
+    },
+    "live_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "When Yomli put it live. Its day is the article's date; written_for when it is left out."
+    },
+    "updated_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "When Yomli last changed it. Its day is the article's updated date, never earlier than its date."
+    }
+  }
+}

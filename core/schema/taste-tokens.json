@@ -1,0 +1,875 @@
+{
+  "version": "1.0",
+  "about": "What each taste setting of a brief sets on a page. Keys are JSON pointers into the brief's taste object. Under each value: 'css' holds custom properties that go into :root unchanged; 'template' names the page part a generator picks; 'copy' and 'limits' are numbers the writing step keeps to. A generator needs nothing else to turn a direction into a styled page. Font stacks use fonts already on the visitor's device, so no font file is downloaded.",
+  "always": {
+    "css": {
+      "--step-0": "1rem",
+      "--font-mono": "ui-monospace, \"JetBrains Mono\", \"Cascadia Code\", Menlo, Consolas, \"DejaVu Sans Mono\", monospace",
+      "--tap-min": "24px"
+    },
+    "note": "--step-n = 1rem x ratio^n, for n from -1 to 6, written out as rem by the compile step. --tap-min is a floor for every direction: no link, button or field is less than 24 px high or wide, on a phone too. A link inside a sentence reaches it by padding, so the line does not move."
+  },
+  "settings": {
+    "/taste/density": {
+      "values": {
+        "airy": {
+          "css": {
+            "--section-pad": "7rem",
+            "--gap": "2.5rem",
+            "--leading": "1.7",
+            "--measure": "60ch"
+          },
+          "limits": {
+            "words_per_section": 60,
+            "columns_max": 1
+          }
+        },
+        "balanced": {
+          "css": {
+            "--section-pad": "5rem",
+            "--gap": "1.75rem",
+            "--leading": "1.6",
+            "--measure": "68ch"
+          },
+          "limits": {
+            "words_per_section": 110,
+            "columns_max": 3
+          }
+        },
+        "dense": {
+          "css": {
+            "--section-pad": "3rem",
+            "--gap": "1rem",
+            "--leading": "1.5",
+            "--measure": "76ch"
+          },
+          "limits": {
+            "words_per_section": 180,
+            "columns_max": 4
+          }
+        }
+      }
+    },
+    "/taste/colour/scheme": {
+      "values": {
+        "light": {
+          "check": "background lighter than ink on every section"
+        },
+        "dark": {
+          "check": "background darker than ink on every section"
+        },
+        "mixed": {
+          "check": "hero and closing band dark, the rest light"
+        }
+      }
+    },
+    "/taste/colour/palette": {
+      "roles": {
+        "background": "--bg",
+        "surface": "--surface",
+        "ink": "--ink",
+        "muted": "--muted",
+        "primary": "--primary",
+        "on_primary": "--on-primary",
+        "accent": "--accent",
+        "line": "--line"
+      }
+    },
+    "/taste/colour/saturation": {
+      "values": {
+        "muted": {
+          "limits": {
+            "primary_chroma_max": 0.09
+          }
+        },
+        "moderate": {
+          "limits": {
+            "primary_chroma_max": 0.15
+          }
+        },
+        "vivid": {
+          "limits": {
+            "primary_chroma_max": 0.3
+          }
+        }
+      },
+      "note": "Chroma as in the OKLCH colour model. Used when the palette is derived, and as a check when it is given."
+    },
+    "/taste/colour/contrast": {
+      "values": {
+        "standard": {
+          "limits": {
+            "body_contrast_min": 4.5
+          }
+        },
+        "high": {
+          "limits": {
+            "body_contrast_min": 7
+          }
+        }
+      },
+      "note": "Ink on background. 4.5 is the floor in every case; it is the shared core's rule, not a taste."
+    },
+    "/taste/colour/brand_colours": {
+      "values": {
+        "keep_exact": {
+          "rule": "--primary is the first brand colour, unchanged"
+        },
+        "evolve": {
+          "rule": "--primary keeps the first brand colour's hue within 15 degrees"
+        },
+        "replace": {
+          "rule": "--primary is free"
+        },
+        "none_exist": {
+          "rule": "--primary is free"
+        }
+      }
+    },
+    "/taste/type/heading_class": {
+      "values": {
+        "serif_classic": {
+          "css": {
+            "--font-head": "\"Iowan Old Style\", \"Palatino Linotype\", Palatino, \"Book Antiqua\", Georgia, serif"
+          }
+        },
+        "serif_modern": {
+          "css": {
+            "--font-head": "Charter, \"Bitstream Charter\", \"Sitka Text\", Cambria, Georgia, serif"
+          }
+        },
+        "slab": {
+          "css": {
+            "--font-head": "Rockwell, \"Rockwell Nova\", \"Roboto Slab\", \"DejaVu Serif\", serif"
+          }
+        },
+        "sans_humanist": {
+          "css": {
+            "--font-head": "Seravek, \"Gill Sans Nova\", Ubuntu, Calibri, \"DejaVu Sans\", sans-serif"
+          }
+        },
+        "sans_grotesque": {
+          "css": {
+            "--font-head": "Inter, Roboto, \"Helvetica Neue\", \"Arial Nova\", Arial, sans-serif"
+          }
+        },
+        "sans_geometric": {
+          "css": {
+            "--font-head": "Avenir, \"Avenir Next\", Montserrat, Corbel, \"URW Gothic\", sans-serif"
+          }
+        },
+        "mono": {
+          "css": {
+            "--font-head": "ui-monospace, \"JetBrains Mono\", \"Cascadia Code\", Menlo, Consolas, \"DejaVu Sans Mono\", monospace"
+          }
+        }
+      }
+    },
+    "/taste/type/body_class": {
+      "values": {
+        "serif_classic": {
+          "css": {
+            "--font-body": "\"Iowan Old Style\", \"Palatino Linotype\", Palatino, \"Book Antiqua\", Georgia, serif"
+          }
+        },
+        "serif_modern": {
+          "css": {
+            "--font-body": "Charter, \"Bitstream Charter\", \"Sitka Text\", Cambria, Georgia, serif"
+          }
+        },
+        "slab": {
+          "css": {
+            "--font-body": "Rockwell, \"Rockwell Nova\", \"Roboto Slab\", \"DejaVu Serif\", serif"
+          }
+        },
+        "sans_humanist": {
+          "css": {
+            "--font-body": "Seravek, \"Gill Sans Nova\", Ubuntu, Calibri, \"DejaVu Sans\", sans-serif"
+          }
+        },
+        "sans_grotesque": {
+          "css": {
+            "--font-body": "Inter, Roboto, \"Helvetica Neue\", \"Arial Nova\", Arial, sans-serif"
+          }
+        },
+        "sans_geometric": {
+          "css": {
+            "--font-body": "Avenir, \"Avenir Next\", Montserrat, Corbel, \"URW Gothic\", sans-serif"
+          }
+        },
+        "mono": {
+          "css": {
+            "--font-body": "ui-monospace, \"JetBrains Mono\", \"Cascadia Code\", Menlo, Consolas, \"DejaVu Sans Mono\", monospace"
+          }
+        }
+      }
+    },
+    "/taste/type/scale_ratio": {
+      "rule": "--ratio is the value; --step-n = 1rem x ratio^n",
+      "values": {
+        "1.125": {},
+        "1.2": {},
+        "1.25": {},
+        "1.333": {},
+        "1.5": {}
+      }
+    },
+    "/taste/type/heading_weight": {
+      "rule": "--head-weight is the value"
+    },
+    "/taste/type/heading_case": {
+      "values": {
+        "sentence": {
+          "css": {
+            "--head-case": "none",
+            "--head-tracking": "-0.01em"
+          }
+        },
+        "title": {
+          "css": {
+            "--head-case": "capitalize",
+            "--head-tracking": "0"
+          }
+        },
+        "upper": {
+          "css": {
+            "--head-case": "uppercase",
+            "--head-tracking": "0.06em"
+          }
+        }
+      }
+    },
+    "/taste/layout/hero": {
+      "values": {
+        "statement": {
+          "template": "hero-statement"
+        },
+        "split_media": {
+          "template": "hero-split-media"
+        },
+        "data_led": {
+          "template": "hero-data-led"
+        },
+        "editorial_lead": {
+          "template": "hero-editorial-lead"
+        },
+        "proof_led": {
+          "template": "hero-proof-led"
+        }
+      }
+    },
+    "/taste/layout/grid": {
+      "values": {
+        "single_column": {
+          "template": "grid-single-column"
+        },
+        "cards": {
+          "template": "grid-cards"
+        },
+        "ruled_columns": {
+          "template": "grid-ruled-columns"
+        },
+        "asymmetric": {
+          "template": "grid-asymmetric"
+        }
+      }
+    },
+    "/taste/layout/width": {
+      "values": {
+        "narrow": {
+          "css": {
+            "--width": "46rem"
+          }
+        },
+        "standard": {
+          "css": {
+            "--width": "70rem"
+          }
+        },
+        "wide": {
+          "css": {
+            "--width": "82rem"
+          }
+        }
+      }
+    },
+    "/taste/layout/align": {
+      "values": {
+        "left": {
+          "css": {
+            "--align": "start"
+          }
+        },
+        "centre": {
+          "css": {
+            "--align": "center"
+          }
+        }
+      }
+    },
+    "/taste/layout/nav": {
+      "values": {
+        "minimal": {
+          "template": "header-minimal"
+        },
+        "full": {
+          "template": "header-full"
+        }
+      }
+    },
+    "/taste/shape/radius": {
+      "values": {
+        "none": {
+          "css": {
+            "--radius": "0"
+          }
+        },
+        "small": {
+          "css": {
+            "--radius": "4px"
+          }
+        },
+        "medium": {
+          "css": {
+            "--radius": "10px"
+          }
+        },
+        "pill": {
+          "css": {
+            "--radius": "999px"
+          }
+        }
+      }
+    },
+    "/taste/shape/border": {
+      "values": {
+        "none": {
+          "css": {
+            "--border-w": "0"
+          }
+        },
+        "hairline": {
+          "css": {
+            "--border-w": "1px"
+          }
+        },
+        "heavy": {
+          "css": {
+            "--border-w": "2px"
+          }
+        }
+      }
+    },
+    "/taste/shape/shadow": {
+      "values": {
+        "none": {
+          "css": {
+            "--shadow": "none"
+          }
+        },
+        "soft": {
+          "css": {
+            "--shadow": "0 8px 24px rgb(0 0 0 / .08)"
+          }
+        }
+      }
+    },
+    "/taste/imagery/kind": {
+      "rule": "ordered list; the first item fills the hero's media slot, if the hero template has one"
+    },
+    "/taste/imagery/amount": {
+      "values": {
+        "none": {
+          "limits": {
+            "media_slots_per_page": 0
+          }
+        },
+        "sparse": {
+          "limits": {
+            "media_slots_per_page": 2
+          }
+        },
+        "moderate": {
+          "limits": {
+            "media_slots_per_page": 5
+          }
+        },
+        "rich": {
+          "limits": {
+            "media_slots_per_page": 12
+          }
+        }
+      }
+    },
+    "/taste/imagery/treatment": {
+      "values": {
+        "full_colour": {
+          "css": {
+            "--img-filter": "none"
+          }
+        },
+        "duotone": {
+          "css": {
+            "--img-filter": "grayscale(1) contrast(1.05)"
+          },
+          "rule": "tinted with --primary"
+        },
+        "mono": {
+          "css": {
+            "--img-filter": "grayscale(1)"
+          }
+        }
+      }
+    },
+    "/taste/imagery/avoid": {
+      "rule": "each term excludes pictures when they are chosen or made, and is checked by a person before a direction is shown"
+    },
+    "/taste/motion": {
+      "values": {
+        "none": {
+          "css": {
+            "--motion": "0ms"
+          }
+        },
+        "subtle": {
+          "css": {
+            "--motion": "150ms"
+          }
+        },
+        "expressive": {
+          "css": {
+            "--motion": "400ms"
+          }
+        }
+      },
+      "note": "A visitor's reduced-motion preference sets --motion to 0ms whatever the brief says."
+    },
+    "/taste/tone/formality": {
+      "values": {
+        "1": {
+          "copy": {
+            "contractions": true,
+            "sentence_words_max": 16
+          }
+        },
+        "2": {
+          "copy": {
+            "contractions": true,
+            "sentence_words_max": 20
+          }
+        },
+        "3": {
+          "copy": {
+            "contractions": false,
+            "sentence_words_max": 24
+          }
+        },
+        "4": {
+          "copy": {
+            "contractions": false,
+            "sentence_words_max": 28
+          }
+        },
+        "5": {
+          "copy": {
+            "contractions": false,
+            "sentence_words_max": 32
+          }
+        }
+      }
+    },
+    "/taste/tone/technicality": {
+      "values": {
+        "1": {
+          "copy": {
+            "trade_terms_per_section_max": 0,
+            "explain_terms": true
+          }
+        },
+        "2": {
+          "copy": {
+            "trade_terms_per_section_max": 1,
+            "explain_terms": true
+          }
+        },
+        "3": {
+          "copy": {
+            "trade_terms_per_section_max": 3,
+            "explain_terms": true
+          }
+        },
+        "4": {
+          "copy": {
+            "trade_terms_per_section_max": 6,
+            "explain_terms": false
+          }
+        },
+        "5": {
+          "copy": {
+            "trade_terms_per_section_max": 99,
+            "explain_terms": false
+          }
+        }
+      }
+    },
+    "/taste/tone/assertiveness": {
+      "values": {
+        "1": {
+          "css": {
+            "--hero-step": "3"
+          },
+          "copy": {
+            "headline_pattern": "finding"
+          }
+        },
+        "2": {
+          "css": {
+            "--hero-step": "3"
+          },
+          "copy": {
+            "headline_pattern": "finding"
+          }
+        },
+        "3": {
+          "css": {
+            "--hero-step": "4"
+          },
+          "copy": {
+            "headline_pattern": "benefit"
+          }
+        },
+        "4": {
+          "css": {
+            "--hero-step": "5"
+          },
+          "copy": {
+            "headline_pattern": "benefit"
+          }
+        },
+        "5": {
+          "css": {
+            "--hero-step": "6"
+          },
+          "copy": {
+            "headline_pattern": "challenge"
+          }
+        }
+      },
+      "note": "The hero heading is sized at --step-<hero-step>, and shrinks on small screens."
+    },
+    "/taste/tone/warmth": {
+      "values": {
+        "1": {
+          "copy": {
+            "people_sections": false,
+            "signed_articles": false
+          }
+        },
+        "2": {
+          "copy": {
+            "people_sections": false,
+            "signed_articles": false
+          }
+        },
+        "3": {
+          "copy": {
+            "people_sections": false,
+            "signed_articles": true
+          }
+        },
+        "4": {
+          "copy": {
+            "people_sections": true,
+            "signed_articles": true
+          }
+        },
+        "5": {
+          "copy": {
+            "people_sections": true,
+            "signed_articles": true
+          }
+        }
+      }
+    },
+    "/taste/tone/person": {
+      "values": {
+        "we_you": {
+          "copy": {
+            "person": "we / you"
+          }
+        },
+        "third_person": {
+          "copy": {
+            "person": "the firm / clients"
+          }
+        }
+      }
+    }
+  },
+  "primary_dials": {
+    "about": "The dials that make two directions look like different sites. Any two directions shown together differ on at least 4 of these 7, and always on the hero; where the brief's people agreed on too much for that, they differ in structure instead (when_agreed).",
+    "dials": [
+      "/taste/layout/hero",
+      "/taste/layout/grid",
+      "/taste/colour/scheme",
+      "/taste/type/heading_class",
+      "/taste/density",
+      "/taste/imagery/kind",
+      "/taste/tone/assertiveness"
+    ],
+    "min_different": 4,
+    "must_differ": [
+      "/taste/layout/hero"
+    ],
+    "counts_as_different": {
+      "/taste/imagery/kind": "first item differs",
+      "/taste/tone/assertiveness": "two or more steps apart"
+    },
+    "when_agreed": {
+      "about": "When the brief locks the hero, or leaves fewer than min_different of the dials free, no two directions can keep the rule above without changing what its people agreed. Two directions shown together may then share every locked setting, the hero among them, and must differ in structure instead: on at least min_different of these arrangements, as the theme draws them from each direction's settings (core/theme/structure.js). The first screen, what a visitor sees before anything else, counts twice (counts_twice) where the two can never show the same one; where one may fall back to the other's, as a sentence set to the left stands alone when its words name no drawing, it counts once. A list (offers, case studies, method, articles) counts only where the home page shows it; the order of the home page's sections counts as one. No direction changes a locked setting.",
+      "arrangements": [
+        "first_screen",
+        "header",
+        "offers",
+        "case_studies",
+        "method",
+        "insights",
+        "inside_pages",
+        "section_order"
+      ],
+      "counts_twice": [
+        "first_screen"
+      ],
+      "min_different": 3
+    }
+  },
+  "transferable_sets": {
+    "about": "What a client may move from one direction to another without breaking it. Everything in a set moves together; the page is generated again, never pasted together.",
+    "sets": {
+      "colour": [
+        "/taste/colour/scheme",
+        "/taste/colour/palette",
+        "/taste/colour/saturation"
+      ],
+      "type": [
+        "/taste/type/heading_class",
+        "/taste/type/body_class",
+        "/taste/type/scale_ratio",
+        "/taste/type/heading_weight"
+      ],
+      "shape": [
+        "/taste/shape/radius",
+        "/taste/shape/border",
+        "/taste/shape/shadow"
+      ],
+      "voice": [
+        "/taste/tone/assertiveness",
+        "/taste/tone/warmth"
+      ],
+      "structure": [
+        "/taste/layout/hero",
+        "/taste/layout/grid",
+        "/taste/density"
+      ]
+    },
+    "rule": "structure stays with the direction chosen as the base."
+  },
+  "recipes": {
+    "about": "Starting points for a direction. Each answers one question: how does this company earn a stranger's trust in the first five seconds? The answer picks the first screen, the arrangement and the order of sections; colour and type follow. A direction starts from one recipe, then takes every locked setting of the brief unchanged. Each recipe lists what the brief's content must hold to feed it ('needs'): a front page with no recent article, or a results page with no figures, looks empty.",
+    "list": [
+      {
+        "id": "published_work",
+        "trust_by": "what the company has published",
+        "settings": {
+          "/taste/layout/hero": "editorial_lead",
+          "/taste/layout/grid": "ruled_columns",
+          "/taste/density": "dense",
+          "/taste/type/heading_class": [
+            "serif_modern",
+            "serif_classic"
+          ],
+          "/taste/tone/assertiveness": [
+            1,
+            2
+          ],
+          "/taste/imagery/kind": [
+            "data_visualisation",
+            "diagram"
+          ]
+        },
+        "section_order": [
+          "hero",
+          "insights",
+          "proof_bar",
+          "method",
+          "offers",
+          "case_studies",
+          "about",
+          "cta_band",
+          "contact_form"
+        ],
+        "needs": [
+          "at least three articles, the newest less than a year old",
+          "content.topics is not empty"
+        ]
+      },
+      {
+        "id": "point_of_view",
+        "trust_by": "what the company believes, said plainly",
+        "settings": {
+          "/taste/layout/hero": "statement",
+          "/taste/layout/grid": [
+            "asymmetric",
+            "single_column"
+          ],
+          "/taste/density": "airy",
+          "/taste/type/heading_class": [
+            "sans_grotesque",
+            "sans_geometric",
+            "serif_classic"
+          ],
+          "/taste/tone/assertiveness": [
+            4,
+            5
+          ],
+          "/taste/imagery/kind": [
+            "typographic",
+            "diagram"
+          ]
+        },
+        "section_order": [
+          "hero",
+          "about",
+          "offers",
+          "proof_bar",
+          "case_studies",
+          "method",
+          "insights",
+          "cta_band",
+          "contact_form"
+        ],
+        "needs": [
+          "one key message of twelve words or fewer"
+        ]
+      },
+      {
+        "id": "results",
+        "trust_by": "what the company has done for customers like the visitor",
+        "settings": {
+          "/taste/layout/hero": "proof_led",
+          "/taste/layout/grid": "cards",
+          "/taste/density": "balanced",
+          "/taste/type/heading_class": [
+            "sans_humanist",
+            "sans_grotesque"
+          ],
+          "/taste/tone/assertiveness": [
+            3,
+            4
+          ],
+          "/taste/imagery/kind": [
+            "data_visualisation"
+          ]
+        },
+        "section_order": [
+          "hero",
+          "proof_bar",
+          "case_studies",
+          "offers",
+          "method",
+          "insights",
+          "about",
+          "cta_band",
+          "contact_form"
+        ],
+        "needs": [
+          "at least three proof items of type case_study, statistic or testimonial whose may_show is not 'no' (each must be 'yes' before the version can be approved)"
+        ]
+      },
+      {
+        "id": "the_product",
+        "trust_by": "seeing the thing itself",
+        "settings": {
+          "/taste/layout/hero": [
+            "split_media",
+            "data_led"
+          ],
+          "/taste/layout/grid": "cards",
+          "/taste/density": "balanced",
+          "/taste/type/heading_class": [
+            "sans_grotesque",
+            "sans_geometric"
+          ],
+          "/taste/tone/assertiveness": [
+            3,
+            4
+          ],
+          "/taste/imagery/kind": [
+            "diagram",
+            "photo_places_things",
+            "data_visualisation"
+          ]
+        },
+        "section_order": [
+          "hero",
+          "offers",
+          "method",
+          "proof_bar",
+          "case_studies",
+          "pricing",
+          "faq",
+          "cta_band",
+          "contact_form"
+        ],
+        "needs": [
+          "content.assets.photos is 'have_own', or a diagram of the product can be drawn from the offers"
+        ]
+      },
+      {
+        "id": "the_people",
+        "trust_by": "who the visitor will work with",
+        "settings": {
+          "/taste/layout/hero": "split_media",
+          "/taste/layout/grid": [
+            "single_column",
+            "cards"
+          ],
+          "/taste/density": [
+            "airy",
+            "balanced"
+          ],
+          "/taste/type/heading_class": [
+            "serif_classic",
+            "sans_humanist"
+          ],
+          "/taste/tone/assertiveness": [
+            2,
+            3
+          ],
+          "/taste/tone/warmth": [
+            4,
+            5
+          ],
+          "/taste/imagery/kind": [
+            "photo_people"
+          ]
+        },
+        "section_order": [
+          "hero",
+          "about",
+          "team",
+          "offers",
+          "case_studies",
+          "insights",
+          "cta_band",
+          "contact_form"
+        ],
+        "needs": [
+          "content.assets.photos is 'have_own'",
+          "no must-not against photos of people"
+        ]
+      }
+    ],
+    "rule": "Where a recipe lists several values, the first that the brief's locked settings and must-nots allow is taken. Two directions shown together never start from the same recipe. The system does not pick, for a stretch, a recipe whose needs are unmet. When a stakeholder's own package asks for such a recipe, the direction is built all the same, and the unmet need is the first risk on its card: they see the problem instead of being told about it."
+  }
+}

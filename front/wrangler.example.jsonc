@@ -1,0 +1,25 @@
+// A sketch of the front's deploy settings. NOT USED, NOT TRIED: field names
+// rest on memory of Cloudflare's pages, which were out of reach. Every value
+// in angle brackets is the owner's to make; nothing here was created.
+{
+  "name": "site-control-front",
+  "main": "index.example.js",
+  "compatibility_date": "2026-12-01",
+  "d1_databases": [{ "binding": "DB", "database_name": "site-control", "database_id": "<made by the owner>" }],
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "site-control-files" }],
+  "containers": [
+    { "class_name": "SiteControlServer", "image": "./server.Dockerfile", "max_instances": 1 },
+    { "class_name": "SiteCheckService", "image": "./check.Dockerfile", "max_instances": 1 }
+  ],
+  "durable_objects": { "bindings": [
+    { "name": "SERVER", "class_name": "SiteControlServer" },
+    { "name": "CHECKER", "class_name": "SiteCheckService" }
+  ] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SiteControlServer", "SiteCheckService"] }],
+  // The Yomli inbox's timer: it wakes the server's container only when a job is due.
+  "triggers": { "crons": ["*/5 * * * *"] }
+  // Secrets, set with the Worker's own secret settings, never here:
+  // FRONT_SECRET, INTERNAL_SECRET, CHECK_SECRET, INBOX_MASTER_SECRET (each 32
+  // characters or more). Without INBOX_MASTER_SECRET the inbox's door answers
+  // that it is not set up, and the rest of the front works as before.
+}
