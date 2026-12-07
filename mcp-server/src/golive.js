@@ -256,10 +256,28 @@ export class GoLivePublisher {
   // attachHosts): the site's own host and its twin with or without "www.", so
   // that the old site's addresses on either host reach the site's redirects.
   // Answers { hosts }; the site's entry keeps them.
+  //
+  // A host that another site's entry here holds (routed to it, or named as its
+  // canonical host or as one it sends on) is refused by name, and nothing is
+  // routed: Cloudflare refuses a host that is attached to another Worker, but
+  // our own record of which site has which host is checked first, so that a
+  // host it lists for another site is never taken, whatever Cloudflare shows.
   async attachHosts(siteId, hosts) {
     this.#site(siteId);
     return this.#act(siteId, async (hosting) => {
       if (hosting.live == null) throw new PublishError('Nothing of this site is live yet, so no host name is routed to it');
+      const wanted = [...new Set((hosts ?? []).map((h) => String(h).trim().toLowerCase()))];
+      const others = (await this.db.prepare('SELECT id, hosting FROM sites WHERE id <> ? AND hosting IS NOT NULL').bind(siteId).all()).results;
+      const heldBy = new Map();
+      for (const row of others) {
+        let h;
+        try { h = JSON.parse(row.hosting); } catch { continue; }
+        for (const name of [...(h?.hosts || []), h?.canonical_host, ...(h?.host_redirects || []).map((r) => r?.from)]) {
+          if (typeof name === 'string' && !heldBy.has(name.toLowerCase())) heldBy.set(name.toLowerCase(), row.id);
+        }
+      }
+      const taken = wanted.filter((h) => heldBy.has(h));
+      if (taken.length) throw new PublishError(`${taken.map((h) => `"${h}" is routed to the site "${heldBy.get(h)}"`).join('; ')} in our records. Nothing was routed: a person decides which site the host belongs to`);
       const publisher = await this.#publisher(siteId, hosting, 'live', null);
       const out = await this.#call(siteId, 'attach hosts', () => publisher.attachHosts(hosts));
       hosting.hosts = [...new Set([...(hosting.hosts || []), ...out.hosts])];

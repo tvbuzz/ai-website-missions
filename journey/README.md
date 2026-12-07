@@ -96,10 +96,26 @@ stops going live, for a person. A site that cannot be read is passed over, and t
 mail says so.
 
 Once the site is live, the conductor routes its host names to it: the new site's own (its
-origin, from the studio's words) and the old site's, each with and without "www.". A refusal
-(the domain is not on the Cloudflare account, another Worker holds it) is written into the
+origin, from the studio's words), with and without "www.", with nobody asked. The old site's
+hosts are another matter: they come from the address the client typed and from wherever that
+address redirected, which can be anybody's domain, another client's included, and routing a
+host to a site takes it from its real owner. So each old host that is not the new site's own
+is a question for the decision-maker in round 1, beside the facts ("… are our own web address,
+and may lead to the new site": confirm or drop), and is routed only once confirmed there, or
+once a person of the team confirms it in the go-live record (`conductor.confirmHosts(site,
+hosts, { by })`). The answers are kept on the client's record (`host_answers`); the record's
+`hosts.waiting` lists the old hosts nobody has answered yet.
+
+Whatever anyone confirmed, a host that our records give to another client's site is never routed
+to this one (`src/hosts.js`): a host routed to another site, another client's own host (their
+origin and its twin), or, against a confirmation here, a host a person confirmed for another
+client. Such a host is listed in the record's `hosts.held`, with the other site, for a person to
+settle; the rest are routed. Site control checks the same against its own entries before it
+asks Cloudflare (`mcp-server/src/golive.js`, `attachHosts`). A refusal (the domain is not on the
+Cloudflare account, another Worker holds it, another site's entry holds it) is written into the
 record and asked again at the next tick; the site stays live on its own address meanwhile.
-`test/old-site.test.js` walks one invented client through all of it.
+`test/old-site.test.js` walks one invented client through all of it; `test/own-hosts.test.js`
+has two clients on one account, the first one's old site redirecting to the second's domain.
 
 ## What it does not do yet
 

@@ -26,6 +26,12 @@
 // (oldSite.keep), and every old address gets its permanent redirect, checked against the new
 // site before round 1 and again, on the approved site, before it goes live.
 //
+// The live site answers on its own host and that host's twin. The old site's hosts (the
+// address the brief gives, and any other domain its home page redirected to) are routed only
+// once a person says they are the client's own: the decision-maker on the review screen, where
+// each is a fact to confirm or drop, or the team (confirmHosts). A host that our records give
+// to another client's site is never routed to this one, whoever confirmed it (hosts.js).
+//
 // Mail to the client goes through `mail`, a function the host gives: no mail service is
 // chosen yet, so this module only says what it would send, and to which address.
 import fs from 'node:fs';
@@ -39,6 +45,7 @@ import { applyOutcome, applySettingsFacts, cannotBuildLeft } from '../../review/
 import { STUDIO, goLive } from '../../mcp-server/src/admin.js';
 import { draftFacts } from '../../old-site/src/facts.js';
 import { foldIntoSite, mapIntoSite } from '../../old-site/src/into-site.js';
+import { HOST_FACT_PREFIX, bare, hostFact, hostsPlan, hostsToConfirm, usable } from './hosts.js';
 
 // The decision-maker's job, as the brief is opened. The account holder is the one person we
 // know of at that moment; the interview asks their real job (question 2), and they can invite
@@ -151,7 +158,7 @@ export function createConductor({
     fs.rmSync(dir, { recursive: true, force: true });
     // The client's own logo, if anyone on the brief sent one; else the site wears its name.
     writeSite(dir, out.merged, w, { logo: out.logo });
-    const old = await carryOldSite(rec, dir, out.merged);
+    const old = await carryOldSite(rec, dir, out.merged, w.origin);
     step(rec, 'review', { site_dir: dir, ...(w.origin ? { origin: w.origin } : {}), ...(old ? { old_site: old } : {}) });
     return openRound(rec);
   }
@@ -175,7 +182,7 @@ export function createConductor({
     fs.renameSync(`${f}.new`, f);
     return crawl;
   }
-  async function carryOldSite(rec, dir, merged) {
+  async function carryOldSite(rec, dir, merged, origin) {
     const address = merged.company?.current_site;
     if (!address || !oldSite?.read) return null;
     const crawl = await readingOf(rec, address);
@@ -189,9 +196,21 @@ export function createConductor({
     // A rule that leads somewhere wrong is not built into a round: a person looks first.
     if (mapped.checks.wrong.length) throw new Error(`The old site's redirects do not all lead where they should: ${mapped.checks.wrong.slice(0, 5).map((w) => JSON.stringify(w)).join('; ')}`);
     fs.writeFileSync(path.join(oldDir(rec), 'facts.json'), `${JSON.stringify(facts, null, 2)}\n`);
-    log({ journey: 'old site carried', site: rec.site, facts: folded.added.length, rules: mapped.rules.length });
+    // The old site's hosts that are not the new site's own: each a question for the
+    // decision-maker, unless it was answered before (a brief that came back to "ready").
+    const old = { read: true, hosts: crawl.site.hosts, moved_hosts: crawl.site.movedHosts || [] };
+    const asked = hostsToConfirm({ ...rec, origin }, old).filter((q) => !(rec.host_answers || []).some((a) => a.host === q.host));
+    if (asked.length) {
+      const settingsFile = path.join(dir, 'site.json');
+      const settings = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
+      const ids = new Set((settings.unconfirmed || []).map((e) => e.id));
+      settings.unconfirmed = [...(settings.unconfirmed || []), ...asked.filter((q) => !ids.has(q.id)).map((q) => hostFact(q, crawl.site.start))];
+      fs.writeFileSync(`${settingsFile}.new`, `${JSON.stringify(settings, null, 2)}\n`);
+      fs.renameSync(`${settingsFile}.new`, settingsFile);
+    }
+    log({ journey: 'old site carried', site: rec.site, facts: folded.added.length, rules: mapped.rules.length, hosts_to_confirm: asked.map((q) => q.host) });
     return {
-      address, read: true, origin: crawl.site.origin, hosts: crawl.site.hosts,
+      address, read: true, origin: crawl.site.origin, hosts: old.hosts, moved_hosts: old.moved_hosts,
       facts_waiting: folded.added.length, kept_as_said: folded.kept.length,
       articles: folded.carried.articles.length, pages: folded.carried.pages.length,
       rules: mapped.rules,
@@ -210,31 +229,73 @@ export function createConductor({
     save(rec);
   }
   // The host names the live site answers on: the new site's own (its origin, from the studio's
-  // words) and the old site's, each with its twin with or without "www.". Asked once the site is
-  // live; asking again changes nothing.
-  const twin = (h) => (h.startsWith('www.') ? h.slice(4) : `www.${h}`);
-  function hostsWanted(rec) {
-    const out = new Set();
-    const add = (h) => { if (h && !/^(localhost|127\.|\[)/.test(h) && !h.includes(':')) { out.add(h); out.add(twin(h)); } };
-    if (rec.origin) add(new URL(rec.origin).hostname);
-    for (const h of rec.old_site?.read ? rec.old_site.hosts || [] : []) add(h.toLowerCase());
-    return [...out];
-  }
+  // words) and its twin with or without "www.", and the old site's hosts that a person said are
+  // the client's own, each with its twin; never a host that another client's record gives to
+  // that client (hosts.js). Asked once the site is live; asking again changes nothing.
   async function hostsDue(rec) {
-    const want = hostsWanted(rec);
+    const { want, held, waiting } = hostsPlan(rec, all());
     const publisher = siteControl.server.publisher;
+    if (held.length && JSON.stringify(rec.hosts?.held ?? []) !== JSON.stringify(held)) {
+      log({ journey: 'host names held: our records give them to another site', site: rec.site, held });
+    }
     if (!want.length || !rec.site_control || typeof publisher?.attachHosts !== 'function') return rec;
-    if (rec.hosts?.attached && want.every((h) => rec.hosts.attached.includes(h))) return rec;
+    const also = { ...(held.length ? { held } : {}), ...(waiting.length ? { waiting } : {}) };
+    if (rec.hosts?.attached && want.every((h) => rec.hosts.attached.includes(h))) {
+      // Routed already; what is held or waits is written down when it changes.
+      if (JSON.stringify(rec.hosts.held ?? []) !== JSON.stringify(held) || JSON.stringify(rec.hosts.waiting ?? []) !== JSON.stringify(waiting)) {
+        const { held: h0, waiting: w0, ...kept } = rec.hosts;
+        rec.hosts = { ...kept, ...also };
+        save(rec);
+      }
+      return rec;
+    }
     try {
       const out = await publisher.attachHosts(rec.site_control.site, want);
-      rec.hosts = { attached: out.hosts, at: new Date().toISOString() };
+      rec.hosts = { attached: out.hosts, ...also, at: new Date().toISOString() };
       log({ journey: 'host names routed', site: rec.site, hosts: out.hosts });
     } catch (error) {
       // The site is live at its own address all the same; the host names wait for a person.
-      rec.hosts = { wanted: want, problem: String(error?.message || error).slice(0, 1000), at: new Date().toISOString() };
+      rec.hosts = { wanted: want, ...also, problem: String(error?.message || error).slice(0, 1000), at: new Date().toISOString() };
       log({ journey: 'host names not routed', site: rec.site, what: rec.hosts.problem });
     }
     save(rec);
+    return rec;
+  }
+
+  // The decision-maker's answers to the old site's hosts, from a round's outcome, into the
+  // record: the newest answer for a host is the one that counts. Kept on the record, not in the
+  // site folder, so that a site folder written again (a brief that came back to "ready") does
+  // not ask again what was answered.
+  function hostAnswersIn(rec, outcome) {
+    const answers = (outcome.facts || []).filter((f) => f.from === 'settings' && String(f.id).startsWith(`settings:${HOST_FACT_PREFIX}`));
+    let changed = false;
+    for (const f of answers) {
+      const id = f.id.slice('settings:'.length);
+      const q = hostsToConfirm(rec).find((x) => x.id === id);
+      if (!q || (f.answer !== 'confirm' && f.answer !== 'drop')) continue;
+      const entry = { host: q.host, answer: f.answer, by: f.by, at: f.at, how: `review round ${outcome.round}` };
+      if ((rec.host_answers || []).some((a) => a.host === entry.host && a.at === entry.at && a.answer === entry.answer)) continue;
+      rec.host_answers = [...(rec.host_answers || []), entry];
+      changed = true;
+    }
+    if (changed) save(rec);
+    return answers.map((f) => f.id.slice('settings:'.length));
+  }
+
+  // The team's go-live record: a person of the team says that these hosts (with their twins)
+  // are the client's own. They are routed at the next tick, unless our records give one to
+  // another site.
+  function confirmHosts(site, hosts, { by }) {
+    const rec = read(site);
+    if (!rec) throw new Error(`No client record for site "${site}"`);
+    if (!by || typeof by !== 'string') throw new Error('confirmHosts needs who confirms (by): a person of the team');
+    const names = [...new Set((hosts || []).map((h) => bare(String(h).trim().toLowerCase())))];
+    if (!names.length) throw new Error('confirmHosts needs at least one host name');
+    for (const h of names) if (!usable(h) || !/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(h)) throw new Error(`"${h}" is not a host name: write it as www.example.com, with no scheme and no path`);
+    const at = new Date().toISOString();
+    rec.host_answers = [...(rec.host_answers || []), ...names.map((host) => ({ host, answer: 'confirm', by, at, how: 'the team\'s go-live record' }))];
+    save(rec);
+    log({ journey: 'host names confirmed by the team', site, hosts: names, by });
     return rec;
   }
 
@@ -280,6 +341,7 @@ export function createConductor({
     const outcome = await r.json();
     if (r.status === 404 && outcome?.error === 'not_decided') return rec;
     if (r.status !== 200) throw new Error(`The review store did not give round ${round.n}'s outcome: ${r.status} ${JSON.stringify(outcome)}`);
+    const hostFacts = new Set(hostAnswersIn(rec, outcome));
     const briefFile = path.join(rec.site_dir, 'brief.json');
     const before = JSON.parse(fs.readFileSync(briefFile, 'utf8'));
     // Applied once: the record says so, and applyOutcome itself refuses a round already in.
@@ -293,6 +355,13 @@ export function createConductor({
       const settingsFile = path.join(rec.site_dir, 'site.json');
       const settings = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
       const own = applySettingsFacts(settings, outcome);
+      // A question about the old site's address, answered, leaves site.json: its answer is in the
+      // record (hostAnswersIn), and its words are said on no page.
+      if (hostFacts.size && own.settings.unconfirmed) {
+        own.settings.unconfirmed = own.settings.unconfirmed.filter((e) => !hostFacts.has(e.id));
+        if (!own.settings.unconfirmed.length) delete own.settings.unconfirmed;
+        own.left = own.left.filter((l) => ![...hostFacts].some((id) => l.includes(`"${id}"`)));
+      }
       if (JSON.stringify(own.settings) !== JSON.stringify(settings)) {
         fs.writeFileSync(`${settingsFile}.new`, `${JSON.stringify(own.settings, null, 2)}\n`);
         fs.renameSync(`${settingsFile}.new`, settingsFile);
@@ -480,5 +549,5 @@ export function createConductor({
     return [...notOpened, ...all().map(({ site, state, problem }) => ({ site, state, problem: problem?.what ?? null }))];
   }
 
-  return { tick, record: read, records: all, siteControlIds };
+  return { tick, record: read, records: all, siteControlIds, confirmHosts };
 }

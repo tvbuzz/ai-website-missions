@@ -847,12 +847,16 @@ export async function startFakeCloudflare({
     }
     // Custom Domains: a host name attached to a Worker. Written from the
     // pages on Custom Domains (a host is routed whole to one Worker; the
-    // zone must be the account's own). UNDOCUMENTED here, as the API
-    // reference could not be read: the PUT body { hostname, service,
-    // environment }, the answer, that GET lists them, and that the fake
-    // takes any host whose zone a test did not refuse (refuseZone below).
+    // zone must be the account's own). The PUT body's fields are those of
+    // DomainUpdateParams in Cloudflare's own TypeScript library (package
+    // cloudflare 7.5.0): hostname, service and zone_id, where environment is
+    // retired; the fake refuses any other field, so that a retired one is
+    // not sent. UNDOCUMENTED here: the answer, that GET lists them, and that
+    // the fake takes any host whose zone a test did not refuse (refuseZone).
     if (method === 'PUT' && rest === '/domains') {
       const body = json();
+      const extra = Object.keys(body ?? {}).filter((k) => !['hostname', 'service', 'zone_id'].includes(k));
+      if (extra.length) throw new Refusal(400, 100117, `unknown field${extra.length === 1 ? '' : 's'} ${extra.join(', ')}: the fields are hostname, service and zone_id`);
       const hostname = String(body.hostname ?? '').toLowerCase();
       if (!hostname || typeof body.service !== 'string') throw new Refusal(400, 100117, 'hostname and service are required');
       worker(body.service);
@@ -860,10 +864,10 @@ export async function startFakeCloudflare({
       const other = domains.get(hostname);
       if (other && other !== body.service) throw new Refusal(409, 100117, `${hostname} is already attached to ${other}`);
       domains.set(hostname, body.service);
-      return { status: 200, body: envelope({ id: createHash('sha256').update(hostname).digest('hex').slice(0, 32), hostname, service: body.service, environment: body.environment ?? 'production' }) };
+      return { status: 200, body: envelope({ id: createHash('sha256').update(hostname).digest('hex').slice(0, 32), hostname, service: body.service, ...(body.zone_id ? { zone_id: body.zone_id } : {}) }) };
     }
     if (method === 'GET' && rest === '/domains') {
-      return { status: 200, body: envelope([...domains.entries()].map(([hostname, service]) => ({ hostname, service, environment: 'production' }))) };
+      return { status: 200, body: envelope([...domains.entries()].map(([hostname, service]) => ({ hostname, service }))) };
     }
     if (method === 'POST' && (match = /^\/scripts\/([^/]+)\/subdomain$/.exec(rest))) {
       return { status: 200, body: envelope(setSubdomain(decodeURIComponent(match[1]), json())) };
@@ -1201,6 +1205,10 @@ export async function startFakeCloudflare({
     attachDomain(host, workerName) {
       worker(workerName);
       domains.set(host, workerName);
+    },
+    // A custom domain taken off by hand, at Cloudflare's own dashboard.
+    detachDomain(host) {
+      domains.delete(host);
     },
     // The host names attached to a Worker, as the edge routes them.
     hostsOf: (workerName) => [...domains.entries()].filter(([, name]) => name === workerName).map(([host]) => host),
