@@ -2750,6 +2750,58 @@
               }
             }
           }
+        },
+        "cannot_build": {
+          "type": "array",
+          "maxItems": 20,
+          "description": "Each must-have no site built here can have (a live feed from another site, a shop, a booking calendar...), with what the decision-maker chose to do in its place: one of the ways offered (choice, with its words in instead), or leave_out. The must-have stays in the brief as the client said it. A choice holds from the round it was made in until the decision-maker changes it: the next round's review starts from it, and does not ask again. Written by our tooling from a round's outcome, never by hand. Generator: a chosen link to a social page (kind social_feed, choice link) is a link in the footer of every page to the profile of that network among the organisation's sameAs; with none there, the build says so.",
+          "items": {
+            "type": "object",
+            "required": [
+              "rule",
+              "text",
+              "choice",
+              "by",
+              "at",
+              "round"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "rule": {
+                "type": "string",
+                "description": "The must-have's id."
+              },
+              "text": {
+                "type": "string",
+                "description": "The must-have's words when the choice was made. A choice whose must-have now says other words is not carried."
+              },
+              "kind": {
+                "type": "string",
+                "description": "What it is that can't be built, as the review names it: social_feed, video_player, map, shop, booking, chat, accounts or comments."
+              },
+              "choice": {
+                "type": "string",
+                "description": "The id of the way chosen in its place (link, form...), or leave_out."
+              },
+              "instead": {
+                "type": "string",
+                "description": "The words of the way chosen, as the decision-maker saw them."
+              },
+              "by": {
+                "type": "string",
+                "description": "The stakeholder id of the decision-maker who chose."
+              },
+              "at": {
+                "type": "string",
+                "format": "date"
+              },
+              "round": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "The review round the choice was made in."
+              }
+            }
+          }
         }
       }
     }

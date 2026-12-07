@@ -367,6 +367,7 @@
         return h('li', { class: 'cannot__one', 'data-cannot': r.id },
           h('p', { class: 'cannot__asked' }, 'You asked for: ', h('q', {}, r.text)),
           h('p', { class: 'cannot__why' }, h('strong', {}, `${r.what}: we can't build it. `), r.why),
+          d.cannot?.[r.id]?.from_round ? h('p', { class: 'cannot__carried' }, `You chose this in round ${d.cannot[r.id].from_round}. It stands until you change it.`) : null,
           h('div', { class: 'choices choices--stack', role: 'group', 'aria-label': `Instead of: ${r.text.slice(0, 80)}` },
             r.choices.map((c) => h('button', { type: 'button', class: `choice choice--${c.id === 'leave_out' ? 'drop' : 'keep'}`, 'aria-pressed': mine === c.id ? 'true' : 'false', disabled: !open, 'data-key': `cannot:${r.id}:${c.id}`,
               onclick: () => call('PUT', 'cannot', { rule: r.id, choice: c.id }).then(() => say(`Chosen for "${r.text.slice(0, 60)}": ${c.text}`)).catch(() => {}) }, c.id === 'leave_out' ? c.text : `Instead: ${c.text}`)),

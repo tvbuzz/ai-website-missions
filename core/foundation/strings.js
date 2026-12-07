@@ -126,4 +126,5 @@ export const S = {
   orForm: ['Or use the ', 'contact form', '.'],
   primaryNav: 'Main',
   footerNav: 'Footer',
+  socialPages: 'Our pages on social networks',
 };

@@ -37,7 +37,7 @@ import { tasteLeaves } from '../core/theme/resolve.js';
 import { roundsOf } from '../core/theme/versions.js';
 import { directionsBuilt } from '../core/theme/samples.js';
 import { looksOf } from '../core/theme/structure.js';
-import { cannotBuild } from './src/cannot-build.js';
+import { cannotBuild, choicesFor } from './src/cannot-build.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -73,6 +73,9 @@ export function briefAsOf(brief, n) {
   const keep = { state: rounds.length || n > 1 ? 'direction_chosen' : 'brief_confirmed', ...(a.brief_confirmed_by ? { brief_confirmed_by: a.brief_confirmed_by } : {}) };
   if (keep.state === 'direction_chosen' && a.chosen_direction) keep.chosen_direction = a.chosen_direction;
   if (rounds.length) keep.rounds = rounds;
+  // A choice made for a must-have we can't build, as it stood before that round.
+  const chosen = (a.cannot_build || []).filter((c) => c.round < n);
+  if (chosen.length && a.state !== 'approved') keep.cannot_build = chosen;
   if (keep.state === 'direction_chosen' && !keep.chosen_direction) keep.state = 'brief_confirmed';
   return { ...brief, status: 'directions_shown', approval: keep };
 }
@@ -182,6 +185,20 @@ function checksOf(built, rules) {
     cannot,
     rules: rules.map((r) => ({ id: r.id, list: r.list, text: r.text, result: r.result })),
   };
+}
+
+// The choices the brief keeps for must-haves we can't build, made in an earlier round, that this
+// round starts from: the decision-maker is not asked again, and may change each. A choice is
+// carried only while it still fits: the must-have says the same words, the way chosen is still
+// offered for it, and the one who chose still decides (a new decision-maker chooses again, as the
+// store has them do within a round).
+export function carriedChoices(brief, definition) {
+  const decider = definition.people.find((p) => p.decider)?.id;
+  const offered = new Map(definition.versions.filter((v) => v.choosable).flatMap((v) => v.checks.cannot || []).map((r) => [r.id, r]));
+  return (brief.approval?.cannot_build || []).filter((c) => {
+    const r = offered.get(c.rule);
+    return r && r.text === c.text && c.by === decider && c.round < definition.n && choicesFor(r).some((x) => x.id === c.choice);
+  }).map((c) => ({ rule: c.rule, choice: c.choice, by: c.by, at: c.at, round: c.round }));
 }
 
 // What the drafts mark "to confirm", once for the round: each fact that waits for the company,
@@ -325,6 +342,8 @@ export async function buildReview({ siteDir, outDir, asOfRound, browser = true, 
       conflicts_open: (brief.conflicts || []).filter((c) => (c.resolution?.state ?? 'open') === 'open').length,
       facts: factsOf(brief, JSON.parse(fs.readFileSync(path.join(from, 'site.json'), 'utf8')), versions),
     };
+    const carried = carriedChoices(brief, definition);
+    if (carried.length) definition.cannot_chosen = carried;
 
     // The folder: written whole, then put in place.
     fs.rmSync(out, { recursive: true, force: true });

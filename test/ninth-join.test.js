@@ -25,8 +25,9 @@ test('0.15.0 is one version holding the mend, the review-structure line and the 
   const entry = (v) => log.split(/^## /m).find((s) => s.startsWith(`${v}\n`));
   const e = entry('0.15.0');
   assert.ok(e, 'a 0.15.0 entry');
-  // The core has moved on since (0.15.1, the tenth join); the ninth join's entry stands, just under it.
-  assert.equal(log.split(/^## /m)[2].split('\n')[0], '0.15.0', 'the entry under the tenth join\'s');
+  // The core has moved on since (0.15.1, the tenth join, then 0.16.0); the ninth join's entry stands, just under the tenth's.
+  const heads = log.split(/^## /m).filter((s) => /^\d/.test(s)).map((s) => s.split('\n')[0]);
+  assert.equal(heads[heads.indexOf('0.15.1') + 1], '0.15.0', 'the entry under the tenth join\'s');
   const linesOf = (x) => [...x.matchAll(/^### .*\(the (.+) line(?:, continued|, mended)?\)$/gm)].map((m) => m[1]);
   assert.deepEqual(linesOf(e), ['logo', 'review-structure', 'agreed-versions']);
   assert.match(e.split(/^### /m)[0], /ninth round/);

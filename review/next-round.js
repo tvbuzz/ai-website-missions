@@ -23,6 +23,7 @@ import { OUTCOME_FORMAT } from './src/outcome.js';
 import { workingDaysAfter } from './src/days.js';
 import { FACT_FROM, FACT_WORDS, folded } from './src/facts.js';
 import { personText } from './src/vocab.js';
+import { cannotBuild, choicesFor, LEAVE_OUT } from './src/cannot-build.js';
 
 const seconds = (iso) => Math.floor(Date.parse(iso) / 1000);
 
@@ -135,6 +136,37 @@ function held(next, version, bad) {
   return { brief: next, version };
 }
 
+// The choice made for each must-have no site here can have, into the brief's approval
+// (approval.cannot_build), whichever way the round was decided: the next round's review starts
+// from it, and does not ask again, and the generator reads a chosen link to a social page from it.
+// What the round's outcome lists is what holds now: a choice the decision-maker cleared in the
+// round, or one a new decision-maker did not make again, is no longer kept. Each must be about a
+// must-have the brief still holds in those words, be one of the ways offered for it (or leave_out),
+// and be the choice of the one who decided.
+function applyCannot(approval, brief, outcome, bad) {
+  const d = outcome.decision;
+  const list = d.cannot_build ?? [];
+  if (!Array.isArray(list)) bad('its choices for what can\'t be built are not a list');
+  const seen = new Set();
+  const kept = [];
+  for (const c of list) {
+    const r = (brief.must_haves || []).find((x) => x.id === c?.rule);
+    if (!r || r.text !== c.text) bad(`the choice for "${String(c?.text).slice(0, 80)}", a must-have we can't build, is about a must-have this brief does not hold in those words`);
+    const entry = cannotBuild(r);
+    if (!entry || !choicesFor(entry).some((x) => x.id === c.choice)) bad(`the choice "${String(c.choice).slice(0, 40)}" for "${r.text.slice(0, 80)}" is not one of the ways offered for it`);
+    if (seen.has(c.rule)) bad(`it chooses twice for the must-have ${c.rule}`);
+    seen.add(c.rule);
+    if (c.by !== d.by) bad(`the choice for "${r.text.slice(0, 80)}" was made by ${c.by}, who did not decide this round`);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(c.at))) bad(`the choice for "${r.text.slice(0, 80)}" has no day it was made`);
+    const from = c.round ?? outcome.round;
+    if (!Number.isInteger(from) || from < 1 || from > outcome.round) bad(`the choice for "${r.text.slice(0, 80)}" names a round it cannot have been made in (${String(c.round).slice(0, 10)})`);
+    const words = choicesFor(entry).find((x) => x.id === c.choice);
+    kept.push({ rule: r.id, text: r.text, kind: entry.kind, choice: c.choice, ...(c.choice !== LEAVE_OUT ? { instead: words.text } : {}), by: c.by, at: c.at, round: from });
+  }
+  if (kept.length) approval.cannot_build = kept;
+  else delete approval.cannot_build;
+}
+
 export function applyOutcome(brief, outcome) {
   const bad = (why) => { throw new BuildError(`This outcome cannot be applied to the brief: ${why}`); };
   if (outcome?.format !== OUTCOME_FORMAT) bad(`it is not a review outcome (${OUTCOME_FORMAT})`);
@@ -178,6 +210,7 @@ export function applyOutcome(brief, outcome) {
   if (moves.length) for (const s of next.stakeholders) s.is_decider = s.id === d.by;
   applyFacts(next, outcome, bad);
   const approval = next.approval = { ...structuredClone(a) };
+  applyCannot(approval, brief, outcome, bad);
   if (d.kind === 'next_round') {
     if (!outcome.changes.length) bad('it accepts no change; a version kept as it is, is approved');
     approval.state = 'direction_chosen';
@@ -193,10 +226,9 @@ export function applyOutcome(brief, outcome) {
     if (!d.viewed?.desktop || !d.viewed?.phone) bad('the version was not seen at both widths');
     if (!d.checks?.must_haves_met || !d.checks?.must_nots_clear || !d.checks?.proof_confirmed) bad('its checks do not all hold');
     // A must-have we can't build stays in the brief as the client said it: the choice made for it
-    // is in the approval's words, and must be about a must-have this brief still holds.
+    // is in the approval's words (applyCannot has checked that it is about a must-have this brief
+    // still holds, and kept it in the brief's approval).
     for (const c of d.cannot_build || []) {
-      const r = (brief.must_haves || []).find((x) => x.id === c.rule);
-      if (!r || r.text !== c.text) bad(`the choice for "${String(c.text).slice(0, 80)}", a must-have we can't build, is about a must-have this brief does not hold in those words`);
       if (!String(d.statement || '').includes(`"${c.text}"`)) bad(`the approval's words do not name "${String(c.text).slice(0, 80)}", a must-have we can't build, and the choice made for it`);
     }
     // The account that pressed is the decision-maker's own. A brief that knows their account
