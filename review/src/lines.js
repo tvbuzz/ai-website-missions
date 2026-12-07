@@ -116,11 +116,12 @@ export function linesFor(def, marks, borrows, base) {
         continue;
       }
       // Asked on the base: one step on from what it has. Asked on another version: the value they
-      // asked for there, where the base has not already got it or gone further that way.
+      // asked for there, where the base has not already got it or gone further that way. A chosen
+      // value (a typeface by name) is that value, also where the other version has it already.
       let to;
       if (!on) to = stepFrom(way.step, from);
       else {
-        const wanted = stepFrom(way.step, on.settings[setting]);
+        const wanted = 'to' in way.step ? way.step.to : stepFrom(way.step, on.settings[setting]);
         if (wanted === undefined || same(wanted, from) || !toward(way.step, from, wanted)) continue;
         to = wanted;
       }
