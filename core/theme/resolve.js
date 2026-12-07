@@ -175,7 +175,10 @@ export function resolveTheme(brief, table, directionId) {
 
   const scheme = settings['/taste/colour/scheme'];
   // With no colours given, the default takes its hue from the tone settings, so that directions with no palette are not all one blue.
-  const palette = completePalette(settings['/taste/colour/palette'], scheme, settings['/taste/colour/brand_colours'], { warmth: settings['/taste/tone/warmth'], formality: settings['/taste/tone/formality'], saturation: settings['/taste/colour/saturation'] });
+  // A vivid default lies between the token table's own moderate and vivid limits.
+  const strength = table.settings['/taste/colour/saturation']?.values || {};
+  const chroma = { floor: strength.moderate?.limits?.primary_chroma_max, cap: strength.vivid?.limits?.primary_chroma_max };
+  const palette = completePalette(settings['/taste/colour/palette'], scheme, settings['/taste/colour/brand_colours'], { warmth: settings['/taste/tone/warmth'], formality: settings['/taste/tone/formality'], saturation: settings['/taste/colour/saturation'], chroma });
   const roles = table.settings['/taste/colour/palette'].roles;
   for (const [role, name] of Object.entries(roles)) vars[name] = palette[role];
   // The button's own shade, only where it is not the main colour (colour.js): a site whose
