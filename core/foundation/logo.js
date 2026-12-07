@@ -63,15 +63,69 @@ const NAME = /^[A-Za-z_][A-Za-z0-9_.:-]*$/;
 // An address may only point inside the file, or be a picture written into it.
 const SAFE_HREF = /^(#[A-Za-z0-9_.:-]+|data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=\s]+)$/;
 // CSS as a browser reads it: an escape (\72 or \r for "r") is the letter it stands for, and a
-// comment is nothing, so "u\72l(" and "ur/**/l(" are read here as "url(", the way a check
-// must see them. (Reading a comment as nothing joins words a browser would keep apart: that can
-// only refuse more.)
-export const cssText = (css) => String(css)
-  .replace(/\/\*[\s\S]*?(\*\/|$)/g, '')
-  .replace(/\\([0-9a-f]{1,6})[ \t\n\r\f]?|\\\r\n|\\([\s\S])/gi, (m, hex, ch) => {
-    if (hex) { const n = parseInt(hex, 16); return n > 0 && n < 0x110000 && !(n >= 0xd800 && n <= 0xdfff) ? String.fromCodePoint(n) : '\uFFFD'; }
-    return ch == null || ch === '\n' || ch === '\r' || ch === '\f' ? '' : ch;
-  });
+// comment is nothing, so "u\72l(" is read here as "url(", the way a check must see it. A comment
+// starts only where a browser starts one: never inside a quoted string or an unquoted url(...),
+// where "/*" is just two characters, so a quoted "/*" cannot hide what follows it from the check.
+// What an escape writes is never read again as a quote, a comment or a url, as in a browser.
+// (Reading a comment as nothing joins words a browser would keep apart, "ur/**/l(" to "url(":
+// that can only refuse more.)
+const IDENT = /[A-Za-z0-9_\u0080-\uFFFF-]/;
+function cssEscape(css, i) {
+  // css[i] is a backslash. Returns [what it stands for, the index after it].
+  const hex = /^[0-9a-f]{1,6}/i.exec(css.slice(i + 1, i + 7));
+  if (hex) {
+    const n = parseInt(hex[0], 16);
+    let j = i + 1 + hex[0].length;
+    if (css[j] === '\r' && css[j + 1] === '\n') j += 2; else if (/[ \t\n\r\f]/.test(css[j] ?? '')) j += 1;
+    return [n > 0 && n < 0x110000 && !(n >= 0xd800 && n <= 0xdfff) ? String.fromCodePoint(n) : '\uFFFD', j];
+  }
+  if (css[i + 1] === '\r' && css[i + 2] === '\n') return ['', i + 3];
+  if (i + 1 >= css.length || /[\n\r\f]/.test(css[i + 1])) return ['', i + 2];
+  const ch = String.fromCodePoint(css.codePointAt(i + 1));
+  return [ch, i + 1 + ch.length];
+}
+export function cssText(input) {
+  const css = String(input);
+  let out = '';
+  let word = ''; // the name being written just before this point, as a browser reads it
+  let i = 0;
+  while (i < css.length) {
+    const c = css[i];
+    if (c === '\\') { const [ch, j] = cssEscape(css, i); out += ch; word += ch; i = j; continue; }
+    if (c === '/' && css[i + 1] === '*') { const end = css.indexOf('*/', i + 2); i = end < 0 ? css.length : end + 2; word = ''; continue; }
+    if (c === '"' || c === "'") {
+      // A string runs to its own quote, or stops (unclosed) at a line's end.
+      let j = i + 1;
+      let text = '';
+      while (j < css.length && css[j] !== c && !/[\n\r\f]/.test(css[j])) {
+        if (css[j] === '\\') { const [ch, k] = cssEscape(css, j); text += ch; j = k; } else { text += css[j]; j += 1; }
+      }
+      out += c + text + (css[j] === c ? c : '');
+      i = css[j] === c ? j + 1 : j;
+      word = '';
+      continue;
+    }
+    if (c === '(' && word.toLowerCase() === 'url') {
+      // url( with no quote after its spaces holds the address itself, up to ")": no comment in it.
+      let j = i + 1;
+      while (/[ \t\n\r\f]/.test(css[j] ?? '')) j += 1;
+      if (css[j] !== '"' && css[j] !== "'") {
+        let body = '';
+        while (j < css.length && css[j] !== ')') {
+          if (css[j] === '\\') { const [ch, k] = cssEscape(css, j); body += ch; j = k; } else { body += css[j]; j += 1; }
+        }
+        out += `(${body}${css[j] === ')' ? ')' : ''}`;
+        i = css[j] === ')' ? j + 1 : j;
+        word = '';
+        continue;
+      }
+    }
+    out += c;
+    word = IDENT.test(c) ? word + c : '';
+    i += 1;
+  }
+  return out;
+}
 // In CSS, a url() may only point inside the file; nothing is imported, no old browser's script,
 // and none of the other ways CSS fetches a picture (image-set, image, cross-fade, element, src).
 const FETCHES = /(^|[^A-Za-z0-9_-])(-[a-z]+-)?(image-set|image|cross-fade|element|src)\s*\(/i;
