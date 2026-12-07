@@ -143,6 +143,7 @@ function held(next, version, bad) {
 // round, or one a new decision-maker did not make again, is no longer kept. Each must be about a
 // must-have the brief still holds in those words, be one of the ways offered for it (or leave_out),
 // and be the choice of the one who decided.
+const realDay = (at) => /^\d{4}-\d{2}-\d{2}$/.test(String(at)) && !Number.isNaN(Date.parse(`${at}T00:00:00Z`)) && new Date(`${at}T00:00:00Z`).toISOString().slice(0, 10) === at;
 function applyCannot(approval, brief, outcome, bad) {
   const d = outcome.decision;
   const list = d.cannot_build ?? [];
@@ -157,7 +158,7 @@ function applyCannot(approval, brief, outcome, bad) {
     if (seen.has(c.rule)) bad(`it chooses twice for the must-have ${c.rule}`);
     seen.add(c.rule);
     if (c.by !== d.by) bad(`the choice for "${r.text.slice(0, 80)}" was made by ${c.by}, who did not decide this round`);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(c.at))) bad(`the choice for "${r.text.slice(0, 80)}" has no day it was made`);
+    if (!realDay(c.at)) bad(`the choice for "${r.text.slice(0, 80)}" has no day it was made`);
     const from = c.round ?? outcome.round;
     if (!Number.isInteger(from) || from < 1 || from > outcome.round) bad(`the choice for "${r.text.slice(0, 80)}" names a round it cannot have been made in (${String(c.round).slice(0, 10)})`);
     const words = choicesFor(entry).find((x) => x.id === c.choice);
@@ -165,6 +166,7 @@ function applyCannot(approval, brief, outcome, bad) {
   }
   if (kept.length) approval.cannot_build = kept;
   else delete approval.cannot_build;
+  return kept;
 }
 
 export function applyOutcome(brief, outcome) {
@@ -210,12 +212,14 @@ export function applyOutcome(brief, outcome) {
   if (moves.length) for (const s of next.stakeholders) s.is_decider = s.id === d.by;
   applyFacts(next, outcome, bad);
   const approval = next.approval = { ...structuredClone(a) };
-  applyCannot(approval, brief, outcome, bad);
+  const chosen = applyCannot(approval, brief, outcome, bad);
   if (d.kind === 'next_round') {
     if (!outcome.changes.length) bad('it accepts no change; a version kept as it is, is approved');
     approval.state = 'direction_chosen';
     approval.chosen_direction = version.direction;
-    approval.rounds = [...(approval.rounds || []), { n: outcome.round, version: `${version.direction}-r${outcome.round}`, changes: outcome.changes.map((c) => ({ ...c })) }];
+    // The round keeps the choices as they stood when it was decided: the round after it, looked
+    // at again, starts from them, whatever is chosen later.
+    approval.rounds = [...(approval.rounds || []), { n: outcome.round, version: `${version.direction}-r${outcome.round}`, changes: outcome.changes.map((c) => ({ ...c })), ...(chosen.length ? { cannot_build: structuredClone(chosen) } : {}) }];
     // The version this makes must build: a change on top of something else, or on a locked
     // setting, stops here and not at the next build.
     versionOf(next, `${version.direction}-r${outcome.round}`);
@@ -256,7 +260,10 @@ export function applyOutcome(brief, outcome) {
 
 // What the team does for each must-have we can't build, as the decision-maker chose: add what
 // was chosen in its place, or nothing, as it is left out. The must-have stays in the brief.
+// Only an approval leaves work: a choice on the way to the next round is the brief's to keep, and
+// may still change.
 export function cannotBuildLeft(outcome) {
+  if (outcome.decision?.kind !== 'approved') return [];
   return (outcome.decision?.cannot_build || []).map((c) => (c.instead
     ? `"${c.text}" can't be built (${c.what.toLowerCase()}); ${c.by} chose, in its place: ${c.instead.charAt(0).toLowerCase()}${c.instead.slice(1)}. Add it to the site`
     : `"${c.text}" can't be built (${c.what.toLowerCase()}); ${c.by} chose to leave it out. Nothing to add`));

@@ -102,7 +102,7 @@ export function footer(ctx) {
 <p>${site.oneLiner}</p>
 <address>${site.email ? html`${mailLink(site.email)}<br>` : ''}${site.telephone ? html`<a href="tel:${site.telephone.replace(/[^+\d]/g, '')}">${site.telephone}</a><br>` : ''}${where}</address>
 ${site.openingHours?.length ? html`<p class="site-footer__hours"><strong>${S.openingHours}</strong>${site.openingHours.map((h) => html`<br>${hoursLine(h)}`)}</p>` : ''}
-${site.social?.length ? html`<ul class="site-footer__social" role="list" aria-label="${S.socialPages}">${site.social.map((l) => html`<li><a href="${l.url}" rel="me" data-network="${l.id}">${l.label}</a></li>`)}</ul>` : ''}
+${site.social?.length ? html`<ul class="site-footer__social" role="list" aria-label="${S.socialPages}">${site.social.map((l) => html`<li><a href="${l.url}" rel="me">${l.label}</a></li>`)}</ul>` : ''}
 </div>
 <nav class="site-footer__nav" aria-label="${S.footerNav}">${columns.map((c) => html`<div><p class="site-footer__title">${c.title}</p><ul role="list">${c.links.map((l) => html`<li>${a(l, page)}</li>`)}</ul></div>`)}</nav>
 </div>

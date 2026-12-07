@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildReview, briefAsOf, carriedChoices } from '../build.js';
-import { applyOutcome } from '../next-round.js';
+import { applyOutcome, cannotBuildLeft } from '../next-round.js';
 import { cannotBuild } from '../src/cannot-build.js';
 import { loadSite } from '../../core/foundation/load.js';
 import { ADMIN, makeStore, scoreAll, definition, sample, siteCopy, readBrief, writeBrief, tmp, browser } from './helpers.js';
@@ -128,12 +128,21 @@ test('the store refuses a carried choice that is not one offered, not the decisi
     [{ rule: 'm8', choice: 'link', by: 's2', at: '2026-03-02', round: 1 }, /made by s2, who does not decide this round/],
     [{ rule: 'm8', choice: 'link', by: 's1', at: '2026-03-02', round: 2 }, /not from an earlier round/],
     [{ rule: 'm8', choice: 'link', by: 's1', at: 'yesterday', round: 1 }, /no day it was made/],
+    [{ rule: 'm8', choice: 'link', by: 's1', at: '2026-02-30', round: 1 }, /no day it was made/],
   ]) {
     const def = base();
     def.cannot_chosen = [carried];
     const r = await s.call(ADMIN, 'POST', '/v1/rounds', def);
     assert.equal(r.status, 422, JSON.stringify(carried));
     assert.match(r.data.message, said);
+  }
+  // A must-have listed without its ways is refused, and the choice carried for it is not read.
+  for (const instead of ['x', [null]]) {
+    const def = base();
+    def.versions[0].checks.cannot = [{ ...CANNOT[0], instead }];
+    def.cannot_chosen = [{ rule: 'm8', choice: 'link', by: 's1', at: '2026-03-02', round: 1 }];
+    const r = await s.call(ADMIN, 'POST', '/v1/rounds', def);
+    assert.equal(r.status, 422, JSON.stringify(instead));
   }
 });
 
@@ -161,6 +170,28 @@ test('the brief keeps what the decision-maker left: a choice cleared, or one a n
   };
   const cleared = applyOutcome(brief, outcome).brief;
   assert.equal(cleared.approval.cannot_build, undefined);
+  assert.equal(cleared.approval.rounds[0].cannot_build, undefined);
+  // Changed in round 2: the brief keeps the new choice, and round 2 looked at again starts from round 1's.
+  const changed = structuredClone(outcome);
+  changed.decision.cannot_build = [{ rule: 'm8', text: FEED, kind: 'social_feed', choice: 'link', by: 's1', at: '2026-03-03', round: 1 }];
+  const r1 = applyOutcome(brief, changed).brief;
+  assert.deepEqual(r1.approval.rounds[0].cannot_build.map((c) => [c.choice, c.round]), [['link', 1]]);
+  const r2out = structuredClone(changed);
+  r2out.round = 2;
+  r2out.decision.version = 'd1-r1';
+  r2out.changes = [{ setting: '/taste/colour/saturation', from: 'muted', to: 'moderate', what: 'Warmer colours again (asked by Lead energy assessor)', asked_by: 's2' }];
+  r2out.decision.cannot_build = [{ rule: 'm8', text: FEED, kind: 'social_feed', choice: 'leave_out', by: 's1', at: '2026-03-10', round: 2 }];
+  const after = applyOutcome(r1, r2out).brief;
+  assert.deepEqual(after.approval.cannot_build.map((c) => [c.choice, c.round]), [['leave_out', 2]]);
+  assert.deepEqual(briefAsOf(after, 2).approval.cannot_build.map((c) => [c.choice, c.round]), [['link', 1]], 'round 2 started from the link');
+  assert.deepEqual(briefAsOf(after, 3).approval.cannot_build.map((c) => [c.choice, c.round]), [['leave_out', 2]]);
+  assert.equal(briefAsOf(after, 1).approval.cannot_build, undefined);
+  // Only an approval leaves the team work; a round sent on leaves the choice to the brief.
+  assert.deepEqual(cannotBuildLeft(r2out), []);
+  // A day that is no day is refused.
+  const noDay = structuredClone(changed);
+  noDay.decision.cannot_build[0].at = '2026-02-30';
+  assert.throws(() => applyOutcome(brief, noDay), /has no day it was made/);
   // A choice by someone who did not decide, or not one offered, is refused.
   const notTheirs = structuredClone(outcome);
   notTheirs.decision.cannot_build = [{ rule: 'm8', text: FEED, choice: 'link', by: 's2', at: '2026-03-03', round: 1 }];

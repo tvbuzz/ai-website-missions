@@ -12,28 +12,32 @@
 // that page among the same list; where the list has none, the build says so by name, as a link
 // with no address would lead nowhere, and the approval promised one.
 
-// Each network, by the hosts its pages live on, and by the words a client uses for it.
+// Each network, by the hosts its pages live on (a country's or a mirror's subdomain counts, as
+// uk.linkedin.com or web.facebook.com), and by the words a client uses for it. A network spread
+// over many servers, such as Mastodon, has no host to tell it by, and is not linked.
 export const NETWORKS = [
   { id: 'instagram', label: 'Instagram', hosts: ['instagram.com'], words: /\b(?:instagram|insta)\b/i },
   { id: 'facebook', label: 'Facebook', hosts: ['facebook.com', 'fb.com'], words: /\bfacebook\b/i },
-  { id: 'linkedin', label: 'LinkedIn', hosts: ['linkedin.com'], words: /\blinked\s?in\b/i },
-  { id: 'x', label: 'X', hosts: ['x.com', 'twitter.com'], words: /\btwitter\b|\bx\s*\(twitter\)/i },
   { id: 'tiktok', label: 'TikTok', hosts: ['tiktok.com'], words: /\btik\s?tok\b/i },
-  { id: 'youtube', label: 'YouTube', hosts: ['youtube.com'], words: /\byoutube\b/i },
-  { id: 'pinterest', label: 'Pinterest', hosts: ['pinterest.com', 'pinterest.co.uk'], words: /\bpinterest\b/i },
+  { id: 'x', label: 'X', hosts: ['x.com', 'twitter.com'], words: /\btwitter\b|\bx\s*\(twitter\)/i },
+  { id: 'linkedin', label: 'LinkedIn', hosts: ['linkedin.com'], words: /\blinked\s?in\b/i },
+  { id: 'pinterest', label: 'Pinterest', hosts: ['pinterest.com', 'pinterest.co.uk', 'pinterest.de', 'pinterest.fr', 'pinterest.ca', 'pinterest.com.au'], words: /\bpinterest\b/i },
   { id: 'threads', label: 'Threads', hosts: ['threads.net', 'threads.com'], words: /\bthreads\b/i },
   { id: 'bluesky', label: 'Bluesky', hosts: ['bsky.app'], words: /\bbluesky\b/i },
-  { id: 'mastodon', label: 'Mastodon', hosts: ['mastodon.social'], words: /\bmastodon\b/i },
+  { id: 'youtube', label: 'YouTube', hosts: ['youtube.com'], words: /\byoutube\b/i },
 ];
 
 // The network a page's address is on, or null. Only a page of one account counts: the network's
-// own home page ("https://www.instagram.com/") names nobody, and is no link to the company.
+// own home page ("https://www.instagram.com/") names nobody, and is no link to the company. Only
+// an address written as a browser writes it is linked: the footer shows it as the schema data
+// gives it, so that the two never differ, and an address a browser would rewrite (a space, a
+// backslash, "https:" with no "//") stays in the schema data alone, as before.
 export function networkOf(address) {
   let u;
   try { u = new URL(address); } catch { return null; }
-  if (u.protocol !== 'https:') return null;
-  const host = u.hostname.toLowerCase().replace(/^(?:www|m|mobile)\./, '');
-  const n = NETWORKS.find((x) => x.hosts.includes(host));
+  if (u.protocol !== 'https:' || u.href !== address || u.username || u.password || u.port) return null;
+  const host = u.hostname.toLowerCase().replace(/\.$/, '');
+  const n = NETWORKS.find((x) => x.hosts.some((h) => host === h || host.endsWith(`.${h}`)));
   if (!n) return null;
   if (u.pathname.replace(/\/+$/, '') === '') return null;
   return n;
@@ -55,7 +59,9 @@ export function chosenNetworks(brief) {
   const out = [];
   for (const c of brief?.approval?.cannot_build || []) {
     if (c.kind !== 'social_feed' || c.choice !== 'link') continue;
-    const n = NETWORKS.find((x) => x.words.test(String(c.text)));
+    // The network the decision-maker was shown: the words of the way they chose ("A link to your
+    // TikTok page..."), which name one, else the must-have's own words.
+    const n = NETWORKS.find((x) => x.words.test(String(c.instead ?? ''))) ?? NETWORKS.find((x) => x.words.test(String(c.text)));
     out.push({ network: n ?? null, text: c.text, by: c.by, round: c.round });
   }
   return out;

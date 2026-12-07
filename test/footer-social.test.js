@@ -33,6 +33,13 @@ test('a page on a social network is told by its address; a network\'s own home p
   assert.equal(networkOf('http://www.instagram.com/an-invented-studio'), null, 'only an https address is linked');
   assert.equal(networkOf('https://notinstagram.com/an-invented-studio'), null);
   assert.equal(networkOf(REGISTER), null);
+  // A country's subdomain is the network's; a host that only ends in its name, or names it before an @, is not.
+  assert.equal(networkOf('https://uk.linkedin.com/company/an-invented-studio')?.id, 'linkedin');
+  assert.equal(networkOf('https://evilinstagram.com/an-invented-studio'), null);
+  assert.equal(networkOf('https://instagram.com@evil.example/an-invented-studio'), null);
+  assert.equal(networkOf('https://evil.example@instagram.com/an-invented-studio'), null);
+  // An address a browser would write otherwise is not linked, so the page check never meets it.
+  for (const odd of ['https:instagram.com/x', 'https://instagram.com\\x', ' https://instagram.com/x', 'https://Instagram.com/x', 'https://instagram.com:444/x']) assert.equal(networkOf(odd), null, odd);
   // One link a network, the first given.
   assert.deepEqual(socialLinks([REGISTER, INSTAGRAM, 'https://instagram.com/another-page', LINKEDIN]).map((l) => [l.id, l.url]), [['instagram', INSTAGRAM], ['linkedin', LINKEDIN]]);
   // Only a link chosen in place of a social feed is a footer link; a left-out feed, or a link to a shop, is not.
@@ -40,6 +47,9 @@ test('a page on a social network is told by its address; a network\'s own home p
   brief.approval.cannot_build.push({ rule: 'm9', text: 'Our TikTok videos', kind: 'social_feed', choice: 'leave_out', by: 's1', at: '2026-03-02', round: 1 });
   brief.approval.cannot_build.push({ rule: 'm10', text: 'An online shop', kind: 'shop', choice: 'link', by: 's1', at: '2026-03-02', round: 1 });
   assert.deepEqual(chosenNetworks(brief).map((c) => c.network.id), ['instagram']);
+  // Words that name two networks: the one the decision-maker was shown, in the words of the way they chose.
+  const two = { approval: { cannot_build: [{ rule: 'm8', text: 'Our TikTok and LinkedIn posts on the home page', kind: 'social_feed', choice: 'link', instead: 'A link to your TikTok page in the footer of every page, which search engines also read as yours', by: 's1', at: '2026-03-02', round: 1 }] } };
+  assert.deepEqual(chosenNetworks(two).map((c) => c.network.id), ['tiktok']);
 });
 
 test('the brief\'s social pages are links in the footer of every page, in every direction, and the schema data names the same', async () => {
@@ -49,6 +59,7 @@ test('the brief\'s social pages are links in the footer of every page, in every 
     for (const p of b.manifest.pages) {
       const html = read(b, p.file);
       assert.deepEqual(socialOf(html), [['Instagram', INSTAGRAM], ['LinkedIn', LINKEDIN]], `${direction} ${p.file}`);
+      assert.doesNotMatch(html, /data-network/, 'the footer adds no mark that marks.json does not list');
     }
     const home = read(b, 'index.html');
     // In step: each footer link is in the schema data, and the page elsewhere that is no social page stays there alone.

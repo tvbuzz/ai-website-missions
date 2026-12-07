@@ -94,11 +94,12 @@ function checkCarried(d) {
   const seen = new Set();
   for (const c of list) {
     const r = offered.find((x) => x?.id === c?.rule);
-    if (!r || !choicesFor(r).some((x) => x.id === c.choice)) { bad.push(`a choice carried from an earlier round is not one of the ways offered for a must-have of this round that we can't build (${String(c?.rule).slice(0, 40)})`); continue; }
+    // A rule that is not well formed is refused by checkCannot; its ways are not read here.
+    if (!r || !checkCannot([r]) || !choicesFor(r).some((x) => x.id === c.choice)) { bad.push(`a choice carried from an earlier round is not one of the ways offered for a must-have of this round that we can't build (${String(c?.rule).slice(0, 40)})`); continue; }
     if (seen.has(c.rule)) bad.push(`two choices are carried for ${c.rule}`);
     seen.add(c.rule);
     if (c.by !== decider) bad.push(`the choice carried for ${c.rule} was made by ${String(c.by).slice(0, 40)}, who does not decide this round`);
-    if (!DAY.test(String(c.at)) || Number.isNaN(Date.parse(`${c.at}T00:00:00Z`))) bad.push(`the choice carried for ${c.rule} has no day it was made`);
+    if (!DAY.test(String(c.at)) || Number.isNaN(Date.parse(`${c.at}T00:00:00Z`)) || new Date(`${c.at}T00:00:00Z`).toISOString().slice(0, 10) !== c.at) bad.push(`the choice carried for ${c.rule} has no day it was made`);
     if (!Number.isInteger(c.round) || c.round < 1 || c.round >= d.n) bad.push(`the choice carried for ${c.rule} is not from an earlier round`);
   }
   return bad;

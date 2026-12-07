@@ -73,8 +73,9 @@ export function briefAsOf(brief, n) {
   const keep = { state: rounds.length || n > 1 ? 'direction_chosen' : 'brief_confirmed', ...(a.brief_confirmed_by ? { brief_confirmed_by: a.brief_confirmed_by } : {}) };
   if (keep.state === 'direction_chosen' && a.chosen_direction) keep.chosen_direction = a.chosen_direction;
   if (rounds.length) keep.rounds = rounds;
-  // A choice made for a must-have we can't build, as it stood before that round.
-  const chosen = (a.cannot_build || []).filter((c) => c.round < n);
+  // The choices made for must-haves we can't build, as they stood when the round before it was
+  // decided: the round that round kept, whatever was chosen since.
+  const chosen = rounds.at(-1)?.cannot_build ?? [];
   if (chosen.length) keep.cannot_build = chosen;
   if (keep.state === 'direction_chosen' && !keep.chosen_direction) keep.state = 'brief_confirmed';
   return { ...brief, status: 'directions_shown', approval: keep };
