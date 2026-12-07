@@ -805,7 +805,10 @@ function knownWidth(site, found) {
   const copies = found.files.map((f) => Number(/-(\d+)w\.[A-Za-z0-9]+$/.exec(f)?.[1])).filter(Number.isFinite);
   if (copies.length) return Math.max(...copies);
   try {
-    const own = imageSize(site.readAsset(found.files.includes(found.name) ? found.name : found.files.at(-1))).width;
+    // As shown: a photo stored on its side with a note to turn it (EXIF orientation 5 to 8) is as
+    // wide as it is stored high, as the core states it and the image script measures it.
+    const size = imageSize(site.readAsset(found.files.includes(found.name) ? found.name : found.files.at(-1)));
+    const own = size.orientation >= 5 && size.orientation <= 8 ? size.height : size.width;
     return Number.isFinite(own) && own > 0 ? own : null;
   } catch { return null; }
 }

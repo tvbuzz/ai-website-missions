@@ -47,3 +47,30 @@ test('a build that names no first screen refuses a picture for that reason, not 
   // A known first screen is unchanged.
   assert.match(homePictureShown('split', true).shown, /beside the headline/);
 });
+
+// Where the eleventh join's pieces meet: the measure above and the image line (a photo stored on
+// its side is stated as shown). A library photo stored on its side, with the note to turn it, is
+// measured as it is shown, as the core states it and the image script draws its copies: stored
+// wider than it is high, it shows narrower, and the reverse.
+function turnedJpeg(jpeg, orientation = 6) {
+  const entry = Buffer.alloc(12);
+  entry.writeUInt16LE(0x0112, 0); entry.writeUInt16LE(3, 2); entry.writeUInt32LE(1, 4); entry.writeUInt16LE(orientation, 8);
+  const tiff = Buffer.concat([Buffer.from('II*\0', 'latin1'), Buffer.from([8, 0, 0, 0]), Buffer.from([1, 0]), entry, Buffer.alloc(4)]);
+  const body = Buffer.concat([Buffer.from('Exif\0\0', 'latin1'), tiff]);
+  const len = Buffer.alloc(2); len.writeUInt16BE(body.length + 2);
+  return Buffer.concat([jpeg.subarray(0, 2), Buffer.from([0xff, 0xe1]), len, body, jpeg.subarray(2)]);
+}
+
+test('a library photo stored on its side is measured as it is shown', (t) => {
+  const dir = path.join(tmp('home-picture-turned-'), 'site');
+  fs.cpSync(SAMPLE, dir, { recursive: true });
+  t.after(() => rm(path.dirname(dir)));
+  // The sample's 640 pixel wide copy is wider than it is high: turned, it shows under 640 wide.
+  const jpeg = fs.readFileSync(path.join(SAMPLE, 'assets', 'img', 'site-survey-640w.jpg'));
+  fs.writeFileSync(path.join(dir, 'assets', 'img', 'side-yard.jpg'), turnedJpeg(jpeg));
+  fs.writeFileSync(path.join(dir, 'assets', 'img', 'flat-yard.jpg'), jpeg);
+  const site = readSite(folderStore(dir), 1);
+  const put = (src) => editPage(site, { path: '/', sections: { hero: { image: { src, alt: 'The yard behind our workshop, in early summer' } } } }, { today: '2026-12-07' });
+  assert.ok(put('img/flat-yard.jpg').changes.length, 'stored as shown, 640 wide');
+  assert.throws(() => put('img/side-yard.jpg'), /side-yard\.jpg" is \d{3} pixels wide/);
+});
