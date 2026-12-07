@@ -31,6 +31,16 @@ test('a day is in their words only whole: its year, its month and its day', () =
   assert.equal(dayInWords('2025-02-30', '30 February 2025'), false, 'not a day on the calendar');
 });
 
+test('a day is in their words only as a date they wrote: figures scattered through the chat give none', () => {
+  assert.equal(dayInWords('2024-05-03', 'We did 3 projects in 2024. It may be shown.'), false, '"may" the verb is no month, and 3 is no day of it');
+  assert.equal(dayInWords('2025-06-02', 'June 2025, 2 case studies.'), false);
+  assert.equal(dayInWords('2025-06-02', 'In June we wrote 2 pieces; 2025 was busy.'), false);
+  assert.equal(dayInWords('2024-05-03', 'It went live on 3 May 2024, and it may be shown.'), true);
+  assert.equal(dayInWords('2025-06-02', 'the 2nd of June, 2025'), true);
+  assert.equal(dayInWords('2025-09-15', 'Sept. 15th, 2025'), true);
+  assert.equal(dayInWords('2025-06-02', '2025/6/2'), true);
+});
+
 test('question 6: a case study with no day or no writer is asked about once, with why; a case study not to be shown is not', () => {
   const read = (proof) => Q6.read({ proof });
   const both = Q6.thin(read([{ type: 'case_study', text: CASE, may_show: 'yes' }]));

@@ -114,9 +114,24 @@ export function numbersIn(text) {
 }
 
 // A day as the brief writes one (2025-06-02), and whether a person's words give that day: the
-// day written so, or its year, the day of the month and the month, by name or figure ("2 June
-// 2025", "June 2nd, 2025", "02/06/2025"). A month and a year alone give no day.
+// day written as a date, its year, month and day of the month together, the month by name or
+// figure ("2 June 2025", "June 2nd, 2025", "the 2nd of June, 2025", "02/06/2025", "2025/06/02").
+// Figures scattered through what they said give no day ("3 projects in 2024 ... it may be
+// shown" is not 3 May 2024), and a month and a year alone give none either.
 const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+const MONTH_WORD = '(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)\\.?';
+const monthOf = (w) => MONTHS.findIndex((m) => m.startsWith(w.replace(/\.$/, '').slice(0, 3))) + 1;
+const ORD = '(?:st|nd|rd|th)?';
+const DATES = [
+  // 2025-06-02, 2025/06/02, 2025.06.02: year first, then month and day.
+  { re: /(?<!\d)(\d{4})([-/.])(\d{1,2})\2(\d{1,2})(?!\d)/g, days: (x) => [[+x[1], +x[3], +x[4]]] },
+  // 02/06/2025, 06-02-2025, 2.6.2025: day and month either way round, then the year.
+  { re: /(?<!\d)(\d{1,2})([-/.])(\d{1,2})\2(\d{4})(?!\d)/g, days: (x) => [[+x[4], +x[3], +x[1]], [+x[4], +x[1], +x[3]]] },
+  // 2 June 2025, 2nd of June, 2025, the 2nd June 2025.
+  { re: new RegExp(`(?<!\\d)(\\d{1,2})${ORD}(?:\\s+of)?[\\s,]+${MONTH_WORD}[\\s,]+(\\d{4})(?!\\d)`, 'giu'), days: (x) => [[+x[3], monthOf(x[2].toLowerCase()), +x[1]]] },
+  // June 2, 2025, June 2nd 2025, June the 2nd, 2025.
+  { re: new RegExp(`(?<![\\p{L}])${MONTH_WORD}\\s+(?:the\\s+)?(\\d{1,2})${ORD}(?!\\d)[\\s,]+(\\d{4})(?!\\d)`, 'giu'), days: (x) => [[+x[3], monthOf(x[1].toLowerCase()), +x[2]]] },
+];
 export function realDay(s) {
   if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
   const t = new Date(`${s}T00:00:00Z`);
@@ -124,15 +139,9 @@ export function realDay(s) {
 }
 export function dayInWords(day, said) {
   if (!realDay(day)) return false;
-  if (String(said ?? '').includes(day)) return true;
   const [y, m, d] = day.split('-').map(Number);
-  const figures = String(said ?? '').match(/\d+/g) || [];
-  const has = (n) => figures.some((f) => Number(f) === n);
-  const w = ` ${fold(said)} `;
-  const month = MONTHS[m - 1];
-  const named = w.split(' ').some((x) => x.length >= 3 && month.startsWith(x.replace(/\.$/, '')));
-  const dayFigure = new RegExp(`(^|[^0-9])0?${d}(st|nd|rd|th)?([^0-9]|$)`).test(String(said ?? ''));
-  return has(y) && dayFigure && (named || has(m));
+  const text = String(said ?? '').normalize('NFKC');
+  return DATES.some(({ re, days }) => [...text.matchAll(re)].some((x) => days(x).some(([yy, mm, dd]) => yy === y && mm === m && dd === d)));
 }
 
 // The names in a text: words with a capital letter that do not open a sentence (with

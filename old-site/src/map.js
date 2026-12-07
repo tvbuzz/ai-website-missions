@@ -370,17 +370,42 @@ export function mapMarkdown(map) {
   const L = [];
   L.push('# Where each old address goes');
   L.push('');
-  L.push(`${c.addresses} addresses of ${map.site}: ${c.same} stay where they are, ${c.page} go to a page of their own on the new site, ${c.section} to the nearest section, ${c.home} to the home page, ${c.collapsed} share a rule with another address that differs only after "?" and land with it, and ${c.gone} get no rule (the 404 page answers them)${c.unasked ? `, ${c.unasked} of them only because the reading stopped before asking for them, until a full reading looks at them` : ''}. Together, ${pct(c.same + c.page)} keep a page of their own. ${c.rules} redirect rules, ${c.temporary ? `${c.rules - c.temporary} permanent (301) and ${c.temporary} temporary (302), as the old site had them` : 'all permanent (301)'}.`);
+  // Those that get no rule, counted as the report counts them (counts.unruled, counts.unasked):
+  // each once, so the dead are the rest. A full reading could give a rule only to a never-asked
+  // address that a rule can hold; one in a group no rule can hold stays without one either way.
+  const unaskedRows = map.addresses.filter((r) => r.unasked && (r.category === 'gone' || r.category === 'unruled'));
+  const neverRuled = unaskedRows.filter((r) => r.category === 'unruled').length;
+  const dead = c.gone - (c.unruled || 0) - (c.unasked || 0);
+  const them = (n) => (n === 1 ? 'it' : 'them');
+  const noRule = [];
+  if (dead) noRule.push(`${dead} gone on the old site, or a tool`);
+  if (c.unruled) noRule.push(`${c.unruled} that no redirect rule can hold`);
+  if (c.unasked) {
+    const could = c.unasked - neverRuled;
+    noRule.push(`${c.unasked} that the reading stopped before asking for${!neverRuled ? `, until a full reading looks at ${them(c.unasked)}`
+      : !could ? `, which no redirect rule could hold whatever a full reading finds`
+        : `: a full reading may give ${could} of ${them(c.unasked)} a rule, but no redirect rule can hold the other ${neverRuled}`}`);
+  }
+  const list = (xs) => (xs.length > 1 ? `${xs.slice(0, -1).join('; ')}; and ${xs.at(-1)}` : xs[0]);
+  L.push(`${c.addresses} addresses of ${map.site}: ${c.same} stay where they are, ${c.page} go to a page of their own on the new site, ${c.section} to the nearest section, ${c.home} to the home page, ${c.collapsed} share a rule with another address that differs only after "?" and land with it, and ${c.gone} get no rule (the 404 page answers them)${noRule.length ? `: ${list(noRule)}` : ''}. Together, ${pct(c.same + c.page)} keep a page of their own. ${c.rules} redirect rules, ${c.temporary ? `${c.rules - c.temporary} permanent (301) and ${c.temporary} temporary (302), as the old site had them` : 'all permanent (301)'}.`);
   L.push('');
-  const groups = [['page', 'To a page of their own'], ['same', 'Same address'], ['section', 'To the nearest section'], ['home', 'To the home page'], ['collapsed', 'Sharing a rule (the part after "?" is not read)'], ['site', 'Already answered by the new site\'s own rules'], ['gone', 'No rule: gone on the old site, or a tool'], ['unruled', 'No rule possible']];
-  for (const [cat, title] of groups) {
-    const rows = map.addresses.filter((r) => r.category === cat);
+  const groups = [
+    [(r) => r.category === 'page', 'To a page of their own'], [(r) => r.category === 'same', 'Same address'], [(r) => r.category === 'section', 'To the nearest section'],
+    [(r) => r.category === 'home', 'To the home page'], [(r) => r.category === 'collapsed', 'Sharing a rule (the part after "?" is not read)'], [(r) => r.category === 'site', 'Already answered by the new site\'s own rules'],
+    [(r) => r.category === 'gone' && !r.unasked, 'No rule: gone on the old site, or a tool'], [(r) => r.category === 'unruled' && !r.unasked, 'No rule possible'],
+    [(r) => r.unasked && (r.category === 'gone' || r.category === 'unruled'), 'No rule yet: the reading stopped before asking for them'],
+  ];
+  for (const [take, title] of groups) {
+    const rows = map.addresses.filter(take);
     if (!rows.length) continue;
     L.push(`## ${title} (${rows.length})`);
     L.push('');
     L.push('| Old address | Goes to | Why |');
     L.push('|---|---|---|');
-    for (const r of rows) L.push(`| \`${r.old}\` | ${r.served ? `\`${r.served}\`` : '—'} | ${String(r.gone || r.note || r.how || '').replace(/\|/g, '\\|')}${r.wanted ? ` (its own page would be \`${r.wanted}\`)` : ''} |`);
+    for (const r of rows) {
+      const why = `${r.gone || r.note || r.how || ''}${r.unasked && r.category === 'unruled' ? '; and no redirect rule can hold it, whatever a full reading finds' : ''}`;
+      L.push(`| \`${r.old}\` | ${r.served ? `\`${r.served}\`` : '—'} | ${why.replace(/\|/g, '\\|')}${r.wanted ? ` (its own page would be \`${r.wanted}\`)` : ''} |`);
+    }
     L.push('');
   }
   if (map.checks) {

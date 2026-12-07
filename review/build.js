@@ -225,10 +225,13 @@ export function carriedChoices(brief, definition) {
 
 // What the schema data of the round's drafts lacks that only the company can give, once for the
 // round (the versions differ in look, not in facts), with what each costs. One the brief records
-// as not given at an earlier round says so, and the round does not wait on it again.
+// as not given at an earlier round says so, and the round does not wait on it again, but only
+// while the one who said "there is none" still decides: a new decision-maker is asked again, as
+// with the choices carried for what we can't build (carriedChoices).
 export function schemaFactsFor(brief, versions) {
   const built = (versions.find((v) => v.def.choosable) || versions[0])?.built;
-  const told = brief.approval?.facts_not_given || [];
+  const decider = (brief.stakeholders || []).find((s) => s.is_decider === true && s.status !== 'passed_over')?.id;
+  const told = (brief.approval?.facts_not_given || []).filter((t) => decider && t.by === decider);
   return (built?.schemaFacts?.missing || []).map((f) => {
     const was = told.find((t) => t.fact === f.fact && (t.proof ?? null) === (f.proof ?? null));
     return { ...f, ...(was ? { not_given: { by: was.by, at: was.at, round: was.round } } : {}) };

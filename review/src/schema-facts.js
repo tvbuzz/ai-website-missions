@@ -135,9 +135,21 @@ export const schemaFactsAnswered = (round) => {
   return Object.fromEntries(Object.entries(round.given || {}).filter(([, a]) => d && a.by === d.id));
 };
 
+// The round's facts as the present decision-maker sees them: a "there is none" from an earlier
+// round counts only while the one who said it decides. After the role moves, within the round, the
+// new decision-maker is asked for it like any other, and never told that they answered it.
+export const schemaFactsList = (round) => {
+  const d = (round.people || []).find((p) => p.decider);
+  return (round.def.schema_facts || []).map((f) => {
+    if (!f.not_given || (d && f.not_given.by === d.id)) return f;
+    const { not_given: _, ...rest } = f;
+    return rest;
+  });
+};
+
 // The facts of the round still to be answered: not answered in this round by the present
-// decision-maker, and not said in an earlier one to be missing for good.
-export const schemaFactsOpen = (round) => { const answered = schemaFactsAnswered(round); return (round.def.schema_facts || []).filter((f) => !answered[f.id] && !f.not_given); };
+// decision-maker, and not said by them in an earlier one to be missing for good.
+export const schemaFactsOpen = (round) => { const answered = schemaFactsAnswered(round); return schemaFactsList(round).filter((f) => !answered[f.id] && !f.not_given); };
 
 // What the outcome keeps of each answer: who answered, when, and what was given.
 export const schemaFactsOutcome = (round) => { const answered = schemaFactsAnswered(round); return (round.def.schema_facts || []).filter((f) => answered[f.id]).map((f) => {

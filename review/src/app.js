@@ -29,7 +29,7 @@ import { personState, passedOverAt, deciderOf, toScore, sendGate, approveGate, a
 import { outcomeOf } from './outcome.js';
 import { workingDaysAfter } from './days.js';
 import { checkFacts, checkStated, factAnswer, factsAnswered } from './facts.js';
-import { checkSchemaFacts, schemaAnswer, schemaFactsAnswered } from './schema-facts.js';
+import { checkSchemaFacts, schemaAnswer, schemaFactsAnswered, schemaFactsList } from './schema-facts.js';
 import { choicesFor } from './cannot-build.js';
 
 const MAX_DEFINITION = 256 * 1024;
@@ -79,6 +79,11 @@ function checkDefinition(d) {
   need(Number.isInteger(d.conflicts_open ?? 0), 'conflicts_open must be a whole number');
   bad.push(...checkFacts(d.facts));
   bad.push(...checkSchemaFacts(d.schema_facts));
+  // A "there is none" carried from an earlier round is the decision-maker's own, as a carried choice is.
+  const decides = Array.isArray(d.people) ? d.people.find((p) => p?.decider)?.id : undefined;
+  for (const f of Array.isArray(d.schema_facts) ? d.schema_facts : []) {
+    if (f?.not_given && typeof f.not_given === 'object' && f.not_given.by !== decides) bad.push(`schema fact ${String(f.id).slice(0, 60)} carries "there is none" from ${String(f.not_given.by).slice(0, 40)}, who does not decide this round`);
+  }
   bad.push(...checkCarried(d));
   bad.push(...checkStated(d.stated, d.facts));
   return bad;
@@ -306,7 +311,7 @@ export function createReviewStore({ clock = Date.now, log = (line) => console.er
         // by the one before them, as the role moved, is not shown as made.
         lines, answers: round.answers, ticks: round.ticks, cannot: Object.fromEntries(Object.entries(round.cannot || {}).filter(([, c]) => c.by === me)),
         facts: { list: round.def.facts || [], answers: factsAnswered(round), stated: round.def.stated || [] },
-        schema_facts: { list: round.def.schema_facts || [], answers: schemaFactsAnswered(round) },
+        schema_facts: { list: schemaFactsList(round), answers: schemaFactsAnswered(round) },
         send: sendGate(round, lines, at),
         approve: Object.fromEntries(round.def.versions.filter((v) => v.choosable).map((v) => [v.id, { why: approveGate(round, lines, v.id, at), statement: approvalStatement(v, round), human: (v.checks?.human || []).map((r) => ({ ...r, list: listOf(round, r) })), cannot: (v.checks?.cannot || []).map((r) => ({ ...r, choices: choicesFor(r) })) }])),
       };
