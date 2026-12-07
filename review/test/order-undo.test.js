@@ -127,3 +127,33 @@ test('the store refuses an earlier order change that is not a round, two orders 
   assert.equal(r.status, 422, r.text);
   assert.match(r.text, /earlier changes must each be a round, a setting/);
 });
+
+test('two moves of one round that would cancel out: the settlement is built, the move that would swap it back is kept for a person', async () => {
+  // Round 1 moved How it works up past What we offer, and then What we offer back up past it:
+  // the order came out as it went in. Asked again both ways, the settlement wins.
+  const s = await makeStore();
+  const order = definition().versions[0].section_order;
+  const methodUp = ['hero', 'proof_bar', 'problem', 'method', 'offers', 'faq', 'cta_band', 'contact_form'];
+  const def = definition({ n: 2 });
+  def.versions = [{ ...def.versions[0], id: 'd1-r1', section_order: order, history: [
+    { round: 1, setting: '/section_order', from: order, to: methodUp, what: 'Move How it works up the home page (asked by Lead energy assessor)' },
+    { round: 1, setting: '/section_order', from: methodUp, to: order, what: 'Move What we offer up the home page (asked by Office and marketing manager)' },
+  ] }];
+  const opened = await s.open(def);
+  const [md, assessor, office] = [s.as(opened.links.s1), s.as(opened.links.s2), s.as(opened.links.s3)];
+  await office.put('mark', { version: 'd1-r1', page: '/', part: 'offers', verdict: 'change', aspect: 'layout', way: 'move_up', comment: '' });
+  await assessor.put('mark', { version: 'd1-r1', page: '/', part: 'method', verdict: 'change', aspect: 'layout', way: 'move_up', comment: '' });
+  for (const p of [assessor, office, md]) { await scoreAll(p, [['d1-r1', 4]]); assert.equal((await p.post('hand-in')).status, 200); }
+  assert.equal((await md.put('base', { version: 'd1-r1' })).status, 200);
+  const lines = (await md.state()).data.decide.lines;
+  const [method, offers] = ['order:move_up:method', 'order:move_up:offers'].map((k) => lines.find((l) => l.key === k));
+  assert.equal(method.settles, true);
+  assert.equal(offers.undoes, undefined, 'What we offer up past the problem undoes nothing as it stands');
+  assert.equal((await md.put('answer', { line: offers.key, answer: 'accept' })).status, 200);
+  assert.equal((await md.put('answer', { line: method.key, answer: 'accept', reopen: true })).status, 200);
+  assert.equal((await md.post('send')).status, 200);
+  const outcome = (await s.manage(opened.manage).get('outcome')).data;
+  assert.deepEqual(outcome.changes.map((c) => [c.setting ?? null, c.to ?? null]), [['/section_order', methodUp], [null, null]]);
+  assert.match(outcome.changes[0].what, /^Settled by the decision-maker, between the two: Move How it works up/);
+  assert.match(outcome.changes[1].what, /^Kept for a person, as it would put back what the decision-maker settled in this round: Move What we offer up/);
+});
