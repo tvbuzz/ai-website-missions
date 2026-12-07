@@ -26,12 +26,15 @@ export const VERDICTS = ['keep', 'change', 'drop'];
 
 // What a change is about, and the ways it can go. A way with a `step` is one the build makes
 // by itself: one step along a setting's values, or (a step with `to`) one of the values the
-// core's templates draw, named in plain words. A way with `add` puts a part the version can
+// core's templates draw, named in plain words (a heading typeface, the capitals in headings,
+// where the words stand). A way with `add` puts a part the version can
 // show onto the home page. A way with none is for a person to make (the team's writer, or the
 // team on a picture), and the change is kept as a record of what was asked.
 const HERO = '/taste/layout/hero';
 const GRID = '/taste/layout/grid';
 const FACE = '/taste/type/heading_class';
+const CASE = '/taste/type/heading_case';
+const ALIGN = '/taste/layout/align';
 const choose = (setting, to, label) => ({ label, step: { setting, to } });
 // A way that changes how a part of the version is drawn, not a setting: named by the look it
 // asks for (a value of the setting whose look it is), made as the version's own arrangement.
@@ -42,6 +45,10 @@ export const ASPECTS = {
     move_up: { label: 'Higher on the page', order: -1 }, move_down: { label: 'Lower on the page', order: +1 },
     add_high: { label: 'Add it to the home page, under the first screen', add: 'high' },
     add_low: { label: 'Add it to the home page, lower down', add: 'low' },
+    // Where the words stand, on every page: set to the left, or centred. Like the room on a
+    // screen, it is a setting of the version, not one of its structural points.
+    words_left: choose(ALIGN, 'left', 'Words set to the left'),
+    words_centred: choose(ALIGN, 'centre', 'Words centred'),
     other: { label: 'Something else' },
   } },
   first_screen: { label: 'First screen', ways: {
@@ -61,7 +68,12 @@ export const ASPECTS = {
   } },
   pictures: { label: 'Pictures', ways: { fewer: { label: 'Fewer pictures', step: { setting: '/taste/imagery/amount', values: ['none', 'sparse', 'moderate', 'rich'], by: -1 } }, more: { label: 'More pictures', step: { setting: '/taste/imagery/amount', values: ['none', 'sparse', 'moderate', 'rich'], by: +1 } }, other: { label: 'Something else' } } },
   colour: { label: 'Colour', ways: { calmer: { label: 'Calmer colours', step: { setting: '/taste/colour/saturation', values: ['muted', 'moderate', 'vivid'], by: -1 } }, stronger: { label: 'Stronger colours', step: { setting: '/taste/colour/saturation', values: ['muted', 'moderate', 'vivid'], by: +1 } }, lighter: { label: 'A lighter page', step: { setting: '/taste/colour/scheme', values: ['light', 'mixed', 'dark'], by: -1 } }, darker: { label: 'A darker page', step: { setting: '/taste/colour/scheme', values: ['light', 'mixed', 'dark'], by: +1 } }, other: { label: 'Something else' } } },
-  type: { label: 'Type', ways: { quieter: { label: 'Quieter headings', step: { setting: '/taste/type/heading_weight', range: [300, 900], by: -200 } }, bolder: { label: 'Bolder headings', step: { setting: '/taste/type/heading_weight', range: [300, 900], by: +200 } }, larger: { label: 'Larger text', step: { setting: '/taste/type/scale_ratio', values: [1.125, 1.2, 1.25, 1.333, 1.5], by: +1 } }, smaller: { label: 'Smaller text', step: { setting: '/taste/type/scale_ratio', values: [1.125, 1.2, 1.25, 1.333, 1.5], by: -1 } }, other: { label: 'Something else' } } },
+  type: { label: 'Type', ways: { quieter: { label: 'Quieter headings', step: { setting: '/taste/type/heading_weight', range: [300, 900], by: -200 } }, bolder: { label: 'Bolder headings', step: { setting: '/taste/type/heading_weight', range: [300, 900], by: +200 } }, larger: { label: 'Larger text', step: { setting: '/taste/type/scale_ratio', values: [1.125, 1.2, 1.25, 1.333, 1.5], by: +1 } }, smaller: { label: 'Smaller text', step: { setting: '/taste/type/scale_ratio', values: [1.125, 1.2, 1.25, 1.333, 1.5], by: -1 } },
+    // The capitals in headings, chosen by name.
+    sentence_case: choose(CASE, 'sentence', 'Capitals as in a sentence'),
+    title_case: choose(CASE, 'title', 'A capital for each word'),
+    capitals: choose(CASE, 'upper', 'All in capitals'),
+    other: { label: 'Something else' } } },
   typeface: { label: 'Heading typeface', ways: {
     serif_classic: choose(FACE, 'serif_classic', 'A classic serif'),
     serif_modern: choose(FACE, 'serif_modern', 'A modern serif'),
@@ -164,6 +176,8 @@ const VALUE_WORDS = {
   '/taste/layout/hero': { statement: 'one strong sentence', split_media: 'a picture beside the words', data_led: 'figures', editorial_lead: 'articles, like a journal', proof_led: "a client's result" },
   '/taste/layout/grid': { cards: 'cards', ruled_columns: 'ruled columns', single_column: 'one under another', asymmetric: 'the first one large' },
   '/taste/type/heading_class': { serif_classic: 'a classic serif', serif_modern: 'a modern serif', slab: 'a slab serif', sans_humanist: 'a warm sans-serif', sans_grotesque: 'a plain sans-serif', sans_geometric: 'a geometric sans-serif', mono: 'a typewriter face' },
+  '/taste/type/heading_case': { sentence: 'as in a sentence', title: 'a capital for each word', upper: 'all capitals' },
+  '/taste/layout/align': { left: 'left', centre: 'centred' },
 };
 export function sayValue(setting, value) {
   if (value == null) return 'none';
@@ -180,7 +194,7 @@ export const settingLabel = (setting) => ({
   '/taste/type/body_class': 'text typeface', '/taste/type/heading_case': 'capitals in headings', '/taste/shape/radius': 'corners',
   '/taste/shape/border': 'lines', '/taste/shape/shadow': 'shadows', '/taste/tone/formality': 'formality', '/taste/tone/technicality': 'trade terms',
   '/taste/tone/assertiveness': 'how boldly it claims', '/taste/tone/warmth': 'warmth', '/taste/tone/person': 'who speaks',
-  '/taste/layout/hero': 'first screen', '/taste/layout/grid': 'lists',
+  '/taste/layout/hero': 'first screen', '/taste/layout/grid': 'lists', '/taste/layout/align': 'alignment of the words',
   '/arrangement/first_screen': 'first screen', '/arrangement/lists': 'lists',
   '/section_order': 'order of the home page',
 }[setting] ?? setting);
