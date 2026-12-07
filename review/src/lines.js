@@ -237,6 +237,17 @@ export function linesFor(def, marks, borrows, base) {
     // reopening alone.
     if (l.undoes && !l.breaks.length && l.reopens.length === l.undoes.length && l.undoes.every((u) => !u.settled)) l.settles = true;
   }
+  // A line that changes how the version is laid out is shown as it would be drawn: the round's
+  // build drew the version with that one change, from the same core templates the next build
+  // uses, and the line names that page (`preview`). Any other version on screen that already
+  // has the look asked for is named too (`seen_on`), so the decision-maker can look at it there.
+  for (const l of all) {
+    const drawn = drawnOf(def, version, l);
+    if (drawn.preview) l.preview = drawn.preview;
+    if (drawn.keep) l.keep_preview = drawn.keep;
+    if (drawn.cannot) l.cannot_draw = drawn.cannot;
+    if (drawn.seen_on.length) l.seen_on = drawn.seen_on;
+  }
   return all;
 
   // Two structural lines that, made together, would take the version past its limit.
@@ -327,4 +338,74 @@ export function moved(order, part, by) {
   const out = [...order];
   [out[i], out[j]] = [out[j], out[i]];
   return out;
+}
+
+// --- what a layout line looks like, drawn ----------------------------------------------------
+// The changes that alter how a version is laid out: another first screen, other lists, another
+// heading typeface, and a part of the home page moved, left out or added. The round's build
+// draws the version with each such change the screen could ask of it (review/build.js), and
+// names each drawing by the change it makes: its setting and the value it goes to.
+export const LAYOUT = ['/arrangement/first_screen', '/arrangement/lists', '/taste/type/heading_class', SECTION_ORDER];
+export const changeKey = (setting, to) => `${setting}=${canon(to)}`;
+
+// The drawing of a line on the version worked from, and the other versions on screen that
+// already have its look. A line has a drawing where it is one change the build makes, on its
+// own, that reopens nothing and breaks no rule: exactly what accepting it alone gives.
+//   -> { preview: { path, focus, otherwise? } | null, keep?: { path, focus }, cannot?: why, seen_on: [version ids] }
+export function drawnOf(def, version, line) {
+  const out = { preview: null, seen_on: [] };
+  const c = line.changes.length === 1 && LAYOUT.includes(line.changes[0].setting) ? line.changes[0] : null;
+  if (!c) return out;
+  // A line that puts back what an earlier round accepted, the first time, is built whichever way
+  // the decision-maker chooses (`settles`): it is drawn both ways, as the version is now (keep)
+  // and with the change. Any other reopening is the team's, and is not built by a round.
+  if (line.kind !== 'record' && (!line.reopens?.length || line.settles) && !line.breaks?.length) {
+    const p = (version.previews || []).find((x) => changeKey(x.setting, x.to) === changeKey(c.setting, c.to));
+    // Where the build could not draw it as asked (content that cannot fill that first screen, a
+    // proof section the family places again), the drawing shows what it does, and says so.
+    // Where the build would not make the change at all, the line says why: accepted alone, it
+    // would stop the next build.
+    if (p?.cannot) out.cannot = p.cannot;
+    else if (p) out.preview = { path: p.path, focus: p.focus, ...(otherwise(c, p.drew, line.op) ? { otherwise: true } : {}) };
+    if (p?.path && line.settles) out.keep = { path: `/v/${version.id}/preview-as-is.html#focus=${encodeURIComponent(p.focus)}`, focus: p.focus };
+  }
+  const others = def.versions.filter((v) => v.id !== version.id);
+  const has = (v) => {
+    if (c.setting === '/arrangement/first_screen') return v.looks?.first_screen === c.to;
+    if (c.setting === '/arrangement/lists') return v.looks?.lists === c.to;
+    if (c.setting === '/taste/type/heading_class') return v.settings?.[c.setting] === c.to;
+    const o = v.section_order || [];
+    const op = line.op || {};
+    if (op.add) return o.includes(op.add);
+    if (op.drop) return !o.includes(op.drop);
+    if (op.move) {
+      // The two parts the move swaps, standing in the order asked for.
+      const from = c.from || [];
+      const a = op.move;
+      const b = from[from.indexOf(a) + op.by];
+      return b !== undefined && o.includes(a) && o.includes(b) && (o.indexOf(a) < o.indexOf(b)) === (c.to.indexOf(a) < c.to.indexOf(b));
+    }
+    return false;
+  };
+  out.seen_on = others.filter(has).map((v) => v.id);
+  return out;
+}
+
+// Whether a drawing shows something else than the change asked: the build's own answer. For the
+// home page's parts, whether the part moved, left or came as asked, among the parts as drawn
+// (which hold any the version's family places by itself).
+function otherwise(c, drew, op = {}) {
+  if (!drew) return false;
+  if (c.setting === '/arrangement/first_screen') return drew.first_screen != null && drew.first_screen !== c.to;
+  if (c.setting === '/arrangement/lists') return drew.lists != null && drew.lists !== c.to;
+  if (c.setting === '/taste/type/heading_class') return drew.typeface != null && drew.typeface !== c.to;
+  const parts = Array.isArray(drew.parts) ? drew.parts : null;
+  if (!parts) return false;
+  if (op.drop) return parts.includes(op.drop);
+  if (op.add) return !parts.includes(op.add);
+  if (op.move) {
+    const b = c.from[c.from.indexOf(op.move) + op.by];
+    return !parts.includes(op.move) || !parts.includes(b) || (parts.indexOf(op.move) < parts.indexOf(b)) !== (c.to.indexOf(op.move) < c.to.indexOf(b));
+  }
+  return false;
 }

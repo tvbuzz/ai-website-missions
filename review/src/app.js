@@ -24,7 +24,7 @@
 // that shows as nothing; it is kept and returned as text and never read as markup here.
 import { json, refuse, now, iso, sha256hex, sameText, randomToken, randomId, readJson } from './util.js';
 import { VERDICTS, ASPECTS, SETS, LIMITS, NAME, PAGE, personText, partLabel } from './vocab.js';
-import { linesFor } from './lines.js';
+import { linesFor, LAYOUT, SECTION_ORDER } from './lines.js';
 import { personState, passedOverAt, deciderOf, toScore, sendGate, approveGate, approvalStatement, listOf } from './gates.js';
 import { outcomeOf } from './outcome.js';
 import { workingDaysAfter } from './days.js';
@@ -49,6 +49,23 @@ const small = (x) => { try { return JSON.stringify(x ?? null).length <= 2000; } 
 const checkHistory = (list) => list === undefined || (Array.isArray(list) && list.length <= 80 && list.every((h) => h && Number.isInteger(h.round) && h.round >= 1 && str(h.what, 600)
   && typeof h.setting === 'string' && SETTING.test(h.setting) && 'from' in h && 'to' in h && (h.settled === undefined || h.settled === true)
   && (h.setting === '/section_order' ? [h.from, h.to].every((o) => Array.isArray(o) && o.length <= 40 && o.every((x) => NAME.test(x))) : small(h.from) && small(h.to))));
+// The drawings of a version's layout changes (review/previews.js): each names the change it
+// draws, by a layout setting and the value it goes to, and a page of this version's own folder.
+// Only a version that can be chosen has them; the store hands each to the line that asks for it.
+const PREVIEW_PAGE = /^\/v\/([A-Za-z0-9_-]{1,64})\/preview-[A-Za-z0-9_-]{1,80}\.html$/;
+const names = (list, max) => Array.isArray(list) && list.length <= max && list.every((x) => NAME.test(x));
+function checkPreviews(v) {
+  if (v.previews === undefined) return true;
+  if (!Array.isArray(v.previews) || v.previews.length > 160 || !v.choosable) return false;
+  // Each is a drawing (its page, the part it points at, what it drew) or, where the build would
+  // not make that change, why not (`cannot`), with no page.
+  return v.previews.every((p) => p && LAYOUT.includes(p.setting)
+    && (p.setting === SECTION_ORDER ? names(p.to, 40) && p.to.length >= 1 : NAME.test(p.to ?? ''))
+    && (p.cannot !== undefined
+      ? str(p.cannot, 300) && p.path === undefined
+      : PREVIEW_PAGE.exec(p.path ?? '')?.[1] === v.id && typeof p.focus === 'string' && names(p.focus.split(' '), 2)
+        && (p.drew === undefined || (p.drew && typeof p.drew === 'object' && !Array.isArray(p.drew) && (p.drew.parts === undefined || names(p.drew.parts, 40))))));
+}
 function checkDefinition(d) {
   const bad = [];
   const need = (ok, what) => { if (!ok) bad.push(what); };
@@ -74,6 +91,7 @@ function checkDefinition(d) {
     need(v.looks === undefined || (v.looks && typeof v.looks === 'object' && !Array.isArray(v.looks)), `version ${v.id}'s looks must be a group of fields`);
     need(v.arrangement === undefined || (v.arrangement && typeof v.arrangement === 'object' && !Array.isArray(v.arrangement)), `version ${v.id}'s arrangement must be a group of fields`);
     need(v.earlier === undefined || (v.earlier === true && v.choosable === false), `version ${v.id} can be shown from an earlier round only to compare`);
+    need(checkPreviews(v), `version ${v.id}'s drawings of layout changes must each name a layout setting, the value it goes to, its page in this version's folder and the part that changed`);
     need(checkCannot(v.checks?.cannot), `version ${v.id} lists a must-have we can't build that is not an id and text, with what it is, why, and one to three ways to do instead`);
   }
   need(new Set((d.versions || []).map((v) => v.id)).size === (d.versions || []).length, 'two versions share an id');

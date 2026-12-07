@@ -23,7 +23,7 @@ const withFeed = (b) => {
 
 // Round 1, decided: the decision-maker chooses a link in place of the feed, and sends changes on.
 async function roundOne(site, { choose = 'link' } = {}) {
-  const r1 = await buildReview({ siteDir: site, outDir: tmp('carry-r1'), browser: false, quiet: true });
+  const r1 = await buildReview({ siteDir: site, outDir: tmp('carry-r1'), browser: false, quiet: true, previews: false });
   assert.deepEqual(r1.definition.versions.map((v) => v.checks.cannot.map((r) => r.id)), [['m8'], ['m8'], ['m8']]);
   assert.equal(r1.definition.cannot_chosen, undefined, 'round 1 carries nothing');
   const s = await makeStore();
@@ -57,7 +57,7 @@ test('a choice made in round 1 holds through round 2\'s approval: not asked agai
   assert.equal(briefAsOf(brief, 2).approval.cannot_build.length, 1);
 
   // Round 2 starts from the choice.
-  const r2 = await buildReview({ siteDir: site, outDir: tmp('carry-r2'), quiet: true });
+  const r2 = await buildReview({ siteDir: site, outDir: tmp('carry-r2'), quiet: true, previews: false });
   assert.equal(r2.definition.n, 2);
   assert.deepEqual(r2.definition.cannot_chosen, [{ rule: 'm8', choice: 'link', by: 's1', at: brief.approval.cannot_build[0].at, round: 1 }]);
   const s = await makeStore();

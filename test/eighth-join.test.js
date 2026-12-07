@@ -80,7 +80,7 @@ test('an agreed brief\'s round lists the facts to confirm across both versions, 
   assert.equal(agreedTooMuch(brief, table), true);
   assert.deepEqual(directionsDistinct(brief, table), []);
 
-  const r1 = await buildReview({ siteDir: site, outDir: tmp('eighth-agreed-facts'), browser: false, quiet: true });
+  const r1 = await buildReview({ siteDir: site, outDir: tmp('eighth-agreed-facts'), browser: false, quiet: true, previews: false });
   assert.deepEqual(r1.definition.versions.map((v) => v.id), ['d1', 'd2']);
   // The two invented facts that wait, each found on the home page of both versions' drafts.
   const facts = r1.definition.facts;

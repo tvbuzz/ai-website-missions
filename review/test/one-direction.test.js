@@ -14,7 +14,7 @@ import { makeStore, scoreAll, sample, siteCopy, readBrief, tmp } from './helpers
 
 test('an outcome for a one-direction brief is refused in words, never written as a brief no build reads', async () => {
   const site = siteCopy(sample, (b) => briefAsOf(b, 1));
-  const r1 = await buildReview({ siteDir: site, outDir: tmp('one'), browser: false, quiet: true });
+  const r1 = await buildReview({ siteDir: site, outDir: tmp('one'), browser: false, quiet: true, previews: false });
   const s = await makeStore();
   const opened = await s.open(r1.definition);
   const people = r1.definition.people.map((p) => [p, s.as(opened.links[p.id])]);

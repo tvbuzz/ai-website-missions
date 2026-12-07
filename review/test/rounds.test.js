@@ -15,7 +15,7 @@ const read = (dir, file) => fs.readFileSync(path.join(dir, file), 'utf8');
 
 test('round 1 of the sample: its three directions, each page a person is shown with its parts, and pages that send nothing', async () => {
   const out = tmp('r1');
-  const { definition } = await buildReview({ siteDir: sample, outDir: out, asOfRound: 1, browser: false, quiet: true });
+  const { definition } = await buildReview({ siteDir: sample, outDir: out, asOfRound: 1, browser: false, quiet: true, previews: false });
   assert.equal(definition.n, 1);
   assert.deepEqual(definition.versions.map((v) => [v.id, v.name, v.choosable]), [['d1', 'Measured', true], ['d2', 'On site', true], ['d3', 'Briefing', true]]);
   assert.deepEqual(definition.people, [
@@ -70,17 +70,17 @@ test('round 1 of the sample: its three directions, each page a person is shown w
 });
 
 test('a review round comes before approval: the sample\'s approved brief builds one only to look at an earlier round again', async () => {
-  await assert.rejects(buildReview({ siteDir: sample, outDir: tmp('x'), browser: false, quiet: true }), /The brief is approved, as version d1-r1\. A review round comes before approval/);
-  const again = await buildReview({ siteDir: sample, outDir: tmp('x'), asOfRound: 2, browser: false, quiet: true });
+  await assert.rejects(buildReview({ siteDir: sample, outDir: tmp('x'), browser: false, quiet: true, previews: false }), /The brief is approved, as version d1-r1\. A review round comes before approval/);
+  const again = await buildReview({ siteDir: sample, outDir: tmp('x'), asOfRound: 2, browser: false, quiet: true, previews: false });
   assert.deepEqual(again.definition.versions.map((v) => [v.id, v.choosable, v.compare_to ?? null]), [['d1-r1', true, null], ['d1', false, 'd1-r1'], ['d2', false, null], ['d3', false, null]]);
   // The other directions of the first round are shown again, so a whole set can still be taken from one.
   assert.deepEqual(again.definition.versions.filter((v) => v.earlier).map((v) => v.id), ['d2', 'd3']);
-  await assert.rejects(buildReview({ siteDir: sample, outDir: tmp('x'), asOfRound: 3, browser: false, quiet: true }), /The brief has no round 3 to look at again: its next round is 2/);
+  await assert.rejects(buildReview({ siteDir: sample, outDir: tmp('x'), asOfRound: 3, browser: false, quiet: true, previews: false }), /The brief has no round 3 to look at again: its next round is 2/);
 });
 
 test('a decided round becomes the next drafts: the brief takes the chosen version and the accepted changes, the generator builds them, and round 2 shows them beside the version before', async () => {
   const site = siteCopy(sample, (b) => briefAsOf(b, 1));
-  const r1 = await buildReview({ siteDir: site, outDir: tmp('r1'), browser: false, quiet: true });
+  const r1 = await buildReview({ siteDir: site, outDir: tmp('r1'), browser: false, quiet: true, previews: false });
   const s = await makeStore();
   const opened = await s.open(r1.definition);
   const [md, assessor, office] = [s.as(opened.links.s1), s.as(opened.links.s2), s.as(opened.links.s3)];
@@ -123,7 +123,7 @@ test('a decided round becomes the next drafts: the brief takes the chosen versio
   assert.equal(original.manifest.theme.settings['/taste/colour/saturation'], 'moderate');
 
   // Round 2: the new version, which can be chosen, beside the one before it.
-  const r2 = await buildReview({ siteDir: site, outDir: tmp('r2'), browser: false, quiet: true });
+  const r2 = await buildReview({ siteDir: site, outDir: tmp('r2'), browser: false, quiet: true, previews: false });
   assert.equal(r2.definition.n, 2);
   assert.deepEqual(r2.definition.versions.map((v) => [v.id, v.choosable, v.compare_to ?? null]), [['d1-r1', true, null], ['d1', false, 'd1-r1'], ['d2', false, null], ['d3', false, null]]);
   assert.deepEqual(r2.definition.versions[0].section_order, order);
@@ -143,7 +143,7 @@ test('round 2 ends with the decision-maker\'s approval, which the brief keeps an
     x.approval = { ...x.approval, state: 'direction_chosen', chosen_direction: 'd1', rounds: [{ n: 1, version: 'd1-r1', changes: [{ setting: '/taste/colour/saturation', from: 'moderate', to: 'muted', what: 'Calmer colours (asked by Lead energy assessor)', asked_by: 's2' }] }] };
     return x;
   });
-  const r2 = await buildReview({ siteDir: site, outDir: tmp('r2'), quiet: true });
+  const r2 = await buildReview({ siteDir: site, outDir: tmp('r2'), quiet: true, previews: false });
   const v = r2.definition.versions[0];
   assert.deepEqual([v.checks.must_haves_met, v.checks.must_nots_clear, v.checks.proof_confirmed, v.checks.reasons], [true, true, true, []], 'counted in a browser');
   const s = await makeStore();

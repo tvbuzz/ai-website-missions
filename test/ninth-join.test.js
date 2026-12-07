@@ -67,7 +67,7 @@ test('a brief with one version takes a round that adds a part to its home page, 
     const file = path.join(site, f);
     fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/^(?:#.*\n)?directions:\n(?:(?: {2,}.*)?\n)*/m, ''));
   }
-  const r1 = await buildReview({ siteDir: site, outDir: tmp('ninth-one-version'), browser: false, quiet: true });
+  const r1 = await buildReview({ siteDir: site, outDir: tmp('ninth-one-version'), browser: false, quiet: true, previews: false });
   const [v1] = r1.definition.versions;
   assert.deepEqual([r1.definition.versions.length, v1.id, v1.only_one], [1, 'd1', WHY], 'one version, and why');
   assert.ok(v1.addable.length > 0, 'the one version has parts it can add to its home page');

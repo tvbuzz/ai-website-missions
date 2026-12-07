@@ -94,10 +94,14 @@ function measure(figure) {
   const plainLists = hero ? [...hero.querySelectorAll('ul, ol')].filter((l) => visible(l) && apart(l) && l.children.length > 0 && ![...l.children].some((li) => li.querySelector('a, h2, h3, h4'))).length : 0;
   const namedLinks = hero ? [...hero.querySelectorAll('a')].filter((a) => visible(a) && apart(a) && !a.closest('dl, blockquote, figure') && /rgba\(0, 0, 0, 0\)|transparent/.test(cs(a).backgroundColor)).length : 0;
   // The list of offers: the section that holds the most links to inside pages with headings in them.
-  const lists = sections.map((sec) => {
-    const items = [...sec.querySelectorAll('li, article')].filter((el) => visible(el) && el.querySelector('h2, h3, h4') && !el.parentElement.closest('li, article'));
+  // Items that lead nowhere (the steps of a method, the points of a problem) are a list too, but
+  // not one a page's way of setting out lists draws: they count only where no list leads anywhere.
+  const leads = (el) => [...el.querySelectorAll('a[href]')].some((a) => !/^(?:#|mailto:|tel:|https?:)/i.test(a.getAttribute('href')));
+  const listsOf = (linked) => sections.map((sec) => {
+    const items = [...sec.querySelectorAll('li, article')].filter((el) => visible(el) && el.querySelector('h2, h3, h4') && !el.parentElement.closest('li, article') && (!linked || leads(el)));
     return { sec, items };
   }).filter((x) => x.items.length >= 2);
+  const lists = listsOf(true).length ? listsOf(true) : listsOf(false);
   const offers = lists.sort((a, b) => b.items.length - a.items.length)[0];
   const itemBoxes = offers ? offers.items.map((el) => { const b = box(el); const s = cs(el); return { x: b.left, y: b.top, w: b.width, h: b.height, boxed: !/rgba\(0, 0, 0, 0\)|transparent/.test(s.backgroundColor) && s.backgroundColor !== cs(offers.sec).backgroundColor || parseFloat(s.borderTopWidth) + parseFloat(s.borderLeftWidth) + parseFloat(s.borderRightWidth) >= 2 && s.borderLeftStyle !== 'none' || (s.boxShadow && s.boxShadow !== 'none'), ruled: (parseFloat(s.borderTopWidth) > 0 && s.borderTopStyle !== 'none') || (parseFloat(s.borderLeftWidth) > 0 && s.borderLeftStyle !== 'none') }; }) : [];
   const radiusEls = [...buttons, ...(offers ? offers.items : [])];
@@ -205,8 +209,11 @@ export async function openEyes() {
   await ctx.route(/^(?!http:\/\/127\.0\.0\.1[:/])/, (route) => route.abort());
   const page = await ctx.newPage();
   return {
-    async see(url, parts) {
+    // A drawing of a layout change is read as the screen shows it: from its top, without the
+    // line its own script adds when it is opened on its own (drawing: true).
+    async see(url, parts, { drawing = false } = {}) {
       await page.goto(url, { waitUntil: 'load' });
+      if (drawing) await page.evaluate(() => { document.querySelector('.review-preview-note')?.remove(); window.scrollTo(0, 0); });
       const m = await page.evaluate(measure, { source: FIGURE.source, flags: FIGURE.flags });
       return { measured: m, seen: perceive(m, parts) };
     },

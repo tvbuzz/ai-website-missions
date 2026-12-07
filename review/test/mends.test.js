@@ -56,7 +56,7 @@ test('the manage token cannot act as the decision-maker: it gives them no new li
 
 test('a decision handed over in the round reaches the next build: the brief names the new decision-maker, and the generator builds the version they sent', async () => {
   const site = siteCopy(sample, (b) => briefAsOf(b, 1));
-  const r1 = await buildReview({ siteDir: site, outDir: tmp('r1'), browser: false, quiet: true });
+  const r1 = await buildReview({ siteDir: site, outDir: tmp('r1'), browser: false, quiet: true, previews: false });
   const s = await makeStore();
   const opened = await s.open(r1.definition);
   const [md, assessor, office] = [s.as(opened.links.s1), s.as(opened.links.s2), s.as(opened.links.s3)];

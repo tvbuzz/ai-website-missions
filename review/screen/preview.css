@@ -1,0 +1,4 @@
+/* Inside a drawing of one layout change: the part that changed, and the line that says what it is. */
+[data-preview-changed]{outline:4px solid #1d4ed8;outline-offset:-4px}
+.review-preview-note{margin:0;padding:.45rem .9rem;background:#1d4ed8;color:#fff;font:600 15px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;text-align:center}
+a,button,summary,label{cursor:default}

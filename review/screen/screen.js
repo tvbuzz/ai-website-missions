@@ -272,8 +272,11 @@
     const people = state.people.filter((p) => !p.decider);
     const choosable = state.versions.filter((x) => x.choosable);
     const scoreOf = (by, version) => (by === state.me.id ? myScore(version) : state.others.scores.find((s) => s.by === by && s.version === version));
-    return h('section', { class: 'decide' },
+    // The drawings beside the lines stay where they are while the person answers: only the
+    // parts around them are drawn again (render, below).
+    return h('section', { class: 'decide', 'data-view': 'decide' },
       h('h2', {}, 'Decide'),
+      h('div', { 'data-slot': 'decide:top' },
       h('ul', { class: 'people' }, people.map((p) => h('li', {}, `${p.role}: `, h('strong', {}, { working: 'still looking', handed_in: 'handed in', handed_in_late: 'handed in late', passed_over: 'passed over (silent five working days)' }[p.state])))),
       h('table', { class: 'scores' },
         h('caption', {}, 'Scores, from 1 to 5: "if this were our site"'),
@@ -281,8 +284,9 @@
         h('tbody', {}, choosable.map((x) => h('tr', {}, h('th', { scope: 'row' }, x.name), [state.me, ...people].map((p) => h('td', {}, String(scoreOf(p.id, x.id)?.score ?? '–'))))))),
       choosable.length === 1 ? onlyOne(choosable[0]) : null,
       h('fieldset', { class: 'base' }, h('legend', {}, 'The version to work from'),
-        choosable.map((x) => h('label', { class: 'radio' }, h('input', { type: 'radio', name: 'base', value: x.id, checked: state.round.base === x.id, onchange: () => call('PUT', 'base', { version: x.id }).catch(() => {}) }), ` ${x.name}`))),
+        choosable.map((x) => h('label', { class: 'radio' }, h('input', { type: 'radio', name: 'base', value: x.id, checked: state.round.base === x.id, onchange: () => call('PUT', 'base', { version: x.id }).catch(() => {}) }), ` ${x.name}`)))),
       state.round.base ? lines(d) : null,
+      h('div', { 'data-slot': 'decide:end' },
       state.round.base ? h('div', { class: 'gate' },
         h('button', { type: 'button', class: 'btn btn--primary', disabled: d.send.length > 0, onclick: () => call('POST', 'send', {}).then(() => say('Sent: the next drafts will be built from your choice and the changes you accepted.')).catch(() => {}) }, `Send the accepted changes for the next drafts`),
         d.send.length ? h('ul', { class: 'why' }, d.send.map((w) => h('li', {}, w))) : null) : null,
@@ -290,7 +294,35 @@
       givenBox(d),
       cannotBox(d),
       approveBox(d),
-      state.outcome ? h('p', { class: 'done' }, state.outcome.decision.kind === 'approved' ? `Approved: version ${state.outcome.decision.version}.` : `Decided: the next drafts are built from ${v(state.outcome.decision.version)?.name ?? state.outcome.decision.version}, with ${state.outcome.changes.length} change${state.outcome.changes.length === 1 ? '' : 's'}.`) : null);
+      state.outcome ? h('p', { class: 'done' }, state.outcome.decision.kind === 'approved' ? `Approved: version ${state.outcome.decision.version}.` : `Decided: the next drafts are built from ${v(state.outcome.decision.version)?.name ?? state.outcome.decision.version}, with ${state.outcome.changes.length} change${state.outcome.changes.length === 1 ? '' : 's'}.`) : null));
+  }
+
+  // A line that changes the layout, drawn: the version worked from with that one change, as the
+  // next build makes it (the round's build drew it with the same core). At a desktop's width
+  // scaled down beside the line, or at a phone's width under it on a phone. The drawing scrolls
+  // itself to the part that changed, and nothing in it can be followed.
+  function drawing(l, p = l.preview, keep = false) {
+    const base = v(state.round.base);
+    const phone = phoneScreen();
+    const width = phone ? 390 : 1280;
+    const room = phone ? Math.max(240, Math.min(window.innerWidth, 760) - 72) : 400;
+    const scale = Math.min(1, room / width);
+    const tall = phone ? 520 : 420;
+    const f = h('iframe', { src: p.path, title: keep ? `${base.name} as it is now` : `${base.name}, drawn with this change alone`, loading: 'lazy', tabindex: '-1',
+      style: `width:${width}px;height:${Math.round(tall / scale)}px;transform:scale(${scale});transform-origin:0 0` });
+    return h('figure', { class: 'drawing' },
+      h('div', { class: 'drawing__frame', style: `width:${Math.round(width * scale)}px;height:${tall}px` }, f),
+      h('figcaption', {},
+        keep ? `Keep: ${base.name} as it is now. ` : l.keep_preview ? `Change: how ${base.name} would look with this change, what choosing it builds. ` : `How ${base.name} would look with this change alone: what Accept would build. `,
+        h('a', { href: p.path, target: '_blank', rel: 'noopener' }, 'Open it full size'),
+        !keep && p.otherwise ? h('span', { class: 'drawing__otherwise' }, ' The build could not make it quite as asked: this is what it would make.') : null));
+  }
+  // The other versions on screen that already have what a line asks: a way to go and look.
+  function seenOn(l) {
+    if (!l.seen_on?.length) return null;
+    const names = l.seen_on.map((id) => v(id)?.name ?? id);
+    return h('p', { class: 'line-item__seen' }, `${names.join(' and ')} already ${names.length > 1 ? 'have' : 'has'} this. `,
+      l.seen_on.map((id) => h('button', { type: 'button', class: 'btn btn--quiet', onclick: () => { ui.mode = 'one'; ui.version = id; ui.page = '/'; ui.editing = null; render(); } }, `Look at ${v(id)?.name ?? id}'s home page`)));
   }
 
   function lines(d) {
@@ -305,7 +337,8 @@
         const settle = l.undoes?.length ? l.undoes : null;
         const only = settle && !l.breaks.length && l.reopens.length === settle.length;
         const answer = (ans, label) => h('button', { type: 'button', class: `choice choice--${ans}`, 'aria-pressed': a === ans ? 'true' : 'false', onclick: () => call('PUT', 'answer', { line: l.key, answer: ans, ...(ans === 'accept' && reopen ? { reopen: true } : {}) }).catch(() => {}) }, label);
-        return h('li', { class: 'line-item' },
+        return h('li', { class: 'line-item' }, h('div', { class: `line-item__body${l.preview && !l.keep_preview ? ' line-item__body--drawn' : ''}` },
+          h('div', { class: 'line-item__text', 'data-slot': `line:${l.key}` },
           h('p', { class: 'line-item__what' }, l.what),
           h('p', { class: 'line-item__who' }, `Asked by ${l.askers.join(', ')}${l.late ? ' (late)' : ''}${l.on?.length ? ` · on ${l.on.map((id) => v(id)?.name ?? id).join(', ')}` : ''}${l.kind === 'record' ? ' · made by a person, not by the build' : ''}`),
           l.comments.length ? h('ul', { class: 'line-item__comments' }, l.comments.map((c) => h('li', {}, `${roleOf(c.by)}: `, h('q', {}, c.text)))) : null,
@@ -317,8 +350,11 @@
             ? 'You accepted the first of these in an earlier round, and this asks to put it back. Choose one, once: the one you choose is built, and settles it. Asking to put it back after that reopens it with the team.'
             : 'You settled this in an earlier round, choosing between the two. Keep it, or change it, which reopens that point: the team takes it back to the brief with both asks in view.')
             : reopen ? h('p', { class: 'warn' }, `This reopens a settled point: ${[...l.reopens, ...l.breaks.map((b) => `the ${b.list === 'must_have' ? 'must-have' : 'must-not'} "${b.text}"`)].join('; ')}. Only you can agree to reopen it; the team then changes the brief.`) : null,
+          l.cannot_draw ? h('p', { class: 'warn' }, `Not drawn. ${l.cannot_draw}`) : null,
+          seenOn(l),
           only ? h('div', { class: 'choices' }, answer('decline', settle.map((u) => u.keep).join('; ')), answer('accept', `${settle.map((u) => u.change).join('; ')}${l.settles ? '' : ', and reopen it'}`), answer('later', 'After launch'))
-            : h('div', { class: 'choices' }, answer('accept', reopen ? 'Agree to reopen' : 'Accept'), answer('decline', 'Decline'), answer('later', 'After launch')));
+            : h('div', { class: 'choices' }, answer('accept', reopen ? 'Agree to reopen' : 'Accept'), answer('decline', 'Decline'), answer('later', 'After launch'))),
+          l.preview ? (l.keep_preview ? h('div', { class: 'drawing-pair' }, drawing(l, l.keep_preview, true), drawing(l)) : drawing(l)) : null));
       })));
   }
 
@@ -532,7 +568,8 @@
     // A frame is never moved or drawn again while it shows the same page: moving it out of the
     // document would load its page again, and lose where the person had scrolled or gone. When
     // only the marks or scores changed, only the parts around the frames are drawn again.
-    const frameKey = JSON.stringify([ui.mode, ui.version, ui.page, ui.width, state.versions.map((x) => x.id), window.innerWidth > 760]);
+    const frameKey = JSON.stringify([ui.mode, ui.version, ui.page, ui.width, state.versions.map((x) => x.id), window.innerWidth > 760,
+      ...(ui.mode === 'decide' ? [state.me.handed_in, state.round.base, (state.decide?.lines ?? []).map((l) => [l.key, l.preview?.path ?? null])] : [])]);
     const view = ui.mode === 'decide' && state.me.decider ? decide() : ui.mode === 'one' ? one() : compare();
     const current = app.querySelector('[data-view]');
     if (frameKey === drawnFrames && current && current.dataset.view === view.dataset.view) {
@@ -543,11 +580,14 @@
       app.replaceChildren(bar(), tabs(), view);
     }
     drawnFrames = view.dataset.view ? frameKey : '';
-    for (const f of app.querySelectorAll('iframe')) { try { paintMarks(f); } catch { /* not loaded yet */ } }
+    for (const f of app.querySelectorAll('iframe[data-version]')) { try { paintMarks(f); } catch { /* not loaded yet */ } }
     if (focusKey) app.querySelector(`[data-key="${CSS.escape(focusKey)}"]`)?.focus();
   }
+  // Every frame and drawing is sized by the screen's width alone: a phone's bar that comes and goes
+  // as one scrolls changes only its height, and loads nothing again.
   let resizing;
-  window.addEventListener('resize', () => { clearTimeout(resizing); resizing = setTimeout(() => { drawnFrames = ''; render(); }, 200); });
+  let laidOutAt = window.innerWidth;
+  window.addEventListener('resize', () => { clearTimeout(resizing); resizing = setTimeout(() => { if (window.innerWidth === laidOutAt) return; laidOutAt = window.innerWidth; drawnFrames = ''; render(); }, 200); });
 
   if (!token) {
     app.replaceChildren(h('main', { class: 'empty' }, h('h1', {}, 'Open the review from your own link'), h('p', {}, 'Each person has a link of their own. Ask the person who sent it to you for yours.')));
