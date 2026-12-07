@@ -134,6 +134,19 @@
         ]
       }
     },
+    "url": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The article's own address where it was first published (on The Expert Index, for one). Two articles of one expert whose addresses are the same once normalised (no scheme, no leading www., no closing /, no fragment, no tracking marks) are one article, whatever their ids: the second makes no page of its own, and its receipt says which page and which route has it."
+    },
+    "via": {
+      "enum": [
+        "feed"
+      ],
+      "description": "Set by the feed pickup on an article it read from the expert's own feed; left out on Yomli's own hand-over. Kept on the page, so that a receipt can say which route brought it."
+    },
     "slug": {
       "type": [
         "string",

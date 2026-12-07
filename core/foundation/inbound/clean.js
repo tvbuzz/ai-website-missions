@@ -50,14 +50,22 @@ const escLineStart = (s) => s.replace(/^(\s*)([#>+=-])/, '$1\\$2').replace(/^(\s
 // A run of backticks longer than any in the text: a code span or a fence that the text cannot end.
 const ticks = (text, least) => { let n = least; for (const m of String(text).matchAll(/`+/g)) n = Math.max(n, m[0].length + 1); return '`'.repeat(n); };
 
+const PLAIN_DROP = new Set(['script', 'style', 'iframe', 'object', 'embed', 'template', 'svg', 'math', 'noscript']);
 // Plain words for a field that takes no Markdown (a title, a question): no tag, no link, no
 // mark, one line.
 export function plainText(s) {
   // A field of plain words is a line or a short paragraph: what lies far beyond that is cut before it is read.
   let t = String(s ?? '').slice(0, 20000);
-  t = t.replace(/<(script|style|iframe|object|embed|template|svg|math|noscript)\b[\s\S]*?(<\/\1\s*>|$)/gi, ' ');
-  t = t.replace(/<!--[\s\S]*?(-->|$)/g, ' ').replace(/<\/?[a-zA-Z][^<>]*>/g, ' ');
-  t = decodeEntities(t);
+  // Tags are read as the body's are (tokens below): a broken one goes whole, its words stay.
+  const words = [];
+  const list = tokens(t);
+  for (let k = 0; k < list.length; k++) {
+    const x = list[k];
+    if (x.text != null) { words.push(x.text); continue; }
+    words.push(' ');
+    if (PLAIN_DROP.has(x.tag) && !x.end && !x.self) while (++k < list.length && !(list[k].tag === x.tag && list[k].end));
+  }
+  t = decodeEntities(words.join(''));
   t = t.replace(/!?\[([^\]\n]{0,500})\]\([^()\n]{0,2000}\)/g, '$1'); // [words](address) and ![picture](address): the words alone
   t = t.replace(/(\*\*|__)(.+?)\1/g, '$2').replace(/(^|\s)[*_]([^*_\s][^*_]*?)[*_](?=\s|[.,;:!?]|$)/g, '$1$2');
   return t.replace(/\s+/g, ' ').trim();
@@ -66,22 +74,87 @@ export function plainText(s) {
 // ---- HTML to Markdown -------------------------------------------------------------------
 
 // A tag reader that keeps only what this file needs: the name, whether it ends, and href.
+//
+// A tag is read the way a browser reads one, so that a broken or hostile tag is a tag, and
+// dropped, never left as words: "<" then a letter starts a tag, which ends at the first ">"
+// outside a quoted value. A quoted value may hold "<" and ">" (an address with a script in
+// it, a title with a tag in it). A value whose quote does not close within MOST_QUOTE
+// characters, or a tag that no ">" ends, is a broken tag: it ends at its first ">", or, with
+// none left, it and what follows it go. "<" that starts no tag ("3 < 4", "<3", "<£5") is words.
+// "</" then something other than a letter, and "<!" and "<?", are notes for no reader: dropped
+// to their ">".
+const MOST_QUOTE = 2000;
+const SPACE = /[\t\n\f\r ]/;
 function tokens(htmlText) {
   const out = [];
   const s = String(htmlText);
+  const lastGt = s.lastIndexOf('>');
+  // Where the next quote of each kind is, kept as the reading goes forward: each search costs once.
+  const nextAt = { '"': -2, "'": -2 };
+  const nextQuote = (q, from) => {
+    if (nextAt[q] === -1 || nextAt[q] >= from) return nextAt[q];
+    nextAt[q] = s.indexOf(q, from);
+    return nextAt[q];
+  };
   let i = 0;
+  // A broken tag: it ends at its first ">"; with none left, the rest goes with it.
+  const broken = (lt) => { const gt = s.indexOf('>', lt + 1); return gt === -1 ? s.length : gt + 1; };
   while (i < s.length) {
     const lt = s.indexOf('<', i);
     if (lt === -1) { out.push({ text: s.slice(i) }); break; }
     if (lt > i) out.push({ text: s.slice(i, lt) });
     if (s.startsWith('<!--', lt)) { const end = s.indexOf('-->', lt + 4); i = end === -1 ? s.length : end + 3; continue; }
-    if (s[lt + 1] === '!' || s[lt + 1] === '?') { const end = s.indexOf('>', lt); i = end === -1 ? s.length : end + 1; continue; }
-    const m = /^<(\/?)([a-zA-Z][a-zA-Z0-9:-]*)((?:\s+[^\s"'<>/=]+(?:\s*=\s*(?:"[^"<]*"|'[^'<]*'|[^\s"'=<>`]+))?)*)\s*(\/?)>/.exec(s.slice(lt, lt + 8000));
-    if (!m) { out.push({ text: '<' }); i = lt + 1; continue; }
-    const name = m[2].toLowerCase();
-    const href = /\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(m[3]);
-    out.push({ tag: name, end: m[1] === '/', self: m[4] === '/' || VOID.has(name), href: href ? decodeEntities(href[1] ?? href[2] ?? href[3]) : null });
-    i = lt + m[0].length;
+    const c = s[lt + 1] ?? '';
+    if (c === '!' || c === '?' || (c === '/' && !/[a-zA-Z]/.test(s[lt + 2] ?? ''))) {
+      if (c === '/' && s[lt + 2] === undefined) { out.push({ text: '</' }); i = s.length; continue; }
+      i = broken(lt);
+      continue;
+    }
+    const closing = c === '/';
+    const nameAt = lt + (closing ? 2 : 1);
+    if (!/[a-zA-Z]/.test(s[nameAt] ?? '')) { out.push({ text: '<' }); i = lt + 1; continue; }
+    // No ">" anywhere after it: a tag that never ends, and the rest with it.
+    if (lastGt < lt) { i = s.length; break; }
+    let j = nameAt;
+    while (j < s.length && !SPACE.test(s[j]) && s[j] !== '/' && s[j] !== '>') j++;
+    const name = s.slice(nameAt, j).toLowerCase();
+    let href = null;
+    let self = false;
+    let ok = false;
+    // The attributes: names, "=", values quoted or not, to the ">" that ends the tag.
+    while (j < s.length) {
+      const ch = s[j];
+      if (ch === '>') { ok = true; j += 1; break; }
+      if (SPACE.test(ch)) { j++; continue; }
+      if (ch === '/') { self = s[j + 1] === '>'; j++; continue; }
+      let k = j;
+      while (k < s.length && !SPACE.test(s[k]) && s[k] !== '/' && s[k] !== '>' && (s[k] !== '=' || k === j)) k++;
+      const attr = s.slice(j, k).toLowerCase();
+      j = k;
+      while (j < s.length && SPACE.test(s[j])) j++;
+      let value = null;
+      if (s[j] === '=') {
+        j++;
+        while (j < s.length && SPACE.test(s[j])) j++;
+        const q = s[j];
+        if (q === '"' || q === "'") {
+          const close = nextQuote(q, j + 1);
+          if (close === -1 || close - j > MOST_QUOTE) break; // a quote that does not close: a broken tag
+          value = s.slice(j + 1, close);
+          j = close + 1;
+        } else {
+          let k2 = j;
+          while (k2 < s.length && !SPACE.test(s[k2]) && s[k2] !== '>') k2++;
+          value = s.slice(j, k2);
+          j = k2;
+        }
+      }
+      if (attr === 'href' && href === null && value !== null) href = decodeEntities(value); // the first href is the one a browser reads
+    }
+    if (!ok) { i = broken(lt); continue; }
+    i = j;
+    // A name a browser would not know is still a tag: it is dropped, and its words stay.
+    out.push({ tag: name, end: closing, self: !closing && (self || VOID.has(name)), href: closing ? null : href });
   }
   return out;
 }

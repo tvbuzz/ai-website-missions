@@ -15,7 +15,8 @@ const short = (s, n = 400) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(
 // The generator is loaded when the first job needs it.
 const core = async () => {
   const [{ buildSite, BuildError }, articles, files] = await Promise.all([import('../../core/index.js'), import('../../core/articles-in.js'), import('../../core/foundation/files.js')]);
-  return { buildSite, BuildError, importArticles: articles.importArticles, releaseArticle: articles.releaseArticle, onSite: (siteDir) => articles.fromYomliOnSite(files.siteRoot(siteDir)) };
+  const yomli = await import('../../core/foundation/inbound/yomli.js');
+  return { buildSite, BuildError, importArticles: articles.importArticles, releaseArticle: articles.releaseArticle, onSite: (siteDir) => articles.fromYomliOnSite(files.siteRoot(siteDir)), canonicalLink: yomli.canonicalLink };
 };
 
 // The articles of a hand-over: one, a list, or { articles: [...] } (as the core reads them).
@@ -24,18 +25,25 @@ export const GONE = 'it is an edit of an article that is no longer on the site (
 
 // An article marked update_only (the feed pickup marks an edit of an item it
 // took before so) changes the article the site has, live or held, and is never
-// written in where the site has none any more. Everything else goes to the
-// core's import as it came. Results keep the hand-over's order.
+// written in where the site has none any more. An edit of a copy the site
+// never took, since the same article was there by another route (the core's
+// "same"), goes to the core's import, which answers so; it makes no page there
+// either. Everything else goes to the core's import as it came. Results keep
+// the hand-over's order.
 async function importWithEdits({ siteDir, data, g }) {
   const list = listOf(data);
   if (!list || !list.some((a) => a?.update_only === true)) return g.importArticles({ siteDir, data });
   // A generator that cannot say what the site holds takes no edit: none is put in by mistake.
   const there = typeof g.onSite === 'function' ? g.onSite(siteDir) : new Map();
+  // The pages by the article's own address, for the edit of a copy that another route's page stands for.
+  const addresses = new Set();
+  if (typeof g.canonicalLink === 'function') for (const had of there.values()) if (had.meta?.yomli?.link) addresses.add(`${had.meta.yomli.account}\n${had.meta.yomli.link}`);
+  const standsFor = (a) => typeof g.canonicalLink === 'function' && addresses.has(`${String(a.account ?? '').trim()}\n${g.canonicalLink(a.url)}`);
   const gone = new Map();
   const take = [];
   list.forEach((a, i) => {
     const { update_only: edit, ...rest } = a && typeof a === 'object' ? a : { value: a };
-    if (edit === true && !there.has(String(a.id))) gone.set(i, { id: a.id == null ? null : String(a.id), state: 'refused', why: GONE, notes: [] });
+    if (edit === true && !there.has(String(a.id)) && !standsFor(a)) gone.set(i, { id: a.id == null ? null : String(a.id), state: 'refused', why: GONE, notes: [] });
     else take.push(a && typeof a === 'object' ? rest : a);
   });
   const done = take.length ? await g.importArticles({ siteDir, data: { articles: take } }) : { results: [], notes: [] };
@@ -56,12 +64,12 @@ async function importWithEdits({ siteDir, data, g }) {
 // Returns { articles, notes, built: { out, pub, draft } | null, buildError }.
 // Throws Lasting for what no retry mends.
 export async function writeAndBuild({ siteDir, outDir, kind, data, ids, build, generator = core }) {
-  const { buildSite, BuildError, importArticles, releaseArticle, onSite } = await generator();
+  const { buildSite, BuildError, importArticles, releaseArticle, onSite, canonicalLink } = await generator();
   let articles;
   let notes = [];
   try {
     if (kind === 'import') {
-      ({ results: articles, notes } = await importWithEdits({ siteDir, data, g: { importArticles, onSite } }));
+      ({ results: articles, notes } = await importWithEdits({ siteDir, data, g: { importArticles, onSite, canonicalLink } }));
     } else if (kind === 'release') {
       articles = [];
       for (const id of ids) {

@@ -12,6 +12,13 @@
 // The rules it keeps:
 //   - The same article twice is one page: the file is found by Yomli's id, whatever its title
 //     says now, and updated in place, at the same address. Its first day stays its date.
+//   - The same article by two routes is one page too: a copy that comes with another id (the
+//     expert's feed and Yomli's own hand-over give one article two ids) but the same address,
+//     once normalised (the article's url: foundation/inbound/yomli.js, canonicalLink), for the
+//     same expert, makes no page. The route that brought it first keeps the page, and only its
+//     copies edit it; the other copy's answer is "same", and says which page, which route and
+//     which id have it. So no two sources ever write over each other's words, and an address
+//     that is the page's once stays the page's.
 //   - A file that was changed on the site after Yomli's last import is the client's: it is kept,
 //     and Yomli's newer version is not written over it.
 //   - A site whose settings name no Yomli expert is not touched.
@@ -109,9 +116,31 @@ function siteState(dir) {
   return { settings, y, draft };
 }
 
+// Which route brought a page or an article, in words for a receipt.
+const routeOf = (via) => (via === 'feed' ? 'its expert\'s feed' : 'Yomli\'s own hand-over');
+const linkKey = (account, link) => `${account}\n${link}`;
+
+// The pages of the site by the article's own address: account and normalised address to the page.
+export function byLinkOnSite(onSite) {
+  const out = new Map();
+  for (const had of onSite.values()) if (had.meta.yomli?.link) out.set(linkKey(String(had.meta.yomli.account), String(had.meta.yomli.link)), had);
+  return out;
+}
+
+// Is this article another copy of one the site has under another id? The answer for its receipt, or null.
+export function sameArticle(byLink, made, via) {
+  const link = made.meta.yomli.link;
+  if (!link) return null;
+  const other = byLink.get(linkKey(made.account, link));
+  if (!other || other.id === made.id) return null;
+  const why = `the same article (its address ${link}) is on the site already as ${other.rel}, brought by ${routeOf(other.meta.yomli.via)} with the id ${other.id}; one article makes one page, so this copy, by ${routeOf(via)}, was not taken. The page takes edits by the route that brought it`;
+  return { id: made.id, state: 'same', slug: other.slug, file: other.rel, why, notes: made.notes };
+}
+
 // Takes the articles of one hand-over. `data` is the parsed file: one article, a list, or
 // { articles: [...] }. Returns one result for each article, in order:
-//   { id, state, slug, file, why, notes }   state: live | held | updated | unchanged | kept | refused
+//   { id, state, slug, file, why, notes }   state: live | held | updated | unchanged | kept | refused | same
+//   same: another copy of an article the site has under another id (see the rules above)
 // An article is held for one of two things, written in its file (yomli.held_for):
 //   yes     the client's yes (after_approval): only `release` takes it live;
 //   build   the site would not build to publish with it, or it could not be tried: the next
@@ -130,6 +159,7 @@ export async function importArticles({ siteDir, data, tryBuild = true }) {
   const notes = [];
   const kind = draft ? 'as a draft' : 'to publish';
   const onSite = fromYomliOnSite(dir);
+  const byLink = byLinkOnSite(onSite);
   const taken = new Set([...markdownIn(dir, LIVE), ...markdownIn(dir, HELD)].map((rel) => path.basename(rel, '.md')));
   // Whether the site builds as it stands. If it does not, no article can be tried, and none is blamed.
   const before = tryBuild ? await trial(dir, draft) : null;
@@ -144,6 +174,8 @@ export async function importArticles({ siteDir, data, tryBuild = true }) {
     if (seen.has(id)) { results.push({ id, state: 'refused', why: 'the same id came twice in this hand-over; the first was taken', notes: [] }); continue; }
     seen.add(id);
     const had = onSite.get(id);
+    const same = had ? null : sameArticle(byLink, made, raw.via);
+    if (same) { results.push(same); continue; }
     if (had && changedOnSite(had.text)) {
       results.push({ id, state: 'kept', slug: had.slug, file: had.rel, why: `${had.rel} was changed on the site after Yomli's last import, so the site's own words are kept and Yomli's newer version was not written over it`, notes: made.notes });
       continue;
@@ -162,6 +194,7 @@ export async function importArticles({ siteDir, data, tryBuild = true }) {
       writeInside(dir, rel, text);
       if (had && had.rel !== rel) remove(dir, had.rel);
       onSite.set(id, { id, rel, text, meta, held, slug });
+      if (meta.yomli.link) byLink.set(linkKey(made.account, meta.yomli.link), onSite.get(id));
       results.push({ id, state, slug, file: rel, why, notes: made.notes });
     };
 
@@ -183,6 +216,7 @@ export async function importArticles({ siteDir, data, tryBuild = true }) {
     if (!stops) {
       if (had && had.rel !== liveRel) remove(dir, had.rel);
       onSite.set(id, { id, rel: liveRel, text, meta, held: false, slug });
+      if (meta.yomli.link) byLink.set(linkKey(made.account, meta.yomli.link), onSite.get(id));
       results.push({ id, state: had && !had.held ? 'updated' : 'live', slug, file: liveRel, notes: made.notes });
       continue;
     }

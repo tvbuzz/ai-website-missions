@@ -22,6 +22,27 @@ export const MAX_BODY = 400000;
 // An article's address may not be one that the build gives to its lists.
 const RESERVED_SLUGS = new Set(['page', 'topics', 'feed', 'index']);
 
+// An article's own address, normalised, by which two copies of one article are found to be
+// one, whatever their ids (core/articles-in.js): the copy Yomli hands over and the copy the
+// expert's feed brings name the same address where the article was first published. Scheme,
+// a leading "www.", the usual port, a closing "/", the fragment and the tracking marks that
+// sharing adds (utm_*, fbclid, gclid and the like) say nothing of which article it is, and are
+// left out; the other query marks stay, sorted. null for anything that is not a web address.
+const TRACKING = /^(utm_[a-z_]+|fbclid|gclid|dclid|msclkid|mc_cid|mc_eid|igshid|li_fat_id|trk|trackingid|ref|ref_src|source)$/i;
+export function canonicalLink(value) {
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (!text || text.length > 2000 || /[\s<>"'`\\]/.test(text)) return null;
+  let u;
+  try { u = new URL(text); } catch { return null; }
+  if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.username || u.password || !u.hostname.includes('.')) return null;
+  const host = u.hostname.toLowerCase().replace(/^www\./, '').replace(/\.$/, '');
+  const port = u.port && !((u.protocol === 'https:' && u.port === '443') || (u.protocol === 'http:' && u.port === '80')) ? `:${u.port}` : '';
+  const pathPart = u.pathname.replace(/\/{2,}/g, '/').replace(/\/+$/, '') || '';
+  const kept = [...u.searchParams].filter(([k]) => !TRACKING.test(k)).sort(([a, x], [b, y]) => (a < b ? -1 : a > b ? 1 : x < y ? -1 : x > y ? 1 : 0));
+  const query = kept.length ? `?${new URLSearchParams(kept).toString()}` : '';
+  return `${host}${port}${pathPart}${query}`;
+}
+
 // The articles in a handed-over file: one article, a list, or { articles: [...] }.
 export function articlesIn(data) {
   if (Array.isArray(data)) return data;
@@ -149,6 +170,7 @@ export function fromYomli(article, settings) {
   if (description.length < DESCRIPTION.min) notes.push(`its description is ${description.length} characters, under the ${DESCRIPTION.min} the check asks for: Yomli gave no dek or teaser long enough`);
   const faq = questionsOf(jsonText(article.faq, 'questions and answers', notes));
   const why = plainText(article.why_it_matters);
+  const link = canonicalLink(article.url);
 
   const meta = {
     title,
@@ -160,7 +182,7 @@ export function fromYomli(article, settings) {
     ...(expert.reviewer ? { reviewer: expert.reviewer } : {}),
     ...(why ? { in_short: { text: why } } : {}),
     ...(faq.length ? { faq } : {}),
-    yomli: { id, account },
+    yomli: { id, account, ...(link ? { link } : {}), ...(article.via === 'feed' ? { via: 'feed' } : {}) },
   };
   const slug = (slugify(plainText(article.slug || '')) || slugify(title)).slice(0, 80).replace(/-+$/, '') || `article-${slugify(id)}`;
   return { ok: true, id, account, slug: RESERVED_SLUGS.has(slug) ? `${slug}-article` : slug, meta, body, notes, publish: expert.publish || publish };

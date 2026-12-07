@@ -151,7 +151,8 @@ export async function keepHandOver(env, { site, body, bodySha, nowSeconds, wake 
 }
 
 // What a receipt says to Yomli: where the job stands, and for each article
-// whether it is live, held (and for what), kept or refused, and why.
+// whether it is live, held (and for what), kept, refused, or the same article
+// as a page the site has by another route (same), and why.
 export function describeJob(job) {
   const r = job.result || {};
   return {
