@@ -22,7 +22,8 @@ A patch. No site's folder has to change to build again, and a site builds as bef
 
 A separate look at the ninth join found that the SVG check, reading CSS the way a browser does, removed `/* ... */` wherever it stood. In CSS a `/*` inside a quoted string, or inside an unquoted `url(...)`, starts no comment, so whatever stood between such a `/*` and a later `*/` was hidden from the check while a browser read it: an outside `url()` could pass, and a picture opened by itself at the site's address then fetched it (the security header every built site sends stopped it on the live host).
 
-- `cssText` reads strings and `url(...)` tokens as a browser does and removes comments only outside them. What an escape writes is never read again as a quote, a comment or a url, as in a browser. A comment outside them is still read as nothing, and escapes are still decoded.
+- `cssText` reads strings and `url(...)` tokens as a browser does and removes comments only outside them. What an escape writes is never read again as a quote, a comment or a url, as in a browser, and a name after `#` or `@` never starts a url. A comment outside them is still read as nothing, and escapes are still decoded.
+- The check also reads each style a second way, with escapes decoded and every comment kept, and refuses what either reading shows: where its reading of strings, urls and comments could still differ from a browser's, nothing is hidden from the second one. A drawing whose comment holds an outside address is refused too.
 
 A patch: the check refuses more, never less. No SVG in this repository changes.
 

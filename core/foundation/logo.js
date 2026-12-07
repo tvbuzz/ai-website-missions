@@ -91,7 +91,7 @@ export function cssText(input) {
   let i = 0;
   while (i < css.length) {
     const c = css[i];
-    if (c === '\\') { const [ch, j] = cssEscape(css, i); out += ch; word += ch; i = j; continue; }
+    if (c === '\\') { const [ch, j] = cssEscape(css, i); out += ch; word = ch ? (word === null ? null : word + ch) : ''; i = j; continue; }
     if (c === '/' && css[i + 1] === '*') { const end = css.indexOf('*/', i + 2); i = end < 0 ? css.length : end + 2; word = ''; continue; }
     if (c === '"' || c === "'") {
       // A string runs to its own quote, or stops (unclosed) at a line's end.
@@ -105,7 +105,7 @@ export function cssText(input) {
       word = '';
       continue;
     }
-    if (c === '(' && word.toLowerCase() === 'url') {
+    if (c === '(' && word?.toLowerCase() === 'url') {
       // url( with no quote after its spaces holds the address itself, up to ")": no comment in it.
       let j = i + 1;
       while (/[ \t\n\r\f]/.test(css[j] ?? '')) j += 1;
@@ -121,7 +121,8 @@ export function cssText(input) {
       }
     }
     out += c;
-    word = IDENT.test(c) ? word + c : '';
+    // After "#" or "@" a browser reads one name (#url, @url), never the start of a url().
+    word = c === '#' || c === '@' ? null : IDENT.test(c) ? (word === null ? null : word + c) : '';
     i += 1;
   }
   return out;
@@ -129,10 +130,15 @@ export function cssText(input) {
 // In CSS, a url() may only point inside the file; nothing is imported, no old browser's script,
 // and none of the other ways CSS fetches a picture (image-set, image, cross-fade, element, src).
 const FETCHES = /(^|[^A-Za-z0-9_-])(-[a-z]+-)?(image-set|image|cross-fade|element|src)\s*\(/i;
-const unsafeCss = (raw) => {
-  const css = cssText(raw);
-  return /@import|@font-face|expression\s*\(|javascript:|behavior\s*:|-moz-binding|<\//i.test(css) || /url\(\s*(?=[^\s#'"]|['"](?!#))/i.test(css) || FETCHES.test(css);
-};
+// The same text with escapes decoded and every comment kept: where the check's reading of
+// strings, url()s and comments could differ from a browser's, nothing is hidden from this one.
+const cssKept = (css) => String(css).replace(/\\([0-9a-f]{1,6})[ \t\n\r\f]?|\\\r\n|\\([\s\S])/gi, (m, hex, ch) => {
+  if (hex) { const n = parseInt(hex, 16); return n > 0 && n < 0x110000 && !(n >= 0xd800 && n <= 0xdfff) ? String.fromCodePoint(n) : '\uFFFD'; }
+  return ch == null || ch === '\n' || ch === '\r' || ch === '\f' ? '' : ch;
+});
+const fetches = (css) => /url\(\s*(?=[^\s#'"]|['"](?!#))/i.test(css) || FETCHES.test(css);
+const readings = (raw) => [cssText(raw), cssKept(raw)];
+const unsafeCss = (raw) => readings(raw).some((css) => /@import|@font-face|expression\s*\(|javascript:|behavior\s*:|-moz-binding|<\//i.test(css) || fetches(css));
 // The name of an element or attribute without its prefix: x:script is a script, whatever x stands for.
 const local = (name) => name.slice(name.lastIndexOf(':') + 1).toLowerCase();
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -243,7 +249,7 @@ export function cleanSvg(text) {
           if (al === 'style' && unsafeCss(v)) refuse('a style in it imports or links something');
           // Every attribute that a browser could read as CSS (fill, stroke, filter, mask and the rest)
           // is read the way the browser reads it, escapes and all.
-          if (/url\(\s*(?=[^\s#'"]|['"](?!#))/i.test(cssText(v)) || FETCHES.test(cssText(v))) refuse('it links to something outside itself');
+          if (readings(v).some(fetches)) refuse('it links to something outside itself');
           kept.push(`${an}="${escAttr(v)}"`);
         }
         if (lower === 'image' && !attrs.some(([an]) => /^(xlink:)?href$/i.test(an))) refuse('it holds a picture with no source');

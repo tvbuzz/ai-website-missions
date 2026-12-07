@@ -21,6 +21,11 @@ const hidden = [
   `${open}<rect width="64" height="64" style="font-family:'/*'; mask-image:url(https://elsewhere.example/a.png); font-family:'*/'"/></svg>`,
   `${open}<style>svg{fill:url(#a/*)} svg{cursor:url(https://elsewhere.example/c.png),auto} svg{fill:url(#b*/)}</style><rect width="64" height="64"/></svg>`,
   `${open}<style>svg{font-family:"x\\"/*"} svg{background:url(https://elsewhere.example/b.png)} svg{font-family:"*/"}</style><rect width="64" height="64"/></svg>`,
+  // A separate read of the mend: "#url(" is one name to a browser, not a url(, and a backslash
+  // before a line's end ends a name; either way the check's reading must not hide what follows.
+  `${open}<style>svg{fill:#url(#")/*");background-image:url(https://elsewhere.example/p.png)}/**/</style><rect width="64" height="64"/></svg>`,
+  `${open}<style>svg{fill:x\\\nurl(#a/*);background-image:url(https://elsewhere.example/p.png)}/**/</style><rect width="64" height="64"/></svg>`,
+  `${open}<style>svg{fill:@url(#")/*");cursor:url(https://elsewhere.example/c.png),auto}/**/</style><rect width="64" height="64"/></svg>`,
 ];
 
 test('a "/*" inside a CSS string is not a comment', () => {
