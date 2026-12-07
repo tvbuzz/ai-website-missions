@@ -208,6 +208,12 @@ const INSTEAD = {
   'names-wide': 'the names that vouch for the business, in a row under the headline',
 };
 export function homePictureShown(firstScreen, placed) {
+  // A build that names no first screen (an older design, or a home page that drew none) cannot
+  // say whether a picture would be seen: it is refused as that, not as a screen with no place.
+  if (firstScreen == null) {
+    if (placed) throw new InputError('Nothing was saved: the built site does not say which first screen its design draws on the home page, so it cannot be known that the picture would be seen there. This is the studio\'s to look at, not this connection\'s. A photo can still go in a page\'s text: swap_image without "current" adds it to the library, then write ![what it shows](its name) in the page\'s body with edit_page.');
+    return { shown: 'No picture now.' };
+  }
   if (placed) {
     if (PICTURED[firstScreen]) return { shown: `On the home page's first screen, ${PICTURED[firstScreen]}.` };
     throw new InputError(`Nothing was saved: this site's design opens the home page with ${INSTEAD[firstScreen] || 'something other than a picture'}, and has no place there for a picture, so it would not be seen. The design is the studio's to change, not this connection's. A photo can still go in a page's text: swap_image without "current" adds it to the library, then write ![what it shows](its name) in the page's body with edit_page.`);
