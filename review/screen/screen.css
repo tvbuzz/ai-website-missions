@@ -114,6 +114,16 @@ select{min-height:44px;padding:.35rem .6rem;border:1px solid var(--line);border-
 .line-item__who{color:var(--ink-2);font-size:.9rem}
 .line-item__comments{margin:0 0 .5rem;padding-left:1.1rem;font-size:.92rem}
 .warn{padding:.4rem .6rem;background:var(--change-soft);border-radius:6px;font-size:.92rem}
+/* A layout change, drawn beside its line (under it on a phone). */
+.line-item__body--drawn{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:1rem;align-items:start}
+.line-item__seen{font-size:.92rem;color:var(--ink-2);margin:.2rem 0 .4rem}
+.line-item__seen .btn{min-height:40px;padding:.2rem .5rem;text-decoration:underline}
+.drawing{margin:0;max-width:100%}
+.drawing__frame{overflow:hidden;border:1px solid var(--line);border-radius:6px;background:#fff;max-width:100%}
+.drawing__frame iframe{border:0;display:block;background:#fff}
+.drawing figcaption{font-size:.85rem;color:var(--ink-2);margin-top:.35rem;max-width:400px}
+.drawing figcaption a{color:var(--blue);font-weight:600}
+.drawing__otherwise{color:var(--change)}
 .why{margin:.5rem 0;padding-left:1.1rem;color:var(--drop);font-size:.92rem}
 .approve__one{margin-top:.75rem;padding:1rem;background:var(--card);border:1px solid var(--line);border-radius:var(--radius)}
 .statement{padding:.6rem .8rem;border-left:4px solid var(--ink);background:#f8f9fb;font-style:italic}
@@ -132,6 +142,8 @@ select{min-height:44px;padding:.35rem .6rem;border:1px solid var(--line);border-
   .panel{position:static;max-height:none}
   .compare .editor{left:.5rem;right:.5rem;bottom:.5rem;width:auto}
   .decide{padding:.9rem}
+  .line-item__body--drawn{grid-template-columns:1fr}
+  .drawing figcaption{max-width:none}
   .scores{font-size:.9rem}
 }
 @media (prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}

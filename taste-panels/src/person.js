@@ -125,10 +125,29 @@ export function react(person, state, seen) {
   return { scores, favourite, marks, borrows: borrows.slice(0, 2).map((b) => ({ into: favourite, from: b.from, set: b.set })) };
 }
 
+// How the decision-maker comes to know what a line that changes the layout would look like:
+//   'drawn'      from the drawing beside the line on the screen, read by the same eyes as the
+//                versions (`drawn`: what each drawing looks like, by its page). A line with no
+//                drawing looks like nothing: its words alone cannot be pictured.
+//   'words'      from its words alone, which cannot be pictured: the line looks like nothing.
+//   'foresight'  as the build will make it, foreseen exactly (an invented person can; a real
+//                client cannot): how the panels judged such lines before they were drawn.
+// `scope` says which lines that is: 'structural', another first screen or other lists (what a
+// version's structure is); 'layout', also a part of the home page moved, left out or added, and
+// another heading typeface. Every other line is judged as before, from what it says it changes.
+export const LAYOUT_WAYS = ['drawn', 'words', 'foresight'];
+const STRUCTURAL = ['/arrangement/first_screen', '/arrangement/lists'];
+const LAYOUT = [...STRUCTURAL, SECTIONS, '/taste/type/heading_class'];
+const pictured = (line, scope) => line.kind !== 'record' && line.changes.length > 0 && line.changes.every((c) => (scope === 'layout' ? LAYOUT : STRUCTURAL).includes(c.setting));
+
 // What a change line would do to the base, as the decision-maker sees it: the base as seen,
 // with the line's changes on top (a set taken from another version looks as that version did).
-function after(base, line, seen, intents) {
+function after(base, line, seen, intents, { layout = 'foresight', scope = 'structural', drawn = {} } = {}) {
   const out = { ...base };
+  if (layout !== 'foresight' && pictured(line, scope)) {
+    const looks = layout === 'drawn' && line.preview ? drawn[line.preview.path] : null;
+    return looks ? { ...out, ...looks } : out;
+  }
   const borrowFrom = /^borrow:([^:]+):([^:]+)/.exec(line.key);
   if (borrowFrom && !line.reopens.length) {
     const [, from, set] = borrowFrom;
@@ -148,19 +167,21 @@ function after(base, line, seen, intents) {
 
 // The decision-maker's answers to the lines, and their decision. style 'own' goes by their own
 // taste; 'team' also weighs what the others scored and asked for.
-export function decide(person, state, seen, { style = 'own', intents = new Map(), lastRound = false, happyAt = 4 } = {}) {
+export function decide(person, state, seen, { style = 'own', intents = new Map(), lastRound = false, happyAt = 4, layout = 'foresight', scope = 'structural', drawn = {} } = {}) {
   const base = state.round.base;
   const now = seen[base];
   const mine = matchOf(person.taste, now).match;
   const lines = state.decide.lines;
   const others = (state.others?.scores || []).filter((s) => s.version === base);
   const answers = [];
-  const ranked = lines.map((l) => ({ l, d: matchOf(person.taste, after(now, l, seen, intents)).match - mine, others: l.asked_by.filter((b) => b !== state.me.id).length }))
+  const ranked = lines.map((l) => ({ l, d: matchOf(person.taste, after(now, l, seen, intents, { layout, scope, drawn })).match - mine, others: l.asked_by.filter((b) => b !== state.me.id).length }))
     .sort((a, b) => b.d - a.d);
   const accepted = new Set();
   for (const { l, d, others: n } of ranked) {
     const goAlong = style === 'team' ? d >= -0.03 && n > 0 : d >= 0 && n > 0;
     let answer = d > 0.001 || goAlong ? 'accept' : 'decline';
+    // The screen says the next drafts could not be built with it: a person who reads that declines.
+    if (layout === 'drawn' && l.cannot_draw) answer = 'decline';
     if (answer === 'accept' && l.alternatives.some((k) => accepted.has(k))) answer = 'decline';
     if (answer === 'accept') accepted.add(l.key);
     answers.push({ line: l.key, answer, ...(answer === 'accept' && (l.reopens.length || l.breaks.length) ? { reopen: true } : {}), d, kind: l.kind, builds: l.kind !== 'record' && !l.reopens.length && !l.breaks.length });

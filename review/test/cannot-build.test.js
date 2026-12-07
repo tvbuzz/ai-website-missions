@@ -96,7 +96,7 @@ test('the store: a must-have we can\'t build waits for a choice, never for a tic
 test('a round with an Instagram feed and two bans reaches approval: the feed named and chosen for, the bans confirmed absent, and the brief keeping all three', { skip: browser.skip }, async () => {
   browser.need();
   const site = siteCopy(sample, withAsks);
-  const r2 = await buildReview({ siteDir: site, outDir: tmp('asks'), quiet: true });
+  const r2 = await buildReview({ siteDir: site, outDir: tmp('asks'), quiet: true, previews: false });
   const v = r2.definition.versions[0];
   // Before this, the feed was a box to tick "it is there", which no version could ever honestly be.
   assert.deepEqual(v.checks.cannot.map((r) => [r.id, r.text, r.kind, r.instead.map((i) => i.id)]), [['m8', FEED, 'social_feed', ['link']]]);
@@ -152,7 +152,7 @@ test('the screen: what we can\'t build is named with why and a choice, bans are 
   browser.need();
   const { serveReview } = await import('../serve.js');
   const out = tmp('asks-screen');
-  await buildReview({ siteDir: siteCopy(sample, withAsks), outDir: out, quiet: true });
+  await buildReview({ siteDir: siteCopy(sample, withAsks), outDir: out, quiet: true, previews: false });
   const served = await serveReview({ dir: out });
   const chrome = await browser.chromium.launch();
   try {

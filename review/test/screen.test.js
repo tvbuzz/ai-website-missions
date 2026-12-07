@@ -12,7 +12,7 @@ let chrome;
 before(async () => {
   if (browser.skip || !browser.chromium) return;
   const out = tmp('screen');
-  await buildReview({ siteDir: sample, outDir: out, asOfRound: 1, browser: false, quiet: true });
+  await buildReview({ siteDir: sample, outDir: out, asOfRound: 1, browser: false, quiet: true, previews: false });
   served = await serveReview({ dir: out });
   chrome = await browser.chromium.launch();
 });

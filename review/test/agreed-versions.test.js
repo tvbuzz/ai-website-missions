@@ -65,7 +65,7 @@ test('a brief its people agreed on shows two versions on one first screen, and t
   assert.equal(apart.distance, 7);
 
   const out = tmp('agreed');
-  const r1 = await buildReview({ siteDir: site, outDir: out, browser: false, quiet: true });
+  const r1 = await buildReview({ siteDir: site, outDir: out, browser: false, quiet: true, previews: false });
   assert.deepEqual(r1.definition.versions.map((v) => [v.id, v.choosable]), [['d1', true], ['d2', true]]);
   // Both versions keep every locked setting, and their home pages are put together differently.
   for (const p of LOCKED) assert.deepEqual(r1.definition.versions[1].settings[p], r1.definition.versions[0].settings[p], p);

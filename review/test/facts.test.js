@@ -27,7 +27,7 @@ async function roundOne(editSite, editBrief) {
     const file = path.join(site, 'site.json');
     fs.writeFileSync(file, `${JSON.stringify(editSite(JSON.parse(fs.readFileSync(file, 'utf8'))), null, 2)}\n`);
   }
-  const r1 = await buildReview({ siteDir: site, outDir: tmp('r1'), browser: false, quiet: true });
+  const r1 = await buildReview({ siteDir: site, outDir: tmp('r1'), browser: false, quiet: true, previews: false });
   const s = await makeStore();
   const opened = await s.open(r1.definition);
   const [md, assessor, office] = [s.as(opened.links.s1), s.as(opened.links.s2), s.as(opened.links.s3)];
@@ -294,7 +294,7 @@ test('facts from the old site: listed with the page each came from, then confirm
 test('on the screen: the decision-maker sees each fact beside approval, confirms one, corrects another in their own words, and the store keeps both', { skip: browser.skip }, async () => {
   browser.need();
   const out = tmp('facts-screen');
-  await buildReview({ siteDir: sample, outDir: out, asOfRound: 1, browser: false, quiet: true });
+  await buildReview({ siteDir: sample, outDir: out, asOfRound: 1, browser: false, quiet: true, previews: false });
   const served = await serveReview({ dir: out });
   const chrome = await browser.chromium.launch();
   try {

@@ -14,14 +14,14 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { writeSite } from '../../brief-chat/src/site-folder.js';
-import { buildReview } from '../../review/build.js';
+import { buildReview, partsOf } from '../../review/build.js';
 import { applyOutcome } from '../../review/next-round.js';
 import { createReviewStore } from '../../review/src/app.js';
 import { d1Standin } from '../../lead-store/test/d1-standin.js';
 import { buildSite } from '../../core/build.js';
 import { tasteLeaves } from '../../core/theme/resolve.js';
 import { giveBrief } from './intake.js';
-import { react, decide } from './person.js';
+import { react, decide, LAYOUT_WAYS } from './person.js';
 import { serveFolder } from './eyes.js';
 import { DIALS, SECTIONS, matchOf, blendOf, rejects, scoreOf, builtFeatures, ceilingOf } from './taste.js';
 
@@ -72,9 +72,13 @@ async function truthOf(siteDir, version) {
   } finally { fs.rmSync(out, { recursive: true, force: true }); }
 }
 
-export async function runPanel(panel, { eyes, reader = 'keyword', maxRounds = 6, happyAt = 4, workDir, log = () => {} } = {}) {
+// layout, scope: how the decision-maker judges a line that changes the layout (person.js): from
+// the drawing beside it on the screen (the default), from its words alone, or by foresight.
+export async function runPanel(panel, { eyes, reader = 'keyword', maxRounds = 6, happyAt = 4, layout = 'drawn', scope = 'structural', workDir, log = () => {} } = {}) {
+  if (!LAYOUT_WAYS.includes(layout)) throw new Error(`The decision-maker judges layout lines ${LAYOUT_WAYS.join(', ')}, not "${layout}"`);
+  if (!['structural', 'layout'].includes(scope)) throw new Error(`The lines judged so are "structural" or "layout", not "${scope}"`);
   const work = workDir || fs.mkdtempSync(path.join(os.tmpdir(), `taste-panels-${panel.id}-`));
-  const result = { panel: panel.id, company: panel.company, business: panel.business, people: panel.people.map((p) => ({ who: p.who, role: p.role, decides: Boolean(p.decides), path: p.path })), reader, happy_at: happyAt, rounds: [] };
+  const result = { panel: panel.id, company: panel.company, business: panel.business, people: panel.people.map((p) => ({ who: p.who, role: p.role, decides: Boolean(p.decides), path: p.path })), reader, happy_at: happyAt, layout, scope, rounds: [] };
   const people = panel.people;
   const decider = people.find((p) => p.decides);
   result.ceiling = scoreFor(people, ceilingOf(people).features);
@@ -101,7 +105,8 @@ export async function runPanel(panel, { eyes, reader = 'keyword', maxRounds = 6,
   const intents = new Map();
   for (let n = 1; n <= maxRounds; n++) {
     const outDir = path.join(work, `round-${n}`);
-    const { definition } = await buildReview({ siteDir, outDir, quiet: true });
+    // The drawings of layout changes are built only where the decision-maker looks at them.
+    const { definition } = await buildReview({ siteDir, outDir, quiet: true, previews: layout === 'drawn' });
     const opened = await store.call(store.admin, 'POST', '/v1/rounds', definition);
     if (opened.status !== 201) throw new Error(`${panel.id}: round ${n} did not open: ${opened.status} ${JSON.stringify(opened.data)}`);
     const served = await serveFolder(path.join(outDir, 'public'));
@@ -143,14 +148,24 @@ export async function runPanel(panel, { eyes, reader = 'keyword', maxRounds = 6,
       const own = r.acts.find((a) => a.who === decider.who).favourite;
       const base = panel.decider_style === 'team' && choosable.length > 1 ? [...choosable].sort((a, b) => mean(b) - mean(a) || (a === own ? -1 : b === own ? 1 : 0))[0] : own;
       state = must(await me.put('base', { version: base }), 'the decision-maker chooses the version to work from');
-      const d = decide(decider, state, seen, { style: panel.decider_style, intents, lastRound: n === maxRounds, happyAt });
+      // The drawing beside each line, seen by the same eyes as the versions, as the screen shows it.
+      const drawn = {};
+      if (layout === 'drawn') {
+        for (const l of state.decide.lines) {
+          if (!l.preview || drawn[l.preview.path]) continue;
+          const html = fs.readFileSync(path.join(outDir, 'public', l.preview.path), 'utf8');
+          drawn[l.preview.path] = (await eyes.see(`${served.url}${l.preview.path}`, partsOf(html), { drawing: true })).seen;
+        }
+      }
+      const d = decide(decider, state, seen, { style: panel.decider_style, intents, lastRound: n === maxRounds, happyAt, layout, scope, drawn });
       for (const a of d.answers) {
         const res = await me.put('answer', { line: a.line, answer: a.answer, ...(a.reopen ? { reopen: true } : {}) });
         if (res.status !== 200) a.refused = res.data?.error ?? res.status;
       }
       state = must(await me.get('state'), 'the decision-maker reads the lines again');
       r.base = base;
-      r.lines = state.decide.lines.map((l) => ({ key: l.key, kind: l.kind, what: l.what, asked_by: l.asked_by.length, answer: state.decide.answers[l.key]?.answer ?? null, builds: l.kind !== 'record' && !l.reopens.length && !l.breaks.length, reopens: l.reopens.length > 0, elsewhere: (l.on || []).length > 0 }));
+      r.lines = state.decide.lines.map((l) => ({ key: l.key, kind: l.kind, what: l.what, asked_by: l.asked_by.length, answer: state.decide.answers[l.key]?.answer ?? null, builds: l.kind !== 'record' && !l.reopens.length && !l.breaks.length, reopens: l.reopens.length > 0, elsewhere: (l.on || []).length > 0,
+        setting: l.changes.length === 1 ? l.changes[0].setting : null, drawn: l.preview ? (l.preview.otherwise ? 'otherwise' : 'yes') : l.cannot_draw ? 'cannot' : null, ...(l.seen_on ? { seen_on: l.seen_on.length } : {}) }));
       r.decision = d.decision;
       if (d.decision === 'approve') {
         for (const width of ['desktop', 'phone']) must(await me.post('view', { version: base, width }), `the decision-maker opens ${base} at a ${width}'s width`);

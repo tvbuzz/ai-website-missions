@@ -19,6 +19,10 @@
 // pages it stands on: the decision-maker confirms, corrects or drops each before approving
 // (src/facts.js), and the next build follows their answers (next-round.js).
 //
+// Each version that can be chosen is also drawn with every layout change a line could ask of it,
+// one change at a time, as the next build would make it (previews.js): the screen shows that
+// drawing beside the line, before Accept. Its definition lists them (`previews`).
+//
 // A version's checks are the build's own record of the brief's rules, with the rules that need
 // a browser counted in one (Playwright, where it is installed), as the check command counts
 // them. A rule only a person can check goes to the decision-maker as a box to tick. A version
@@ -39,6 +43,7 @@ import { roundsOf } from '../core/theme/versions.js';
 import { directionsBuilt } from '../core/theme/samples.js';
 import { looksOf } from '../core/theme/structure.js';
 import { cannotBuild, choicesFor } from './src/cannot-build.js';
+import { drawPreviews, openDrawer } from './previews.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -52,6 +57,12 @@ const MAX_PAGES = 8;
 const FOR_A_HOST = new Set(['_headers', '_redirects']);
 const SCRIPT_FILE = /^assets\/(?:forms|consent|campaign)\.[0-9a-f]+\.js$/;
 const NAME = /^[A-Za-z0-9_-]{1,64}$/;
+const keepFile = (f) => !FOR_A_HOST.has(f) && !SCRIPT_FILE.test(f);
+// The files of a version's build that go into the round's folder.
+function keptOf(built) {
+  return fs.readdirSync(built.pub, { recursive: true, withFileTypes: true }).filter((e) => e.isFile())
+    .map((e) => path.relative(built.pub, path.join(e.parentPath, e.name)).split(path.sep).join('/')).filter(keepFile);
+}
 
 // The parts of a built page that can be marked, in the order they stand: the header, each
 // section, an article's own text, the footer. The frame script finds the same ones.
@@ -239,7 +250,8 @@ export function factsOf(brief, settings, versions) {
 
 // The site's own policy for one version's pages, with what the review changes: its pages may
 // be shown in the review's frames, run no script but the review's own, and send nothing.
-function framedPolicy(headers) {
+// `styles`: hashes of more inline styles to allow (a version's drawings, each with its own).
+function framedPolicy(headers, styles = []) {
   const csp = /^\s*Content-Security-Policy:\s*(.+)$/m.exec(headers || '')?.[1] ?? "default-src 'self'; style-src 'self'; img-src 'self' data:";
   const set = (policy, name, value) => {
     const parts = policy.split(';').map((s) => s.trim()).filter(Boolean).filter((s) => s.split(/\s+/)[0] !== name);
@@ -247,6 +259,9 @@ function framedPolicy(headers) {
   };
   let p = csp;
   for (const [name, value] of [['script-src', "'self'"], ['connect-src', "'none'"], ['form-action', "'none'"], ['frame-ancestors', "'self'"], ['base-uri', "'none'"], ['object-src', "'none'"]]) p = set(p, name, value);
+  const style = p.split(';').map((x) => x.trim()).find((x) => x.split(/\s+/)[0] === 'style-src');
+  const more = [...new Set(styles)].filter((x) => /^'sha256-[A-Za-z0-9+/=]{44}'$/.test(x) && !style?.split(/\s+/).includes(x));
+  if (style && more.length) p = set(p, 'style-src', [...style.split(/\s+/).slice(1), ...more].join(' '));
   return p;
 }
 
@@ -279,7 +294,9 @@ function screenPage(company, n) {
 //   outDir      the folder to write: new, empty, or one an earlier build wrote
 //   asOfRound   look at an earlier round again: the brief as it stood before that round
 //   browser     false to leave the rules that need a browser untested (they then hold approval back)
-export async function buildReview({ siteDir, outDir, asOfRound, browser = true, quiet = false } = {}) {
+//   previews    false to leave out the drawings of layout changes (the screen then shows such a
+//               line as its words alone, as it did before they were drawn)
+export async function buildReview({ siteDir, outDir, asOfRound, browser = true, previews = true, quiet = false } = {}) {
   const site = path.resolve(siteDir);
   const input = loadSite(site, { allowDraft: true });
   let brief = input.brief;
@@ -287,6 +304,7 @@ export async function buildReview({ siteDir, outDir, asOfRound, browser = true, 
   if (!NAME.test(siteId)) throw new BuildError(`The site folder's name "${path.basename(site)}" cannot name a round`);
   const out = claimOutput(outDir, site);
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-website-review-'));
+  let drawer = null;
   try {
     let from = site;
     if (asOfRound != null) {
@@ -303,8 +321,17 @@ export async function buildReview({ siteDir, outDir, asOfRound, browser = true, 
     let playwright = null;
     if (browser) { try { playwright = createRequire(import.meta.url)('playwright'); } catch { /* not installed: the rules wait */ } }
 
+    // What a round may not change without the decision-maker reopening it: what the brief locked,
+    // and the fields its people settled between them.
+    const locked = [...new Set([
+      ...Object.entries(tasteLeaves(brief.taste || {})).filter(([, node]) => node.locked).map(([p]) => p),
+      ...(brief.conflicts || []).filter((c) => c.resolution?.state === 'settled' && /^\/taste\//.test(c.field)).map((c) => c.field),
+    ])].sort();
     const versions = [];
     const builtAs = new Map();
+    // The drawings build on threads of their own while the next version builds here.
+    drawer = previews ? openDrawer({ siteDir: from, work }) : null;
+    const drawing = [];
     const build = async (id) => {
       if (!builtAs.has(id)) builtAs.set(id, await buildSite({ siteDir: from, outDir: path.join(work, 'v', id), direction: id, draft: true, quiet: true }));
       return builtAs.get(id);
@@ -328,16 +355,22 @@ export async function buildReview({ siteDir, outDir, asOfRound, browser = true, 
         },
         built,
       });
+      // Each layout change a line could ask of a version that can be chosen, drawn.
+      const x = versions.at(-1);
+      if (drawer && v.choosable) {
+        const origin = new URL(built.pages[0].url).origin;
+        const drew = drawPreviews({ drawer, brief, work, n: plan.n, def: x.def, kept: keptOf(built), locked: new Set(locked), partsOf, keep: keepFile, forDisk: (html, file, has) => pageForDisk(html, file, has, origin) })
+          .then((drawn) => { x.def.previews = drawn.previews; x.drawn = drawn; });
+        drew.catch(() => {}); // awaited below; a build that stops first leaves it unread
+        drawing.push(drew);
+      }
     }
+    await Promise.all(drawing);
+    await drawer?.close();
+    drawer = null;
     const paths = versions.map((x) => x.def.pages.map((p) => p.path).join());
     if (new Set(paths).size > 1) throw new BuildError('The versions of this round do not have the same pages, so they cannot be compared page by page');
 
-    // What a round may not change without the decision-maker reopening it: what the brief locked,
-    // and the fields its people settled between them.
-    const locked = [...new Set([
-      ...Object.entries(tasteLeaves(brief.taste || {})).filter(([, node]) => node.locked).map(([p]) => p),
-      ...(brief.conflicts || []).filter((c) => c.resolution?.state === 'settled' && /^\/taste\//.test(c.field)).map((c) => c.field),
-    ])].sort();
     const rules = [...(brief.must_haves || []).map((r) => ({ ...r, list: 'must_have' })), ...(brief.must_nots || []).map((r) => ({ ...r, list: 'must_not' }))]
       .map((r) => ({ id: r.id, list: r.list, text: r.text, check: r.check }));
     const people = (brief.stakeholders || []).filter((s) => s.status !== 'passed_over').map((s) => ({ id: s.id, role: s.role, decider: s.is_decider === true }));
@@ -357,24 +390,25 @@ export async function buildReview({ siteDir, outDir, asOfRound, browser = true, 
     write(MARKER, 'Written by a build of a review round, which empties this folder each time it builds.\n');
     write('round.json', `${JSON.stringify(definition, null, 2)}\n`);
     write('public/index.html', screenPage(definition.company, plan.n));
-    for (const f of ['screen.js', 'screen.css', 'frame.js', 'frame.css']) write(`public/_review/${f}`, fs.readFileSync(path.join(here, 'screen', f)));
+    for (const f of ['screen.js', 'screen.css', 'frame.js', 'frame.css', 'preview.js', 'preview.css']) write(`public/_review/${f}`, fs.readFileSync(path.join(here, 'screen', f)));
     const headers = [
       '# The review screen: it runs its own script and asks only its own host.',
       ...['/', '/index.html', '/_review/*'].flatMap((p) => [p, `  Content-Security-Policy: ${SCREEN_POLICY}`, '  X-Content-Type-Options: nosniff', '  Referrer-Policy: no-referrer', '  X-Robots-Tag: noindex, nofollow', '  Cache-Control: no-store']),
     ];
     const found = [];
-    for (const { def, built } of versions) {
-      const files = fs.readdirSync(built.pub, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => path.relative(built.pub, path.join(e.parentPath, e.name)).split(path.sep).join('/'));
-      const kept = files.filter((f) => !FOR_A_HOST.has(f) && !SCRIPT_FILE.test(f));
+    for (const { def, built, drawn } of versions) {
+      const kept = keptOf(built);
       const has = (f) => kept.includes(f);
       const origin = new URL(built.pages[0].url).origin;
       for (const f of kept) {
         const data = fs.readFileSync(path.join(built.pub, f));
         write(`public/v/${def.id}/${f}`, /\.html?$/.test(f) ? pageForDisk(data.toString('utf8'), f, has, origin).replace('</head>', '<script src="/_review/frame.js" defer></script>\n</head>') : data);
       }
+      // The drawings of its layout changes, and what they need that its own pages do not.
+      for (const [f, data] of drawn?.files || []) write(`public/v/${def.id}/${f}`, data);
       const own = fs.existsSync(path.join(built.pub, '_headers')) ? fs.readFileSync(path.join(built.pub, '_headers'), 'utf8') : '';
-      headers.push('', `# Version ${def.id}: the site's own policy, shown in the review's frames, sending nothing.`, `/v/${def.id}/*`, `  Content-Security-Policy: ${framedPolicy(own)}`, '  X-Content-Type-Options: nosniff', '  Referrer-Policy: no-referrer', '  X-Robots-Tag: noindex, nofollow');
-      found.push({ version: def.id, name: def.name, choosable: def.choosable, pages: def.pages.length, draft_mark: built.manifest.draft_mark, checks: { must_haves_met: def.checks.must_haves_met, must_nots_clear: def.checks.must_nots_clear, proof_confirmed: def.checks.proof_confirmed, human: def.checks.human.length, cannot_build: def.checks.cannot.map((r) => r.text), reasons: def.checks.reasons, waiting: def.checks.waiting }, warnings: built.warnings });
+      headers.push('', `# Version ${def.id}: the site's own policy, shown in the review's frames, sending nothing.`, `/v/${def.id}/*`, `  Content-Security-Policy: ${framedPolicy(own, drawn?.styles)}`, '  X-Content-Type-Options: nosniff', '  Referrer-Policy: no-referrer', '  X-Robots-Tag: noindex, nofollow');
+      found.push({ version: def.id, name: def.name, choosable: def.choosable, pages: def.pages.length, draft_mark: built.manifest.draft_mark, checks: { must_haves_met: def.checks.must_haves_met, must_nots_clear: def.checks.must_nots_clear, proof_confirmed: def.checks.proof_confirmed, human: def.checks.human.length, cannot_build: def.checks.cannot.map((r) => r.text), reasons: def.checks.reasons, waiting: def.checks.waiting }, ...(drawn ? { drawn: drawn.previews.filter((p) => p.path).length, not_drawn: drawn.failed } : {}), warnings: built.warnings });
     }
     write('public/_headers', `${headers.join('\n')}\n`);
     const record = { round: plan.n, site: siteId, brief_id: brief.brief_id, as_of_round: asOfRound ?? null, browser_rules: playwright ? 'counted in a browser' : 'not tested: no browser', versions: found, people: people.map((p) => ({ id: p.id, role: p.role, decider: p.decider })), facts: definition.facts.map((f) => ({ id: f.id, from: f.from, on: f.on })) };
@@ -385,6 +419,7 @@ export async function buildReview({ siteDir, outDir, asOfRound, browser = true, 
     }
     return { out, definition, record };
   } finally {
+    await drawer?.close();
     fs.rmSync(work, { recursive: true, force: true });
   }
 }

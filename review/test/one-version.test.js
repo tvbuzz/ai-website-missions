@@ -54,7 +54,7 @@ function oneVersionSite() {
 async function oneRound({ inBrowser = false } = {}) {
   const site = oneVersionSite();
   const out = tmp('one-version');
-  const r1 = await buildReview({ siteDir: site, outDir: out, browser: inBrowser, quiet: true });
+  const r1 = await buildReview({ siteDir: site, outDir: out, browser: inBrowser, quiet: true, previews: false });
   const s = await makeStore();
   const opened = await s.open(r1.definition);
   const people = r1.definition.people.map((p) => [p, s.as(opened.links[p.id])]);
@@ -132,7 +132,7 @@ test('the decision-maker sends changes to the one version: the brief takes the n
 test('on the screen: the one version, with why there is one, beside it and where it is decided', { skip: browser.skip }, async () => {
   browser.need();
   const out = tmp('one-version-screen');
-  await buildReview({ siteDir: oneVersionSite(), outDir: out, browser: false, quiet: true });
+  await buildReview({ siteDir: oneVersionSite(), outDir: out, browser: false, quiet: true, previews: false });
   const served = await serveReview({ dir: out });
   const chrome = await browser.chromium.launch();
   try {
