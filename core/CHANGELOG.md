@@ -4,6 +4,21 @@ Every site records the core version it was built with, in its `build.json` and i
 
 How versions move: a patch for a fix that changes no page's meaning; a minor version for something added to every site (a schema type, a head tag, a check); a major version when a site's folder must change to build again.
 
+## 0.21.0
+
+Built apart on the eleventh join's 0.18.0, where it numbered itself 0.19.0; the thirteenth join numbers it 0.21.0, above the site index's 0.20.0.
+
+A first screen is what it is recorded as. A direction that leads with proof, on a site with no case study yet, drew the copy's headline figures and was recorded as proof: the client who asked for proof first saw a figures screen, and the build record, and every reading of it, said otherwise.
+
+### Proof first, else the figures, said as figures (the proof-first line)
+
+- **Proof is proof.** A proof-led first screen opens with a case's own results under the case's name only where a case has results this build may show; else with a customer's words; else with the names behind the company (clients, certifications, awards). Each is drawn only where the brief has it to show: in a draft, what waits, marked.
+- **No proof to show: the figures, as figures.** Where a direction asks for proof and the site has none of the three, the copy's own headline figures stand beside the words (under them, where the words are centred), and the build records a figures screen (`panel` or `band`), not proof. With no figures either, the sentence stands alone, recorded as such.
+- **No hole recorded as a screen.** A first screen is chosen only where the content fills it: names where there are names, a lead article beside the words where there is an article, figures where a figure may be shown. Before, such a screen could be recorded with nothing in it, and the page showed the sentence alone.
+- The case a direction's copy names (`case:`) still leads where it has results to show; a wrong address still stops the build.
+
+A minor version: what some home pages show changes. No site's folder has to change to build again. A proof-led site with a case study, or a site of any other direction whose first screen has what it needs, builds as before, bar the core's version and digest. A proof-led site with no case study now opens with its customers' words or its names where the brief has them, else with its figures recorded as figures.
+
 ## 0.20.0
 
 Built apart on the tenth join's base, where it numbered itself 0.17.0; the thirteenth join numbers it 0.20.0, above the twelfth join's 0.19.2.

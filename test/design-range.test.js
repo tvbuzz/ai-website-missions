@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { buildSite } from '../core/index.js';
-import { structureOf, FIRST_SCREENS, ARRANGEMENTS } from '../core/theme/structure.js';
+import { structureOf, FIRST_SCREENS, ARRANGEMENTS, LOOK_OF_SCREEN } from '../core/theme/structure.js';
 import { defaultPrimary, completePalette, contrast } from '../core/theme/colour.js';
 import { numeral } from '../core/blocks/sections.js';
 import { firstScreenFor } from '../core/blocks/hero.js';
@@ -156,16 +156,51 @@ test('a first screen is never drawn with a hole: one the content cannot fill giv
   const picture = { image: { src: 'x.jpg', alt: '' } };
   assert.equal(firstScreenFor(ctx(['statement-drawing', 'statement']), picture), 'statement-drawing');
   assert.equal(firstScreenFor(ctx(['statement-drawing', 'statement']), {}), 'statement');
-  assert.equal(firstScreenFor(ctx(['front', 'side']), {}), 'side', 'no article: no front page');
+  assert.equal(firstScreenFor(ctx(['front', 'side']), {}), 'statement', 'no article: no front page, and no lead article beside the words');
   assert.equal(firstScreenFor(ctx(['front', 'side'], { articles: [{}] }), {}), 'front');
+  assert.equal(firstScreenFor(ctx(['panel']), {}), 'statement', 'no figures: no panel of figures');
   const aCase = { path: '/case-studies/a/', source: { results: [{ value: '5', label: 'x' }] } };
+  const stats = { stats: [{ value: '5', label: 'x' }] };
   assert.equal(firstScreenFor(ctx(['result', 'quote', 'names'], { caseStudies: [aCase] }), {}), 'result');
-  assert.equal(firstScreenFor(ctx(['result', 'quote', 'names']), { stats: [{ value: '5', label: 'x' }] }), 'result', 'the copy\'s own figures will do');
   const quote = { id: 'q', type: 'testimonial', text: '"Good." A client' };
   assert.equal(firstScreenFor(ctx(['result', 'quote', 'names'], { proof: [quote], brief: { proof: [quote] } }), {}), 'quote');
-  assert.equal(firstScreenFor(ctx(['result', 'quote', 'names']), {}), 'names');
+  const name = { id: 'n', type: 'client_name', text: 'Clients include North Mill and Bay Press' };
+  assert.equal(firstScreenFor(ctx(['result', 'quote', 'names'], { proof: [name], brief: { proof: [name] } }), stats), 'names', 'the names behind the company before the copy\'s figures');
+  // No proof to show: the copy's own figures, drawn and recorded as figures (beside the words, or
+  // under centred ones), never as proof. Nothing at all: the sentence.
+  assert.equal(firstScreenFor(ctx(['result', 'quote', 'names']), stats), 'panel');
+  assert.equal(firstScreenFor({ ...ctx(['quote-wide', 'names-wide']), theme: { structure: { firstScreen: ['quote-wide', 'names-wide'], centred: true } } }, stats), 'band');
+  assert.equal(firstScreenFor(ctx(['result', 'quote', 'names']), {}), 'statement');
+  // A case whose results this build may not show, or a figure waiting to be confirmed, is no proof.
+  const waits = { id: 'w', type: 'statistic', text: 'x', may_show: 'confirm_first' };
+  const held = { path: '/case-studies/b/', source: { results: [{ value: '5', label: 'x', proof: 'w' }] } };
+  assert.equal(firstScreenFor(ctx(['result', 'quote', 'names'], { caseStudies: [held], brief: { proof: [waits] } }), {}), 'statement');
   // The copy may name the case a proof-led first screen opens with.
-  assert.equal(firstScreenFor(ctx(['result', 'quote', 'names'], { caseStudies: [aCase] }), { case: '/case-studies/other/' }), 'names');
+  assert.equal(firstScreenFor(ctx(['result', 'quote', 'names'], { caseStudies: [aCase] }), { case: '/case-studies/other/' }), 'statement');
+  // Only a direction that asked for proof gets figures in its place: a journal with no articles opens with its sentence.
+  assert.equal(firstScreenFor(ctx(['front', 'side']), stats), 'statement');
+});
+
+// A proof-led direction whose site has no proof to show draws the copy's figures, and its build
+// record says so: what the page shows and what the record says are the same first screen.
+test('a proof-led first screen with no proof to show is drawn and recorded as a figures screen', async () => {
+  // The sample with no case study, its customers' words and names not to be shown, its figures kept.
+  const bare = (edit, dir) => {
+    fs.rmSync(path.join(dir, 'content/pages/case-studies'), { recursive: true });
+    fs.rmSync(path.join(dir, 'content/pages/case-studies.md'));
+    edit('site.json', (s) => { s.navigation = s.navigation.filter((n) => n.href !== '/case-studies/'); });
+    edit('brief.json', (b) => { for (const p of b.proof) if (['testimonial', 'client_name', 'certification', 'award'].includes(p.type)) p.may_show = 'no'; });
+  };
+  for (const [align, variant, look] of [['left', 'panel', 'data_led'], ['centre', 'band', 'data_led']]) {
+    const b = await build(withSettings('d1', { '/taste/layout/hero': 'proof_led', '/taste/layout/align': align }, bare), { direction: 'd1' });
+    const hero = section(read(b, 'index.html'), 'hero');
+    assert.match(hero, new RegExp(`fs-${variant} `), `${align}: figures`);
+    assert.doesNotMatch(hero, /hero__result|proof-list|blockquote/, `${align}: nothing drawn as proof`);
+    assert.match(hero, /data-stat/, `${align}: the copy's figures`);
+    const record = JSON.parse(fs.readFileSync(path.join(b.out, 'build.json'), 'utf8'));
+    assert.equal(record.theme.structure.first_screen, variant, `${align}: recorded as drawn`);
+    assert.equal(LOOK_OF_SCREEN[record.theme.structure.first_screen], look);
+  }
 });
 
 test('the copy names the case a proof-led first screen opens with, and a wrong address is refused', async () => {
