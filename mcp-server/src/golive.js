@@ -253,20 +253,23 @@ export class GoLivePublisher {
   }
 
   // Routes the site's host names to its live Worker (the go-live module's
-  // attachHosts): the site's own host and its twin with or without "www.", so
-  // that the old site's addresses on either host reach the site's redirects.
-  // Answers { hosts }; the site's entry keeps them.
+  // attachHosts): the site's own host and its twin with or without "www.", and
+  // an old site's hosts, so that an old address on any of them reaches the
+  // site's redirects. canonical, one of the hosts, is the site's own: every
+  // other host then sends each request on to the same path there, by a
+  // redirect rule in its zone. Answers { hosts, canonical, redirects }; the
+  // site's entry keeps them.
   //
   // A host that another site's entry here holds (routed to it, or named as its
   // canonical host or as one it sends on) is refused by name, and nothing is
   // routed: Cloudflare refuses a host that is attached to another Worker, but
   // our own record of which site has which host is checked first, so that a
   // host it lists for another site is never taken, whatever Cloudflare shows.
-  async attachHosts(siteId, hosts) {
+  async attachHosts(siteId, hosts, { canonical = null } = {}) {
     this.#site(siteId);
     return this.#act(siteId, async (hosting) => {
       if (hosting.live == null) throw new PublishError('Nothing of this site is live yet, so no host name is routed to it');
-      const wanted = [...new Set((hosts ?? []).map((h) => String(h).trim().toLowerCase()))];
+      const wanted = [...new Set([...(hosts ?? []), ...(canonical ? [canonical] : [])].map((h) => String(h).trim().toLowerCase()))];
       const others = (await this.db.prepare('SELECT id, hosting FROM sites WHERE id <> ? AND hosting IS NOT NULL').bind(siteId).all()).results;
       const heldBy = new Map();
       for (const row of others) {
@@ -279,9 +282,13 @@ export class GoLivePublisher {
       const taken = wanted.filter((h) => heldBy.has(h));
       if (taken.length) throw new PublishError(`${taken.map((h) => `"${h}" is routed to the site "${heldBy.get(h)}"`).join('; ')} in our records. Nothing was routed: a person decides which site the host belongs to`);
       const publisher = await this.#publisher(siteId, hosting, 'live', null);
-      const out = await this.#call(siteId, 'attach hosts', () => publisher.attachHosts(hosts));
+      const out = await this.#call(siteId, 'attach hosts', () => publisher.attachHosts(hosts, { canonical }));
       hosting.hosts = [...new Set([...(hosting.hosts || []), ...out.hosts])];
-      return { hosts: out.hosts };
+      if (out.canonical) {
+        hosting.canonical_host = out.canonical;
+        hosting.host_redirects = out.redirects;
+      }
+      return { hosts: out.hosts, canonical: out.canonical ?? null, redirects: out.redirects ?? [] };
     });
   }
 

@@ -34,6 +34,18 @@
 //
 //   versionBindings     GET   /workers/workers/{store}/versions/{id}         the types of Cloudflare's SDK
 //   queryDatabase       POST  /d1/database/{id}/query                        the types of Cloudflare's SDK
+//
+// And five with which attachHosts, at go-live, routes the site's host names to
+// its Worker and sends every host but the canonical one on to it. The first
+// two are ASSUMED (the API reference of Custom Domains could not be read); the
+// last three were read in Cloudflare's pages on 7 December 2026. These three
+// are under /zones, not under the account:
+//
+//   attachDomain        PUT   /workers/domains                               ASSUMED: the pages on Custom Domains, not the reference
+//   listDomains         GET   /workers/domains                               ASSUMED, as above
+//   zoneOf              GET   /zones?name=&account.id=                       List Zones
+//   redirectRules       GET   /zones/{zone}/rulesets/phases/http_request_dynamic_redirect/entrypoint   Rulesets API
+//   setRedirectRules    PUT   the same                                       Rulesets API; Single Redirects
 
 import { randomBytes } from 'node:crypto';
 import { encodeMultipart } from './multipart.js';
@@ -545,6 +557,66 @@ export function createCloudflareClient({ accountId, apiBase = REAL_API_BASE, tra
     async listDomains() {
       const { result } = await call({ step: 'list the host names', method: 'GET', url: `${account}/workers/domains`, token: 'api', retry: true });
       return Array.isArray(result) ? result.map((d) => ({ hostname: d?.hostname, service: d?.service })) : [];
+    },
+
+    // The zone of this account that holds a host name: { id, name }, or null. READ, in
+    // Cloudflare's pages: "To retrieve a list of zones you have access to, use the List Zones
+    // operation" (GET /zones), which "you can filter by account.id", and by name, as its
+    // command-line tool does ("cf zones list --name example.com"). A host is tried from its
+    // longest parent name to its shortest of two labels, so that www.example.co.uk finds
+    // example.co.uk; the first zone of that exact name on this account is the one.
+    async zoneOf(host) {
+      const labels = String(host).toLowerCase().split('.');
+      for (let i = 0; i <= labels.length - 2; i++) {
+        const name = labels.slice(i).join('.');
+        const { result } = await call({
+          step: 'find the zone of a host name',
+          method: 'GET',
+          url: `${apiBase}/zones?name=${encodeURIComponent(name)}&account.id=${encodeURIComponent(accountId)}`,
+          token: 'api',
+          retry: true,
+        });
+        const zone = Array.isArray(result) ? result.find((z) => String(z?.name).toLowerCase() === name && typeof z?.id === 'string') : null;
+        if (zone) return { id: whole(zone.id, "the zone's id", 'find the zone of a host name'), name };
+      }
+      return null;
+    },
+
+    // The zone's redirect rules: the rules of its entry point ruleset for the phase
+    // http_request_dynamic_redirect, where "redirect rules" go. READ, in Cloudflare's pages
+    // (Rulesets API, "Get a zone entry point ruleset"): GET
+    // /zones/{zone}/rulesets/phases/{phase}/entrypoint; "If the entry point ruleset does not
+    // exist, the API will return a 404 Not Found". Answers the list of rules, empty for none.
+    async redirectRules(zoneId) {
+      const { status, result } = await call({
+        step: 'read the redirect rules of a zone',
+        method: 'GET',
+        url: `${apiBase}/zones/${encodeURIComponent(zoneId)}/rulesets/phases/http_request_dynamic_redirect/entrypoint`,
+        token: 'api',
+        allow: [404],
+        retry: true,
+      });
+      if (status === 404) return [];
+      return Array.isArray(result?.rules) ? result.rules : [];
+    },
+
+    // Sets the zone's redirect rules, every one of them. READ, in the same pages ("Update a
+    // zone entry point ruleset"): PUT on the same address with { rules }, which "replace the
+    // entire list of rules in the ruleset. If you omit existing rules from the request body,
+    // those rules will be removed", and which creates the entry point if there is none. So the
+    // caller sends back every rule it read, with its own changed.
+    async setRedirectRules(zoneId, rules) {
+      const body = { rules };
+      const { result } = await call({
+        step: 'set the redirect rules of a zone',
+        method: 'PUT',
+        url: `${apiBase}/zones/${encodeURIComponent(zoneId)}/rulesets/phases/http_request_dynamic_redirect/entrypoint`,
+        token: 'api',
+        ...json(body),
+        show: body,
+        retry: true,
+      });
+      return Array.isArray(result?.rules) ? result.rules : [];
     },
 
     async currentDeployment(name) {

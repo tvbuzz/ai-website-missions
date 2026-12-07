@@ -484,7 +484,13 @@ export function scoreLinks(crawl) {
   // Pages a visitor cannot reach by links: in the sitemap, answering, and never reached by the crawl
   // (as a page or as a link target), compared by the address each lands on after redirects.
   const reached = new Set([...crawl.pages.map((p) => p.url), ...[...crawl.targets.entries()].filter(([, s]) => s === 200).map(([u]) => u), ...(crawl.finals ? [...crawl.finals.values()] : [])]);
-  const orphans = smUrls.filter((u) => u.status === 200 && !reached.has(u.loc) && !reached.has(u.final));
+  // A build of this generator, scored here, also says which pages it holds (its build.json:
+  // `listed` in a draft, which lists nothing in its sitemap, else `indexed`), as crawl.listed. With
+  // no sitemap entries to compare with, orphans are measured against that list.
+  const fromBuild = !smUrls.length && crawl.listed?.length ? crawl.listed : null;
+  const orphans = fromBuild
+    ? fromBuild.filter((u) => !reached.has(u)).map((loc) => ({ loc }))
+    : smUrls.filter((u) => u.status === 200 && !reached.has(u.loc) && !reached.has(u.final));
   const universe = n + orphans.length;
   const shallow = html.filter((p) => p.depth <= 3).length;
   const ctx = median(html.map((p) => p.contextualLinks));
@@ -507,8 +513,8 @@ export function scoreLinks(crawl) {
       `each of ${ROBOT_AGENTS.join(', ')}, by the group that names it, else "*"`), closed),
     gate(part('The robots file names the sitemap', 3, r.namesSitemap ? 1 : 0, r.namesSitemap ? 'yes' : 'no'), unlisted),
     part('Pages name themselves as canonical, and that address answers', 10, share(canonOk, n), `${canonOk} of ${n}`),
-    gate(part('No orphan pages (sitemap pages that no link reaches)', 10, crawl.capped || !smUrls.length ? 0.5 : 1 - share(orphans.length, universe),
-      crawl.capped ? 'crawl stopped at its limit: unmeasured' : smUrls.length ? `${orphans.length} orphan(s)` : 'no sitemap entries to compare with: unmeasured', 'unmeasured counts half'), unlisted && !crawl.capped),
+    gate(part('No orphan pages (sitemap pages that no link reaches)', 10, crawl.capped || (!smUrls.length && !fromBuild) ? 0.5 : 1 - share(orphans.length, universe),
+      crawl.capped ? 'crawl stopped at its limit: unmeasured' : smUrls.length ? `${orphans.length} orphan(s)` : fromBuild ? `${orphans.length} orphan(s) of the build's ${fromBuild.length} pages` : 'no sitemap entries to compare with: unmeasured', 'unmeasured counts half'), unlisted && !crawl.capped && !fromBuild),
     part('Pages within three clicks of home', 5, share(shallow, n), `${shallow} of ${n}`),
     part('Links in the text of a page (not menu or footer): 3 or more per page', 5, Number.isFinite(ctx) ? ctx / 3 : 0, `median ${Number.isFinite(ctx) ? ctx : 0} per page`),
     gate(part('Pages open to indexing (no noindex, not blocked by robots)', 10, share(html.filter((p) => !p.noindex && !p.robotsBlocked).length, n), `${html.filter((p) => !p.noindex && !p.robotsBlocked).length} of ${n}`), closed),
@@ -1029,7 +1035,9 @@ export async function measureSpeed(browser, urls, { runs = 3, log = () => {} } =
 }
 
 // The whole scorecard for one site, served at `home`.
-export async function scoreSite({ chromium, home, label, maxPages, speedPages = 6, runs = 3, proxy, log = () => {} }) {
+// listed: for a build of this generator, the addresses of the pages it holds (from its build.json),
+// against which orphans are measured when its sitemap lists nothing, as a draft's does.
+export async function scoreSite({ chromium, home, label, maxPages, speedPages = 6, runs = 3, proxy, listed = null, log = () => {} }) {
   const { request } = createRequire(import.meta.url)('playwright');
   // A proxy is used only for a live site; a site served on this machine is reached directly.
   const viaProxy = proxy && !/^http:\/\/(127\.0\.0\.1|localhost)[:/]/.test(home) ? { proxy: { server: proxy } } : {};
@@ -1052,6 +1060,7 @@ export async function scoreSite({ chromium, home, label, maxPages, speedPages = 
   try {
     log(`${label}: crawling ${home}`);
     const crawl = await crawlSite({ api, parser: parserPage, home, ...(maxPages ? { maxPages } : {}), log });
+    if (listed?.length) crawl.listed = listed.map((p) => new URL(p, home).href);
     for (const p of crawl.pages) p.isArticle = looksLikeArticle(p);
     const feedRead = await readFeed({ api, parser: parserPage, crawl });
     const speedUrls = pickSpeedPages(crawl.pages, speedPages);

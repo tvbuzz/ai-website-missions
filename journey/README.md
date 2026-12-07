@@ -106,14 +106,24 @@ once a person of the team confirms it in the go-live record (`conductor.confirmH
 hosts, { by })`). The answers are kept on the client's record (`host_answers`); the record's
 `hosts.waiting` lists the old hosts nobody has answered yet.
 
+One of the hosts routed is canonical: the host of the new site's origin, the address its pages
+name (with no origin, the host the old site itself answered on, once a person confirmed it as the
+client's own). Every other host sends each request on, with a 301, to the same path there, by a
+redirect rule in its zone, and the canonical host sends an old path on to its new page; so an old
+"www" address takes two hops and lands on its page (publisher/README.md, "Host names"). A host
+nobody confirmed, or one that our records give to another site, is never canonical, so nothing is
+sent on to it. The record keeps the hosts, the canonical one and the redirects, and the live mail
+names them.
+
 Whatever anyone confirmed, a host that our records give to another client's site is never routed
 to this one (`src/hosts.js`): a host routed to another site, another client's own host (their
 origin and its twin), or, against a confirmation here, a host a person confirmed for another
 client. Such a host is listed in the record's `hosts.held`, with the other site, for a person to
 settle; the rest are routed. Site control checks the same against its own entries before it
 asks Cloudflare (`mcp-server/src/golive.js`, `attachHosts`). A refusal (the domain is not on the
-Cloudflare account, another Worker holds it, another site's entry holds it) is written into the
-record and asked again at the next tick; the site stays live on its own address meanwhile.
+Cloudflare account, another Worker holds it, another site's entry holds it, another redirect rule
+already answers on a host) is written into the record and asked again at the next tick; the site
+stays live on its own address meanwhile.
 `test/old-site.test.js` walks one invented client through all of it; `test/own-hosts.test.js`
 has two clients on one account, the first one's old site redirecting to the second's domain.
 

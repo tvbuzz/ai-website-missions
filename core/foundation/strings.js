@@ -72,6 +72,7 @@ export const S = {
   fromThisCaseStudy: 'From this case study',
   allCaseStudies: 'All case studies',
   noArticles: 'Nothing has been published here yet.',
+  sitePages: 'Pages',
   notFoundTitle: 'Page not found',
   notFoundText: 'That address does not lead anywhere. These do:',
   consentText: 'We would like to count visits so we can see which pages help. Nothing is loaded unless you accept.',

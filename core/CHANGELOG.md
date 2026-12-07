@@ -4,6 +4,20 @@ Every site records the core version it was built with, in its `build.json` and i
 
 How versions move: a patch for a fix that changes no page's meaning; a minor version for something added to every site (a schema type, a head tag, a check); a major version when a site's folder must change to build again.
 
+## 0.20.0
+
+Built apart on the tenth join's base, where it numbered itself 0.17.0; the thirteenth join numbers it 0.20.0, above the twelfth join's 0.19.2.
+
+### Every carried page is linked from somewhere (the site-index line)
+
+A site carried from an old one has every page linked from somewhere. A trial on a real old site, built as a draft, left ten pages that no link reached from the home page: offer pages that the menu did not list. A list of the carried pages, written once by hand, could not know them. The core now writes the list.
+
+- `site.json` may name `site_index`, the address of one of the site's pages of the template `page`. The build draws that page last, and below its own words lists every page of the site that is no article, list of articles, topic, thank-you or missing page, and none marked `noindex`; and with them any page at all, an article too, that no link reaches from the home page when the index's own links are not counted. Pages in a folder stand under the title of the folder's own page; the others stand first, under "Pages". Linked from the footer, the index puts every page one link from every other, and the build's note on pages that nothing reaches has nothing left to name.
+- A `site_index` that names no page of the site, or a page of another template, stops the build by name.
+- The build's record of the index page carries how many pages it lists (`siteIndex` on the page).
+
+A minor version, for the added setting. No site's folder has to change to build again, and a site without `site_index` builds the same pages, bar the core's version and digest.
+
 ## 0.19.2
 
 Built apart on the eleventh join's 0.18.0, where it numbered itself 0.18.1; the twelfth join numbers it 0.19.2. Vivid colour is vivid where the brief gives no colour. A fix: no site's folder has to change to build again.

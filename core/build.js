@@ -94,6 +94,56 @@ export function claimOutput(outDir, siteDir) {
   return out;
 }
 const TEMPLATES = { home, ...simple, ...articlePages };
+
+// The page that site.json's site_index names: one of the site's own pages of the template
+// "page", whose words open the list the build adds below them. None without the setting.
+function siteIndexPage(settings, pages) {
+  if (settings.site_index == null) return null;
+  let at;
+  try { at = pagePath(settings.site_index); } catch { throw new BuildError(`site.json: site_index is "${settings.site_index}", which is not a page address of this site (like /site-index/)`); }
+  const page = pages.find((p) => p.path === at);
+  if (!page) throw new BuildError(`site.json: site_index names ${at}, and no page of the site has that address. Add a page there (content/pages, template: page), or leave site_index out`);
+  if (page.kind !== 'page') throw new BuildError(`site.json: site_index names ${at}, which is a page of the template "${page.kind}". The site index is a page of the template "page"`);
+  return page;
+}
+
+// What the site index lists: every page of the site that is no article, list of articles,
+// topic, thank-you or missing page, and none a search engine is told to pass over; and with
+// them any page at all that no link reaches from the home page when the index's own links are
+// not counted, so that nothing is left that only the sitemap finds. Grouped by the first folder
+// of the address, under the title of that folder's own page; pages with no such page stand
+// first, as the site's pages. Each group in the order of its titles.
+const NOT_INDEXED = new Set(['article', 'listing', 'topic', 'notfound', 'thanks']);
+function siteIndexList(indexPage, pages, origin) {
+  const atPath = new Map(pages.map((p) => [p.path, p]));
+  const reached = new Set(['/']);
+  for (const queue = ['/']; queue.length;) {
+    for (const [, href] of (atPath.get(queue.shift())?.html || '').matchAll(/<a\b[^>]*\shref="([^"#?]*)/g)) {
+      const to = href.startsWith(origin) ? href.slice(origin.length) || '/' : href;
+      if (to !== indexPage.path && atPath.has(to) && !reached.has(to)) { reached.add(to); queue.push(to); }
+    }
+  }
+  const shown = (p) => p !== indexPage && p.kind !== 'notfound' && p.kind !== 'thanks' && p.source?.noindex !== true;
+  const listed = pages.filter((p) => shown(p) && (!NOT_INDEXED.has(p.kind) || !reached.has(p.path)));
+  const titleOf = (p) => p.source?.nav_title || p.title;
+  const groups = new Map(); // folder ('' for the site's own pages) -> pages
+  for (const p of listed) {
+    const parts = p.path.split('/').filter(Boolean);
+    const folder = parts.length > 1 && atPath.has(`/${parts[0]}/`) ? parts[0] : '';
+    if (!groups.has(folder)) groups.set(folder, []);
+    groups.get(folder).push(p);
+  }
+  const heading = (folder) => (folder ? titleOf(atPath.get(`/${folder}/`)) : S.sitePages);
+  const order = [...groups.keys()].sort((x, y) => (x === '' ? -1 : y === '' ? 1 : heading(x).localeCompare(heading(y))));
+  const headings = [];
+  const parts = order.map((folder) => {
+    const id = `index-${folder || 'pages'}`;
+    headings.push({ id, text: heading(folder) });
+    const items = groups.get(folder).sort((x, y) => titleOf(x).localeCompare(titleOf(y)) || x.path.localeCompare(y.path));
+    return `<h2 id="${esc(id)}">${esc(heading(folder))}</h2>\n<ul class="site-index">${items.map((p) => `<li><a href="${esc(p.path)}">${esc(titleOf(p))}</a></li>`).join('')}</ul>`;
+  });
+  return { html: parts.join('\n'), headings, count: listed.length };
+}
 // The gate's finds for the build's record: one entry for each file and fact.
 const tally = (finds) => [...finds.reduce((m, f) => {
   const key = `${f.file}\n${f.fact.id}`;
@@ -568,7 +618,7 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
 
   // Render.
   const problems = [];
-  for (const page of pages) {
+  const render = (page) => {
     if (draft) page.noindex = true; // a draft is shown to the client, never to a search engine
     page.faq = undefined; // the questions a page shows are gathered as it is drawn
     const ctx = { site, brief, theme, page, img: page.img, actions, proof, articles, servicePages, caseStudies, caseStudiesIndex, draft, home: homeCopy, shown: new Set(), next };
@@ -586,6 +636,17 @@ export async function buildSite({ siteDir, outDir, direction, draft: asked = fal
         bodyClass: `page--${page.kind} scheme-${theme.scheme} density-${theme.density} motion-${theme.motion} struct-${theme.structure.family}${draft ? ' is-draft' : ''}`,
       }));
     });
+  };
+  // The site index (site.json's site_index) is drawn last: it lists the pages, so that a page
+  // that no menu, list or text leads to is still one link from every page that links the index.
+  const indexPage = siteIndexPage(settings, pages);
+  for (const page of pages) if (page !== indexPage) render(page);
+  if (indexPage) {
+    const list = siteIndexList(indexPage, pages, origin);
+    indexPage.bodyHtml = `${indexPage.bodyHtml || ''}\n${list.html}`;
+    indexPage.headings = [...(indexPage.headings || []), ...list.headings];
+    indexPage.siteIndex = list.count;
+    render(indexPage);
   }
 
   // A link to a page this build leaves out leads nowhere on the finished site. Said with what

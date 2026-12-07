@@ -232,15 +232,39 @@ export function createConductor({
   // words) and its twin with or without "www.", and the old site's hosts that a person said are
   // the client's own, each with its twin; never a host that another client's record gives to
   // that client (hosts.js). Asked once the site is live; asking again changes nothing.
+  // The one host that is the site's own, which every other host sends on to: the host of the
+  // new site's origin, as its pages name it; with no origin, the host the old site itself
+  // answered on (where its start address led), so that search engines keep the address they
+  // knew. Only ever one of the hosts to route (want): an old site's host that nobody confirmed,
+  // or that our records give to another site, is never canonical, so no other host is sent to
+  // it. Null when neither is among them: then every host serves the site as it is.
+  function canonicalHost(rec, want) {
+    const of = (u) => { try { return new URL(u).hostname.toLowerCase(); } catch { return null; } };
+    const own = rec.origin ? of(rec.origin) : null;
+    if (usable(own) && want.includes(own)) return own;
+    const old = rec.old_site?.read && rec.old_site.origin ? of(rec.old_site.origin) : null;
+    return usable(old) && want.includes(old) ? old : null;
+  }
+  // The live mail's line on the host names, when they were routed.
+  function hostsLine(rec) {
+    const attached = rec.hosts?.attached || [];
+    if (!attached.length) return [];
+    const oldWords = rec.old_site?.read ? ' The addresses of your old site lead to their new pages there, with permanent redirects.' : '';
+    const own = rec.hosts.canonical;
+    const others = attached.filter((h) => h !== own);
+    if (!own || !attached.includes(own)) return [`It answers on ${attached.join(' and ')} too.${oldWords}`];
+    return [`Its own address is ${own}.${others.length ? ` ${others.join(' and ')} ${others.length === 1 ? 'sends' : 'send'} every visitor on to the same page there.` : ''}${oldWords}`];
+  }
   async function hostsDue(rec) {
     const { want, held, waiting } = hostsPlan(rec, all());
+    const canonical = canonicalHost(rec, want);
     const publisher = siteControl.server.publisher;
     if (held.length && JSON.stringify(rec.hosts?.held ?? []) !== JSON.stringify(held)) {
       log({ journey: 'host names held: our records give them to another site', site: rec.site, held });
     }
     if (!want.length || !rec.site_control || typeof publisher?.attachHosts !== 'function') return rec;
     const also = { ...(held.length ? { held } : {}), ...(waiting.length ? { waiting } : {}) };
-    if (rec.hosts?.attached && want.every((h) => rec.hosts.attached.includes(h))) {
+    if (rec.hosts?.attached && want.every((h) => rec.hosts.attached.includes(h)) && (rec.hosts.canonical ?? null) === canonical) {
       // Routed already; what is held or waits is written down when it changes.
       if (JSON.stringify(rec.hosts.held ?? []) !== JSON.stringify(held) || JSON.stringify(rec.hosts.waiting ?? []) !== JSON.stringify(waiting)) {
         const { held: h0, waiting: w0, ...kept } = rec.hosts;
@@ -250,12 +274,12 @@ export function createConductor({
       return rec;
     }
     try {
-      const out = await publisher.attachHosts(rec.site_control.site, want);
-      rec.hosts = { attached: out.hosts, ...also, at: new Date().toISOString() };
-      log({ journey: 'host names routed', site: rec.site, hosts: out.hosts });
+      const out = await publisher.attachHosts(rec.site_control.site, want, { canonical });
+      rec.hosts = { attached: out.hosts, canonical: out.canonical ?? null, redirects: out.redirects ?? [], ...also, at: new Date().toISOString() };
+      log({ journey: 'host names routed', site: rec.site, hosts: out.hosts, canonical: rec.hosts.canonical });
     } catch (error) {
       // The site is live at its own address all the same; the host names wait for a person.
-      rec.hosts = { wanted: want, ...also, problem: String(error?.message || error).slice(0, 1000), at: new Date().toISOString() };
+      rec.hosts = { wanted: want, canonical, ...also, problem: String(error?.message || error).slice(0, 1000), at: new Date().toISOString() };
       log({ journey: 'host names not routed', site: rec.site, what: rec.hosts.problem });
     }
     save(rec);
@@ -413,7 +437,7 @@ export function createConductor({
     const fee = await feeFor(rec);
     queue(rec, { to: rec.email, subject: 'Your site is live', text: [
       `Your site is live at ${address}`,
-      ...(rec.hosts?.attached?.length ? [`It answers on ${rec.hosts.attached.join(' and ')} too.${rec.old_site?.read ? ' The addresses of your old site lead to their new pages there, with permanent redirects.' : ''}`] : []),
+      ...hostsLine(rec),
       `From now on you change it by talking to your assistant. Add this address as a connector: ${server.mcpUrl}`,
       `It signs you in with a code mailed to this address (${rec.email}). Then ask for what you want: "swap that photo", "write up this idea and post it today".`,
       // Only what is so: the fee line is there when sign-up says the fee runs.
