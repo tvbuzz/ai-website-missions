@@ -233,6 +233,8 @@ export async function crawlSite({ start, delayMs = 1000, maxPages = 3000, maxPer
       if (k) enqueue(k, 'redirect', path, rec.depth);
       continue;
     }
+    // The file a site writes for AI assistants is kept too, so that what it tells them can be read again.
+    if (keep && path === '/llms.txt' && r.status === 200 && /^text\/plain/.test(rec.type || '') && r.body != null) keep(path, r.body);
     if (r.status !== 200 || !/html/.test(rec.type || '') || r.body == null) continue;
     if (keep) keep(path, r.body);
     Object.assign(rec, readInto(r.body, full(path), keyOf));

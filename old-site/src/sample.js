@@ -18,9 +18,11 @@ import { squash } from './html.js';
 const BASE = fileURLToPath(new URL('../../test/fixtures/minimal-site/brief.json', import.meta.url));
 const pathOf = (u) => { try { return new URL(u).pathname; } catch { return null; } };
 
+// origin: the new site's own address (https), when it is not the old one's: for an old site
+// served on this machine, which a build cannot take as its address.
 // otherPages: also carry every other page of words (documentation, landing pages, policies) as a
 // plain page at its old address, as a move that keeps the old site's content would.
-export function writeSampleSite(dir, { facts, crawl, base = BASE, updated = new Date().toISOString().slice(0, 10), otherPages = true } = {}) {
+export function writeSampleSite(dir, { facts, crawl, base = BASE, updated = new Date().toISOString().slice(0, 10), otherPages = true, origin = crawl.site.origin } = {}) {
   const draft = facts.draft;
   if (!draft.company?.name || !draft.company?.one_liner || !draft.offers?.length) throw new Error('The drafted facts lack a name, a one-line description or an offer: the generator needs all three.');
   const host = new URL(crawl.site.home).host;
@@ -74,7 +76,7 @@ export function writeSampleSite(dir, { facts, crawl, base = BASE, updated = new 
   const section = top && !offerPages.some((p) => p.path === top[0]) ? top[0] : '/articles/';
   const name = brief.company.name;
   const SITE = {
-    origin: crawl.site.origin,
+    origin,
     email: draft.buying?.contact?.email || `hello@${host}`,
     updated,
     pages: offerPages,
@@ -104,6 +106,9 @@ sections:
     settings: { organization: { ...(draft.company.legal_name ? { legal_name: draft.company.legal_name } : {}) } },
   };
   fs.rmSync(dir, { recursive: true, force: true });
+  // An offer kept at a nested old address (/services/survey/) is written in a folder of its own,
+  // which the site writer does not make.
+  for (const p of offerPages) fs.mkdirSync(path.dirname(path.join(dir, 'content', 'pages', `${p.path.replace(/^\/|\/$/g, '')}.md`)), { recursive: true });
   writeSite(dir, brief, SITE);
   // The one article the writer makes is a placeholder: the old site's own take its place.
   fs.rmSync(path.join(dir, 'content', 'articles'), { recursive: true, force: true });
