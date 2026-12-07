@@ -19,10 +19,21 @@ export const HOST_FACT_PREFIX = 'old-site-host-';
 
 export const twin = (h) => (h.startsWith('www.') ? h.slice(4) : `www.${h}`);
 export const bare = (h) => (h.startsWith('www.') ? h.slice(4) : h);
+// A host name as it is compared: lower-case, with no final dot (a URL keeps one: "x.example." is
+// the same name as "x.example").
+export const norm = (h) => String(h ?? '').trim().toLowerCase().replace(/\.+$/, '');
+// Whether two names are one domain, or one sits inside the other (blog.x.example in x.example),
+// twins taken as one: a name inside another client's domain is in their zone, and a domain above
+// another client's host holds that host's zone, so neither is routed to anyone else.
+export function related(a, b) {
+  const x = bare(norm(a));
+  const y = bare(norm(b));
+  return Boolean(x && y) && (x === y || x.endsWith(`.${y}`) || y.endsWith(`.${x}`));
+}
 // A name that can be routed: no port, no address by number, nothing local.
 export const usable = (h) => typeof h === 'string' && Boolean(h) && !/^(localhost|127\.|\[)/.test(h) && !h.includes(':') && !/^\d+\.\d+\.\d+\.\d+$/.test(h);
 const pair = (h) => [h, twin(h)];
-const hostOf = (u) => { try { return new URL(u).hostname.toLowerCase(); } catch { return null; } };
+const hostOf = (u) => { try { return norm(new URL(u).hostname); } catch { return null; } };
 
 // The site's own hosts: its origin's host and that host's twin.
 export function ownHosts(rec) {
@@ -38,7 +49,7 @@ export function hostsToConfirm(rec, oldSite = rec.old_site) {
   const own = new Set(ownHosts(rec));
   const names = new Map();
   for (const h of [...(oldSite.hosts || []), ...(oldSite.moved_hosts || [])]) {
-    const host = String(h).toLowerCase();
+    const host = norm(h);
     if (!usable(host) || own.has(host)) continue;
     const b = bare(host);
     if (!names.has(b)) names.set(b, pair(b));
@@ -72,7 +83,7 @@ export function hostFact({ id, host }, source) {
 // The newest answer for a host wins.
 export function confirmedHosts(rec) {
   const last = new Map();
-  for (const a of rec.host_answers || []) last.set(a.host, a);
+  for (const a of rec.host_answers || []) last.set(norm(a.host), { ...a, host: norm(a.host) });
   return [...last.values()].filter((a) => a.answer === 'confirm').flatMap((a) => pair(a.host));
 }
 
@@ -82,7 +93,7 @@ export function confirmedHosts(rec) {
 export function hostsGiven(records, site) {
   const given = new Map();
   const give = (host, other, how) => {
-    const h = String(host).toLowerCase();
+    const h = norm(host);
     if (!given.has(h)) given.set(h, []);
     if (!given.get(h).some((g) => g.site === other && g.how === how)) given.get(h).push({ site: other, how });
   };
@@ -104,7 +115,8 @@ const stands = (theirs, mine) => RANK[theirs] >= RANK[mine];
 
 // The hosts to route now: { want, held: [{ host, site }], waiting: [host], toProve: [host] }.
 // want is the site's own hosts and the old site's hosts a person confirmed, less any that our
-// records give to another site; held are those, with the site they are given to; waiting are the
+// records give to another site, or that sit inside or above a host they give to another site
+// (related, after lower-casing and dropping a final dot); held are those, with the site they are given to; waiting are the
 // old site's hosts nobody has answered yet; toProve are the confirmed hosts of want (bare, one for
 // a host and its twin), which the conductor routes only once their proof record is found.
 export function hostsPlan(rec, records) {
@@ -115,11 +127,12 @@ export function hostsPlan(rec, records) {
   const held = [];
   for (const host of [...new Set([...own, ...confirmed])]) {
     const mine = own.has(host) ? 'own' : 'confirmed';
-    const against = (given.get(host) || []).find((g) => stands(g.how, mine));
+    // Another site's claim on this very name, or on a name inside or above it.
+    const against = [...given].filter(([g]) => related(host, g)).flatMap(([, list]) => list).find((g) => stands(g.how, mine));
     if (against) held.push({ host, site: against.site });
     else want.push(host);
   }
-  const waiting = hostsToConfirm(rec).flatMap((q) => q.hosts).filter((h) => !confirmed.has(h) && !(rec.host_answers || []).some((a) => a.host === bare(h)));
+  const waiting = hostsToConfirm(rec).flatMap((q) => q.hosts).filter((h) => !confirmed.has(h) && !(rec.host_answers || []).some((a) => norm(a.host) === bare(h)));
   // The hosts of want that are not the site's own: each is routed only once its proof record is
   // found (checkProof below), one record for a host and its twin.
   const toProve = [...new Set(want.filter((h) => !own.has(h)).map(bare))];
@@ -150,13 +163,13 @@ export const TOKEN = /^[a-f0-9]{32}$/;
 // DNS providers the client types only the label, the part before their domain.
 export function proofRecord(host, token) {
   if (!TOKEN.test(token || '')) throw new Error('A proof record needs the site\'s token: 32 hex digits');
-  const b = bare(String(host).toLowerCase());
+  const b = bare(norm(host));
   return { type: 'TXT', name: `${PROOF_LABEL}.${b}`, label: PROOF_LABEL, value: `${PROOF_PREFIX}${token}` };
 }
 
 // What the client is asked, in plain words: one step, said once, with what to add and where.
 export function proofAsk(hosts, token) {
-  const names = [...new Set(hosts.map((h) => bare(String(h).toLowerCase())))];
+  const names = [...new Set(hosts.map((h) => bare(norm(h))))];
   const one = names.length === 1;
   const lines = [
     `So that ${names.join(' and ')} can lead to your new site, we first check that ${one ? 'it is' : 'they are'} yours. That way nobody can take a web address that isn't theirs.`,

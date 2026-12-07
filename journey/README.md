@@ -109,7 +109,10 @@ hosts, { by })`). The answers are kept on the client's record (`host_answers`); 
 Whatever anyone confirmed, a host that our records give to another client's site is never routed
 to this one (`src/hosts.js`): a host routed to another site, another client's own host (their
 origin and its twin), or, against a confirmation here, a host a person confirmed for another
-client. Such a host is listed in the record's `hosts.held`, with the other site, for a person to
+client. Names are compared lower-cased and with no final dot, and a host that sits inside such a
+name (blog.x.example in x.example) or above it (x.example over shop.x.example) is held the same
+way: it is in that client's zone, or holds it. Such a host is listed in the record's `hosts.held`,
+with the other site, for a person to
 settle; the rest are routed. Site control checks the same against its own entries before it
 asks Cloudflare (`mcp-server/src/golive.js`, `attachHosts`). A refusal (the domain is not on the
 Cloudflare account, another Worker holds it, another site's entry holds it) is written into the

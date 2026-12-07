@@ -45,7 +45,7 @@ import { applyOutcome, applySettingsFacts, cannotBuildLeft } from '../../review/
 import { STUDIO, goLive } from '../../mcp-server/src/admin.js';
 import { draftFacts } from '../../old-site/src/facts.js';
 import { foldIntoSite, mapIntoSite } from '../../old-site/src/into-site.js';
-import { HOST_FACT_PREFIX, bare, checkProof, hostFact, hostsPlan, hostsToConfirm, proofAsk, proofRecord, usable } from './hosts.js';
+import { HOST_FACT_PREFIX, bare, norm, checkProof, hostFact, hostsPlan, hostsToConfirm, proofAsk, proofRecord, usable } from './hosts.js';
 
 // The decision-maker's job, as the brief is opened. The account holder is the one person we
 // know of at that moment; the interview asks their real job (question 2), and they can invite
@@ -203,7 +203,7 @@ export function createConductor({
     // The old site's hosts that are not the new site's own: each a question for the
     // decision-maker, unless it was answered before (a brief that came back to "ready").
     const old = { read: true, hosts: crawl.site.hosts, moved_hosts: crawl.site.movedHosts || [] };
-    const asked = hostsToConfirm({ ...rec, origin }, old).filter((q) => !(rec.host_answers || []).some((a) => a.host === q.host));
+    const asked = hostsToConfirm({ ...rec, origin }, old).filter((q) => !(rec.host_answers || []).some((a) => norm(a.host) === q.host));
     if (asked.length) {
       const settingsFile = path.join(dir, 'site.json');
       const settings = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));

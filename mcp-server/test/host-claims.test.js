@@ -99,3 +99,30 @@ test('a refused claim takes back the claims the same act made, as nothing was as
   assert.deepEqual(s.fake.hostsOf(await s.worker('south')), []);
   assert.deepEqual((await s.two.attachHosts('south', ['a-test.example'])).hosts, ['a-test.example']);
 });
+
+// A name inside or above another site's host is in that site's zone, or holds it: site control
+// refuses it, also written with a final dot, and two sites claiming such a pair at once do not
+// both get theirs.
+test('a host inside or above another site\'s host, or its name with a final dot, is refused by name', async (t) => {
+  const s = await twoServers(t);
+  assert.deepEqual((await s.one.attachHosts('north', ['b-test.example', 'www.b-test.example', 'shop.c-test.example'])).hosts.length, 3);
+  for (const host of ['blog.b-test.example', 'www.blog.b-test.example', 'B-TEST.example.', 'c-test.example', 'www.c-test.example']) {
+    await assert.rejects(s.two.attachHosts('south', [host]), /in our records\. Nothing was routed/, host);
+  }
+  assert.deepEqual(s.fake.hostsOf(await s.worker('south')), []);
+  assert.deepEqual((await s.two.attachHosts('south', ['other-c-test.example'])).hosts, ['other-c-test.example'], 'a name that only ends the same is not inside');
+});
+
+test('two sites claiming a domain and a name inside it at the same moment: they do not both get theirs', async (t) => {
+  const s = await twoServers(t);
+  s.fake.holdDomainLists({ count: 2, ms: 500 });
+  const both = await Promise.allSettled([
+    s.one.attachHosts('north', ['pair-test.example']),
+    s.two.attachHosts('south', ['blog.pair-test.example']),
+  ]);
+  s.fake.holdDomainLists(null);
+  const won = both.filter((r) => r.status === 'fulfilled').length;
+  assert.ok(won <= 1, `at most one: ${JSON.stringify(both.map((r) => r.status === 'fulfilled' ? r.value : String(r.reason?.message)))}`);
+  const claims = await s.claims();
+  assert.ok(claims.length <= 1 && new Set(claims.map((c) => c.site)).size <= 1, JSON.stringify(claims));
+});

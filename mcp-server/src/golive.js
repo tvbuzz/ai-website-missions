@@ -76,6 +76,11 @@ import { PublishError, LiveMoved } from './publisher.js';
 import { KEY } from './bucket.js';
 
 const SITE = /^[a-z0-9][a-z0-9-]{0,62}$/;
+// Host names as they are compared: lower-case, no final dot, "www." taken off; two names are
+// related when they are one domain or one sits inside the other (blog.x.example in x.example).
+// A host related to another site's is not routed: it is in that site's zone, or holds it.
+const hostKey = (h) => { const n = String(h ?? '').trim().toLowerCase().replace(/\.+$/, ''); return n.startsWith('www.') ? n.slice(4) : n; };
+const relatedHosts = (a, b) => { const x = hostKey(a); const y = hostKey(b); return Boolean(x && y) && (x === y || x.endsWith(`.${y}`) || y.endsWith(`.${x}`)); };
 const LEASE_SECONDS = 600;
 const RECORD = 'record.json';
 const PREVIEWS = 'preview';
@@ -268,18 +273,24 @@ export class GoLivePublisher {
     this.#site(siteId);
     return this.#act(siteId, async (hosting) => {
       if (hosting.live == null) throw new PublishError('Nothing of this site is live yet, so no host name is routed to it');
-      const wanted = [...new Set((hosts ?? []).map((h) => String(h).trim().toLowerCase()))];
+      const wanted = [...new Set((hosts ?? []).map((h) => String(h).trim().toLowerCase().replace(/\.+$/, '')))];
       const others = (await this.db.prepare('SELECT id, hosting FROM sites WHERE id <> ? AND hosting IS NOT NULL').bind(siteId).all()).results;
       const heldBy = new Map();
       for (const row of others) {
         let h;
         try { h = JSON.parse(row.hosting); } catch { continue; }
         for (const name of [...(h?.hosts || []), h?.canonical_host, ...(h?.host_redirects || []).map((r) => r?.from)]) {
-          if (typeof name === 'string' && !heldBy.has(name.toLowerCase())) heldBy.set(name.toLowerCase(), row.id);
+          const n = typeof name === 'string' ? name.toLowerCase().replace(/\.+$/, '') : null;
+          if (n && !heldBy.has(n)) heldBy.set(n, row.id);
         }
       }
-      const taken = wanted.filter((h) => heldBy.has(h));
-      if (taken.length) throw new PublishError(`${taken.map((h) => `"${h}" is routed to the site "${heldBy.get(h)}"`).join('; ')} in our records. Nothing was routed: a person decides which site the host belongs to`);
+      const said = (h) => {
+        if (heldBy.has(h)) return `"${h}" is routed to the site "${heldBy.get(h)}"`;
+        const near = [...heldBy].find(([g]) => relatedHosts(h, g));
+        return near ? `"${h}" is inside or above "${near[0]}", routed to the site "${near[1]}"` : null;
+      };
+      const taken = wanted.filter((h) => said(h));
+      if (taken.length) throw new PublishError(`${taken.map(said).join('; ')} in our records. Nothing was routed: a person decides which site the host belongs to`);
       // This site's claims on hosts it no longer asks for, and that are not routed to it, are
       // given up first: a host it once asked for and that was then dropped is free again.
       const keep = new Set([...wanted, ...(hosting.hosts || []).map((h) => String(h).toLowerCase())]);
@@ -348,6 +359,16 @@ export class GoLivePublisher {
     if (refused) {
       await this.#releaseClaims(siteId, fresh);
       throw new PublishError(`"${refused}" is held for the site "${holder}" in our records. Nothing was routed: a person decides which site the host belongs to`);
+    }
+    // A claim of another site on a name inside or above one of these (no key stops that): read
+    // after this site's claims are in, so that of two sites claiming x.example and blog.x.example
+    // at once, at least one sees the other. Both may: then both are refused, and ask again.
+    const others = (await this.db.prepare('SELECT host, site FROM host_claims WHERE site <> ?').bind(siteId).all()).results;
+    for (const host of hosts) {
+      const near = others.find((o) => relatedHosts(host, o.host));
+      if (!near) continue;
+      await this.#releaseClaims(siteId, fresh);
+      throw new PublishError(`"${host}" is inside or above "${near.host}", which is held for the site "${near.site}" in our records. Nothing was routed: a person decides which site the host belongs to`);
     }
   }
   async #releaseClaims(siteId, hosts) {
