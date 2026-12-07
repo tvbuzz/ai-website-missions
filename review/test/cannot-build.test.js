@@ -210,3 +210,54 @@ test('a must-have we can\'t build is chosen for only where a version that can be
   assert.equal(r.status, 422);
   assert.match(r.data.message, /no such must-have/);
 });
+
+// From the tenth join's separate look: must-haves we build were read as ones we can't. A must-have
+// is read clause by clause; a feed's word must stand next to the network's name; a booking needs
+// its free times or a calendar to book in; words about what the client doesn't do ask for words.
+test('must-haves we build are not read as ones we can\'t', () => {
+  for (const text of [
+    'A table of our live music nights', 'Our calendar of events, and how to book a table by phone',
+    'Our latest case studies, and our LinkedIn', 'Say plainly that we don\'t sell online', 'A page on how we keep your passwords safe',
+    'Our latest news and our Facebook page', 'Explain that we have no online shop', 'No login needed to read anything',
+    'Our latest projects, plus our Instagram handle', 'A calendar of upcoming workshops', 'Live music on Fridays, and how to book',
+  ]) assert.equal(cannotBuild({ text }), null, text);
+  for (const [text, kind] of [
+    ['Show our latest LinkedIn posts', 'social_feed'], ['Latest posts from Instagram and Facebook', 'social_feed'],
+    ['Our LinkedIn feed, and a contact form', 'social_feed'], ['A booking calendar', 'booking'],
+    ['Clients book appointments in a calendar that shows free slots', 'booking'], ['Table reservations with real-time availability', 'booking'],
+    ['We sell online and ship worldwide', 'shop'], ['A password-protected area for trade customers', 'accounts'],
+  ]) assert.equal(cannotBuild({ text })?.kind, kind, text);
+  // What is shown names the clause that asks for it.
+  assert.equal(cannotBuild({ text: 'Our case studies, and our latest Instagram posts' }).what, 'A live feed of posts from Instagram');
+});
+
+// From the tenth join's separate look (read there, run here first). A choice counts only as the
+// present decision-maker's, as a tick does: one written as the role moved is not theirs. And a
+// choice kept for a rule that no version that can be chosen lists (written before that was
+// refused) can still be taken back.
+test('only the present decision-maker\'s choice opens approval, and a stray choice can be taken back', async () => {
+  const cannot = [{ id: 'm8', text: FEED, ...cannotBuild({ text: FEED }) }];
+  const def = definition();
+  for (const v of def.versions) v.checks = { ...v.checks, cannot };
+  const s = await makeStore();
+  const opened = await s.open(def);
+  const [md, assessor, office] = [s.as(opened.links.s1), s.as(opened.links.s2), s.as(opened.links.s3)];
+  for (const p of [assessor, office]) { await scoreAll(p, [['d1', 4], ['d2', 3], ['d3', 3]]); await p.post('hand-in'); }
+  await scoreAll(md, [['d1', 5], ['d2', 3], ['d3', 2]]);
+  await md.post('hand-in');
+  assert.equal((await md.post('hand-over', { to: 's2' })).status, 200);
+  // The old decision-maker's choice, written as the role moved (here, straight into the store).
+  const round = (await s.db.prepare('SELECT id FROM rounds').first()).id;
+  await s.db.prepare("INSERT INTO cannot_build (round_id, rule, choice, by, at) VALUES (?1, 'm8', 'link', 's1', 0)").bind(round).run();
+  let why = (await assessor.state()).data.decide.approve.d1.why.join(' ');
+  assert.match(why, /something we can't build/, 'the old decision-maker\'s choice is not the new one\'s');
+  assert.equal((await assessor.put('cannot', { rule: 'm8', choice: 'leave_out' })).status, 200);
+  why = (await assessor.state()).data.decide.approve.d1.why.join(' ');
+  assert.doesNotMatch(why, /something we can't build/);
+  // A choice kept for a rule no choosable version lists any more: taken back, not refused.
+  await s.db.prepare("INSERT INTO cannot_build (round_id, rule, choice, by, at) VALUES (?1, 'm99', 'link', 's2', 0)").bind(round).run();
+  assert.equal((await assessor.del('cannot', { rule: 'm99' })).status, 200);
+  assert.equal((await s.db.prepare("SELECT COUNT(*) AS n FROM cannot_build WHERE rule = 'm99'").first()).n, 0);
+  assert.equal((await assessor.del('cannot', { rule: 'm99' })).status, 422, 'gone now, and listed by no version');
+  assert.equal((await md.del('cannot', { rule: 'm8' })).status, 403, 'only the decision-maker');
+});

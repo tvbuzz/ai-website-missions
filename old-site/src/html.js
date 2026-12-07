@@ -35,24 +35,68 @@ export function cfDecode(hex) {
     return decodeURIComponent(escape(out));
   } catch { return ''; }
 }
-const unhideEmails = (s) => (s.includes('cfemail') || s.includes('/cdn-cgi/l/email-protection')
-  ? s.replace(/<(span|a)\b[^>]*\bdata-cfemail="([0-9a-f]+)"[^>]*>[\s\S]*?<\/\1>/gi, (m, t, hex) => cfDecode(hex))
-    .replace(/href="\/cdn-cgi\/l\/email-protection#([0-9a-f]+)"/gi, (m, hex) => `href="mailto:${cfDecode(hex)}"`)
-  : s);
+// Each hidden address is found by its code, then its element's start and end are looked for
+// near it: a page of unclosed tags costs no more than its length.
+function unhideEmails(s) {
+  if (!s.includes('cfemail') && !s.includes('/cdn-cgi/l/email-protection')) return s;
+  const out = [];
+  let from = 0;
+  const closes = { span: { from: -1, at: -1 }, a: { from: -1, at: -1 } }; // the last search for each closing tag
+  const closeAfter = (t, k) => {
+    const c = closes[t];
+    if (c.from >= 0 && c.from <= k && (c.at === -1 || c.at >= k)) return c.at;
+    const at = indexOfCi(s, `</${t}>`, k);
+    closes[t] = { from: k, at };
+    return at;
+  };
+  for (let k = s.indexOf('data-cfemail="', from); k !== -1; k = s.indexOf('data-cfemail="', k + 1)) {
+    const near = Math.max(from, k - 2000);
+    const back = s.slice(near, k).lastIndexOf('<');
+    const lt = back === -1 ? -1 : near + back;
+    const tag = lt === -1 ? null : /^<(span|a)\b/i.exec(s.slice(lt, lt + 6))?.[1]?.toLowerCase();
+    if (!tag || s.slice(lt, k).includes('>')) continue;
+    const hex = /^data-cfemail="([0-9a-f]{1,1000})"/i.exec(s.slice(k, k + 1100))?.[1];
+    const ahead = s.slice(k, k + 2000).indexOf('>');
+    if (!hex || ahead === -1) continue;
+    const gt = k + ahead;
+    const end = closeAfter(tag, gt);
+    if (end === -1) continue;
+    out.push(s.slice(from, lt), cfDecode(hex));
+    from = end + tag.length + 3;
+    k = from - 1;
+  }
+  out.push(s.slice(from));
+  return out.join('').replace(/href="\/cdn-cgi\/l\/email-protection#([0-9a-f]+)"/gi, (m, hex) => `href="mailto:${cfDecode(hex)}"`);
+}
+// indexOf, with no regard to capitals in the text.
+function indexOfCi(s, what, from) {
+  const re = new RegExp(what.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&'), 'gi');
+  re.lastIndex = from;
+  return re.exec(s)?.index ?? -1;
+}
 
 export function readPage(htmlText, baseUrl) {
   const s = unhideEmails(String(htmlText ?? ''));
   const page = { lang: null, title: '', description: '', canonical: null, robots: '', meta: {}, headings: [], links: [], blocks: [], jsonld: [], images: [], forms: 0, words: 0 };
-  const stack = []; // open elements: { tag, zone }
+  // Open elements: { tag, zone, at }, at being the zone it stands in. A page of open tags costs
+  // no more than its length: the zone, whether the body is open and which tags are open are kept
+  // as elements open and close, never found by walking the stack.
+  const stack = [];
+  const open = new Map(); // tag -> how many are open
+  const opened = (e) => { stack.push(e); open.set(e.tag, (open.get(e.tag) || 0) + 1); };
+  const closeFrom = (k) => { for (let n = k; n < stack.length; n++) open.set(stack[n].tag, open.get(stack[n].tag) - 1); stack.length = k; };
   let text = []; // the words of the block being read
+  let wordy = false; // whether text holds anything but white space
+  const say = (w) => { text.push(w); if (!wordy && /[^\s\u200b]/.test(w)) wordy = true; };
   let blockTag = null;
   let lastHeading = '';
   let link = null; // { href, text: [], zone }
-  const zoneNow = () => { for (let n = stack.length - 1; n >= 0; n--) if (stack[n].zone) return stack[n].zone; return 'body'; };
-  const inBody = () => stack.some((e) => e.tag === 'body') || !stack.some((e) => e.tag === 'head');
+  const zoneNow = () => stack.at(-1)?.at || 'body';
+  const inBody = () => open.get('body') > 0 || !(open.get('head') > 0);
   const endBlock = () => {
     const t = squash(text.join(''));
     text = [];
+    wordy = false;
     if (!t) { blockTag = null; return; }
     const tag = blockTag || 'text';
     if (/^h[1-6]$/.test(tag)) { page.headings.push({ level: Number(tag[1]), text: t, zone: zoneNow() }); lastHeading = t; }
@@ -63,28 +107,29 @@ export function readPage(htmlText, baseUrl) {
   let i = 0;
   while (i < s.length) {
     const lt = s.indexOf('<', i);
-    if (lt === -1) { if (inBody()) text.push(decodeEntities(s.slice(i))); break; }
-    if (lt > i && inBody()) { const w = decodeEntities(s.slice(i, lt)); text.push(w); if (link) link.text.push(w); }
+    if (lt === -1) { if (inBody()) say(decodeEntities(s.slice(i))); break; }
+    if (lt > i && inBody()) { const w = decodeEntities(s.slice(i, lt)); say(w); if (link) link.text.push(w); }
     if (s.startsWith('<!--', lt)) { const e = s.indexOf('-->', lt + 4); i = e === -1 ? s.length : e + 3; continue; }
     if (s[lt + 1] === '!' || s[lt + 1] === '?') { const e = s.indexOf('>', lt); i = e === -1 ? s.length : e + 1; continue; }
     const m = /^<(\/?)([a-zA-Z][a-zA-Z0-9:-]*)((?:\s+[^\s"'<>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*)\s*(\/?)>/.exec(s.slice(lt, lt + 16000));
-    if (!m) { if (inBody()) text.push('<'); i = lt + 1; continue; }
+    if (!m) { if (inBody()) say('<'); i = lt + 1; continue; }
     i = lt + m[0].length;
     const tag = m[2].toLowerCase();
     const closing = m[1] === '/';
     if (closing) {
-      if (BLOCK.has(tag) || BREAKS.has(tag)) { if (BLOCK.has(tag) || blockTag === null) endBlock(); else text.push(' '); }
+      if (BLOCK.has(tag) || BREAKS.has(tag)) { if (BLOCK.has(tag) || blockTag === null) endBlock(); else say(' '); }
       if (tag === 'a' && link) {
         page.links.push({ href: link.href, text: squash(link.text.join('')), zone: link.zone, rel: link.rel });
         link = null;
       }
-      const k = stack.findLastIndex((e) => e.tag === tag);
-      if (k !== -1) stack.length = k;
+      if (open.get(tag) > 0) closeFrom(stack.findLastIndex((e) => e.tag === tag));
       continue;
     }
     const a = attrsOf(m[3]);
     if (RAW.has(tag) && !m[4]) {
-      const end = s.toLowerCase().indexOf(`</${tag}`, i);
+      const closer = new RegExp(`</${tag}`, 'gi');
+      closer.lastIndex = i;
+      const end = closer.exec(s)?.index ?? -1;
       const inner = end === -1 ? s.slice(i) : s.slice(i, end);
       i = end === -1 ? s.length : (s.indexOf('>', end) + 1 || s.length);
       if (tag === 'title' && !page.title) page.title = squash(decodeEntities(inner));
@@ -110,7 +155,7 @@ export function readPage(htmlText, baseUrl) {
     }
     if (tag === 'img') { if (inBody()) page.images.push({ src: a.src || '', alt: squash(a.alt || ''), zone: zoneNow() }); continue; }
     if (tag === 'form') page.forms += 1;
-    if (VOID.has(tag) || m[4]) { if (tag === 'br' || tag === 'hr') text.push(' '); continue; }
+    if (VOID.has(tag) || m[4]) { if (tag === 'br' || tag === 'hr') say(' '); continue; }
     let zone = ZONE_TAGS[tag] || null;
     if (!zone && /^(div|section|ul|ol|table|td|span|p|aside)$/.test(tag)) {
       const words = `${a.id || ''} ${a.class || ''} ${a.role || ''}`;
@@ -118,10 +163,10 @@ export function readPage(htmlText, baseUrl) {
       if (/\bcontentinfo\b/.test(a.role || '')) zone = 'footer';
       if (/\bnavigation\b/.test(a.role || '')) zone = 'nav';
     }
-    stack.push({ tag, zone });
-    if (BLOCK.has(tag)) { endBlock(); blockTag = tag; } else if (BREAKS.has(tag)) { if (blockTag === null) endBlock(); else text.push(' '); }
+    opened({ tag, zone, at: zone || zoneNow() });
+    if (BLOCK.has(tag)) { endBlock(); blockTag = tag; } else if (BREAKS.has(tag)) { if (blockTag === null) endBlock(); else say(' '); }
     // A table's row is one block, its cells set apart.
-    if ((tag === 'td' || tag === 'th') && squash(text.join(''))) text.push(' · ');
+    if ((tag === 'td' || tag === 'th') && wordy) say(' · ');
     if (tag === 'a' && a.href != null) {
       let href = null;
       try { href = new URL(a.href.trim(), base).href; } catch { href = null; }

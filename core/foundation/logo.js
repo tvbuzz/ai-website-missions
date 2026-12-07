@@ -132,7 +132,8 @@ export function cssText(input) {
 const FETCHES = /(^|[^A-Za-z0-9_-])(-[a-z]+-)?(image-set|image|cross-fade|element|src)\s*\(/i;
 // The same text with escapes decoded and every comment kept: where the check's reading of
 // strings, url()s and comments could differ from a browser's, nothing is hidden from this one.
-const cssKept = (css) => String(css).replace(/\\([0-9a-f]{1,6})[ \t\n\r\f]?|\\\r\n|\\([\s\S])/gi, (m, hex, ch) => {
+// After a hex escape, CR LF is one character of white space, as in cssEscape.
+const cssKept = (css) => String(css).replace(/\\([0-9a-f]{1,6})(?:\r\n|[ \t\n\r\f])?|\\\r\n|\\([\s\S])/gi, (m, hex, ch) => {
   if (hex) { const n = parseInt(hex, 16); return n > 0 && n < 0x110000 && !(n >= 0xd800 && n <= 0xdfff) ? String.fromCodePoint(n) : '\uFFFD'; }
   return ch == null || ch === '\n' || ch === '\r' || ch === '\f' ? '' : ch;
 });
@@ -148,13 +149,20 @@ const decode = (s) => s.replace(/&(#x[0-9a-f]+|#\d+|lt|gt|amp|quot|apos);/gi, (m
   if (k[0] === '#') { const n = k[1] === 'x' ? parseInt(k.slice(2), 16) : parseInt(k.slice(1), 10); return n > 0 && n < 0x110000 ? String.fromCodePoint(n) : ''; }
   return { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" }[k];
 });
-const escAttr = (s) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+// A tab or line break in a value is written as a reference, so a browser reads it back as itself
+// and not as a space (XML's attribute rule): what is served is what was checked.
+const escAttr = (s) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  .replace(/\t/g, '&#9;').replace(/\n/g, '&#10;').replace(/\r/g, '&#13;');
+// XML's reading of an attribute's value: each tab or line break typed in it is a space (a line
+// break given as a reference, &#10;, stays one). The check reads the value as the browser does.
+const attrValue = (raw) => decode(raw.replace(/[\t\n\r]/g, ' '));
 const escText = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 // Reads the SVG's text into its elements, and writes back what may stay. Throws a LogoError
 // that says why, in words for the client, when the file may not be used.
 export function cleanSvg(text) {
-  let src = String(text).replace(/^\uFEFF/, '');
+  // XML ends every line with LF before anything is read (CR LF and a lone CR alike): so does the check.
+  let src = String(text).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
   const refuse = (why) => { throw new LogoError(`This SVG can't be used as a logo: ${why}. Export it again as a plain drawing (in most programs: "SVG", with scripts, links and fonts left out), or send a PNG.`); };
   if (/<!DOCTYPE|<!ENTITY/i.test(src)) refuse('it declares a document type or entities, which a drawing does not need');
   let i = 0;
@@ -220,7 +228,7 @@ export function cleanSvg(text) {
         if (close < 0) refuse('it is cut short');
         const raw = src.slice(j + 1, close);
         if (raw.includes('<')) refuse('an attribute holds a tag');
-        attrs.push([an, decode(raw)]);
+        attrs.push([an, attrValue(raw)]);
         j = close + 1;
       }
       const selfClose = src.startsWith('/>', j);

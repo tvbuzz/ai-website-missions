@@ -92,7 +92,15 @@ export function approveGate(round, lines, versionId, now) {
 export const listOf = (round, r) => r.list ?? round.def.rules?.find((x) => x.id === r.id)?.list ?? (/^n\d+$/.test(r.id) ? 'must_not' : 'must_have');
 
 // A version's must-haves that no site here can have, still without the decision-maker's choice.
-export const cannotOpen = (round, v) => (v.checks?.cannot || []).filter((r) => !choicesFor(r).some((c) => c.id === round.cannot?.[r.id]?.choice));
+// Only the present decision-maker's choice counts, as with ticks: a hand-over clears the choices,
+// and one written as the role moved is not taken as the new decision-maker's.
+export const cannotOpen = (round, v) => {
+  const d = deciderOf(round);
+  return (v.checks?.cannot || []).filter((r) => {
+    const c = round.cannot?.[r.id];
+    return !(c && c.by === d?.id && choicesFor(r).some((x) => x.id === c.choice));
+  });
+};
 
 // The sentence shown at the press, with the version's number in it, and what the decision-maker
 // chose for each must-have we can't build: their approval says it in words, so the brief keeps it.

@@ -18,8 +18,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { squash } from './html.js';
 
-// What the site's settings accept for a redirect (core/schema/site.schema.json).
-const FROM_OK = /^\/[A-Za-z0-9/_.~*:%-]*$/;
+// What the site's settings accept for a redirect's target (core/schema/site.schema.json).
+// What an old address may be as a rule's source: in the redirect file "*" matches any path and
+// ":name" any part of one, so an old address that holds either would send far more than itself
+// ("/* / 301" sends every address, the home page too, round and round).
+const FROM_PLAIN = /^\/[A-Za-z0-9/_.~%-]*$/;
 const TO_OK = /^(\/(?!\/)|https:\/\/)[A-Za-z0-9/_.~:%?#=&@+-]*$/;
 // Cloudflare's limits for _redirects in a Worker's static assets.
 export const LIMITS = { static: 2000, dynamic: 100, line: 1000 };
@@ -136,14 +139,17 @@ export function mapAddresses(crawl, site, { formPath = site.formPath || '/api/le
   const keeperOf = (a) => { const c = a.hash && copies.get(a.hash); return c && c.length > 1 ? c.slice().sort((x, y) => rank(y) - rank(x))[0] : a; };
   const resolve = (a, seen = new Set()) => {
     const via = [];
+    let temporary = false;
     let cur = a;
     for (let i = 0; i < 10 && cur; i++) {
       if (seen.has(cur.path)) break;
       seen.add(cur.path);
       if (cur.redirect) {
         const to = cur.redirect.to;
-        if (/^https?:\/\//.test(to)) return { page: null, outside: to, via: [...via, `${cur.path} → ${to} (${cur.redirect.status})`] };
+        // A redirect that the old site made temporary (302, 303, 307) stays temporary on the new one.
+        if (/^https?:\/\//.test(to)) return { page: null, outside: to, temporary: temporary || ![301, 308].includes(cur.redirect.status), via: [...via, `${cur.path} → ${to} (${cur.redirect.status})`] };
         const next = byKey.get(to);
+        if (![301, 308].includes(cur.redirect.status)) temporary = true;
         via.push(`${cur.path} → ${to} (${cur.redirect.status})`);
         if (!next) return { page: null, lost: to, via };
         cur = next;
@@ -207,7 +213,7 @@ export function mapAddresses(crawl, site, { formPath = site.formPath || '/api/le
   for (const a of all) {
     const res = resolve(a);
     const row = { old: a.path, status: a.status ?? null, found: a.found || [], via: res.via };
-    if (res.outside) { Object.assign(row, { kind: 'redirect', target: null, outside: res.outside, how: 'the old site already sends it to another site; the rule keeps that' }); rows.push(row); continue; }
+    if (res.outside) { Object.assign(row, { kind: 'redirect', target: null, outside: res.outside, ...(res.temporary ? { temporary: true } : {}), how: res.temporary ? 'the old site sends it to another site for now (a temporary redirect); the rule keeps that, and keeps it temporary' : 'the old site already sends it to another site; the rule keeps that' }); rows.push(row); continue; }
     if (!res.page) { Object.assign(row, { kind: 'redirect', target: null, gone: `its old redirect leads to ${res.lost}, which could not be read` }); rows.push(row); continue; }
     const d = direct(res.page);
     if (d) Object.assign(row, d, { page: res.page.path });
@@ -259,19 +265,22 @@ export function mapAddresses(crawl, site, { formPath = site.formPath || '/api/le
     const mine = theirs.find((r) => r.re.test(from));
     if (mine) { for (const row of group) set(row, mine.to, 'site', { note: `the new site's own rule (${mine.from} ${mine.to}) answers it` }); continue; }
     if (!to) { for (const row of group) set(row, null, 'gone'); continue; }
-    const why = !FROM_OK.test(from) ? 'the address has characters the redirect file cannot hold'
+    const why = /[*:]/.test(from) ? 'the address holds "*" or ":", which the redirect file reads as a pattern for many addresses'
+      : !FROM_PLAIN.test(from) ? 'the address has characters the redirect file cannot hold'
       : from === formPath || from.startsWith(`${formPath}/`) ? 'it is the path of the new site\'s form'
       : from.length + to.length + 6 > LIMITS.line ? 'the rule would be longer than the host allows'
       : !TO_OK.test(to) ? 'the target has characters the redirect file cannot hold'
       : to.startsWith('/') && !newPaths.has(to) && !taken.has(to) ? `its target ${to} is not on the new site`
       : null;
     if (why) { for (const row of group) set(row, null, 'unruled', { note: why }); continue; }
-    redirects.push({ from, to, status: 301 });
+    const status = lead.outside && lead.temporary ? 302 : 301;
+    redirects.push({ from, to, status });
     for (const row of group) {
       const own2 = row.outside || row.target;
       if (own2 && own2 !== to) set(row, to, 'collapsed', { wanted: own2, note: `the redirect file reads the path only, so this address goes with ${from} to ${to}, not to ${own2}` });
       else if (!own2) set(row, to, 'collapsed', { wanted: null, note: `the redirect file reads the path only, so this address, dead on the old site, goes with ${from} to ${to}` });
       else set(row, to, row.outside ? 'page' : row.fallback || 'page');
+      if (status !== 301) row.rule_status = status;
     }
   }
   const sorted = redirects.sort((a, b) => a.from.localeCompare(b.from));
@@ -287,6 +296,7 @@ export function mapAddresses(crawl, site, { formPath = site.formPath || '/api/le
     collapsed: count('collapsed'),
     site_rule: count('site'),
     rules: sorted.length,
+    temporary: sorted.filter((r) => r.status !== 301).length,
   };
   // Addresses that share a rule with another and land somewhere less precise: what a small Worker route could still send right.
   counts.collapsed_home = rows.filter((r) => r.category === 'collapsed' && r.served === '/').length;
@@ -327,7 +337,7 @@ export async function checkRedirects(map, site) {
       let ok;
       if (row.category === 'same' || row.category === 'taken') ok = got.status === 200 || (got.status === 308 && got.location === `${p}/`);
       else if (row.served && row.category !== 'site') {
-        ok = got.status === 301 && got.location === row.served;
+        ok = got.status === (row.rule_status || 301) && got.location === row.served;
         if (ok && row.served.startsWith('/')) { const t = await ask(row.served); ok = t.status === 200; if (!ok) got.target = t.status; }
       } else if (row.category === 'site') ok = got.status >= 300 && got.status < 400;
       else ok = got.status === 404;
@@ -348,7 +358,7 @@ export function mapMarkdown(map) {
   const L = [];
   L.push('# Where each old address goes');
   L.push('');
-  L.push(`${c.addresses} addresses of ${map.site}: ${c.same} stay where they are, ${c.page} go to a page of their own on the new site, ${c.section} to the nearest section, ${c.home} to the home page, ${c.collapsed} share a rule with another address that differs only after "?" and land with it, and ${c.gone} get no rule (the 404 page answers them). Together, ${pct(c.same + c.page)} keep a page of their own. ${c.rules} redirect rules, all permanent (301).`);
+  L.push(`${c.addresses} addresses of ${map.site}: ${c.same} stay where they are, ${c.page} go to a page of their own on the new site, ${c.section} to the nearest section, ${c.home} to the home page, ${c.collapsed} share a rule with another address that differs only after "?" and land with it, and ${c.gone} get no rule (the 404 page answers them). Together, ${pct(c.same + c.page)} keep a page of their own. ${c.rules} redirect rules, ${c.temporary ? `${c.rules - c.temporary} permanent (301) and ${c.temporary} temporary (302), as the old site had them` : 'all permanent (301)'}.`);
   L.push('');
   const groups = [['page', 'To a page of their own'], ['same', 'Same address'], ['section', 'To the nearest section'], ['home', 'To the home page'], ['collapsed', 'Sharing a rule (the part after "?" is not read)'], ['site', 'Already answered by the new site\'s own rules'], ['gone', 'No rule: gone on the old site, or a tool'], ['unruled', 'No rule possible']];
   for (const [cat, title] of groups) {
@@ -377,7 +387,7 @@ export function joinRedirects(siteDir, redirects) {
   const settings = JSON.parse(fs.readFileSync(file, 'utf8'));
   const own = settings.redirects || [];
   const taken = new Set(own.map((r) => r.from));
-  const added = redirects.filter((r) => !taken.has(r.from) && FROM_OK.test(r.from) && TO_OK.test(r.to)).map((r) => ({ from: r.from, to: r.to, status: r.status || 301 }));
+  const added = redirects.filter((r) => !taken.has(r.from) && FROM_PLAIN.test(r.from) && TO_OK.test(r.to)).map((r) => ({ from: r.from, to: r.to, status: r.status || 301 }));
   settings.redirects = [...own, ...added];
   fs.writeFileSync(file, `${JSON.stringify(settings, null, 2)}\n`);
   return { kept: own.length, added: added.length, left: redirects.length - added.length };

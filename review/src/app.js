@@ -413,12 +413,13 @@ export function createReviewStore({ clock = Date.now, log = (line) => console.er
       // A must-have no site here can have: the decision-maker chooses one of the ways we can do
       // instead, or to leave it out. The must-have stays in the brief either way. Only a version
       // that can be chosen asks it: one shown from an earlier round, to compare, never does.
+      // A choice kept for this round can always be taken back, whichever version listed its rule.
+      if (request.method === 'DELETE' && typeof b.rule === 'string' && Object.hasOwn(round.cannot, b.rule)) {
+        return done('uncannot', { rule: b.rule }, () => [env.DB.prepare('DELETE FROM cannot_build WHERE round_id = ?1 AND rule = ?2').bind(round.id, b.rule)]);
+      }
       const rule = round.def.versions.filter((v) => v.choosable).flatMap((v) => v.checks?.cannot || []).find((r) => r.id === b.rule);
       if (!rule) return refuse(422, 'invalid', 'This round has no such must-have that we can\'t build.');
-      if (request.method === 'DELETE') {
-        if (!round.cannot[rule.id]) return refuse(404, 'no_answer', 'You have made no choice for that must-have.');
-        return done('uncannot', { rule: rule.id }, () => [env.DB.prepare('DELETE FROM cannot_build WHERE round_id = ?1 AND rule = ?2').bind(round.id, rule.id)]);
-      }
+      if (request.method === 'DELETE') return refuse(404, 'no_answer', 'You have made no choice for that must-have.');
       if (!choicesFor(rule).some((c) => c.id === b.choice)) return refuse(422, 'invalid', `Choose one of: ${choicesFor(rule).map((c) => c.id).join(', ')}.`);
       return done('cannot', { rule: rule.id, choice: b.choice }, (t) => [env.DB.prepare(`INSERT INTO cannot_build (round_id, rule, choice, by, at) VALUES (?1, ?2, ?3, ?4, ?5)
         ON CONFLICT (round_id, rule) DO UPDATE SET choice = excluded.choice, by = excluded.by, at = excluded.at`).bind(round.id, rule.id, b.choice, who.person, t)]);

@@ -12,6 +12,7 @@
 // stored here; tools.js tries a build of the result first and only then makes
 // the new version.
 import path from 'node:path';
+import { imageSize } from 'image-size';
 import { InputError, plainText, markdownText, markdownFits, markdownImages, markdownLinks, altForMarkdown, slugify, pageAddress, linkTarget, LIBRARY_PATH } from './text.js';
 import { postPeople, postAuthor } from './signing.js';
 import { NEXT_KINDS, NEXT_WORDS } from './next-steps.js';
@@ -797,11 +798,16 @@ export function updateSettings(site, args) {
 const HOME_PICTURE_MIN_WIDTH = 640;
 const PHOTO = /\.(jpe?g|png|webp)$/i;
 
+// The width the library records, or the widest of its drawn copies, or else the file's own.
 function knownWidth(site, found) {
   const w = Number(site.library?.[found.name]?.width);
   if (Number.isFinite(w) && w > 0) return w;
   const copies = found.files.map((f) => Number(/-(\d+)w\.[A-Za-z0-9]+$/.exec(f)?.[1])).filter(Number.isFinite);
-  return copies.length ? Math.max(...copies) : null;
+  if (copies.length) return Math.max(...copies);
+  try {
+    const own = imageSize(site.readAsset(found.files.includes(found.name) ? found.name : found.files.at(-1))).width;
+    return Number.isFinite(own) && own > 0 ? own : null;
+  } catch { return null; }
 }
 
 // `fresh`: a photo that has just arrived (from_url, from_upload) and is not in the library yet.
@@ -813,7 +819,8 @@ function homePicture(site, src, alt, name = 'The picture', { width, fresh = fals
   if ([org.logo, org.logo_on_dark, ...Object.values(site.settings.icons || {})].some((f) => sameImage(f, found.name)) || found.name.startsWith('social/')) throw new InputError(`${name}: "${found.name}" belongs to the design (the logo, an icon or a sharing picture) and is not shown as the home page's main picture.`);
   if (!PHOTO.test(found.name)) throw new InputError(`${name}: the home page's main picture must be a photo (JPEG, PNG or WebP). "${found.name}" is ${/\.svg$/i.test(found.name) ? 'an SVG drawing' : /\.gif$/i.test(found.name) ? 'a GIF, which would slow the first screen' : 'not one of those'}.`);
   const w = width ?? knownWidth(site, found);
-  if (w != null && w < HOME_PICTURE_MIN_WIDTH) throw new InputError(`${name}: "${found.name}" is ${w} pixels wide. The home page's main picture needs at least ${HOME_PICTURE_MIN_WIDTH}, or it looks blurred on the first screen. Ask the client for a larger copy.`);
+  if (w == null) throw new InputError(`${name}: the size of "${found.name}" cannot be read, so it cannot be checked that it is large enough for the home page's first screen. The file may be damaged: swap_image can add a new copy.`);
+  if (w < HOME_PICTURE_MIN_WIDTH) throw new InputError(`${name}: "${found.name}" is ${w} pixels wide. The home page's main picture needs at least ${HOME_PICTURE_MIN_WIDTH}, or it looks blurred on the first screen. Ask the client for a larger copy.`);
   if (alt == null || alt === '') throw new InputError(`${name}: a description is needed: one sentence that says what the picture shows, for people who cannot see it and for search engines. Ask the client if you do not know.`);
   const words = plainText(alt, 'description', { min: 5, max: 300 });
   return { src: found.name, alt: words };

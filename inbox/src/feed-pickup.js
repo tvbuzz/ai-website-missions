@@ -23,13 +23,20 @@
 // is never put back where the site has none any more (local.js).
 //
 // The first reading of an expert's feed takes the newest FIRST_TAKE items; the
-// older ones are passed, and never come. One reading hands over at most
-// MOST_PER_READING; what is left is read again ten minutes later.
+// older ones are passed, and never come. So does the first reading of a new
+// address for the same expert: a feed moved to another address brings its
+// newest ten, never its whole archive. An item the inbox refused at its first
+// hand-over (an empty title, say) is handed over again, as new, once the feed
+// changes it; unchanged, it is not tried again. A date later than the day after
+// the reading is not believed: such an item is dated the day it was read. One
+// reading hands over at most MOST_PER_READING; what is left is read again ten
+// minutes later.
 import { sha256Hex } from './sign.js';
 import { keepHandOver, MAX_BYTES } from './receive.js';
 import { fetchFeed, FeedFetchError } from './feed-fetch.js';
 import { parseFeed, feedDate, FeedError } from './feed-parse.js';
 import { dueFeeds, claimFeed, afterReading, seenItems, recordItem } from './feeds.js';
+import { jobOf } from './queue.js';
 
 export const FIRST_TAKE = 10;
 export const MOST_PER_READING = 20;
@@ -45,8 +52,10 @@ export async function itemId(account, key) {
 
 // One item as an article in the shape the inbox takes (core/schema/yomli-article.schema.json).
 export function articleOf(item, { id, account, today }) {
-  const published = feedDate(item.published) || feedDate(item.updated);
-  const updated = feedDate(item.updated);
+  const tomorrow = new Date(Date.parse(`${today}T00:00:00Z`) + 2 * 86400 * 1000).toISOString();
+  const believed = (iso) => (iso && iso < tomorrow ? iso : null);
+  const published = believed(feedDate(item.published)) || believed(feedDate(item.updated));
+  const updated = believed(feedDate(item.updated));
   return {
     id,
     account,
@@ -70,27 +79,45 @@ const digestOf = async (article) => (await sha256Hex(JSON.stringify([article.tit
 // Reads one feed that this pickup has claimed. Returns what it came to.
 async function readFeed(env, feed, { nowSeconds, fetch, resolve, wake, limits }) {
   const today = new Date(nowSeconds * 1000).toISOString().slice(0, 10);
+  // Whether this address was read before: a new address starts with no outcome (feeds.js,
+  // setFeed), and every reading that read the feed marks its outcome "read", kept through a
+  // failure after it.
+  const was = feed.outcome;
+  const readBefore = Boolean(was && (was.read || was.kind || was.unchanged));
+  const wasRead = readBefore ? { read: true } : {};
   let got;
   try {
     got = await fetchFeed(feed.url, { fetch, resolve, etag: feed.etag, lastModified: feed.last_modified, ...limits });
   } catch (e) {
     const why = e instanceof FeedFetchError ? e.message : `the feed could not be fetched (${short(e?.message || e, 160)})`;
-    await afterReading(env.DB, feed, { now: nowSeconds, ok: false, outcome: { error: why } });
+    await afterReading(env.DB, feed, { now: nowSeconds, ok: false, outcome: { ...wasRead, error: why } });
     return { site: feed.site, account: feed.account, error: why };
   }
   if (got.status === 'unchanged') {
-    await afterReading(env.DB, feed, { now: nowSeconds, ok: true, outcome: { unchanged: true } });
+    await afterReading(env.DB, feed, { now: nowSeconds, ok: true, outcome: { read: true, unchanged: true } });
     return { site: feed.site, account: feed.account, unchanged: true };
   }
   let parsed;
   try { parsed = parseFeed(got.text); } catch (e) {
     const why = e instanceof FeedError ? e.message : `the feed could not be read (${short(e?.message || e, 160)})`;
-    await afterReading(env.DB, feed, { now: nowSeconds, ok: false, outcome: { error: why } });
+    await afterReading(env.DB, feed, { now: nowSeconds, ok: false, outcome: { ...wasRead, error: why } });
     return { site: feed.site, account: feed.account, error: why };
   }
 
   const seen = await seenItems(env.DB, feed.site, feed.account);
-  const firstReading = seen.size === 0;
+  const firstReading = seen.size === 0 || !readBefore;
+  // Items whose first hand-over the inbox refused, by that hand-over's receipt (an edit's
+  // hand-over never takes the item's receipt: feeds.js, recordItem).
+  const refusedAt = new Map(); // receipt -> Set of refused ids
+  const wasRefused = async (had, id) => {
+    if (!had.receipt) return false;
+    if (!refusedAt.has(had.receipt)) {
+      const job = await jobOf(env.DB, had.receipt);
+      const list = job?.state === 'done' ? (job.result?.articles || []) : [];
+      refusedAt.set(had.receipt, new Set(list.filter((a) => a.state === 'refused').map((a) => String(a.id))));
+    }
+    return refusedAt.get(had.receipt).has(id);
+  };
   const fresh = [];   // never seen: { article, digest, order }
   const edits = [];   // seen, handed over before, and changed since
   let noId = 0;
@@ -104,13 +131,21 @@ async function readFeed(env, feed, { nowSeconds, fetch, resolve, wake, limits })
     const digest = await digestOf(article);
     const had = seen.get(id);
     if (!had) fresh.push({ article, digest, order });
-    else if (had.state === 'sent' && had.digest !== digest) edits.push({ article: { ...article, update_only: true }, digest, order });
+    else if (had.state === 'sent' && had.digest !== digest) {
+      if (await wasRefused(had, id)) fresh.push({ article, digest, order, again: true });
+      else edits.push({ article: { ...article, update_only: true }, digest, order });
+    }
   }
 
   // Newest first, by the feed's dates, then by its order (a feed lists its newest first).
   const when = (x) => x.article.live_at;
   fresh.sort((a, b) => (when(a) < when(b) ? 1 : when(a) > when(b) ? -1 : a.order - b.order));
-  const passed = firstReading ? fresh.splice(FIRST_TAKE) : [];
+  // What was refused and is now changed is tried again, and never counts against the first ten.
+  const again = fresh.filter((x) => x.again);
+  const brandNew = fresh.filter((x) => !x.again);
+  const passed = firstReading ? brandNew.splice(FIRST_TAKE) : [];
+  fresh.length = 0;
+  fresh.push(...brandNew, ...again);
   // Handed over oldest first, so that a site's pages come in the order they were written.
   const queue = [...fresh.reverse(), ...edits];
   const sending = [];
@@ -137,11 +172,12 @@ async function readFeed(env, feed, { nowSeconds, fetch, resolve, wake, limits })
   // The items are written down only once the hand-over that takes them is kept:
   // a pickup that stops before leaves them to the next, and the inbox's id makes
   // a second hand-over of one the same page.
-  if (receipt) for (const x of sending) await recordItem(env.DB, { site: feed.site, account: feed.account, item: x.article.id, digest: x.digest, state: 'sent', now: nowSeconds, receipt });
+  if (receipt) for (const x of sending) await recordItem(env.DB, { site: feed.site, account: feed.account, item: x.article.id, digest: x.digest, state: 'sent', now: nowSeconds, receipt, first: !x.article.update_only });
   for (const x of passed) await recordItem(env.DB, { site: feed.site, account: feed.account, item: x.article.id, digest: x.digest, state: 'passed', now: nowSeconds });
   for (const x of tooLarge) await recordItem(env.DB, { site: feed.site, account: feed.account, item: x.article.id, digest: x.digest, state: x.article.update_only ? 'sent' : 'skipped', now: nowSeconds });
 
   const outcome = {
+    read: true,
     kind: parsed.kind,
     items: parsed.items.length,
     ...(receipt ? { receipt, taken: sending.filter((x) => !x.article.update_only).length, edits: sending.filter((x) => x.article.update_only).length } : {}),

@@ -57,7 +57,11 @@ export function readSite(store, n) {
   const archivedPages = store.list(n, 'archive/pages/').map((f) => ({ slug: pageSlugOf(f), ...doc(f) }));
   const archivedPosts = store.list(n, 'archive/articles/').map((f) => ({ slug: slugOf(f), ...doc(f) }));
   const assets = store.list(n, 'assets/').map((f) => f.slice('assets/'.length));
-  return { version: n, settings, brief, library, home, pages, posts, archivedPages, archivedPosts, assets, articlesPath };
+  const site = { version: n, settings, brief, library, home, pages, posts, archivedPages, archivedPosts, assets, articlesPath };
+  // A picture's own bytes, for a check that the library's record cannot answer (edits.js,
+  // knownWidth). Not enumerable: a site is otherwise plain data.
+  Object.defineProperty(site, 'readAsset', { value: (file) => store.read(n, `assets/${file}`) });
+  return site;
 }
 
 export function normalPath(p) {

@@ -510,3 +510,80 @@ test('the built sample with two articles from a feed still builds to publish wit
   assert.ok(json.items.some((i) => i.url.includes(BILL)));
   assert.equal((feed.match(/<item>|<entry>/g) || []).length, json.items.length);
 });
+
+// From the tenth join's separate look (read there, run here first): a feed moved to a new address
+// brought its whole archive, an item the inbox refused never came even once the feed mended it,
+// and a date far in the future was taken as the article's day.
+const notes = (from, to, prefix = 'note') => Array.from({ length: to - from + 1 }, (_, k) => {
+  const n = to - k;
+  const day = new Date(Date.parse('2026-06-01T06:00:00Z') + n * 86400 * 1000);
+  return `<item><title>Survey ${prefix} number ${n} on heat loss in older offices</title><guid>${prefix}-${n}</guid><pubDate>${day.toUTCString()}</pubDate><description>&lt;p&gt;What survey ${n} found in an older office: heat lost at the edges of the roof and the window frames.&lt;/p&gt;</description></item>`;
+}).join('');
+const rss = (items) => `<?xml version="1.0"?><rss version="2.0"><channel><title>Notes</title>${items}</channel></rss>`;
+
+test('a feed moved to a new address brings its newest ten, not its archive', async (t) => {
+  const s = await setUp(t);
+  s.server.serve(FEED, rss(notes(1, 12)));
+  await setFeed(s.db, { site: SITE, account: ACCOUNT, url: FEED, now: s.seconds() });
+  const [first] = await s.pickUp();
+  assert.equal(first.taken, FIRST_TAKE);
+  // The expert's feed moves; the new address lists the same twelve and thirty older ones under new ids.
+  const MOVED = 'https://experts.example/p/priya-raman/feed/';
+  s.server.serve(MOVED, rss(notes(1, 30, 'moved')));
+  await setFeed(s.db, { site: SITE, account: ACCOUNT, url: MOVED, now: s.seconds() });
+  s.tick(60);
+  const [moved] = await s.pickUp();
+  assert.equal(moved.taken, FIRST_TAKE, JSON.stringify(moved));
+  assert.equal(moved.passed, 20);
+  assert.equal(moved.waiting, undefined, 'nothing is left to come later');
+  // Read again: nothing more comes, and a new item does.
+  s.server.serve(MOVED, rss(notes(1, 31, 'moved')));
+  s.tick(EVERY_SECONDS);
+  const [later] = await s.pickUp();
+  assert.equal(later.taken, 1, JSON.stringify(later));
+  // A failure after a reading does not make the next reading a first one.
+  s.server.routes.delete(MOVED);
+  s.tick(EVERY_SECONDS);
+  assert.ok((await s.pickUp())[0].error);
+  s.server.serve(MOVED, rss(notes(1, 45, 'moved')));
+  await s.dueNow();
+  const [after] = await s.pickUp();
+  assert.equal(after.taken, 14, JSON.stringify(after));
+});
+
+test('an item the inbox refused comes again once the feed mends it, and not before', async (t) => {
+  const s = await setUp(t);
+  const item = (title) => `<item><title>${title}</title><guid>untitled-1</guid><pubDate>${new Date('2026-12-01T06:00:00Z').toUTCString()}</pubDate><description>&lt;p&gt;Why the coldest room in an older office is often the one with the newest radiator, and what to check first.&lt;/p&gt;</description></item>`;
+  s.server.serve(FEED, rss(item('')));
+  await setFeed(s.db, { site: SITE, account: ACCOUNT, url: FEED, now: s.seconds() });
+  assert.equal((await s.pickUp())[0].taken, 1);
+  const [ran] = await s.runner.runDue();
+  assert.deepEqual(ran.result.articles.map((a) => a.state), ['refused']);
+  s.tick(EVERY_SECONDS);
+  assert.equal((await s.pickUp())[0].receipt, undefined, 'unchanged, it is not tried again');
+  s.server.serve(FEED, rss(item('The coldest room has the newest radiator')));
+  s.tick(EVERY_SECONDS);
+  const [mended] = await s.pickUp();
+  assert.equal(mended.taken, 1, JSON.stringify(mended));
+  assert.equal(mended.edits, 0);
+  const [ran2] = await s.runner.runDue();
+  assert.deepEqual(ran2.result.articles.map((a) => a.state), ['live'], JSON.stringify(ran2.result));
+  assert.ok(fs.readdirSync(path.join(s.siteDir, 'content', 'articles')).some((f) => f.startsWith('the-coldest-room')));
+  // Now live, a later change is an edit of its page.
+  s.server.serve(FEED, rss(item('The coldest room often has the newest radiator')));
+  s.tick(EVERY_SECONDS);
+  const [edited] = await s.pickUp();
+  assert.equal(edited.edits, 1, JSON.stringify(edited));
+  assert.equal(edited.taken, 0);
+});
+
+test('a date far in the future is not believed: the article is dated the day it was read', async (t) => {
+  const s = await setUp(t);
+  s.server.serve(FEED, rss(`<item><title>A survey note dated two centuries ahead of its time</title><guid>ahead-1</guid><pubDate>${new Date('2199-01-01T06:00:00Z').toUTCString()}</pubDate><description>&lt;p&gt;What a survey found in an older office: heat lost at the edges of the roof and the window frames.&lt;/p&gt;</description></item>`));
+  await setFeed(s.db, { site: SITE, account: ACCOUNT, url: FEED, now: s.seconds() });
+  await s.pickUp();
+  await s.runner.runDue();
+  const page = fs.readdirSync(path.join(s.siteDir, 'content', 'articles')).find((f) => f.startsWith('a-survey-note-dated'));
+  assert.ok(page);
+  assert.match(s.file(`content/articles/${page}`), /date: "?2026-12-07"?/);
+});
