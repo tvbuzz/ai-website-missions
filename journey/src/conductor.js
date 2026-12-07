@@ -262,19 +262,22 @@ export function createConductor({
     }
     try {
       const out = await publisher.attachHosts(rec.site_control.site, want);
-      rec.hosts = { attached: out.hosts, ...also, at: new Date().toISOString() };
+      // A host routed before stays in the list: nothing here takes one off at Cloudflare.
+      rec.hosts = { attached: [...new Set([...routed, ...out.hosts])], ...also, at: new Date().toISOString() };
       log({ journey: 'host names routed', site: rec.site, hosts: out.hosts });
     } catch (error) {
       // The site is live at its own address all the same; the host names wait for a person.
-      rec.hosts = { wanted: want, ...also, problem: String(error?.message || error).slice(0, 1000), at: new Date().toISOString() };
+      rec.hosts = { ...(routed.size ? { attached: [...routed] } : {}), wanted: want, ...also, problem: String(error?.message || error).slice(0, 1000), at: new Date().toISOString() };
       log({ journey: 'host names not routed', site: rec.site, what: rec.hosts.problem });
     }
     save(rec);
     return rec;
   }
 
-  // The site's token for its proof records: made once, kept on the record.
+  // The site's token for its proof records: made once, kept on the record. The record on disk
+  // is read first, so that a copy held by a tick under way never makes a second token.
   function proofToken(rec) {
+    if (!rec.host_proof_token) rec.host_proof_token = read(rec.site)?.host_proof_token;
     if (!rec.host_proof_token) { rec.host_proof_token = crypto.randomBytes(16).toString('hex'); save(rec); }
     return rec.host_proof_token;
   }
@@ -295,8 +298,11 @@ export function createConductor({
     const unproven = [];
     if (!hosts.length) return { proven, unproven };
     const token = proofToken(rec);
+    // A proof seen once for this site's token stands: a client may add the record at their old
+    // DNS provider before their domain moves to our account, where the record may not follow.
+    const seenBefore = new Set((rec.host_proofs || []).filter((p) => p.token === token).map((p) => p.host));
     for (const host of hosts) {
-      const seen = await checkProof(host, token, lookTxt);
+      const seen = seenBefore.has(host) ? { proven: true } : await checkProof(host, token, lookTxt);
       if (seen.proven) {
         proven.add(host);
         if (!(rec.host_proofs || []).some((p) => p.host === host && p.token === token)) {

@@ -279,6 +279,20 @@ test('a domain on our account that no record names, confirmed for client A, is r
   const before = w.lookups.length;
   await w.conductor.tick();
   assert.equal(w.lookups.length, before);
+
+  // A later attach that fails keeps what is routed in the record, and asks nobody again.
+  w.cloudflare.refuseZone('refused-test.example');
+  w.conductor.confirmHosts('site_a', ['refused-test.example'], { by: 'a person of the team' });
+  w.prove('site_a', 'refused-test.example');
+  await w.conductor.tick();
+  a = w.conductor.record('site_a');
+  assert.ok(a.hosts.problem, JSON.stringify(a.hosts));
+  assert.deepEqual(sorted(a.hosts.attached), sorted([...A_OWN, ...UNNAMED]));
+  w.dns.delete('_site-proof.unnamed-test.example');
+  await w.conductor.tick();
+  a = w.conductor.record('site_a');
+  assert.deepEqual(sorted(a.hosts.attached), sorted([...A_OWN, ...UNNAMED]), 'a routed host stays, its record taken away or not');
+  assert.ok(!w.mails.some((m) => /unnamed-test/.test(m.subject) && m !== asks[0]), 'not asked again for a host that is routed');
 });
 
 // Client B's proof cannot route a host to client A: each site's value is its own. Two clients

@@ -124,13 +124,22 @@ twin once the record is there with that exact value. Until then the record's `ho
 lists each host with the record to add (and a lookup that failed, if one did). The client is asked
 once for each host, by mail, as soon as it is confirmed and not held: one step, what to add and
 where. `confirmHosts` answers the same records (`proofs`), for the team to pass on in their own
-words. A host routed before stays routed. Another client's token at the same name proves nothing
-for this site; two clients who confirm and prove one domain at the same tick are two equal claims,
-held from both.
+words. A proof once seen for the site's token stands (the client may add the record at their old
+DNS provider, before the domain moves to our account, where the record may not follow), and a
+host routed before stays routed and in the record, also after a later attach fails. Another
+client's token at the same name proves nothing for this site; two clients who confirm and prove
+one domain at the same tick are two equal claims, held from both.
+
+What the proof does not settle: Cloudflare attaches a custom domain only in a zone on our own
+account, and once a domain's zone is there, its DNS records are written in our account, not by the
+client. For such a domain the record can only be added by someone with access to our account, so
+the check then rests on that person, as a confirmation did; but no client can pass it alone.
 
 Two sites asking for one host at the same moment end with one: site control claims each host for
 the site in its database (`host_claims`, one row a host) before it asks Cloudflare, so one claim
-goes in and the other site is refused by name, whichever server each act runs on.
+goes in and the other site is refused by name, whichever server each act runs on. After a failed
+attach, the claims on hosts that Cloudflare does not route to the site are given up; a site's
+claims on hosts it no longer asks for go at its next attach.
 
 `test/old-site.test.js` walks one invented client through all of it; `test/own-hosts.test.js`
 has two clients on one account, the first one's old site redirecting to the second's domain, a

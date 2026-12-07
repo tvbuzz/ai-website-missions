@@ -165,7 +165,7 @@ export function proofAsk(hosts, token) {
       const r = proofRecord(h, token);
       return [`  For ${h}:`, `    Type: TXT`, `    Name: ${r.label}   (if they ask for the whole name: ${r.name})`, `    Value: ${r.value}`].join('\n');
     }),
-    `That is all. We look for it ourselves, and once we find it, ${names.map((h) => `${h} and www.${h}`).join(', and ')} lead to your new site. The record can stay in place.`,
+    `That is all. We look for it ourselves, and once we find it, ${names.map((h) => `${h} and www.${h}`).join(', and ')} lead to your new site. The record can stay in place. If we already look after your domain's settings for you, tell us, and we will add it with you.`,
   ];
   return lines.join('\n\n');
 }

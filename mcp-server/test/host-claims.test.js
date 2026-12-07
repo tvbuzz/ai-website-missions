@@ -62,19 +62,31 @@ for (const moves of [false, true]) {
   });
 }
 
-test('a claim stays when Cloudflare fails part-way, since the hosts before the failure are routed already', async (t) => {
+test('after a failed attach, a claim stays on a host Cloudflare routes to the site, and goes on the rest', async (t) => {
   const s = await twoServers(t);
   s.fake.refuseZone('elsewhere-test.example');
   // The go-live module attaches one host after another: the first is routed to north's Worker,
   // the second refused.
   await assert.rejects(s.one.attachHosts('north', ['www.north-own-test.example', 'www.elsewhere-test.example']));
   assert.deepEqual(s.fake.hostsOf(await s.worker('north')), ['www.north-own-test.example'], 'Cloudflare routes the first host to north');
-  assert.deepEqual(await s.claims(), [{ host: 'www.elsewhere-test.example', site: 'north' }, { host: 'www.north-own-test.example', site: 'north' }]);
-  // So another site asking for that host is refused by our records, not only by Cloudflare.
+  assert.deepEqual(await s.claims(), [{ host: 'www.north-own-test.example', site: 'north' }], 'the refused host is not held for north');
+  // So another site asking for the routed host is refused by our records, not only by Cloudflare.
   await assert.rejects(s.two.attachHosts('south', ['www.north-own-test.example']), /"www\.north-own-test\.example" is held for the site "north" in our records\. Nothing was routed/);
   assert.deepEqual(s.fake.hostsOf(await s.worker('south')), []);
   // North, asking again for what Cloudflare takes, gets it.
   assert.deepEqual((await s.one.attachHosts('north', ['www.north-own-test.example'])).hosts, ['www.north-own-test.example']);
+});
+
+test('a failed attach that routed nothing leaves no claim, and a host a site no longer asks for is given up', async (t) => {
+  const s = await twoServers(t);
+  s.fake.refuseZone('refused-test.example');
+  await assert.rejects(s.one.attachHosts('north', ['refused-test.example']));
+  assert.deepEqual(await s.claims(), [], 'nothing is held for nothing');
+  // North had another host claimed (its act was cut short, say); asking without it gives it up.
+  await s.db.prepare('INSERT INTO host_claims (host, site, at) VALUES (?, ?, ?)').bind('dropped-test.example', 'north', '2026-12-07T10:00:00.000Z').run();
+  assert.deepEqual((await s.one.attachHosts('north', ['www.north-test.example'])).hosts, ['www.north-test.example']);
+  assert.deepEqual(await s.claims(), [{ host: 'www.north-test.example', site: 'north' }]);
+  assert.deepEqual((await s.two.attachHosts('south', ['dropped-test.example'])).hosts, ['dropped-test.example']);
 });
 
 test('a refused claim takes back the claims the same act made, as nothing was asked of Cloudflare', async (t) => {

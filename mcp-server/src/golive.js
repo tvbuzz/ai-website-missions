@@ -280,34 +280,74 @@ export class GoLivePublisher {
       }
       const taken = wanted.filter((h) => heldBy.has(h));
       if (taken.length) throw new PublishError(`${taken.map((h) => `"${h}" is routed to the site "${heldBy.get(h)}"`).join('; ')} in our records. Nothing was routed: a person decides which site the host belongs to`);
+      // This site's claims on hosts it no longer asks for, and that are not routed to it, are
+      // given up first: a host it once asked for and that was then dropped is free again.
+      const keep = new Set([...wanted, ...(hosting.hosts || []).map((h) => String(h).toLowerCase())]);
+      const mine = (await this.db.prepare('SELECT host FROM host_claims WHERE site = ?').bind(siteId).all()).results.map((r) => r.host);
+      await this.#releaseClaims(siteId, mine.filter((h) => !keep.has(h)));
       // Each host is claimed for this site in the database before Cloudflare is asked: of two
       // sites asking for one host at once, on this server or another, one claim goes in and the
-      // other is refused. A claim stays if Cloudflare then fails: the go-live module attaches one
-      // host after another, so some of them may be routed to this site already, and a host that
-      // our records gave to nobody while Cloudflare routes it here is what this guards against.
-      // Such a host is held for this site until it is asked for again or a person settles it.
+      // other is refused.
       await this.#claimHosts(siteId, wanted);
-      const publisher = await this.#publisher(siteId, hosting, 'live', null);
-      const out = await this.#call(siteId, 'attach hosts', () => publisher.attachHosts(hosts));
-      hosting.hosts = [...new Set([...(hosting.hosts || []), ...out.hosts])];
-      return { hosts: out.hosts };
+      try {
+        const publisher = await this.#publisher(siteId, hosting, 'live', null);
+        const out = await this.#call(siteId, 'attach hosts', () => publisher.attachHosts(wanted));
+        hosting.hosts = [...new Set([...(hosting.hosts || []), ...out.hosts])];
+        return { hosts: out.hosts };
+      } catch (error) {
+        // The go-live module attaches one host after another, so some may be routed to this
+        // site's Worker already. Cloudflare is asked which: the claims on the rest are given up,
+        // and those on hosts it routes here stay, so that our records never give nobody a host
+        // that Cloudflare routes to this site. If Cloudflare cannot be asked, every claim stays.
+        await this.#settleClaims(siteId, hosting, wanted.filter((h) => !(hosting.hosts || []).includes(h)));
+        throw error;
+      }
     });
+  }
+
+  async #settleClaims(siteId, hosting, hosts) {
+    if (!hosts.length) return;
+    try {
+      const client = createCloudflareClient({ accountId: this.accountId, apiBase: this.apiBase ?? REAL_API_BASE, transport: createFetchTransport({ env: this.env, fetch: this.fetch, sleep: this.sleep }) });
+      const here = new Set((await client.listDomains()).filter((d) => d.service === hosting.worker).map((d) => String(d.hostname).toLowerCase()));
+      await this.#releaseClaims(siteId, hosts.filter((h) => !here.has(h)));
+    } catch (e) {
+      this.log({ level: 'error', site: siteId, publisher: `after a failed attach, the hosts' claims stay: Cloudflare could not be asked which it routes here: ${String(e?.message || e).slice(0, 300)}` });
+    }
   }
 
   // Claims the hosts for the site, in one order for every site (so that two sites asking for
   // overlapping lists cannot each hold one of the other's): a host's row goes in, or it is there
   // already. A host whose row names another site refuses the act by name, and the rows this act
-  // put in are taken out, as nothing was asked of Cloudflare.
+  // put in are taken out, as nothing was asked of Cloudflare; so are they if the database fails
+  // part-way.
   async #claimHosts(siteId, hosts) {
     const at = (this.clock ? this.clock() : new Date()).toISOString();
     const fresh = [];
-    for (const host of [...hosts].sort()) {
-      const put = await this.db.prepare('INSERT INTO host_claims (host, site, at) VALUES (?, ?, ?) ON CONFLICT(host) DO NOTHING').bind(host, siteId, at).run();
-      if (put.meta.changes === 1) { fresh.push(host); continue; }
-      const holder = await this.db.prepare('SELECT site FROM host_claims WHERE host = ?').bind(host).first('site');
-      if (holder === siteId) continue;
+    const claim = async (host) => {
+      // A row given up between the insert and the read is asked for once more.
+      for (let i = 0; i < 2; i += 1) {
+        const put = await this.db.prepare('INSERT INTO host_claims (host, site, at) VALUES (?, ?, ?) ON CONFLICT(host) DO NOTHING').bind(host, siteId, at).run();
+        if (put.meta.changes === 1) { fresh.push(host); return null; }
+        const holder = await this.db.prepare('SELECT site FROM host_claims WHERE host = ?').bind(host).first('site');
+        if (holder != null) return holder === siteId ? null : holder;
+      }
+      return 'another site';
+    };
+    let holder = null;
+    let refused = null;
+    try {
+      for (const host of [...hosts].sort()) {
+        holder = await claim(host);
+        if (holder) { refused = host; break; }
+      }
+    } catch (error) {
+      await this.#releaseClaims(siteId, fresh).catch(() => {});
+      throw error;
+    }
+    if (refused) {
       await this.#releaseClaims(siteId, fresh);
-      throw new PublishError(`"${host}" is held for the site "${holder ?? 'another site'}" in our records. Nothing was routed: a person decides which site the host belongs to`);
+      throw new PublishError(`"${refused}" is held for the site "${holder}" in our records. Nothing was routed: a person decides which site the host belongs to`);
     }
   }
   async #releaseClaims(siteId, hosts) {
