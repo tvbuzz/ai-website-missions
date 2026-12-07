@@ -62,6 +62,8 @@ function checkDefinition(d) {
     need(v.only_one === undefined || (str(v.only_one, 600) && d.versions.length === 1), `version ${v.id} may say why it is the only one, in up to 600 characters, only where it is the round's one version`);
     need(v.addable === undefined || (Array.isArray(v.addable) && v.addable.length <= 40 && v.addable.every((s) => NAME.test(s))), `version ${v.id}'s parts to add must be a list of plain names`);
     need(v.origin === undefined || (v.origin && typeof v.origin === 'object' && !Array.isArray(v.origin) && (v.origin.section_order === undefined || (Array.isArray(v.origin.section_order) && v.origin.section_order.every((s) => NAME.test(s))))), `version ${v.id}'s first form must be its settings and home page's order`);
+    need(v.order_history === undefined || (Array.isArray(v.order_history) && v.order_history.length <= 40 && v.order_history.every((h) => h && Number.isInteger(h.round) && h.round >= 1 && str(h.what, 600)
+      && [h.from, h.to].every((o) => Array.isArray(o) && o.length <= 40 && o.every((x) => NAME.test(x))))), `version ${v.id}'s earlier changes to its home page's order must each be a round, the order before and after, and what was asked`);
     need(v.looks === undefined || (v.looks && typeof v.looks === 'object' && !Array.isArray(v.looks)), `version ${v.id}'s looks must be a group of fields`);
     need(v.arrangement === undefined || (v.arrangement && typeof v.arrangement === 'object' && !Array.isArray(v.arrangement)), `version ${v.id}'s arrangement must be a group of fields`);
     need(v.earlier === undefined || (v.earlier === true && v.choosable === false), `version ${v.id} can be shown from an earlier round only to compare`);
