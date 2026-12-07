@@ -40,13 +40,15 @@ const problemOf = (line, roleOf) => line.comments.map((c) => `${roleOf(c.by)}: $
 
 // The decided version's must-haves we can't build, each with the choice made for it, and the
 // round it was made in: a choice carried from an earlier round keeps that round's number.
-function cannotOf(round, versionId, kind) {
+function cannotOf(round, versionId, kind, by) {
   // An approval names the approved version's; a round sent on keeps every choice the round asked
-  // for, from each version that could be chosen, once each.
+  // for, from each version that could be chosen, once each. Only the choices of the one who
+  // decided count, as at approval's gate: one written as the role moved is not theirs, and the
+  // brief would refuse the whole outcome for it.
   const rules = kind === 'approved'
     ? round.def.versions.find((x) => x.id === versionId)?.checks?.cannot || []
     : [...new Map(round.def.versions.filter((x) => x.choosable).flatMap((x) => x.checks?.cannot || []).map((r) => [r.id, r])).values()];
-  return rules.filter((r) => choicesFor(r).some((x) => x.id === round.cannot?.[r.id]?.choice)).map((r) => {
+  return rules.filter((r) => round.cannot?.[r.id]?.by === by && choicesFor(r).some((x) => x.id === round.cannot[r.id].choice)).map((r) => {
     const c = round.cannot[r.id];
     const picked = choicesFor(r).find((x) => x.id === c.choice);
     return { rule: r.id, text: r.text, kind: r.kind, what: r.what, why: r.why, choice: c.choice, ...(c.choice !== LEAVE_OUT && picked ? { instead: picked.text } : {}), by: c.by, at: day(new Date(c.at * 1000).toISOString()), round: c.from_round ?? round.n };
@@ -123,7 +125,7 @@ export function outcomeOf(round, lines, decision) {
       // Each must-have no site here can have, as the decision-maker chose for it: in an approval,
       // what the site does in its place, or that it is left out; on the way to the next round, the
       // choice the brief keeps, so that the next round starts from it and does not ask again.
-      ...(cannotOf(round, decision.version, decision.kind).length ? { cannot_build: cannotOf(round, decision.version, decision.kind) } : {}),
+      ...(cannotOf(round, decision.version, decision.kind, decision.by).length ? { cannot_build: cannotOf(round, decision.version, decision.kind, decision.by) } : {}),
     },
     changes,
     facts: factsOutcome(round),
