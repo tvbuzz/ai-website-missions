@@ -22,7 +22,7 @@ import { waitingFacts, statedByProof } from '../../core/foundation/unconfirmed.j
 import { buildOnlyCheck } from '../src/build.js';
 import { memoryMailer } from '../src/mail.js';
 import { createRequire } from 'node:module';
-import { coreRollout, probeCore, compareBuilds, rolloutReport, readHold, setHold, scoreBuilds, waitingFor, STOPPED_ITSELF, HOW } from '../src/rollout.js';
+import { coreRollout, probeCore, compareBuilds, rolloutReport, readHold, setHold, scoreBuilds, waitingFor, statedEntries, STOPPED_ITSELF, HOW } from '../src/rollout.js';
 import { inSiteLine } from '../src/tools.js';
 import { hostedOptions } from '../src/hosted.js';
 import { world, tool, tmp, rm, SAMPLE } from './helpers.js';
@@ -274,35 +274,38 @@ function sampleWith(unconfirmed) {
 const SINCE_STATED = Object.freeze({ id: 'old-site-since', field: '/company/since', source: 'https://old.larkfield.example/about/', words: ['2012'] });
 const SINCE_OPEN = Object.freeze({ id: 'old-site-since', field: '/company/since', source: 'https://old.larkfield.example/about/', words: ['2009'] });
 
-test('waitingFor goes by the core\'s rule: an entry the client\'s cleared line states whole waits for nobody; anything else still waits', () => {
+test('waitingFor goes by the core\'s rule, read in a process of its own: an entry the client\'s cleared line states whole waits for nobody; anything else still waits', async () => {
   const brief = JSON.parse(fs.readFileSync(path.join(SAMPLE, 'brief.json'), 'utf8'));
   for (const p of brief.proof) if (p.may_show !== 'no') p.may_show = 'yes';
-  const said = (unconfirmed, b = brief) => waitingFor(b, { unconfirmed });
+  const said = async (unconfirmed, b = brief) => waitingFor(b, { unconfirmed }, await statedEntries(b, { unconfirmed }));
   // The year the client's own cleared line gives in the same sense ("since 2012"): nothing waits,
   // and the core's own rule says the same of it.
-  assert.deepEqual(said([SINCE_STATED]), []);
+  assert.deepEqual(await said([SINCE_STATED]), []);
   assert.deepEqual(statedByProof(waitingFacts(brief, { unconfirmed: [SINCE_STATED] }).facts.find((f) => f.id === SINCE_STATED.id)), ['p1']);
   // A year no cleared line gives waits.
-  assert.deepEqual(said([SINCE_OPEN]), ['"old-site-since" in the settings\' list of what is unconfirmed']);
+  assert.deepEqual(await said([SINCE_OPEN]), ['"old-site-since" in the settings\' list of what is unconfirmed']);
   // The same digits in another place, or with no place named (old words a review held back), wait.
-  assert.equal(said([{ ...SINCE_STATED, field: '/company/team_size' }]).length, 1);
+  assert.equal((await said([{ ...SINCE_STATED, field: '/company/team_size' }])).length, 1);
   const { field, ...noPlace } = SINCE_STATED;
-  assert.equal(said([noPlace]).length, 1);
+  assert.equal((await said([noPlace])).length, 1);
   // Words beside the year still wait: only a fact stated whole waits for nobody.
-  assert.equal(said([{ ...SINCE_STATED, words: ['Founded in 2012 by two surveyors'] }]).length, 1);
+  assert.equal((await said([{ ...SINCE_STATED, words: ['Founded in 2012 by two surveyors'] }])).length, 1);
   // The same digits in another sense in the cleared line ("Winner, 2012 ...") wait.
   const award = { ...brief, proof: brief.proof.map((p) => (p.id === 'p1' ? { ...p, text: 'Winner, 2012 regional energy award' } : p)) };
-  assert.equal(said([SINCE_STATED], award).length, 1);
+  assert.equal((await said([SINCE_STATED], award)).length, 1);
   // The line no longer cleared: the year waits again, and so does the line.
   const reopened = { ...brief, proof: brief.proof.map((p) => (p.id === 'p1' ? { ...p, may_show: 'confirm_first' } : p)) };
-  assert.deepEqual(said([SINCE_STATED], reopened), ['proof line p1', '"old-site-since" in the settings\' list of what is unconfirmed']);
+  assert.deepEqual(await said([SINCE_STATED], reopened), ['proof line p1', '"old-site-since" in the settings\' list of what is unconfirmed']);
   // Beside a stated entry, an open one is still named, and only that one.
-  assert.deepEqual(said([SINCE_STATED, { ...SINCE_OPEN, id: 'old-site-team', field: '/company/team_size' }]), ['"old-site-team" in the settings\' list of what is unconfirmed']);
+  assert.deepEqual(await said([SINCE_STATED, { ...SINCE_OPEN, id: 'old-site-team', field: '/company/team_size' }]), ['"old-site-team" in the settings\' list of what is unconfirmed']);
   // Settings the core cannot read (an entry with no words) hold, as before: every entry waits.
-  assert.equal(said([SINCE_STATED, { id: 'broken' }]).length, 2);
+  assert.equal((await said([SINCE_STATED, { id: 'broken' }])).length, 2);
   // A brief or settings that could not be read at all.
-  assert.deepEqual(waitingFor({}, { unconfirmed: [SINCE_STATED] }), ['"old-site-since" in the settings\' list of what is unconfirmed']);
-  assert.deepEqual(waitingFor(undefined, undefined), []);
+  assert.deepEqual(waitingFor({}, { unconfirmed: [SINCE_STATED] }, await statedEntries({}, { unconfirmed: [SINCE_STATED] })), ['"old-site-since" in the settings\' list of what is unconfirmed']);
+  assert.deepEqual(waitingFor(undefined, undefined, await statedEntries(undefined, undefined)), []);
+  // Without the core's answer (no such entry is asked about, or the process fails), every entry waits.
+  assert.equal(waitingFor(brief, { unconfirmed: [SINCE_STATED] }).length, 1);
+  assert.deepEqual(await statedEntries(brief, { unconfirmed: [SINCE_STATED] }, { timeoutMs: 1 }), new Set());
 });
 
 test('holdWaitingSites holds no site whose only open fact the client\'s own cleared line states, and still holds one with a fact truly open', async () => {

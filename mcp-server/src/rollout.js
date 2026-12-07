@@ -64,9 +64,8 @@
 // Nothing here loads the generator in the server's process: the check runs
 // where it always runs (build.js, checker.js), the core's identity is read
 // by a process of its own (core-identity.js), and so is the scorecard
-// (score-process.js). The one part of the core read here is its rule for
-// what waits (foundation/unconfirmed.js, which loads nothing else of the
-// generator), as signing.js reads foundation/authors.js.
+// (score-process.js), and so is the core's rule for what a client's own
+// cleared lines state (stated-process.js).
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -76,7 +75,6 @@ import { fileURLToPath } from 'node:url';
 import { childEnv } from './childenv.js';
 import { PublishError, LiveMoved } from './publisher.js';
 import { StoreError } from './store.js';
-import { waitingFacts, statedByProof } from '../../core/foundation/unconfirmed.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(here, '..', '..');
@@ -244,14 +242,14 @@ export function scoreBuilds(oldDir, newDir, { timeoutMs = 240000 } = {}) {
 // the settings' own list (foundation/unconfirmed.js names the same three).
 // An entry that the client's own cleared lines state whole (a year drafted
 // from an old site, "1998", beside their "Trading since 1998") waits for
-// nobody: the core's rule says so (statedByProof), the same rule by which
-// the build looks for nothing of it and the review asks nothing of it, so
-// all three agree. Only for policy.holdWaitingSites.
-export function waitingFor(brief, settings) {
+// nobody: `stated` holds the ids of such entries, as the core's rule names
+// them (statedEntries), the same rule by which the build looks for nothing
+// of it and the review asks nothing of it, so all three agree. Only for
+// policy.holdWaitingSites.
+export function waitingFor(brief, settings, stated = new Set()) {
   const out = [];
   for (const p of brief?.proof || []) if (p && p.may_show !== 'yes' && p.may_show !== 'no') out.push(`proof line ${p.id}`);
   for (const person of settings?.people || []) if (person?.to_confirm === true) out.push(`the person ${person.id}`);
-  const stated = statedEntries(brief, settings);
   for (const e of settings?.unconfirmed || []) {
     if (e?.id && stated.has(e.id)) continue;
     out.push(e?.id ? `"${e.id}" in the settings' list of what is unconfirmed` : `proof line ${e?.proof}`);
@@ -260,17 +258,29 @@ export function waitingFor(brief, settings) {
 }
 
 // The ids of the settings' own entries that the client's cleared lines state
-// whole, by the core's rule. None where the core cannot read the brief and
-// settings so (the check names what is wrong): then every entry still waits.
-function statedEntries(brief, settings) {
-  if (!Array.isArray(settings?.unconfirmed) || !settings.unconfirmed.length) return new Set();
-  try {
-    const { facts, problems } = waitingFacts({ ...brief, proof: Array.isArray(brief?.proof) ? brief.proof : [] }, settings);
-    if (problems.length) return new Set();
-    return new Set(facts.filter((f) => statedByProof(f)).map((f) => f.id));
-  } catch {
-    return new Set();
-  }
+// whole, by the core's rule (statedByProof), read by a process of its own
+// (stated-process.js). None where there is no such entry to ask about, or
+// where the answer cannot be had: then every entry still waits, as before.
+const STATED_SCRIPT = path.join(here, 'stated-process.js');
+export function statedEntries(brief, settings, { timeoutMs = 30000 } = {}) {
+  if (!Array.isArray(settings?.unconfirmed) || !settings.unconfirmed.some((e) => e?.id)) return Promise.resolve(new Set());
+  return new Promise((resolve) => {
+    const none = () => resolve(new Set());
+    let child;
+    try { child = spawn(process.execPath, [STATED_SCRIPT], { cwd: REPO, stdio: ['pipe', 'pipe', 'pipe'], env: childEnv(process.env) }); } catch { none(); return; }
+    let out = '';
+    const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
+    child.stdout.on('data', (c) => { if (out.length < 200000) out += c; });
+    child.stderr.on('data', () => {});
+    child.stdin.on('error', () => {});
+    child.on('error', () => { clearTimeout(timer); none(); });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (code !== 0) { none(); return; }
+      try { const ids = JSON.parse(out); resolve(new Set(Array.isArray(ids) ? ids.filter((x) => typeof x === 'string') : [])); } catch { none(); }
+    });
+    child.stdin.end(JSON.stringify({ brief: brief ?? {}, settings: settings ?? {} }));
+  });
 }
 
 // ---- the record of a roll-out --------------------------------------------------------
@@ -360,7 +370,7 @@ export function coreRollout({ sites, db, publisher, check, core = () => probeCor
   };
 
   // What a site is, before anything is built: a reason it stays as it is, or null.
-  function stays(store, run, id, t) {
+  async function stays(store, run, id, t) {
     const live = liveOf(store);
     if (!live) return { outcome: 'skipped', reason: 'it has never been live' };
     let settings = {}, brief = {};
@@ -371,7 +381,7 @@ export function coreRollout({ sites, db, publisher, check, core = () => probeCor
     if (c?.digest === t.digest) return { outcome: 'skipped', reason: 'its live build is on this core already', on_core: true };
     if (clientTookBack(store.liveLog())) return { outcome: 'skipped', reason: 'its client took a core roll-out back; it stays on the core it went back to until its own next publish' };
     if (P.holdWaitingSites) {
-      const waiting = waitingFor(brief, settings);
+      const waiting = waitingFor(brief, settings, await statedEntries(brief, settings));
       if (waiting.length) return { outcome: 'skipped', reason: `facts wait for its client: ${waiting.slice(0, 5).join(', ')}${waiting.length > 5 ? ', …' : ''}` };
     }
     return null;
@@ -381,7 +391,7 @@ export function coreRollout({ sites, db, publisher, check, core = () => probeCor
   // its outcome; never throws for the site's own sake.
   async function rollSite(id, run, t) {
     const store = await sites.open(id);
-    const kept = stays(store, run, id, t);
+    const kept = await stays(store, run, id, t);
     if (kept) return kept;
     const live = liveOf(store);
     const fromCore = coreOfBuild(store, run, id, live.build);
@@ -566,7 +576,7 @@ export function coreRollout({ sites, db, publisher, check, core = () => probeCor
     for (const id of await sites.ids()) {
       try {
         const store = await sites.open(id);
-        const kept = stays(store, run, id, t);
+        const kept = await stays(store, run, id, t);
         if (kept) { if (!kept.on_core) run.sites[id] = kept; continue; }
         run.order.push(id);
       } catch (e) { run.sites[id] = { outcome: 'failed', reason: `it could not be opened: ${plain(e)}` }; }
