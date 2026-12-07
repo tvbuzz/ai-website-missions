@@ -21,12 +21,12 @@
   // --- labels -----------------------------------------------------------------------------
   const ASPECTS = {
     words: ['Words', { shorter: 'Shorter', plainer: 'Plainer', other: 'Another way' }],
-    layout: ['Layout', { move_up: 'Higher on the page', move_down: 'Lower on the page', other: 'Another way' }],
+    layout: ['Layout', { move_up: 'Higher on the page', move_down: 'Lower on the page', words_left: 'Words set to the left', words_centred: 'Words centred', other: 'Another way' }],
     first_screen: ['First screen', { statement: 'One strong sentence', picture: 'A picture beside the words', figures: 'Led by figures', articles: 'Led by articles, like a journal', proof: "Led by a client's result", other: 'Another way' }],
     lists: ['Lists', { cards: 'As cards', ruled: 'In ruled columns', rows: 'One under another', feature: 'The first one large', other: 'Another way' }],
     pictures: ['Pictures', { fewer: 'Fewer pictures', more: 'More pictures', other: 'Another way' }],
     colour: ['Colour', { calmer: 'Calmer colours', stronger: 'Stronger colours', lighter: 'A lighter page', darker: 'A darker page', other: 'Another way' }],
-    type: ['Type', { quieter: 'Quieter headings', bolder: 'Bolder headings', larger: 'Larger text', smaller: 'Smaller text', other: 'Another way' }],
+    type: ['Type', { quieter: 'Quieter headings', bolder: 'Bolder headings', larger: 'Larger text', smaller: 'Smaller text', sentence_case: 'Capitals as in a sentence', title_case: 'A capital for each word', capitals: 'All in capitals', other: 'Another way' }],
     typeface: ['Heading typeface', { serif_classic: 'A classic serif', serif_modern: 'A modern serif', slab: 'A slab serif', sans_humanist: 'A warm sans-serif', sans_grotesque: 'A plain sans-serif', sans_geometric: 'A geometric sans-serif', mono: 'A typewriter face', other: 'Another way' }],
     space: ['Space', { more_room: 'More room', tighter: 'Tighter', other: 'Another way' }],
     shape: ['Shape', { rounder: 'Rounder corners', squarer: 'Squarer corners', other: 'Another way' }],
