@@ -70,15 +70,17 @@ test('vivid reads on a background the brief gave, light or dark', () => {
   }
 });
 
-test('colours the brief gives are never changed by vivid, and muted and moderate draw as before', () => {
+test('colours the brief gives are never changed by vivid, and muted and moderate within their limits draw as before', () => {
   assert.equal(completePalette({ primary: '#5a6b7c' }, 'light', null, { warmth: 4, saturation: 'vivid', chroma }).primary, '#5a6b7c');
   assert.equal(completePalette(null, 'light', { colours: ['#4f6d5a'], policy: 'keep_exact' }, { warmth: 4, saturation: 'vivid', chroma }).primary, '#4f6d5a');
   assert.equal(completePalette(null, 'dark', { colours: ['#7a6a58'], policy: 'evolve' }, { warmth: 1, saturation: 'vivid', chroma }).primary, '#7a6a58');
-  // The quieter strengths: the colours they drew at 0.18.0.
+  // The quieter strengths: the colours they drew at 0.18.0, where those lay within their limits
+  // (0.18.2 brought the ones above them down: quiet-colour.test.js).
   assert.equal(defaultPrimary('light', { warmth: 4, saturation: 'moderate' }, '#ffffff', '#16181d'), '#9a4a0c');
   assert.equal(defaultPrimary('dark', { warmth: 4, saturation: 'moderate' }, '#0f1115', '#f2f3f5'), '#f0b36a');
   assert.equal(defaultPrimary('light', { warmth: 2, saturation: 'muted' }, '#ffffff', '#16181d'), '#346e7c');
-  assert.equal(defaultPrimary('light', { warmth: 1, saturation: 'moderate', formality: 4 }, '#ffffff', '#16181d'), '#1b41a9');
+  assert.equal(defaultPrimary('light', { warmth: 3, saturation: 'moderate', formality: 4 }, '#ffffff', '#16181d'), '#1d6241');
+  assert.equal(defaultPrimary('dark', { warmth: 1, saturation: 'muted' }, '#0f1115', '#f2f3f5'), '#7e9acc');
 });
 
 test('through the theme: a vivid brief with no colour draws a vivid main colour, a moderate one does not', () => {
