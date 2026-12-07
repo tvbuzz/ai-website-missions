@@ -21,12 +21,14 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { pack, unpack, PackError } from './pack.js';
-import { runCheck } from './build.js';
+import { runCheck, DRAWN_COPY } from './build.js';
 
 const SITE_MOST = 200 * 1024 * 1024;
 const BUILD_MOST = 400 * 1024 * 1024;
 // What a check's verdict carries back from the service; `drawn`: the posts whose
-// share picture the check drew (build.js), for the preview to say so.
+// share picture the check drew (build.js), for the preview to say so. The
+// photos' smaller copies it drew travel beside the verdict, under copies/ by
+// their names in the assets folder, for the preview's record to keep (build.js).
 const VERDICT = ['ran', 'passed', 'summary', 'problems', 'seconds', 'kind', 'forAPerson', 'drawn'];
 const rm = (dir) => { if (dir) fs.rmSync(dir, { recursive: true, force: true }); };
 const same = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); };
@@ -51,6 +53,7 @@ export function remoteCheck({ url, secret, fetch = globalThis.fetch, timeoutMs =
     try {
       const site = path.join(dir, 'site');
       store.materialize(n, site);
+      store.addPhotoCopies?.(n, site);
       const body = pack(site);
       rm(site);
       let res;
@@ -68,6 +71,8 @@ export function remoteCheck({ url, secret, fetch = globalThis.fetch, timeoutMs =
       const manifest = outDir ? JSON.parse(fs.readFileSync(path.join(outDir, 'build.json'), 'utf8')) : null;
       const out = { kind: 'full', problems: [], ...Object.fromEntries(VERDICT.filter((k) => k in verdict).map((k) => [k, verdict[k]])), dir, outDir, manifest };
       if (verdict.fault) out.fault = verdict.fault;
+      out.copies = (Array.isArray(verdict.copies) ? verdict.copies : []).filter((name) => typeof name === 'string' && DRAWN_COPY.test(name))
+        .map((name) => ({ name, file: path.join(reply, 'copies', name) })).filter((c) => fs.existsSync(c.file));
       // A verdict of "passed" with no build to put up is no pass.
       if (out.passed === true && !outDir) return { ...notRun('the check service sent no build back'), dir };
       return out;
@@ -105,10 +110,11 @@ export function checkService({ dir, secret, check = (store, n) => runCheck(store
       const store = { materialize: (n, to) => fs.cpSync(site, to, { recursive: true }) };
       result = await check(store, 1);
       const verdict = Object.fromEntries(VERDICT.filter((k) => k in result).map((k) => [k, result[k]]));
+      const copies = (result.copies || []).flatMap((c) => { try { return [[`copies/${c.name}`, fs.readFileSync(c.file)]]; } catch { return []; } });
+      if (copies.length) verdict.copies = copies.map(([name]) => name.slice('copies/'.length));
       if (result.fault) { verdict.fault = { code: result.fault.code ?? null, signal: result.fault.signal ?? null, last: String(result.fault.last || '').slice(-1000) }; log({ level: 'error', error: 'a check stopped on a fault of its own', ...verdict.fault }); }
-      const body = result.outDir
-        ? Buffer.concat([pack(null, { extra: [['verdict.json', JSON.stringify(verdict)]] }), packUnder(result.outDir, 'out')])
-        : pack(null, { extra: [['verdict.json', JSON.stringify(verdict)]] });
+      const head = pack(null, { extra: [['verdict.json', JSON.stringify(verdict)], ...copies] });
+      const body = result.outDir ? Buffer.concat([head, packUnder(result.outDir, 'out')]) : head;
       return new Response(body, { status: 200, headers: { 'content-type': 'application/octet-stream', 'cache-control': 'no-store' } });
     } finally {
       rm(result?.dir);

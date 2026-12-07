@@ -333,6 +333,31 @@ test('the check service sends back which share pictures the check drew', async (
   } finally { await svc.close(); rm(dir); }
 });
 
+// The photos' smaller copies that the check drew come back beside the verdict,
+// for the preview's record to keep (build.js, photoCopiesOf); a name the
+// service sends that is not a copy's is dropped, and so is a file it sent none of.
+test('the check service sends back the photos\' smaller copies the check drew', async () => {
+  const dir = tmp('check-service-');
+  const key = secret();
+  const copy = crypto.randomBytes(900);
+  const svc = await serve(checkService({ dir: path.join(dir, 'svc'), secret: key, check: async (store, n) => {
+    const r = await buildCheck(store, n);
+    const file = path.join(r.dir, 'drawn-field-640w.JPG');
+    fs.writeFileSync(file, copy);
+    return { ...r, copies: [{ name: 'img/field-640w.JPG', file }, { name: 'img/gone-640w.jpg', file: path.join(r.dir, 'none.jpg') }] };
+  } }));
+  try {
+    const site = path.join(dir, 'site');
+    fs.cpSync(SAMPLE, site, { recursive: true });
+    const r = await remoteCheck({ url: svc.url, secret: key, scratchDir: dir })({ materialize: (n, to) => fs.cpSync(site, to, { recursive: true }) }, 1);
+    assert.equal(r.passed, true, r.summary);
+    assert.deepEqual(r.copies.map((c) => c.name), ['img/field-640w.JPG']);
+    assert.deepEqual(fs.readFileSync(r.copies[0].file), copy);
+    assert.ok(r.copies[0].file.startsWith(r.dir), 'the copy is in the check\'s own folder, which the caller removes');
+    rm(r.dir);
+  } finally { await svc.close(); rm(dir); }
+});
+
 test('a packed folder unpacks to the same files, and a pack that climbs out is refused', () => {
   const dir = tmp('pack-');
   try {

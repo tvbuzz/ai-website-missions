@@ -1,6 +1,6 @@
 // What the studio does around a site, outside any assistant: set a site up from
 // a folder in the generator's layout, and put its first version live.
-import { cleanup } from './build.js';
+import { cleanup, photoCopiesOf } from './build.js';
 import { heldCoreRefusal } from './rollout.js';
 
 export const STUDIO = (account) => ({ account, assistant: { name: 'studio setup' } });
@@ -25,7 +25,8 @@ export async function goLive({ store, publisher, check, db = null }) {
     const held = db ? await heldCoreRefusal(db, r.manifest?.core) : null;
     if (held) throw new Error(`Version ${n} of ${store.site.id} was not made live: ${held}`);
     const { url } = await publisher.preview(store.site.id, n, r.outDir);
-    await store.recordPreview(n, { by: STUDIO(store.site.account), preview_address: url, ...(r.manifest?.core ? { core: r.manifest.core } : {}), check: { ran: true, passed: true, kind: r.kind, summary: r.summary, problems: [], seconds: r.seconds ?? null }, pages: r.manifest.pages.map((p) => ({ path: p.path, sha: p.sha })) });
+    const photoCopies = await photoCopiesOf(store, n, r);
+    await store.recordPreview(n, { by: STUDIO(store.site.account), preview_address: url, ...(photoCopies.length ? { photo_copies: photoCopies } : {}), ...(r.manifest?.core ? { core: r.manifest.core } : {}), check: { ran: true, passed: true, kind: r.kind, summary: r.summary, problems: [], seconds: r.seconds ?? null }, pages: r.manifest.pages.map((p) => ({ path: p.path, sha: p.sha })) });
     await publisher.makeLive(store.site.id, n);
     await store.setLive(n, { by: STUDIO(store.site.account), how: 'publish' });
     return n;

@@ -73,6 +73,7 @@ import { fileURLToPath } from 'node:url';
 import { childEnv } from './childenv.js';
 import { PublishError, LiveMoved } from './publisher.js';
 import { StoreError } from './store.js';
+import { photoCopiesOf } from './build.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(here, '..', '..');
@@ -436,7 +437,8 @@ export function coreRollout({ sites, db, publisher, check, core = () => probeCor
           draft = await store.commit({ base: rolled.version, tree: store.tree(head), by: ROLLOUT_BY, tool: ROLLOUT_TOOL, restores: head, details: { core: t, draft_put_back: true }, summary: `The draft as it stood before the core update (the content of version ${head}), put back on top. Nothing of the draft changed; it is not live.` });
         }
         const { url } = await publisher.preview(id, rolled.version, r.outDir);
-        await store.recordPreview(rolled.version, { by: ROLLOUT_BY, preview_address: url, core: r.manifest.core, check: { ran: true, passed: true, kind: r.kind, summary: r.summary, problems: [], seconds: r.seconds ?? null }, pages: r.manifest.pages.map((p) => ({ path: p.path, sha: p.sha })) });
+        const photoCopies = await photoCopiesOf(store, live.content, r);
+        await store.recordPreview(rolled.version, { by: ROLLOUT_BY, preview_address: url, ...(photoCopies.length ? { photo_copies: photoCopies } : {}), core: r.manifest.core, check: { ran: true, passed: true, kind: r.kind, summary: r.summary, problems: [], seconds: r.seconds ?? null }, pages: r.manifest.pages.map((p) => ({ path: p.path, sha: p.sha })) });
         // The switch is made only while the build it was rebuilt from is still
         // the one live, as the go-live module reads it under the site's lease
         // over all servers: a client who published on another server since
