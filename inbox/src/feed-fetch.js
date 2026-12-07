@@ -40,7 +40,8 @@ export function feedAddressProblem(address) {
   let u;
   try { u = new URL(a); } catch { return 'it is not a web address'; }
   if (u.protocol !== 'https:') return 'a feed is fetched over https only';
-  if (u.username || u.password || /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*@/i.test(a)) return 'the address holds a user name or password';
+  // An "@" before the host, even with nothing before it, and however many slashes follow the scheme.
+  if (u.username || u.password || /^[^/?#\\]*@/.test(a.replace(/^[a-z][a-z0-9+.-]*:[/\\]*/i, ''))) return 'the address holds a user name or password';
   if (u.port && u.port !== '443') return 'a feed is fetched on the usual https port only';
   if (/^https:\/\/[^/?#]*:0\d/i.test(a)) return 'a feed is fetched on the usual https port only';
   const host = u.hostname.toLowerCase();

@@ -122,6 +122,8 @@ export async function handleInbox(request, env, { now = () => Date.now(), wake =
   const list = Array.isArray(data) ? data : Array.isArray(data?.articles) ? data.articles : data && typeof data === 'object' ? [data] : null;
   if (!list || !list.length) return json(400, { error: 'The body holds no article: give one article, a list of them, or { "articles": [...] }.' });
   if (!list.every((a) => a && typeof a === 'object' && !Array.isArray(a) && a.id != null && a.account != null)) return json(400, { error: 'Each article is an object with at least an "id" and an "account".' });
+  // "via" names the route an article came by; the feed pickup alone sets it (feed-pickup.js), so a receipt never names the wrong one.
+  if (list.some((a) => Object.hasOwn(a, 'via'))) return json(400, { error: 'An article sent here carries no "via": that is set by the feed pickup alone.' });
 
   const kept = await keepHandOver(env, { site, body, bodySha, nowSeconds, wake });
   if (kept.same) return json(200, { receipt: kept.receipt, state: kept.state, same: true });

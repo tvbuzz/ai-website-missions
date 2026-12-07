@@ -28,7 +28,7 @@ const RESERVED_SLUGS = new Set(['page', 'topics', 'feed', 'index']);
 // a leading "www.", the usual port, a closing "/", the fragment and the tracking marks that
 // sharing adds (utm_*, fbclid, gclid and the like) say nothing of which article it is, and are
 // left out; the other query marks stay, sorted. null for anything that is not a web address.
-const TRACKING = /^(utm_[a-z_]+|fbclid|gclid|dclid|msclkid|mc_cid|mc_eid|igshid|li_fat_id|trk|trackingid|ref|ref_src|source)$/i;
+const TRACKING = /^(utm_[a-z_]+|fbclid|gclid|dclid|msclkid|mc_cid|mc_eid|igshid|li_fat_id|trk|trackingid)$/i;
 export function canonicalLink(value) {
   const text = typeof value === 'string' ? value.trim() : '';
   if (!text || text.length > 2000 || /[\s<>"'`\\]/.test(text)) return null;

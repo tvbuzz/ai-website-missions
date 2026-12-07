@@ -7,7 +7,12 @@
 // that answers one address to the look and another to the fetch is not caught.
 import dns from 'node:dns';
 
-export async function nodeResolve(host) {
-  const found = await dns.promises.lookup(host, { all: true, verbatim: true });
+// The fetch's signal ends the wait (the system's lookup itself cannot be stopped,
+// but nothing waits on it after). Note too that the fetch on this machine asks
+// the same system resolver; the default lookup over https may differ from it.
+export async function nodeResolve(host, { signal } = {}) {
+  const lookup = dns.promises.lookup(host, { all: true, verbatim: true });
+  const stopped = new Promise((_, reject) => { signal?.addEventListener('abort', () => reject(new Error('the lookup took too long')), { once: true }); });
+  const found = await Promise.race([lookup, stopped]);
   return found.map((a) => a.address);
 }

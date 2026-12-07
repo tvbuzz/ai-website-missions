@@ -65,7 +65,7 @@ test('a feed\'s address names no host by number in any form, and carries no user
     'https://0177.0.0.1/feed', 'https://0x7f000001/feed', 'https://017700000001/feed', 'https://127.1/feed', 'https://2130706433/feed',
     'https://127.0.0.1./feed', 'https://%31%32%37.0.0.1/feed', 'https://１２７.０.０.１/feed', 'https://0251.0376.0251.0376/latest/meta-data',
     'https://[::ffff:7f00:1]/feed', 'https://[0:0:0:0:0:ffff:127.0.0.1]/feed', 'https://[::127.0.0.1]/feed', 'https://[fe80::1%25eth0]/feed', 'https://[64:ff9b::a9fe:a9fe]/',
-    'https://:@experts.example/feed', 'https://@experts.example/feed', 'https://user@experts.example/feed', 'https://experts.example:0443/feed',
+    'https://:@experts.example/feed', 'https://@experts.example/feed', 'https:@experts.example/feed', 'https:/@experts.example/feed', 'https:///@experts.example/feed', 'https:\\\\@experts.example/feed', 'https://user@experts.example/feed', 'https://experts.example:0443/feed',
     'https://metadata.google.internal/computeMetadata/v1/', 'https://instance-data/latest', 'https://localhost./feed',
   ]) assert.ok(feedAddressProblem(bad), bad);
   assert.equal(feedAddressProblem(FEED), null);
@@ -227,6 +227,60 @@ test('two copies in one hand-over make one page; an article with no address, or 
   assert.notEqual(again.results[0].state, 'same');
 });
 
+test('an edit by an article\'s own id that now names the other route\'s page is not written: one address stays one page', async (t) => {
+  const dir = siteCopy(t);
+  await importArticles({ siteDir: dir, data: viaFeed(), tryBuild: false });
+  // Yomli's article came first with no address: its own page, as the ids decide.
+  const own = await importArticles({ siteDir: dir, data: viaYomli({ url: null }), tryBuild: false });
+  assert.equal(own.results[0].state, 'live');
+  // Its next version names the feed's page's address: answered "same", and its page is not written.
+  const edit = await importArticles({ siteDir: dir, data: viaYomli({ title: 'Ventilation, revised' }), tryBuild: false });
+  assert.equal(edit.results[0].state, 'same', JSON.stringify(edit.results[0]));
+  assert.match(edit.results[0].why, /its expert's feed/);
+  const linked = pagesOf(dir).filter((p) => p.meta.yomli.link === canonicalLink(LINK));
+  assert.equal(linked.length, 1, 'one page holds the address');
+  assert.equal(linked[0].meta.yomli.via, 'feed');
+});
+
+test('within one route the ids decide: two items of one feed, or two of Yomli\'s articles, that name one address stay two articles', async (t) => {
+  const dir = siteCopy(t);
+  const AUTHOR = 'https://experts.example/p/priya-raman';
+  const feedTwo = await importArticles({ siteDir: dir, data: [viaFeed({ url: AUTHOR }), viaFeed({ id: 'feed-fedcba9876543210fedcba9876543210', url: AUTHOR, title: 'Heat pumps in old buildings' })], tryBuild: false });
+  assert.deepEqual(feedTwo.results.map((r) => r.state), ['live', 'live']);
+  const yomliTwo = await importArticles({ siteDir: dir, data: [viaYomli({ id: 'y-10', url: `${AUTHOR}/notes`, title: 'Notes one' }), viaYomli({ id: 'y-11', url: `${AUTHOR}/notes`, title: 'Notes two' })], tryBuild: false });
+  assert.deepEqual(yomliTwo.results.map((r) => r.state), ['live', 'live']);
+  // A feed edit of an item the site never took, whose address is another feed item's page, is never written in.
+  const { writeAndBuild } = await import('../inbox/src/local.js');
+  const out = tmp('one-page-out');
+  t.after(() => fs.rmSync(out, { recursive: true, force: true }));
+  const done = await writeAndBuild({ siteDir: dir, outDir: out, kind: 'import', data: { articles: [{ ...viaFeed({ id: 'feed-00000000000000000000000000000001', url: AUTHOR, title: 'Never taken' }), update_only: true }] }, build: () => false });
+  assert.equal(done.articles[0].state, 'refused');
+  assert.equal(pagesOf(dir).length, 4);
+});
+
+test('a hand-over to the door that names its own route is refused: only the feed pickup marks an article as the feed\'s', async () => {
+  const { standInD1, standInR2 } = await import('./inbox-stand-ins.js');
+  const { migrate, setSiteKeys } = await import('../inbox/src/queue.js');
+  const { siteSecret, signRequest } = await import('../inbox/src/sign.js');
+  const { handleInbox } = await import('../inbox/src/receive.js');
+  const db = await migrate(standInD1());
+  const now = Date.parse('2026-12-07T08:00:00Z');
+  await setSiteKeys(db, 'larkfield-energy', ['k1'], Math.floor(now / 1000));
+  const master = 'm'.repeat(43);
+  const secret = await siteSecret(master, 'larkfield-energy', 'k1');
+  const env = { DB: db, FILES: standInR2(), INBOX_MASTER_SECRET: master };
+  const pathOf = '/yomli/v1/sites/larkfield-energy/articles';
+  const send = async (article, nonce) => {
+    const body = JSON.stringify([article]);
+    const headers = await signRequest({ secret, keyId: 'k1', method: 'POST', path: pathOf, body, timestamp: Math.floor(now / 1000), nonce });
+    return handleInbox(new Request(`https://inbox.example${pathOf}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body }), env, { now: () => now });
+  };
+  const refused = await send(viaYomli({ via: 'feed' }), 'n-via-feed-00000001');
+  assert.equal(refused.status, 400);
+  assert.match((await refused.json()).error, /via/);
+  assert.equal((await send(viaYomli(), 'n-no-via-000000001')).status, 202);
+});
+
 // ---- 3. a broken or hostile tag is dropped, the words stay --------------------------------------
 
 test('a broken or hostile tag is dropped whole, never shown as escaped words, and the article\'s own words stay', () => {
@@ -242,6 +296,10 @@ test('a broken or hostile tag is dropped whole, never shown as escaped words, an
     ['<p>Keep these words</p><p>and the tail <b', 'Keep these words\n\nand the tail'],
     ['<p>words </ x> more</p>', 'words more'],
     ['<p>5 < 7 and 3 <= 4, so <3 is fine</p>', '5 \\< 7 and 3 \\<= 4, so \\<3 is fine'],
+    ['<p><a title="a>b" href="javascript:x" onclick=\'alert(1)>Read</a></p>', 'Read'],
+    ['<p>Before <script/>alert(1)</script> after</p>', 'Before after'],
+    ['<p>Before <style/>body{display:none}</style>after</p>', 'Before after'],
+    ['<p><!-->Kept words</p><p><!--->More words</p><p>x <!-- note --!> y</p>', 'Kept words\n\nMore words\n\nx y'],
   ];
   for (const [html, want] of cases) {
     const md = htmlToMarkdown(html);
@@ -262,4 +320,25 @@ test('Markdown with a broken tag in it, and a plain field with one, lose the tag
   assert.equal(cleanBody('A line with <a href="data:x,<b>y</b>">a link</a> in it.\n\nAnother line.', 'markdown'), 'A line with a link in it.\n\nAnother line.');
   assert.equal(plainText('Insulating <b class="x<y">a flat</b> roof <span title=\'<script>\'>well</span>'), 'Insulating a flat roof well');
   assert.equal(plainText('Costs <£5 when 3 < 4'), 'Costs <£5 when 3 < 4');
+  assert.equal(plainText('When is R<Rmin?'), 'When is R<Rmin?', 'a field that is not HTML keeps its words');
+  assert.equal(plainText('Title <script/>alert(1)</script>'), 'Title');
+});
+
+test('a stranger\'s text costs time in proportion to its length, however its tags are broken', () => {
+  const m = 2000;
+  const inputs = [
+    `<a${' t="><a"'.repeat(m)}${' a'.repeat(199000)} z='`,
+    '<a x=">'.repeat(57000),
+    `<a x="${'y'.repeat(400000)}`,
+    '<'.repeat(400000),
+    '<a '.repeat(133000) + '>',
+    '<p>words <b class="x<y">b</b> <a href=\'z</p>'.repeat(10000),
+    '<!--'.repeat(100000),
+  ];
+  for (const text of inputs) {
+    const t0 = Date.now();
+    htmlToMarkdown(text);
+    plainText(text);
+    assert.ok(Date.now() - t0 < 3000, `${text.slice(0, 30)}: ${Date.now() - t0} ms`);
+  }
 });

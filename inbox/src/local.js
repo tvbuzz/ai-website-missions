@@ -36,9 +36,15 @@ async function importWithEdits({ siteDir, data, g }) {
   // A generator that cannot say what the site holds takes no edit: none is put in by mistake.
   const there = typeof g.onSite === 'function' ? g.onSite(siteDir) : new Map();
   // The pages by the article's own address, for the edit of a copy that another route's page stands for.
+  // Only a page by the other route stands for it: within one route the ids decide (the core's rule).
+  const route = (via) => (via === 'feed' ? 'feed' : 'yomli');
   const addresses = new Set();
-  if (typeof g.canonicalLink === 'function') for (const had of there.values()) if (had.meta?.yomli?.link) addresses.add(`${had.meta.yomli.account}\n${had.meta.yomli.link}`);
-  const standsFor = (a) => typeof g.canonicalLink === 'function' && addresses.has(`${String(a.account ?? '').trim()}\n${g.canonicalLink(a.url)}`);
+  if (typeof g.canonicalLink === 'function') for (const had of there.values()) if (had.meta?.yomli?.link) addresses.add(`${had.meta.yomli.account}\n${had.meta.yomli.link}\n${route(had.meta.yomli.via)}`);
+  const standsFor = (a) => {
+    if (typeof g.canonicalLink !== 'function') return false;
+    const link = g.canonicalLink(a.url);
+    return Boolean(link) && addresses.has(`${String(a.account ?? '').trim()}\n${link}\n${route(a.via) === 'feed' ? 'yomli' : 'feed'}`);
+  };
   const gone = new Map();
   const take = [];
   list.forEach((a, i) => {

@@ -15,6 +15,7 @@
 
 export const DOH_URL = 'https://cloudflare-dns.com/dns-query';
 const MOST_BYTES = 64 * 1024;
+const LOOKUP_SECONDS = 10; // a lookup asked with no signal of the fetch's own stops after this
 const A = 1;
 const AAAA = 28;
 
@@ -49,7 +50,7 @@ async function boundedJson(response, signal) {
 // A resolver for feed-fetch.js: (host, { signal }) => Promise<string[]> of every A and
 // AAAA address the name leads to. An empty list means no address.
 export function dohResolver(fetch = globalThis.fetch, { url = DOH_URL } = {}) {
-  return async (host, { signal } = {}) => {
+  return async (host, { signal = AbortSignal.timeout(LOOKUP_SECONDS * 1000) } = {}) => {
     const name = String(host).toLowerCase().replace(/^\[|\]$/g, '');
     const ask = async (type) => {
       let response;
