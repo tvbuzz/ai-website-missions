@@ -597,3 +597,45 @@ test('an expert\'s article feed, set by conversation, is read on the front\'s ti
   assert.equal(off.structuredContent.feed, null);
   assert.equal((await w.call('set_article_feed', {})).structuredContent.feed, null);
 });
+
+// What set_article_feed tells the assistant must be what the inbox does: an
+// expert's own publish setting stands in place of the site's
+// (core/foundation/inbound/yomli.js; site.schema.json, yomli.experts[].publish).
+// A site that asks for the client's yes, with an expert set to publish on
+// arrival, puts that expert's feed articles live at once, and the tool says so.
+test('set_article_feed says the client\'s yes is asked only where the expert\'s own setting, else the site\'s, asks for it, and the feed\'s articles do as it says', async (t) => {
+  const w = await inboxWorld(t);
+  const FEED = 'https://experts.example/p/priya-raman/articles.xml';
+  const rss = fs.readFileSync(path.join(here, '..', '..', 'test', 'fixtures', 'feeds', 'expert-index-author.rss.xml'), 'utf8');
+  const web = async (url) => (url === FEED ? new Response(rss, { headers: { 'content-type': 'application/rss+xml' } }) : new Response('Not found', { status: 404 }));
+  const timer = async () => { scheduledFront({}, w.env, w.ctx, { toServer: w.toServer, fetch: web }); await w.settle(); };
+  const studio = { account: 'acct-north', assistant: { name: 'studio setup' } };
+  const settle = async (site, expert, live) => {
+    const settings = JSON.parse(w.store.readText(w.store.head(), 'site.json'));
+    settings.yomli.publish = site;
+    for (const e of settings.yomli.experts) { if (expert) e.publish = expert; else delete e.publish; }
+    await w.store.commit({ base: w.store.head(), changes: [{ path: 'site.json', data: `${JSON.stringify(settings, null, 2)}\n` }], by: studio, tool: 'studio', summary: 'When the expert\'s articles go live' });
+    if (live) await goLive({ store: w.store, publisher: w.server.publisher, check: buildOnlyCheck });
+  };
+  const ASKS = /after the client's yes: get_site lists those that wait, and release_articles lets them go/;
+  const says = async () => { const r = await w.call('set_article_feed', { feed_url: FEED }); assert.equal(r.isError, undefined, JSON.stringify(r)); return r.structuredContent.what_happens; };
+
+  // The site asks, the expert has no setting of their own: the site's holds.
+  await settle('after_approval', null);
+  assert.match(await says(), ASKS);
+  // The site on arrival, the expert asks: the expert's holds.
+  await settle('on_arrival', 'after_approval');
+  assert.match(await says(), ASKS);
+  // The site asks, the expert publishes on arrival: no yes is asked, and none is.
+  await settle('after_approval', 'on_arrival', true);
+  const told = await says();
+  assert.doesNotMatch(told, /client's yes/);
+  assert.match(told, /and goes live with it\. The first reading/);
+  await timer();
+  const posts = readSite(w.store, w.store.head()).posts;
+  const cold = posts.find((p) => p.slug === 'why-a-cold-office-is-often-a-ventilation-problem-not-a-heating-one');
+  assert.ok(cold, 'the article is a post of the site, not held');
+  assert.equal(w.store.live().version, w.store.head());
+  assert.equal((await w.call('get_site')).structuredContent.waiting_articles, undefined);
+  assert.equal((await w.livePage(cold.path)).status, 200);
+});

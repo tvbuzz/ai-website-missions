@@ -39,7 +39,7 @@ Chromium (the generator's check needs the same).
 ```sh
 npm ci                      # at the repository root: the generator
 cd mcp-server && npm ci
-npm test                    # 245 tests, about twenty minutes
+npm test                    # 254 tests, about twenty minutes
 
 node bin/seed.js  --data ./data --site larkfield --account acct-1 --timezone Europe/London --live
 node bin/serve.js --data ./data                    # http://localhost:8787/mcp
@@ -127,7 +127,8 @@ node eval/cli.js --session data/session.json call publish '{"version":2}'
 | `update_settings` | Contact details, menu, footer, people, topics, form wording | writes the draft |
 | `preview` | Build the draft, run the generator's check, return a version number, a private address, what differs from live, and the check's result | writes (a build), not destructive |
 | `publish` | Make one previewed version public | destructive, open-world |
-| `release_articles` | The client's yes to articles from Yomli that wait for it: they go live within minutes, or with the next publish where the draft holds unpublished changes | destructive, open-world |
+| `release_articles` | The client's yes to articles that wait for it, from Yomli or from an expert's feed: they go live within minutes, or with the next publish where the draft holds unpublished changes | destructive, open-world |
+| `set_article_feed` | Set, change, stop or look at the feed (RSS, Atom or JSON Feed) of one of the site's experts: each new article it brings goes live, or waits for the client's yes where that expert's own setting asks for it, else where the site's does | destructive, open-world |
 | `undo` | A new version equal to an older one; with `make_live`, the live site goes back too | destructive, open-world |
 
 Two departures from the plan, both on purpose. `publish` and `undo` carry the
@@ -1785,7 +1786,7 @@ A site's changes can be paused from outside (`src/holds.js`, `server.holds`): th
 conductor (`../journey/`) pauses them when sign-up says the client may no longer edit, since
 their payments finally failed, and lifts the pause when sign-up says they may again. While a
 site is paused, every tool that is not a read (`edit_page`, `save_post`, `swap_image`,
-`update_settings`, `preview`, `publish`, `release_articles`, `undo`) refuses before it looks at
+`update_settings`, `preview`, `publish`, `release_articles`, `set_article_feed`, `undo`) refuses before it looks at
 its arguments, with the pause's reason in plain words; the reads answer as before, and
 `get_site` says `changes_paused` first thing, for the assistant to tell the client. Articles
 from Yomli go into the draft and are not sent. The live site is not touched. The pause is a
@@ -1805,9 +1806,11 @@ owner, and must run in this order:
 | 0002 | `mail_sent.caller` and its index | the sign-in lockout work |
 | 0003 | `edit_holds` | the pause on a site's changes (here) |
 | 0004 | `core_rollout`, `uploads` and its two indexes, the inbox's four tables and their four indexes | the core roll-out, the photo link and the Yomli inbox (here) |
+| 0005 | `client_auth`, `assertions` and its index | sign-in for assistants that prove themselves with a secret or a signed assertion, such as ChatGPT and Gemini (here) |
+| 0006 | `inbox_feeds` and its index, `inbox_feed_items` | the feed pickup of an expert's articles (here) |
 
 Every statement is `IF NOT EXISTS`, as `db.js` has it, so a database that the start already
-made is left as it is. `../test/pending-migration.test.js` holds 0003 and 0004 to the schema's own
+made is left as it is. `../test/pending-migration.test.js` holds 0003 to 0006 to the schema's own
 text, statement by statement, and fails on a table `db.js` makes that no file holds.
 
 ## The Yomli inbox, joined
