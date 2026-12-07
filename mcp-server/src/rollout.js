@@ -270,9 +270,10 @@ export function statedEntries(brief, settings, { timeoutMs = 30000 } = {}) {
     try { child = spawn(process.execPath, [STATED_SCRIPT], { cwd: REPO, stdio: ['pipe', 'pipe', 'pipe'], env: childEnv(process.env) }); } catch { none(); return; }
     let out = '';
     const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
+    child.stdout.setEncoding('utf8');
     child.stdout.on('data', (c) => { if (out.length < 200000) out += c; });
     child.stderr.on('data', () => {});
-    child.stdin.on('error', () => {});
+    for (const s of [child.stdin, child.stdout, child.stderr]) s.on('error', () => {});
     child.on('error', () => { clearTimeout(timer); none(); });
     child.on('close', (code) => {
       clearTimeout(timer);
@@ -381,7 +382,9 @@ export function coreRollout({ sites, db, publisher, check, core = () => probeCor
     if (c?.digest === t.digest) return { outcome: 'skipped', reason: 'its live build is on this core already', on_core: true };
     if (clientTookBack(store.liveLog())) return { outcome: 'skipped', reason: 'its client took a core roll-out back; it stays on the core it went back to until its own next publish' };
     if (P.holdWaitingSites) {
-      const waiting = waitingFor(brief, settings, await statedEntries(brief, settings));
+      // The core's rule is asked only where it can free the site: no proof line or person waits.
+      let waiting = waitingFor(brief, settings);
+      if (waiting.length && !waitingFor(brief, { ...settings, unconfirmed: [] }).length) waiting = waitingFor(brief, settings, await statedEntries(brief, settings));
       if (waiting.length) return { outcome: 'skipped', reason: `facts wait for its client: ${waiting.slice(0, 5).join(', ')}${waiting.length > 5 ? ', …' : ''}` };
     }
     return null;

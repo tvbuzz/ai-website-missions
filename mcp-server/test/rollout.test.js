@@ -298,6 +298,8 @@ test('waitingFor goes by the core\'s rule, read in a process of its own: an entr
   assert.deepEqual(await said([SINCE_STATED], reopened), ['proof line p1', '"old-site-since" in the settings\' list of what is unconfirmed']);
   // Beside a stated entry, an open one is still named, and only that one.
   assert.deepEqual(await said([SINCE_STATED, { ...SINCE_OPEN, id: 'old-site-team', field: '/company/team_size' }]), ['"old-site-team" in the settings\' list of what is unconfirmed']);
+  // Two entries with one name: the core reads no such list, so neither is freed by the other.
+  assert.equal((await said([SINCE_STATED, { ...SINCE_OPEN, field: '/company/team_size' }])).length, 2);
   // Settings the core cannot read (an entry with no words) hold, as before: every entry waits.
   assert.equal((await said([SINCE_STATED, { id: 'broken' }])).length, 2);
   // A brief or settings that could not be read at all.
