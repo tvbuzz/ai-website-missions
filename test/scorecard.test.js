@@ -176,7 +176,7 @@ test('the report shows page basics, and the paint and weight figures beside the 
   const r = reportOf();
   assert.deepEqual(speedFigures(r), { lcp: '1000 ms', weight: '9 to 49 KB' });
   const md = renderMarkdown([r]);
-  assert.match(md, /\| x \| 100 \| 90 \| 100 \| 100 \| 80 \| 1000 ms \| 9 to 49 KB \| 2 \| k \|/);
+  assert.match(md, /\| x \| 100 \| 90 \| 100 \| 100 \| 390 \| 390 \| 80 \| 1000 ms \| 9 to 49 KB \| 2 \| k \|/);
   assert.match(md, /### Page basics: 80 of 100\n\n\| Part \| Points \| Of \| Found \| How \|\n\|---\|---\|---\|---\|---\|\n\| Each page has a title \| 8 \| 10 \| 2 of 2 \|  \|/);
   assert.match(md, /\*\*Page basics\*\*/);
 });
@@ -386,7 +386,7 @@ test('articles, addresses and the pages chosen for speed', () => {
 
 test('the report names every site and says how each score is made', () => {
   const md = renderMarkdown([{ label: 'gone', error: 'the home page answered 403' }]);
-  assert.match(md, /\| gone \| - \| - \| - \| - \| - \| - \| - \| - \| not scored: the home page answered 403 \|/);
+  assert.match(md, /\| gone \| - \| - \| - \| - \| - \| - \| - \| - \| - \| - \| not scored: the home page answered 403 \|/);
   assert.match(md, /## How each score is made/);
 });
 
