@@ -4,7 +4,7 @@ import path from 'node:path';
 import { imageSize } from 'image-size';
 import { hash, BuildError } from './util.js';
 import { siteRoot, readInside, existsInside, listInside } from './files.js';
-import { svgProblem } from './logo.js';
+import { cleanSvg, LogoError } from './logo.js';
 
 const IMAGE = /\.(png|jpe?g|webp|gif|avif|svg)$/i;
 
@@ -24,14 +24,18 @@ export function createAssets(siteDir) {
     if (!named(rel)) throw new BuildError(`The asset "${rel}" is not in the site's assets folder (a name there is letters, digits, dots, hyphens and underscores, in folders)`);
     // A link is refused by name inside existsInside and readInside; a missing file is said to be missing.
     if (!exists(rel)) throw new BuildError(`The asset "${rel}" is not in the site's assets folder`);
-    const buf = readInside(site, `assets/${rel}`);
+    let buf = readInside(site, `assets/${rel}`);
     const ext = path.extname(rel);
     if (!ext) { const e = new BuildError(`The asset "${rel}" has no ending (such as .svg or .pdf), so a browser could not tell what it is`); e.unplaced = true; throw e; }
     // An SVG is served from the site's own address, where a script in it would run as the site's
-    // own if the file were opened by itself: one that is not a plain drawing stops the build.
+    // own if the file were opened by itself: one that is not a plain drawing stops the build, and
+    // what is served is the copy the check wrote from what it read, never the file as it was, so
+    // nothing the reading dropped (an editor's notes, a prefixed element) reaches a browser.
     if (ext.toLowerCase() === '.svg') {
-      const problem = svgProblem(buf.toString('utf8'));
-      if (problem) throw new BuildError(`The image "${rel}" can't be served: ${problem.replace(/^This SVG can't be used as a logo: /, '')}`);
+      try { buf = Buffer.from(cleanSvg(buf.toString('utf8'))); } catch (e) {
+        if (!(e instanceof LogoError)) throw e;
+        throw new BuildError(`The image "${rel}" can't be served: ${e.message.replace(/^This SVG can't be used as a logo: /, '')}`);
+      }
     }
     const url = `/assets/${rel.slice(0, -ext.length)}.${hash(buf, 8)}${ext.toLowerCase()}`;
     const rec = { url, bytes: buf.length };

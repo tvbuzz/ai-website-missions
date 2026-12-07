@@ -8,7 +8,7 @@
 // Illustrator's notes, comments, metadata) is dropped.
 //
 // The same check stands at the intake, where the file arrives, and in the build, which refuses
-// an unsafe SVG under any name in a site's assets.
+// an unsafe SVG under any name in a site's assets and serves only the copy this reading writes.
 
 export const LOGO_LIMITS = {
   svgBytes: 100 * 1024,      // a logo drawn as an SVG is rarely past 30 KB
@@ -62,8 +62,26 @@ const DROPPED_PREFIX = /^(sodipodi|inkscape|i|x|rdf|dc|cc|sketch|serif|figma|ado
 const NAME = /^[A-Za-z_][A-Za-z0-9_.:-]*$/;
 // An address may only point inside the file, or be a picture written into it.
 const SAFE_HREF = /^(#[A-Za-z0-9_.:-]+|data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=\s]+)$/;
-// In CSS, a url() may only point inside the file; nothing is imported, and no old browser's script.
-const unsafeCss = (css) => /@import|expression\s*\(|javascript:|behavior\s*:|-moz-binding|<\//i.test(css) || /url\(\s*(?!['"]?#)/i.test(css);
+// CSS as a browser reads it: an escape (\72 or \r for "r") is the letter it stands for, and a
+// comment is nothing, so "u\72l(" and "ur/**/l(" are read here as "url(", the way a check
+// must see them. (Reading a comment as nothing joins words a browser would keep apart: that can
+// only refuse more.)
+export const cssText = (css) => String(css)
+  .replace(/\/\*[\s\S]*?(\*\/|$)/g, '')
+  .replace(/\\([0-9a-f]{1,6})[ \t\n\r\f]?|\\\r\n|\\([\s\S])/gi, (m, hex, ch) => {
+    if (hex) { const n = parseInt(hex, 16); return n > 0 && n < 0x110000 && !(n >= 0xd800 && n <= 0xdfff) ? String.fromCodePoint(n) : '\uFFFD'; }
+    return ch == null || ch === '\n' || ch === '\r' || ch === '\f' ? '' : ch;
+  });
+// In CSS, a url() may only point inside the file; nothing is imported, no old browser's script,
+// and none of the other ways CSS fetches a picture (image-set, image, cross-fade, element, src).
+const FETCHES = /(^|[^A-Za-z0-9_-])(-[a-z]+-)?(image-set|image|cross-fade|element|src)\s*\(/i;
+const unsafeCss = (raw) => {
+  const css = cssText(raw);
+  return /@import|@font-face|expression\s*\(|javascript:|behavior\s*:|-moz-binding|<\//i.test(css) || /url\(\s*(?=[^\s#'"]|['"](?!#))/i.test(css) || FETCHES.test(css);
+};
+// The name of an element or attribute without its prefix: x:script is a script, whatever x stands for.
+const local = (name) => name.slice(name.lastIndexOf(':') + 1).toLowerCase();
+const SVG_NS = 'http://www.w3.org/2000/svg';
 
 const decode = (s) => s.replace(/&(#x[0-9a-f]+|#\d+|lt|gt|amp|quot|apos);/gi, (m, e) => {
   const k = e.toLowerCase();
@@ -150,7 +168,9 @@ export function cleanSvg(text) {
       const lower = name.toLowerCase();
       if (!sawRoot && lower !== 'svg') refuse('it does not start with an svg element');
       sawRoot = true;
-      if (REFUSED.has(lower)) refuse(`it holds a <${name}> element, which can run or fetch something`);
+      // Refused by its own name, whatever prefix or namespace it is written with, and also inside
+      // what is dropped: a file that holds one is not a plain drawing, wherever it hides it.
+      if (REFUSED.has(lower) || REFUSED.has(local(name))) refuse(`it holds a <${name.slice(0, 40)}> element, which can run or fetch something`);
       const dropThis = dropping || DROPPED.has(lower) || DROPPED_PREFIX.test(name);
       if (!dropThis && !ELEMENTS.has(name)) refuse(`it holds a <${name.slice(0, 40)}> element, which is not part of a drawing`);
       if (!dropThis) {
@@ -158,13 +178,18 @@ export function cleanSvg(text) {
         for (const [an, v] of attrs) {
           const al = an.toLowerCase();
           if (!NAME.test(an)) refuse('an attribute has a name that is not one');
-          if (al.startsWith('on')) refuse(`it has an ${an.slice(0, 40)} handler, which runs a script`);
+          if (al.startsWith('on') || local(an).startsWith('on')) refuse(`it has an ${an.slice(0, 40)} handler, which runs a script`);
+          // A drawing's elements are SVG's: one that moves itself into another namespace (XHTML's,
+          // where a style or a title means something else) is refused.
+          if (al === 'xmlns' && v.trim() !== SVG_NS) refuse('it moves part of itself out of SVG');
           if (DROPPED_PREFIX.test(an) || /^xmlns:(sodipodi|inkscape|i|x|rdf|dc|cc|sketch|serif|figma|adobe|ns\d*)$/i.test(an)) continue;
           if (/javascript:|vbscript:|data:text|data:application/i.test(v)) refuse('an attribute holds a script address');
           if (al === 'href' || al === 'xlink:href') { if (!SAFE_HREF.test(v.trim())) refuse('it links to something outside itself'); if (lower !== 'image' && !v.trim().startsWith('#')) refuse('it links to something outside itself'); }
           if (lower === 'image' && !(al === 'href' || al === 'xlink:href') && /href$/i.test(al)) refuse('it links to something outside itself');
           if (al === 'style' && unsafeCss(v)) refuse('a style in it imports or links something');
-          if (/url\(\s*(?!['"]?#)/i.test(v)) refuse('it links to something outside itself');
+          // Every attribute that a browser could read as CSS (fill, stroke, filter, mask and the rest)
+          // is read the way the browser reads it, escapes and all.
+          if (/url\(\s*(?=[^\s#'"]|['"](?!#))/i.test(cssText(v)) || FETCHES.test(cssText(v))) refuse('it links to something outside itself');
           kept.push(`${an}="${escAttr(v)}"`);
         }
         if (lower === 'image' && !attrs.some(([an]) => /^(xlink:)?href$/i.test(an))) refuse('it holds a picture with no source');
@@ -190,8 +215,8 @@ export function cleanSvg(text) {
   return `${out.join('')}\n`;
 }
 
-// Whether an SVG may be served as it is: the build asks this of every SVG in a site's assets.
-// Returns null, or the reason in words.
+// Whether an SVG may be used at all: null, or the reason in words. The build serves cleanSvg's
+// copy, never the file as it was, so what the reading drops can't reach a browser either.
 export function svgProblem(text) {
   try { cleanSvg(text); return null; } catch (e) { if (e instanceof LogoError) return e.message; throw e; }
 }
