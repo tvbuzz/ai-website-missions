@@ -19,21 +19,21 @@ const CHAPTERS = [
   { id: 'sign-up', title: 'Sign up and pay', goal: GOAL.signup,
     text: 'The client chooses a plan, enters a card and pays the setup fee. The monthly fee starts the day the site goes live, or after 45 days at the latest.',
     screens: [
-      ['01-plans.png', 'The client picks a plan; Fennick & Rye takes the Team plan for four people.'],
+      ['01-plans.png', 'The client picks a plan; Fennick & Rye takes the Team plan for four people. The prices are working figures, not final, and "Most firms choose this" is the page\'s own wording: no firm has signed up yet.'],
       ['02-sign-up-form.png', 'They give the business\'s name and email address.'],
       ['03-payment-stand-in.png', 'They enter a card on the payment page, here the sign-up\'s own test stand-in for Stripe, so no real card is used and nothing is charged.'],
-      ['04-paid.png', 'The setup fee is paid and the account is open.'],
+      ['04-paid.png', 'The setup fee is paid, on the test stand-in, and the account is open.'],
       ['05-welcome-mail.png', 'The welcome email with a one-time sign-in link (blurred here), read from the stand-in mailbox: nothing was mailed.'],
       ['06-account-not-started.png', 'The client\'s account page says where things stand: the work has not started yet.'],
       ['07-account-in-progress.png', 'Once the brief is open, the same page says the site is being made.'],
     ] },
   { id: 'brief', title: 'The brief: four people, pasted or by chat', goal: GOAL.brief,
-    text: 'Each person answers alone, through their own assistant: they paste a brief they already have, or answer thirteen short questions in chat, or both. Nobody sees the others\' answers until all have handed in, so the loudest voice does not set the taste.',
+    text: 'Each person answers alone, through their own assistant: they paste a brief they already have, or answer thirteen short questions in chat, or both. Nobody sees the others\' answers until all have handed in, so the loudest voice does not set the taste. No real assistant has run this chat yet: here the people\'s words and the assistant\'s are scripted, and every reply of the brief\'s server is real.',
     screens: [
       ['08-brief-sign-in.png', 'The owner connects their own assistant to the brief with the code the brief\'s mail gave them (blurred here).'],
       ['09-brief-consent.png', 'They allow it to take their part of the brief; the code of their own that the page shows is blurred here.'],
       ['11a-brief-chat-owner.png', 'In chat, the owner invites three colleagues and pastes the brief they had; the server keeps each value with the words it came from.'],
-      ['11b-brief-chat-marketing.png', 'A colleague pastes their own brief, and the assistant asks only what that paste left open, one question at a time.'],
+      ['11b-brief-chat-marketing.png', 'A colleague pastes their own brief, and the assistant goes through the open questions one at a time. It asks again about some the paste touched, such as who the site must win over, and the colleague answers in the paste\'s words; one they skip.'],
       ['10-logo-upload.png', 'For the logo, the owner gets a one-time upload page of their own.'],
       ['11-logo-received.png', 'The logo passes its check and goes into every design.'],
       ['11c-brief-board.png', 'When all four have handed in, matters of taste become rival design directions, and the owner settles the three points that need one answer.'],
@@ -46,7 +46,7 @@ const CHAPTERS = [
       ['14-samples-everyone.png', 'With all four in, the round shows what they agree on: all liked the serif headings that echo the printed menu, so the light direction takes them.'],
     ] },
   { id: 'versions', title: 'Several versions, rounds of review, approval', goal: GOAL.versions,
-    text: 'The brief and the reactions are built into whole sites, one for each direction. Everyone scores them on screen and marks what to change; the owner decides, and the next round is built from that.',
+    text: 'The brief and the reactions are built into whole sites, one for each direction. Everyone scores them on screen and marks what to change; the owner decides, and the next round is built from that. The Team plan lists four design directions; this brief\'s disagreements on taste made two, so two were built.',
     screens: [
       ['14a-version-d1.png', 'Version one: the light, calm direction the owner leaned to.'],
       ['14b-version-d2.png', 'Version two: the dark, bold direction the marketing lead asked for, from the same brief.'],
@@ -57,9 +57,9 @@ const CHAPTERS = [
       ['19-r1-look-closer-phone.png', '…and at a phone\'s.'],
       ['20-r1-facts-to-confirm.png', 'A claim the owner said to check first, the Restaurant of the Year award, waits for their word before it can appear.'],
       ['21-r1-decide.png', 'The owner sees everyone\'s scores and requests, keeps the light version, and accepts or declines each request.'],
-      ['26-r2-arrive.png', 'Round two: one version, with the accepted changes made.'],
-      ['27-r2-look-closer-phone.png', 'The new version on a phone: booking now comes first.'],
-      ['28-r2-approve.png', 'The owner ticks what only a person can check, such as the hours on every page and the allergen notes, and approves.'],
+      ['26-r2-arrive.png', 'Round two: the new version, with the old one beside it to compare. Two accepted changes are built in: room for more pictures, and the booking band one place higher. The request for a booking form that asks the day and time was noted, not built.'],
+      ['27-r2-look-closer-phone.png', 'The new version at a phone\'s width. Its top is as in round one: the booking band moved up one place, lower down the page, and still comes after the list of what they offer, not before it as the owner asked.'],
+      ['28-r2-approve.png', 'Approval waits until the owner ticks each thing only a person can check on the built pages: the hours on every page, the menu, the allergen notes, the private-dining page, and that the site has no online ordering and no pop-ups. The screen lists those last two without saying "never", so they can read as if they were wanted.'],
       ['29-r2-approved.png', 'Approved: this version goes live.'],
     ] },
   { id: 'live', title: 'Going live', goal: null,
@@ -69,37 +69,39 @@ const CHAPTERS = [
       ['30-live-home.png', 'The live home page, as the stand-in serves it.'],
       ['31-live-menu.png', 'The live menu page, with the allergen notes.'],
       ['32-live-phone.png', 'The home page on a phone.'],
-      ['33-build-output.png', 'What the build made, read back from the live address, and its scores beside provalytics.com.'],
+      ['33-build-output.png', 'What the build made, read back from the live address, and its scores beside provalytics.com, read live on 7 December 2026, every page.'],
     ] },
   { id: 'articles', title: 'An expert article arrives', goal: null,
-    text: 'Articles written for the business\'s own experts arrive from Yomli and go live with nobody running a command: built, checked and published the same way as any change.',
+    text: 'Articles written for the business\'s own experts are to arrive from Yomli. Nothing on Yomli\'s side sends them yet: here a script on this machine handed one in, in the form Yomli is to use. From there the site took it on its own: built, checked and published with nobody running a command, the same way as any change.',
     screens: [
-      ['34-article-live.png', 'An article written for the head baker arrives and is live on the site, with its questions and answers.'],
+      ['34-article-live.png', 'An invented article for the head baker, handed in by the script, is live on the site with its questions and answers.'],
       ['35-journal.png', 'It joins the journal under a new Bread topic.'],
-      ['36-receipt.png', 'The site tells the article service that it went live.'],
+      ['36-receipt.png', 'The site tells the sender, here the script, that the article went live.'],
     ] },
   { id: 'conversation', title: 'Running the site by conversation', goal: GOAL.mcp,
-    text: 'The owner adds the site to their own assistant once. After that a change is a sentence: the assistant works in a draft, shows a preview, and publishes only on the owner\'s word.',
+    text: 'The owner adds the site to their own assistant once. After that a change is a sentence: the assistant works in a draft, shows a preview, and publishes only on the owner\'s word. So far one real assistant, Claude Code, has run site control, on one machine; ChatGPT and Gemini are untried, and site control is not hosted yet. The conversation here is scripted, and every reply of site control is real.',
     screens: [
       ['37-connect-email.png', 'To connect, the owner signs in with their email address…'],
       ['38-connect-code.png', '…types the code mailed to them (blurred here)…'],
       ['39-connect-allow.png', '…and chooses what the assistant may do on their one site.'],
-      ['45-conversation-photo.png', '"Swap that photo": the owner asks in chat, and the assistant sends a one-time link for the photo.'],
+      ['45-conversation-photo.png', '"Swap that photo": the owner asks in chat for a new photo on the bakery page, and the assistant sends a one-time link for it. The page had no photo, so here one is added rather than swapped.'],
       ['40-upload-page.png', 'The link opens an upload page on the owner\'s phone.'],
       ['41-upload-received.png', 'The photo arrives; a drawn picture stands in for the owner\'s own here.'],
       ['42-preview-photo.png', 'The assistant shows the preview before anything goes live.'],
       ['43-live-photo.png', 'On the owner\'s yes, the bakery page is live with the photo.'],
-      ['46-conversation-post.png', '"Write up this blog idea and post it today": the assistant writes the post, previews it and posts it on the owner\'s word.'],
+      ['46-conversation-post.png', '"Write up this blog idea and post it today": the assistant writes the post from what the owner said, previews it and posts it on the owner\'s word.'],
       ['44-post-live.png', 'The post, live on the journal the same day.'],
     ] },
 ];
 
 const NOTES = [
   'Everything here is invented: Fennick & Rye, its town, its people and every word on the site. No real customer\'s material is used.',
-  'Every screen is a screenshot of the real pieces running on one machine, in Chromium. Nothing was published, deployed, charged or sent. Seven screens are pages I drew to make real output readable, and each says so at its top: the three views of the brief by chat, the two conversations with site control, the build\'s files and the article receipt. Every word of server output in them is copied from the run.',
+  'Most screens are screenshots of the real pieces running on one machine, in Chromium. Nothing was published, deployed, charged or sent. Seven screens are pages I drew to make real output readable, and each says so at its top: the three views of the brief by chat, the two conversations with site control, the build\'s files and the article receipt. Every word of server output in them is copied from the run.',
   'Payment: the sign-up\'s own stand-in for Stripe\'s test mode took the place of Stripe; there are no Stripe keys here and no card was used. The real Stripe page is not shown for that reason.',
   'Cloudflare\'s local runtime was not used. The sign-up, the brief and the review ran in Node with the same stand-ins their tests use (a local database in place of Cloudflare\'s), and going live used the publisher\'s stand-in for Cloudflare.',
-  'The assistants: neither the brief nor site control has a chat screen of its own; the client uses their own assistant. The two conversations shown are drawn from real tool calls and the server\'s real replies, while the people\'s words and the assistant\'s are a script. No model was called.',
+  'The assistants: neither the brief nor site control has a chat screen of its own; the client uses their own assistant. The two conversations shown are drawn from real tool calls and the server\'s real replies, while the people\'s words and the assistant\'s are a script. No model was called. No real assistant has run the brief chat yet; site control has been run by one, Claude Code, on one machine, with ChatGPT and Gemini untried and nothing hosted yet.',
+  'The prices on the plans page are working figures, not final.',
+  'The expert article was handed in by a script on this machine: nothing on Yomli\'s side sends articles yet.',
   'One change to the invented brief: the marketing lead\'s "our Instagram feed on the home page" was taken out. The builder makes no Instagram feed, and the approval step will not pass while that must-have stands, so with it the run stops before approval.',
   'The home page\'s large picture space stays empty: the client sent no photos, and an assistant cannot yet put a photo there (it can add one to a page\'s text, as shown on the bakery page).',
   'The expert-article settings, naming the head baker as the site\'s expert, were written into the site by hand; no screen or tool sets them yet.',
@@ -148,11 +150,11 @@ figcaption{font-size:16px;margin:10px 2px 4px}.next{font-size:13px;color:var(--a
 <header><div class="in">
 <p class="sans" style="text-transform:uppercase;letter-spacing:.08em;font-size:13px;color:#cdbba5">A walk-through, screen by screen</p>
 <h1>One client's whole journey, from sign-up to a site they run by talking to it</h1>
-<p>Fennick &amp; Rye is an invented restaurant and bakery with four people who want different things from their website. This page follows them through every step, with a screenshot of the real software at each one.</p>
+<p>Fennick &amp; Rye is an invented restaurant and bakery with four people who want different things from their website. This page follows them through every step. Most screens are screenshots of the real software running on one machine; seven are pages drawn from its real output, each labelled at its top.</p>
 <blockquote style="background:#3a312b;color:#f6efe6;border-color:#d9a35f">${esc(GOAL.lesson)}</blockquote>
 <div class="points">
 <div><b>Their taste, captured before anything is built</b>Each person gives their brief alone, then reacts to sample first screens. Disagreements become rival designs to choose between, not a compromise nobody likes.</div>
-<div><b>Expert articles that arrive on their own</b>Articles written for the business's own experts go live on the site with nobody running a command.</div>
+<div><b>Expert articles that go live on their own</b>Once an article for one of the business's experts reaches the site, it goes live with nobody running a command. Yomli's side, which is to send them, is not built yet.</div>
 </div>
 <p class="keys sans" style="margin-top:18px;color:#cdbba5">Press → or j for the next screen, ← or k for the one before.</p>
 </div></header>

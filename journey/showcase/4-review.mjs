@@ -31,10 +31,10 @@ const PLAN = {
       decide: { base: 'd1', answers: { 'up the home page': 'accept', 'More pictures': 'accept', 'Stronger colours': 'decline', 'day, the time': 'accept' }, facts: { 'Restaurant of the Year 2025': 'confirm' } } },
   },
   2: {
-    s2: { score: { 'd1-r1': [5, 'Booking comes first now', ''] } },
-    s3: { score: { 'd1-r1': [4, 'More pictures, as asked', ''] } },
+    s2: { score: { 'd1-r1': [4, 'The booking band has moved up', 'I would still put booking before the list'] } },
+    s3: { score: { 'd1-r1': [4, 'More room for pictures, once we send our photos', ''] } },
     s4: { score: { 'd1-r1': [3, 'Calmer than I would like, but it is us', ''] } },
-    s1: { score: { 'd1-r1': [5, 'Booking first, and the bread is there', ''] }, decide: { approve: 'd1-r1' } },
+    s1: { score: { 'd1-r1': [5, 'Room for more pictures, and the booking band is higher up', ''] }, decide: { approve: 'd1-r1' } },
   },
 };
 
@@ -152,6 +152,9 @@ async function round(n) {
       for (let i = 0; i < await ticks.count(); i++) tickList.push((await ticks.nth(i).innerText()).trim());
       results.ticks = tickList;
       // Each of these was read on the round's built pages before it was ticked (see the report).
+      // Approval waits until every line is ticked. A tick on a must-not ("Online ordering",
+      // "Pop-ups") says the person checked that the site has none: the screen lists it without
+      // saying so, which the walk-through's caption tells.
       const TICK = /opening hours and address on every page|menu on the page|Allergen information|page for private dining|Online ordering|Pop-ups/;
       for (let i = 0; i < tickList.length; i++) if (TICK.test(tickList[i])) { await ticks.nth(i).getByRole('checkbox').check(); await page.waitForTimeout(200); }
       await page.waitForTimeout(600);

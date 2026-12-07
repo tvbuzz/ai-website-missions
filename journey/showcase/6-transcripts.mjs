@@ -79,7 +79,7 @@ bd.push(bubble('Your assistant', 'Taste questions go into the designs: you will 
 for (const s of T.filter((e) => e.who === 'owner' && e.tool === 'settle_disagreement')) bd.push(toolCard('settle_disagreement', `card ${s.args.card}: ${s.args.value}${s.args.reason ? `; reason: ${s.args.reason}` : ''}`, [['settled', `${s.result.settled}, by the ${s.result.how === 'decider' ? 'person who decides' : 'person whose area it is'}`], ['state', s.result.state]]));
 bd.push(toolCard('intake_status', '', [['state', status[status.length - 1].result.state]]));
 
-const LABEL_BRIEF = 'The brief interview has no chat screen of its own: the client talks to their own assistant (Claude, ChatGPT or Gemini), which calls the interview\'s tools. This page draws that conversation from the record of a real run on this machine. Every tool call and every reply below is the server\'s own, shortened; what each person typed, and the assistant\'s readings, come from the interview\'s own test data. No model was called. One-time invitations are hidden.';
+const LABEL_BRIEF = 'The brief interview has no chat screen of its own: the client talks to their own assistant, which calls the interview\'s tools. No real assistant has run the brief chat yet. This page draws the conversation from the record of a run on this machine. Every tool call and every reply below is the server\'s own, shortened; what each person typed, and the assistant\'s readings, come from the interview\'s own test data. No model was called. One-time invitations are hidden.';
 
 // ---- site control ---------------------------------------------------------------------------
 const sc = readJson(path.join(WORK, 'site-control-transcript.json'));
@@ -102,7 +102,7 @@ const scHtml = (from, to) => sc.slice(from, to).map((e) => (e.who === 'tool'
   ? toolCard(e.tool, Object.keys(e.args).length ? val(Object.fromEntries(Object.entries(e.args).map(([k, v]) => [k, short(v, 140)])), 400) : '', scLines(e))
   : bubble(e.who === 'owner' ? 'Owner and head chef' : 'Your assistant', e.text, e.who === 'owner' ? 'owner' : 'assistant'))).join('');
 const cut = sc.findIndex((e) => e.who === 'owner' && /blog idea/.test(e.text));
-const LABEL_SC = 'Site control has no screen of its own either: the owner talks to their own assistant, connected to the site. This page draws that conversation from a real run on this machine. Every tool call and every reply below is site control\'s own, shortened; the owner\'s and the assistant\'s words are a script. No model was called. The photo is a picture drawn on this machine, standing in for the owner\'s own, and the preview and live addresses are those of the stand-in for Cloudflare.';
+const LABEL_SC = 'Site control has no screen of its own either: the owner talks to their own assistant, connected to the site. So far one real assistant has run site control, on one machine; other assistants are untried, and site control is not hosted yet. This page draws the conversation from a run on this machine. Every tool call and every reply below is site control\'s own, shortened; the owner\'s and the assistant\'s words are a script. No model was called. The photo is a picture drawn on this machine, standing in for the owner\'s own, and the preview and live addresses are those of the stand-in for Cloudflare.';
 
 const { browser, page } = await openBrowser({ width: 1100, height: 800 });
 try {

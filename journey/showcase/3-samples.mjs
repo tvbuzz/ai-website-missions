@@ -37,6 +37,26 @@ const api = (token) => async (method, what, body) => {
   if (r.status >= 300) throw new Error(`${what}: ${r.status} ${text.slice(0, 300)}`);
   return text ? JSON.parse(text) : null;
 };
+// Every sample is drawn before a picture is taken: each frame is brought into view (a frame out
+// of sight may wait to load) and its first screen's hero waited for, then the page goes back to
+// the top. Waiting for the first frame only left the later ones white.
+async function allFramesDrawn(page, least = 4) {
+  const frames = page.locator('.card iframe');
+  const count = await frames.count();
+  for (let i = 0; i < count; i++) {
+    await frames.nth(i).scrollIntoViewIfNeeded();
+    await page.frameLocator('.card iframe').nth(i).locator('[data-section="hero"]').waitFor();
+  }
+  await page.evaluate(async () => {
+    for (const f of document.querySelectorAll('.card iframe')) {
+      const d = f.contentDocument;
+      if (d) await Promise.all([...d.images].map((im) => im.decode().catch(() => null)));
+    }
+    window.scrollTo(0, 0);
+  });
+  await page.waitForTimeout(800);
+  if (count < least) throw new Error(`only ${count} sample frames on the page`);
+}
 const { browser, page, problems } = await openBrowser({ width: 1440, height: 1000 });
 const how = 'The sample screen as built, served on this machine with its store on the database stand-in.';
 try {
@@ -48,8 +68,7 @@ try {
   const owner = def.people.find((p) => p.role.startsWith('Owner')).id;
   await page.goto(served.links[owner]);
   await page.locator('.card iframe').first().waitFor();
-  await page.frameLocator('.card iframe').first().locator('[data-section="hero"]').waitFor();
-  await page.waitForTimeout(800);
+  await allFramesDrawn(page);
   await shot(page, '12-samples-arrive.png', { step: 'samples', how });
   for (const s of def.samples) {
     const [verdict, reason] = OWNER[Object.keys(byLabel).find((k) => byLabel[k] === s.id)];
@@ -60,11 +79,13 @@ try {
     if (reason) { const why = page.locator(`[data-sample="${s.id}"]`).getByLabel('Why? (optional)'); await why.fill(reason); await why.press('Enter'); await why.blur(); }
   }
   await page.waitForTimeout(600);
-  await shot(page, '13-samples-marked.png', { full: true, maxHeight: 2200, step: 'samples', how });
+  await allFramesDrawn(page);
+  await shot(page, '13-samples-marked.png', { full: true, stretch: true, maxHeight: 2200, step: 'samples', how });
   await page.getByRole('button', { name: 'Hand in my reactions' }).click();
   await page.waitForTimeout(2500);
+  await allFramesDrawn(page, 0);
   console.log((await page.locator('body').innerText()).slice(0, 600));
-  await shot(page, '14-samples-everyone.png', { full: true, maxHeight: 3000, step: 'samples', how: 'After the owner hands in: what everyone thought, and where they disagree.' });
+  await shot(page, '14-samples-everyone.png', { full: true, stretch: true, maxHeight: 3000, step: 'samples', how: 'After the owner hands in: what everyone thought, and where they disagree.' });
   const r = await fetch(`${served.url}/v1/samples/outcome`, { headers: { authorization: `Bearer ${served.manage}` } });
   const outcome = await r.json();
   if (r.status !== 200) throw new Error(`outcome ${r.status} ${JSON.stringify(outcome)}`);

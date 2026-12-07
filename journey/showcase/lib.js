@@ -40,7 +40,10 @@ export async function openBrowser({ width = 1280, height = 800 } = {}) {
 }
 
 // One picture: the screen as a person sees it, or the whole page down to `maxHeight`.
-export async function shot(page, file, { full = false, maxHeight = 2600, how = '', step = '' } = {}) {
+// `stretch`: for a whole-page picture of a page with frames, the window is made as tall as the
+// picture first. Chromium leaves a frame outside the window undrawn, so a whole-page picture
+// otherwise shows the lower frames as white boxes.
+export async function shot(page, file, { full = false, maxHeight = 2600, how = '', step = '', stretch = false } = {}) {
   const target = path.join(SHOTS, file);
   if (full) {
     // A bar that stays on screen as one scrolls would be drawn half-way down a picture of the
@@ -48,8 +51,14 @@ export async function shot(page, file, { full = false, maxHeight = 2600, how = '
     // Set on the element itself: a page whose security policy refuses a style tag still takes it.
     await page.evaluate(() => { for (const e of document.querySelectorAll('.bar, .draft-strip__mark')) e.style.setProperty('position', 'static', 'important'); window.scrollTo(0, 0); });
     const h = await page.evaluate(() => document.documentElement.scrollHeight);
-    const w = page.viewportSize().width;
-    await page.screenshot({ path: target, fullPage: true, clip: { x: 0, y: 0, width: w, height: Math.min(h, maxHeight) } });
+    const size = page.viewportSize();
+    const w = size.width;
+    if (stretch) {
+      await page.setViewportSize({ width: w, height: Math.min(h, maxHeight) });
+      await page.waitForTimeout(1500);
+      await page.screenshot({ path: target, clip: { x: 0, y: 0, width: w, height: Math.min(h, maxHeight) } });
+      await page.setViewportSize(size);
+    } else await page.screenshot({ path: target, fullPage: true, clip: { x: 0, y: 0, width: w, height: Math.min(h, maxHeight) } });
   } else await page.screenshot({ path: target });
   record({ file, step, url: page.url().replace(/#.*$/, ''), how, at: new Date().toISOString() });
   console.log(`  picture: ${file}`);

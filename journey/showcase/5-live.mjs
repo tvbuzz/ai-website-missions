@@ -116,7 +116,10 @@ try {
   // The scorecard's own table: this site's build beside provalytics.com, the yardstick the owner
   // named (bin/scorecard.js, run before this step; provalytics.com was read live, read only).
   const scoreMd = path.join(work, 'score-vs.md');
-  const score = fs.existsSync(scoreMd) ? fs.readFileSync(scoreMd, 'utf8').split('\n').filter((l) => /^\| (Fennick|provalytics)/.test(l)).map((l) => l.split('|').slice(1, 7).map((c) => c.trim())) : null;
+  // The picture's caption speaks of these scores: without them the step stops (README, "Scores").
+  if (!fs.existsSync(scoreMd)) throw new Error(`no scorecard at ${scoreMd}: run bin/scorecard.js first (README, "Scores")`);
+  const score = fs.readFileSync(scoreMd, 'utf8').split('\n').filter((l) => /^\| (Fennick|provalytics)/.test(l)).map((l) => l.split('|').slice(1, 7).map((c) => c.trim()));
+  if (score.length !== 2) throw new Error(`the scorecard has ${score.length} rows for the two sites`);
   writeJson(path.join(WORK, 'go-live.json'), { liveVersion: v1, files: got.map(({ text, ...rest }) => rest), ld, score });
   const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
   const llms = got.find((g) => g.file === 'llms.txt').text;
@@ -132,7 +135,7 @@ pre{font:12px/1.35 ui-monospace,monospace;white-space:pre-wrap;margin:0;max-heig
 <p class="note">A page I drew to show the real files the go-live build put up on the stand-in for Cloudflare on this machine. Every line below is copied from those files.</p>
 <div class="grid"><section><h2>Pages and files, as the live address answers</h2><table><tr><th>Address</th><th>Answer</th><th>Kind</th><th>Size</th></tr>
 ${got.map((g) => `<tr><td>/${g.file === 'index.html' ? '' : esc(g.file)}</td><td>${g.status}</td><td>${esc(g.type)}</td><td>${(g.bytes / 1024).toFixed(1)} KB</td></tr>`).join('')}</table>
-${score ? `<h2 style="margin-top:14px">The scorecard, out of 100: this build beside provalytics.com</h2><table><tr>${['Site', 'Speed', 'Schema', 'Feeds', 'Links', 'Page basics'].map((k) => `<th>${k}</th>`).join('')}</tr>${score.map((row) => `<tr>${row.map((v) => `<td>${esc(v)}</td>`).join('')}</tr>`).join('')}</table>` : ''}</section>
+${score ? `<h2 style="margin-top:14px">The scorecard, out of 100: this build beside provalytics.com (read live, every page)</h2><table><tr>${['Site', 'Speed', 'Schema', 'Feeds', 'Links', 'Page basics'].map((k) => `<th>${k}</th>`).join('')}</tr>${score.map((row) => `<tr>${row.map((v) => `<td>${esc(v)}</td>`).join('')}</tr>`).join('')}</table>` : ''}</section>
 <section><h2>For search engines: the home page's structured data (start)</h2><pre>${esc(ldShort)}</pre></section>
 <section><h2>For AI assistants: llms.txt (start)</h2><pre>${esc(llms.split('\n').slice(0, 22).join('\n'))}</pre></section>
 <section><h2>For feed readers: feed.xml (start)</h2><pre>${esc(feed.slice(0, 1500))}</pre></section></div></main>`);
@@ -162,20 +165,20 @@ ${score ? `<h2 style="margin-top:14px">The scorecard, out of 100: this build bes
   const post = readSite(store, store.head()).posts.find((p) => p.slug === article.slug);
   if (!post) throw new Error('the article is not in the site');
   await page.goto(`${show(liveUrl)}${post.path}`);
-  await shot(page, '34-article-live.png', { full: true, maxHeight: 3000, step: 'yomli', how: 'An invented article handed over the way Yomli hands one over, signed with a key made on this machine; the inbox wrote it into the site, built it and made it live with nobody running a command.' });
+  await shot(page, '34-article-live.png', { full: true, maxHeight: 3000, step: 'yomli', how: 'An invented article handed in by this script, in the form Yomli is to send (nothing on Yomli\'s side sends articles yet), signed with a key made on this machine; the site\'s inbox wrote it into the site, built it and made it live with nobody running a command.' });
   await page.goto(`${edge.origin}/journal/`);
   await shot(page, '35-journal.png', { full: true, maxHeight: 2200, step: 'yomli', how: 'The journal on the live site, with the new article beside the one the site went live with, and its new topic.' });
   await page.setContent(`<!doctype html><meta charset="utf-8"><title>The receipt Yomli reads back</title>
 <style>body{font:15px/1.45 system-ui,sans-serif;margin:0;background:#f4f1ec;color:#222}main{max-width:900px;margin:0 auto;padding:28px}h1{font-size:22px;margin:0 0 4px}
 p.note{margin:0 0 16px;color:#555}pre{font:13px/1.4 ui-monospace,monospace;white-space:pre-wrap;background:#fff;border:1px solid #ddd;border-radius:8px;padding:14px}</style>
-<main><h1>The receipt the expert-article service reads back</h1><p class="note">A page I drew to show the site's real answer, word for word, when the service asks what became of its hand-over.</p>
+<main><h1>The receipt the expert-article service reads back</h1><p class="note">A page I drew to show the site's real answer, word for word, when the sender asks what became of its hand-over. Here the sender was a script on this machine: nothing on Yomli's side sends articles yet.</p>
 <pre>${esc(JSON.stringify(receipt.body, null, 2))}</pre></main>`);
   await shot(page, '36-receipt.png', { full: true, step: 'yomli', how: 'The receipt the site gives back to the sender, as receiptOf read it through the front; drawn by the showcase, copied word for word.' });
 
   // ---- 3. the owner connects their assistant to site control ------------------------------
   const assistant = await webHost({ '/callback': { type: 'text/html', body: '<!doctype html><title>Back in the assistant</title><p style="font:16px system-ui;padding:2rem">Connected. You can close this tab and go back to the conversation.</p>' } });
   const callback = `${assistant.origin}/callback`;
-  const client = await (await fetch(`${server.url}/register`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ client_name: 'Claude', redirect_uris: [callback] }) })).json();
+  const client = await (await fetch(`${server.url}/register`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ client_name: 'your assistant', redirect_uris: [callback] }) })).json();
   const { verifier, challenge } = pkce();
   const auth = new URL(`${server.url}/authorize`);
   for (const [k, v] of Object.entries({ response_type: 'code', client_id: client.client_id, redirect_uri: callback, state: 'showcase', scope: 'site:read site:write site:publish', code_challenge: challenge, code_challenge_method: 'S256', resource: server.mcpUrl })) auth.searchParams.set(k, v);
@@ -242,10 +245,11 @@ body{background:radial-gradient(ellipse at 30% 20%,#efe4d0 0,#d8c3a0 45%,#8a6a45
 
   // ---- 5. "write up this blog idea and post it today" --------------------------------------
   said('owner', 'One more. Write up this blog idea and post it today: the blood oranges are in from Sicily, so the Friday tasting menu has a blood orange tart until they run out, about three weeks.');
+  // The post says only what the owner said, and what the site already says about booking.
   const draftPost = {
     title: 'Blood oranges are in',
-    description: 'The blood oranges have arrived, and the Friday tasting menu has a blood orange tart until they run out, in about three weeks.',
-    body: 'The first box of blood oranges came in this week, and they are as dark and sharp as we hoped.\n\nFrom this Friday the tasting menu ends with a blood orange tart: a thin, crisp case, a set custard of the juice, and the segments on top. It stays on the menu until the oranges run out, usually in about three weeks.\n\n## Booking\n\nThe tasting menu is served on Fridays. Book a table online, or phone us on 01632 960 418.',
+    description: 'The blood oranges are in from Sicily, and the Friday tasting menu has a blood orange tart until they run out, in about three weeks.',
+    body: 'The blood oranges are in from Sicily.\n\nThe Friday tasting menu now has a blood orange tart. It stays on the menu until the oranges run out, in about three weeks.\n\n## Booking\n\nThe tasting menu is served on Fridays. Book a table online, or phone us on 01632 960 418.',
     topics: ['Seasons'],
   };
   const savedPost = await call(T, 'save_post', draftPost);
