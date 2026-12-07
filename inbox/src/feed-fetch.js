@@ -1,20 +1,27 @@
 // An expert's feed, fetched with every bound a stranger's server needs:
 //
-//   - https only, to a named host on the usual port: no address written as
-//     numbers, no name that only a private network knows (localhost, .local,
-//     .internal and the like), no user or password in the address;
-//   - the feed's own host only: a redirect is followed (at most MOST_REDIRECTS)
-//     only to the same host, and refused to any other;
-//   - where a resolve hook is given (on this machine: feed-resolve.js), a host
-//     whose name leads to a private, loopback or link-local address is refused;
+//   - https only, on the usual port, with no user or password (nor an empty
+//     "@") in the address, to a named host: no host written as a number in
+//     any form (feed-ip.js), no name that only a private network knows
+//     (localhost, .local, .internal and the like);
+//   - before each hop is fetched, the first and every redirect alike, its
+//     name is looked up (feed-dns.js, over https, so in a Worker as here) and
+//     refused if any address it leads to is not a public one (feed-ip.js):
+//     private, loopback, link-local, shared, reserved, a cloud's metadata
+//     service, IPv4 or IPv6, mapped or embedded. A lookup that fails is a
+//     refusal. The hosting's own block on private networks is not relied on;
+//   - a redirect is followed only to an address that passes every rule above,
+//     MOST_REDIRECTS times at most;
 //   - at most FEED_MAX_BYTES read, whatever the server says of its length, and
 //     the whole fetch, the body's last byte included, within FEED_SECONDS.
 //
 // It needs only fetch, AbortController and TextDecoder, so it runs in a
-// Worker as on this machine. In a Worker there is no resolver to ask: the
-// pickup there leans on the address rules above, and on a Worker's fetch not
-// reaching a private network, which rests on memory of Cloudflare's pages
-// (out of reach when this was written).
+// Worker as on this machine. What stays open: the fetch looks the name up
+// again on the platform's resolver, so a name that answers a public address
+// to the check and a private one to the fetch (DNS rebinding) is caught only
+// by the hosting's own refusal of private networks.
+import { blockedAddress, hostIsNumber } from './feed-ip.js';
+import { dohResolver } from './feed-dns.js';
 
 export const FEED_MAX_BYTES = 2 * 1024 * 1024;
 export const FEED_SECONDS = 15;
@@ -33,32 +40,21 @@ export function feedAddressProblem(address) {
   let u;
   try { u = new URL(a); } catch { return 'it is not a web address'; }
   if (u.protocol !== 'https:') return 'a feed is fetched over https only';
-  if (u.username || u.password) return 'the address holds a user name or password';
+  // An "@" before the host, even with nothing before it, and however many slashes follow the scheme.
+  if (u.username || u.password || /^[^/?#\\]*@/.test(a.replace(/^[a-z][a-z0-9+.-]*:[/\\]*/i, ''))) return 'the address holds a user name or password';
   if (u.port && u.port !== '443') return 'a feed is fetched on the usual https port only';
+  if (/^https:\/\/[^/?#]*:0\d/i.test(a)) return 'a feed is fetched on the usual https port only';
   const host = u.hostname.toLowerCase();
-  if (host.startsWith('[') || /^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return 'the address names its host by number; a feed is fetched from a named host';
+  if (host.startsWith('[') || hostIsNumber(host)) return 'the address names its host by number; a feed is fetched from a named host';
   if (!host.includes('.') || host.endsWith('.')) return 'the host is not a public name';
   if (PRIVATE_NAMES.test(host)) return 'the host is a name of a private network';
   return null;
 }
 
 // Is this IP address one no feed should be fetched from: private, loopback,
-// link-local, shared, unspecified, multicast or reserved?
-export function privateAddress(ip) {
-  const s = String(ip).toLowerCase().replace(/^\[|\]$/g, '');
-  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s) || /^::ffff:(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s);
-  if (v4) {
-    const [a, b] = [Number(v4[1]), Number(v4[2])];
-    return a === 0 || a === 10 || a === 127 || a >= 224 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 192 && b === 0) || (a === 198 && (b === 18 || b === 19));
-  }
-  const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(s);
-  if (mapped) {
-    const hi = parseInt(mapped[1], 16), lo = parseInt(mapped[2], 16);
-    return privateAddress(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`);
-  }
-  if (!s.includes(':')) return true; // not an address this knows: refused
-  return s === '::' || s === '::1' || /^f[cd]/.test(s) || /^fe[89ab]/.test(s) || /^ff/.test(s) || /^64:ff9b:/.test(s) || /^2001:db8:/.test(s) || /^::(\d|$)/.test(s);
-}
+// link-local, shared, unspecified, multicast, reserved or a cloud's metadata
+// service, in any form? (feed-ip.js)
+export const privateAddress = blockedAddress;
 
 // A promise that loses to the deadline.
 function within(promise, deadline, what) {
@@ -109,9 +105,13 @@ async function boundedRead(response, { maxBytes, deadline }) {
 // Fetches a feed. Returns { status: 'ok', text, etag, lastModified, url }, or
 // { status: 'unchanged' } when the server says it has not changed since the
 // etag or date given. Throws FeedFetchError with the reason in words.
+// resolve: (host) => the addresses it leads to. Left out, the name is asked of
+// a DNS-over-HTTPS resolver through the same fetch (feed-dns.js): there is no
+// way to fetch a feed with no look at where its name leads.
 export async function fetchFeed(address, { fetch = globalThis.fetch, resolve = null, etag = null, lastModified = null, maxBytes = FEED_MAX_BYTES, seconds = FEED_SECONDS } = {}) {
   const problem = feedAddressProblem(address);
   if (problem) throw new FeedFetchError(problem);
+  const lookUp = typeof resolve === 'function' ? resolve : dohResolver(fetch);
   const first = new URL(address);
   first.hash = '';
   const deadline = Date.now() + seconds * 1000;
@@ -120,14 +120,15 @@ export async function fetchFeed(address, { fetch = globalThis.fetch, resolve = n
   try {
     let url = first;
     for (let hop = 0; ; hop++) {
-      if (resolve) {
-        let addresses;
-        try { addresses = await within(Promise.resolve(resolve(url.hostname)), deadline, 'to be found'); } catch (e) {
-          throw e instanceof FeedFetchError ? e : new FeedFetchError(`the feed's host could not be found (${String(e?.message || e).slice(0, 100)})`);
-        }
-        if (!addresses?.length) throw new FeedFetchError('the feed\'s host could not be found');
-        if (addresses.some(privateAddress)) throw new FeedFetchError('the feed\'s host leads to a private address');
+      // Every hop: its address by the same rules as the first, then where its name leads.
+      const hopProblem = hop === 0 ? null : feedAddressProblem(url.href);
+      if (hopProblem) throw new FeedFetchError(`the feed's server sent it on to an address that is refused: ${hopProblem}`);
+      let addresses;
+      try { addresses = await within(Promise.resolve().then(() => lookUp(url.hostname, { signal: control.signal })), deadline, 'to be found'); } catch (e) {
+        throw e instanceof FeedFetchError ? e : new FeedFetchError(`the feed's host could not be looked up, so it was not fetched (${String(e?.message || e).slice(0, 100)})`);
       }
+      if (!Array.isArray(addresses) || !addresses.length) throw new FeedFetchError('the feed\'s host could not be found');
+      if (addresses.some(blockedAddress)) throw new FeedFetchError(`the feed's host${hop ? ' (after a redirect)' : ''} leads to a private address, so it was not fetched`);
       const headers = {
         accept: 'application/feed+json, application/json;q=0.9, application/atom+xml, application/rss+xml, application/xml;q=0.9, text/xml;q=0.9, */*;q=0.1',
         'user-agent': 'site-article-feed/1',
@@ -148,9 +149,7 @@ export async function fetchFeed(address, { fetch = globalThis.fetch, resolve = n
         let next;
         try { next = new URL(location, url); } catch { throw new FeedFetchError('the feed\'s server sent it to an address that cannot be read'); }
         next.hash = '';
-        if (next.protocol !== 'https:' || next.hostname.toLowerCase() !== first.hostname.toLowerCase() || (next.port && next.port !== '443')) {
-          throw new FeedFetchError(`the feed's server sent it to another host (${next.protocol === 'https:' ? next.hostname.slice(0, 100) : next.protocol}); a feed is fetched from its own address only`);
-        }
+        // The next hop's address is judged by the same rules as the first, at the top of the loop.
         if (hop + 1 > MOST_REDIRECTS) throw new FeedFetchError(`the feed's server sent it on more than ${MOST_REDIRECTS} times`);
         url = next;
         continue;
@@ -179,5 +178,8 @@ export async function fetchFeed(address, { fetch = globalThis.fetch, resolve = n
     }
   } finally {
     clearTimeout(stop);
+    // Whatever is still running for this fetch (a lookup or a body read that lost to the
+    // deadline) stops now, so that nothing of it runs on after the answer.
+    control.abort();
   }
 }
