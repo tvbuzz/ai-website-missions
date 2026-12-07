@@ -416,6 +416,13 @@ async function journey(t, { cannotBuild = false, stripeDownAtGoLive = false, mai
       assert.match(link.text, /link to your Instagram page/);
       assert.equal((await asMe('PUT', 'cannot', { rule: feed.id, choice: 'link' })).status, 200);
     }
+    // The facts only the company can give, asked for again beside approval: the workshop said in
+    // the chat that it has no pages elsewhere and no articles, so the decision-maker answers each
+    // that there is none, and approval stops waiting on them.
+    const facts = (await asMe('GET', 'state')).data.decide.schema_facts.list;
+    assert.deepEqual(facts.map((f) => f.fact).sort(), ['articles_writer', 'profiles']);
+    assert.match((await asMe('GET', 'state')).data.decide.approve[newest].why.join(' '), /"your company's pages elsewhere"/);
+    for (const f of facts) assert.equal((await asMe('PUT', 'schema-fact', { fact: f.id, answer: 'none' })).status, 200);
     const { statement, why } = (await asMe('GET', 'state')).data.decide.approve[newest];
     assert.deepEqual(why, [], `what still holds approval back: ${why.join(' ')}`);
     const approved = await asMe('POST', 'approve', { version: newest, statement });
